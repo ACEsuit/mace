@@ -43,6 +43,7 @@ __all__ = [
     "ElementEncoding",
     "RadialEmbeddingBlock",
     "build_distance_transform",
+    "element_table",
     "radial_basis_spec",
 ]
 
@@ -100,10 +101,7 @@ class ElementEmbedding(torch.nn.Module):
         precision: Precision = "float64",
     ) -> None:
         super().__init__()
-        try:
-            table = _element_table(atomic_numbers)
-        except ValueError as error:
-            raise ValueError(f"atomic_numbers: {error}") from None
+        table = element_table(atomic_numbers)
         self.num_elements = len(table)
         self.normalization = 1.0 / math.sqrt(self.num_elements)
         self.register_buffer("atomic_numbers", torch.tensor(table, dtype=torch.int64))
@@ -154,8 +152,27 @@ class ElementEmbedding(torch.nn.Module):
         )
 
 
-def _element_table(atomic_numbers: Iterable[SupportsIndex]) -> tuple[int, ...]:
+def element_table(
+    atomic_numbers: Iterable[SupportsIndex], name: str = "atomic_numbers"
+) -> tuple[int, ...]:
     """The elements ``atomic_numbers`` names, ascending and each once.
+
+    Raises:
+        ValueError: Naming ``name``, if ``atomic_numbers`` is not an iterable
+            of atomic numbers, names no element, or holds an entry that is
+            not an integer from 1 to 118. Zero marks a padding atom and is
+            never an element, and a boolean is not an integer here. A
+            mapping, a string and bytes are refused rather than read as their
+            keys, characters or bytes.
+    """
+    try:
+        return _ascending_elements(atomic_numbers)
+    except ValueError as error:
+        raise ValueError(f"{name}: {error}") from None
+
+
+def _ascending_elements(atomic_numbers: Iterable[SupportsIndex]) -> tuple[int, ...]:
+    """:func:`element_table` without the name.
 
     Raises:
         ValueError: If ``atomic_numbers`` is not an iterable of atomic
@@ -217,7 +234,7 @@ def _check_saved_table(table: Tensor, name: str) -> None:
     element once."""
     entries = table.tolist()
     try:
-        elements = _element_table(entries)
+        elements = _ascending_elements(entries)
         if list(entries) != list(elements):
             raise ValueError(
                 f"the element table {entries} is not strictly ascending, so "
