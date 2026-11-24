@@ -21,6 +21,7 @@ from mace_core.data.keys import (
     EmbeddingFeatureSpec,
     KeySpecification,
 )
+from mace_core.data.labels import check_observables_labelled
 from mace_core.data.registry import (
     DataBackendNotAvailableError,
     DuplicateDataBackendError,
@@ -61,6 +62,7 @@ __all__ = [
     "KeySpecification",
     "ParsedConfigurations",
     "available_data_backends",
+    "check_observables_labelled",
     "collect_atomic_numbers",
     "compute_statistics",
     "configuration_from_atoms",
