@@ -43,6 +43,10 @@ dependencies = [
 # torch whenever torch is installed, so it is registered from here.
 vesin = "mace_torch.neighbors.vesin_backend:VesinBackend"
 
+[project.entry-points."mace.batch_requirements.torch"]
+# The edge-order kind's builder for edges a device search left on the device.
+edge_order = "mace_torch.graph.edge_order:build"
+
 [project.entry-points."mace.kernel_backends.torch"]
 # The mandatory reference backend, discovered the same way any third-party one
 # is: through an entry point, with nothing in `mace_core` naming it.

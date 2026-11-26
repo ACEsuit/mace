@@ -1,0 +1,377 @@
+"""Batch requirements on torch batches: loader workers, budgets, floors, dedup.
+
+The kind built here, ``test_structure_pairs``, is declared by a dummy model
+config and registered through an entry point pointing back at this module, so
+a loader worker finds its builder by kind, the way it finds a third-party one.
+It lists every ordered pair of atoms of each real structure: an own dimension
+with a floor, padding rows on the padding atom, and a structure it refuses.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import io
+import pickle
+import types
+from typing import ClassVar
+
+import numpy as np
+import pytest
+import torch
+from mace_core import batch as batch_module
+from mace_core.batch import (
+    BatchHostView,
+    BatchRequirement,
+    BatchRequirementError,
+    RequirementBuilder,
+    build_requirements,
+)
+from mace_core.data import Configuration
+from mace_core.edges import EdgeOrder
+from mace_core.graph import (
+    AutoPadding,
+    FixedPadding,
+    NoPadding,
+    PaddingOverflowError,
+    check_layout,
+    graph_layout,
+    graph_sample,
+)
+from mace_core.graph.schema import GRAPH_CORE, FieldSpec
+from mace_core.neighbors import AllPairsBackend, get_neighborhood
+from mace_torch.graph import apply_batch_requirements, collate, pad_batch
+
+CUTOFF = 2.0
+
+
+@dataclasses.dataclass(frozen=True)
+class StructurePairs(BatchRequirement):
+    """Every ordered pair of atoms of each real structure."""
+
+    kind: ClassVar[str] = "test_structure_pairs"
+    field_prefix: ClassVar[str] = "structure_pairs"
+
+    max_atoms: int = 6
+
+    def fields(self):
+        return {
+            "structure_pairs_index": FieldSpec(
+                shape=(2, "structure_pairs:count"), dtype="int64"
+            ),
+            "structure_pairs_mask": FieldSpec(
+                shape=("structure_pairs:count",), dtype="float"
+            ),
+        }
+
+    def own_dims(self):
+        return {"structure_pairs:count": 4}
+
+    def reads(self):
+        return frozenset({"ptr"})
+
+
+def _real(view: BatchHostView) -> np.ndarray:
+    ptr, blocks = view["ptr"], []
+    for graph in range(view.padding.n_real_graphs):
+        nodes = np.arange(ptr[graph], ptr[graph + 1])
+        pairs = np.array([(i, j) for i in nodes for j in nodes if i != j]).reshape(
+            -1, 2
+        )
+        blocks.append(pairs.T)
+    return np.concatenate(blocks or [np.zeros((2, 0))], axis=1).astype(np.int64)
+
+
+def _build(requirement, view, budgets):
+    real = _real(view)
+    rows = real.shape[1] if budgets is None else budgets["structure_pairs:count"]
+    padding = rows - real.shape[1]
+    atom = view.padding_atom() if padding else 0
+    return {
+        "structure_pairs_index": np.concatenate(
+            (real, np.full((2, padding), atom, dtype=np.int64)), axis=1
+        ),
+        "structure_pairs_mask": np.concatenate(
+            (np.ones(real.shape[1]), np.zeros(padding))
+        ),
+    }
+
+
+def _measure(requirement, view):
+    return {"structure_pairs:count": _real(view).shape[1]}
+
+
+def _validate(requirement, structure):
+    if structure.n_atoms > requirement.max_atoms:
+        raise BatchRequirementError(
+            f"{structure.n_atoms} atoms, over max_atoms={requirement.max_atoms}."
+        )
+
+
+def _check(requirement, graph, info):
+    del requirement, graph, info
+
+
+#: The entry point ``test_structure_pairs`` names.
+STRUCTURE_PAIRS = RequirementBuilder(
+    StructurePairs, _build, _measure, _validate, _check
+)
+
+
+class DummyModelConfig:
+    """What a model config declares, as ``batch_requirements`` will."""
+
+    def batch_requirements(self):
+        return (StructurePairs(max_atoms=6),)
+
+
+def _install(path, monkeypatch, group, line):
+    name = f"dist_{abs(hash((group, line))) % 10**8}"
+    info = path / f"{name}-1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n"
+    )
+    (info / "entry_points.txt").write_text(f"[{group}]\n{line}\n")
+    monkeypatch.syspath_prepend(str(path))
+
+
+@pytest.fixture(autouse=True)
+def _registered(tmp_path, monkeypatch):
+    monkeypatch.setattr(batch_module, "_RESOLVED", {})
+    _install(
+        tmp_path,
+        monkeypatch,
+        "mace.batch_requirements",
+        f"test_structure_pairs = {__name__}:STRUCTURE_PAIRS",
+    )
+
+
+def _structure(n_atoms, seed):
+    rng = np.random.default_rng(seed)
+    return Configuration(
+        atomic_numbers=np.ones(n_atoms, dtype=np.int64),
+        positions=rng.uniform(0.0, 1.5, size=(n_atoms, 3)),
+    )
+
+
+STRUCTURES = [_structure(n, seed) for seed, n in enumerate((3, 2, 1, 4, 2, 3))]
+LAYOUT = graph_layout(
+    [1], cutoff=CUTOFF, requirements=DummyModelConfig().batch_requirements()
+)
+BUDGET = FixedPadding(
+    nodes_budget=12,
+    edges_budget=64,
+    graphs_budget=5,
+    extra_budgets={"structure_pairs:count": 24},
+)
+
+
+class BatchBuilder:
+    """What a loader worker runs: samples, collation, padding, requirements.
+
+    It holds the layout and the policy, plain data, so only they and the
+    requirements in the layout cross into a worker.
+    """
+
+    def __init__(self, layout, policy):
+        self.layout, self.policy = layout, policy
+
+    def __call__(self, configurations):
+        samples = [
+            graph_sample(
+                c,
+                get_neighborhood(
+                    c.positions, CUTOFF, c.pbc, c.cell, backend=AllPairsBackend()
+                ),
+                self.layout,
+            )[0]
+            for c in configurations
+        ]
+        graph, info = pad_batch(
+            *collate(samples, self.layout, check=False), self.policy, self.layout
+        )
+        built = apply_batch_requirements(
+            graph, info, self.layout.requirements, self.policy
+        )
+        return built, info
+
+
+class Structures(torch.utils.data.Dataset):
+    def __init__(self, structures):
+        self.structures = structures
+
+    def __len__(self):
+        return len(self.structures)
+
+    def __getitem__(self, index):
+        return self.structures[index]
+
+
+class _GlobalsRecorder(pickle._Pickler):
+    """The pure-Python pickler, recording every object it pickles by name."""
+
+    def __init__(self, file):
+        super().__init__(file)
+        self.named = []
+
+    def save_global(self, obj, name=None):
+        self.named.append(obj)
+        pickle._Pickler.save_global(self, obj, name)  # ty: ignore[unresolved-attribute]
+
+
+def _pickled_by_name(*objects) -> list:
+    """What a pickle of ``objects`` references by name: classes and functions."""
+    recorder = _GlobalsRecorder(io.BytesIO())
+    recorder.dump(objects)
+    return recorder.named
+
+
+#: The batches here take their dtype from the layout, never from the process
+#: default the conftest varies, so a spawned loader runs once.
+ONE_DTYPE = pytest.mark.parametrize(
+    "dtype", [torch.float64], ids=["float64"], indirect=True
+)
+
+
+@ONE_DTYPE
+def test_a_dummy_kind_is_built_in_loader_workers_from_its_kind_alone():
+    """Workers spawn, so the dataset and the batch builder are pickled into
+    them; no function is among what crosses, and each worker imports the
+    kind's builder through its entry point."""
+    builder = BatchBuilder(LAYOUT, BUDGET)
+    dataset = Structures(STRUCTURES)
+    named = _pickled_by_name(dataset, builder)
+    ours = [
+        obj
+        for obj in named
+        if isinstance(obj, types.FunctionType | types.BuiltinFunctionType)
+        and obj.__module__.split(".")[0] in {"mace_core", "mace_torch", __name__}
+    ]
+    assert ours == []
+    assert StructurePairs in named and RequirementBuilder not in named
+    loader = torch.utils.data.DataLoader(
+        dataset,
+        batch_size=3,
+        num_workers=2,
+        collate_fn=builder,
+        multiprocessing_context="spawn",
+    )
+    batches = list(loader)
+    assert len(batches) == 2
+    for (graph, info), first in zip(batches, (0, 3), strict=True):
+        check_layout(graph, LAYOUT, info)
+        assert graph["structure_pairs_index"].shape == (2, 24)
+        expected, expected_info = builder(STRUCTURES[first : first + 3])
+        assert info == expected_info
+        for key in expected:
+            assert torch.equal(graph[key], expected[key]), key
+
+
+def test_padding_rows_sit_on_one_padding_atom_and_real_rows_are_unchanged():
+    graph, info = BatchBuilder(LAYOUT, BUDGET)(STRUCTURES[:3])
+    unpadded, unpadded_info = BatchBuilder(LAYOUT, NoPadding())(STRUCTURES[:3])
+    index = graph["structure_pairs_index"]
+    real = unpadded["structure_pairs_index"].shape[1]
+    assert info.num_nodes - info.padding.n_real_nodes > 1, "several padding atoms"
+    assert torch.equal(index[:, :real], unpadded["structure_pairs_index"])
+    assert torch.all(index[:, real:] == info.num_nodes - 1)
+    assert torch.all(graph["structure_pairs_mask"][real:] == 0)
+    assert unpadded_info.padding.n_real_nodes == unpadded_info.num_nodes
+
+
+def test_the_torch_build_matches_the_numpy_reference():
+    graph, info = BatchBuilder(LAYOUT, NoPadding())(STRUCTURES[:3])
+    host = {key: value.numpy() for key, value in graph.items()}
+    reference = build_requirements(host, info, LAYOUT.requirements, NoPadding())
+    for key, value in reference.items():
+        assert np.array_equal(graph[key].numpy(), value), key
+    assert graph["structure_pairs_mask"].dtype == graph["positions"].dtype
+
+
+@pytest.mark.parametrize(
+    ("structures", "policy", "rows"),
+    [
+        (STRUCTURES[2:3], NoPadding(), 0),
+        (STRUCTURES[2:3], AutoPadding(edge_multiple=1), 4),
+        (STRUCTURES[:2], AutoPadding(edge_multiple=1, headroom=1.0), 8),
+        (STRUCTURES[:2], AutoPadding(edge_multiple=16), 16),
+        (
+            STRUCTURES[2:3],
+            BUDGET.model_copy(update={"extra_budgets": {"structure_pairs:count": 1}}),
+            4,
+        ),
+    ],
+)
+def test_an_own_dimension_is_padded_by_its_policy_and_never_below_its_floor(
+    structures, policy, rows
+):
+    graph, info = BatchBuilder(LAYOUT, policy)(structures)
+    assert graph["structure_pairs_index"].shape == (2, rows)
+    check_layout(graph, LAYOUT, info)
+
+
+def test_an_own_dimension_over_its_fixed_budget_raises_naming_it():
+    policy = BUDGET.model_copy(
+        update={"extra_budgets": {"structure_pairs:count": 7}, "on_overflow": "error"}
+    )
+    with pytest.raises(PaddingOverflowError, match="'structure_pairs:count'"):
+        BatchBuilder(LAYOUT, policy)(STRUCTURES[:2])
+
+
+def test_real_nodes_at_the_node_budget_are_over_budget_with_own_dimensions():
+    plain = graph_layout([1], cutoff=CUTOFF)
+    _, real = BatchBuilder(plain, NoPadding())(STRUCTURES[:2])
+    policy = FixedPadding(
+        nodes_budget=real.num_nodes,
+        edges_budget=real.num_edges,
+        graphs_budget=real.num_graphs + 1,
+        extra_budgets={"structure_pairs:count": 24},
+        on_overflow="error",
+    )
+    BatchBuilder(plain, policy)(STRUCTURES[:2])
+    with pytest.raises(PaddingOverflowError, match="nodes"):
+        BatchBuilder(LAYOUT, policy)(STRUCTURES[:2])
+
+
+def test_equal_requirements_of_the_model_and_the_backend_are_built_once(monkeypatch):
+    calls = []
+
+    def counting(requirement, view, budgets):
+        calls.append(requirement)
+        return _build(requirement, view, budgets)
+
+    monkeypatch.setitem(
+        batch_module._RESOLVED,
+        ("mace.batch_requirements", "test_structure_pairs"),
+        dataclasses.replace(STRUCTURE_PAIRS, build=counting),
+    )
+    order = EdgeOrder(("receiver_runs",))
+    layout = graph_layout(
+        [1],
+        cutoff=CUTOFF,
+        requirements=[
+            *DummyModelConfig().batch_requirements(),
+            order,
+            StructurePairs(6),
+            order,
+        ],
+    )
+    assert layout.requirements == (order, StructurePairs(6))
+    BatchBuilder(layout, NoPadding())(STRUCTURES[:2])
+    assert calls == [StructurePairs(6)]
+
+
+def test_a_batch_without_requirements_carries_no_requirement_field():
+    plain = graph_layout([1], cutoff=CUTOFF)
+    graph, info = BatchBuilder(plain, NoPadding())(STRUCTURES[:2])
+    assert set(graph) <= set(GRAPH_CORE)
+    check_layout(graph, plain, info)
+
+
+def test_a_requirement_reading_edges_that_are_not_there_yet_waits_for_them():
+    order = EdgeOrder(("receiver_runs",))
+    layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
+    samples = [graph_sample(c, None, layout)[0] for c in STRUCTURES[:2]]
+    graph, info = pad_batch(*collate(samples, layout, check=False), NoPadding(), layout)
+    with pytest.raises(BatchRequirementError, match=r"reads \['edge_index'\]"):
+        apply_batch_requirements(graph, info, [order], NoPadding())
