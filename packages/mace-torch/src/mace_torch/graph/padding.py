@@ -35,6 +35,7 @@ from mace_core.graph import (
     check_layout,
     padding_budget,
     padding_samples,
+    reserves_padding_atom,
 )
 from mace_core.graph.schema import GRAPH_LEVEL, NODE_LEVEL
 
@@ -73,7 +74,7 @@ def pad_batch(
     """
     if info.padding is not None:
         raise ValueError("the batch is padded already; pad a batch once.")
-    built = sorted(set(graph) & set(layout.requirement_fields))
+    built = sorted(set(graph) & set(layout.requirement_fields()))
     if built:
         raise ValueError(
             f"the batch carries the batch-requirement fields {built}. Pad first, "
@@ -84,8 +85,13 @@ def pad_batch(
         n_real_edges=info.num_edges,
         n_real_graphs=info.num_graphs,
     )
+    reserve = reserves_padding_atom(layout, policy, with_edges="edge_index" in graph)
     budget = padding_budget(
-        policy, n_nodes=info.num_nodes, n_edges=info.num_edges, n_graphs=info.num_graphs
+        policy,
+        n_nodes=info.num_nodes,
+        n_edges=info.num_edges,
+        n_graphs=info.num_graphs,
+        reserve_padding_atom=reserve,
     )
     if (
         isinstance(policy, FixedPadding)

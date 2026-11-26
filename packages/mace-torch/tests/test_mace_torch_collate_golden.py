@@ -404,14 +404,14 @@ def test_a_sample_carrying_a_requirement_field_is_refused():
     layout = GraphLayout.model_validate(
         {
             **LAYOUT.model_dump(),
-            "requirement_fields": {
-                "node_mark": {"shape": ["n_nodes"], "dtype": "float"}
-            },
+            "requirements": [{"kind": "edge_order", "plan": ["receiver_runs"]}],
         }
     )
     graphs = [graph for graph, _ in _samples(STRUCTURES[:1], layout)]
-    graphs[0]["node_mark"] = np.zeros(3)
-    with pytest.raises(ValueError, match="'node_mark', a batch-requirement field"):
+    graphs[0]["edge_runs_receiver_counts"] = np.zeros(3, dtype=np.int64)
+    with pytest.raises(
+        ValueError, match="'edge_runs_receiver_counts', a batch-requirement field"
+    ):
         collate(graphs, layout)
 
 

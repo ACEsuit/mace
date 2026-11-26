@@ -20,10 +20,10 @@ import numpy as np
 import pytest
 import torch
 from mace_core.data import Configuration
+from mace_core.edges import EdgeOrder
 from mace_core.graph import (
     EDGE_KEYS,
     AutoPadding,
-    FieldSpec,
     FixedPadding,
     GraphInfo,
     GraphLayout,
@@ -51,6 +51,7 @@ from mace_core.observables import (
 from mace_core.outputs import MACEOutput
 from mace_torch.backends.radial import polynomial_envelope
 from mace_torch.graph import (
+    apply_batch_requirements,
     build_batch,
     collate,
     collate_targets,
@@ -464,17 +465,17 @@ def test_padding_a_batch_twice_is_refused(padded):
         pad_batch(data, info, BUDGET, LAYOUT)
 
 
-#: A batch requirement's field: the edges of each node.
-NODE_DEGREE = {"node_degree": FieldSpec(shape=("n_nodes",), dtype="int64")}
+#: A batch requirement: the edges of each node, grouped by receiver.
+RECEIVER_RUNS = [EdgeOrder(("receiver_runs",))]
 
 
 def test_a_batch_carrying_a_requirement_field_is_refused():
-    layout = _layout(requirement_fields=NODE_DEGREE)
+    layout = _layout(requirements=RECEIVER_RUNS)
     graph, _, info = _collated(_structures(), layout)
-    graph["node_degree"] = torch.bincount(
+    graph["edge_runs_receiver_counts"] = torch.bincount(
         graph["edge_index"][1], minlength=info.num_nodes
     )
-    with pytest.raises(ValueError, match="node_degree"):
+    with pytest.raises(ValueError, match="edge_runs_receiver_counts"):
         pad_batch(graph, info, BUDGET, layout)
 
 
@@ -743,16 +744,13 @@ def test_a_key_the_layout_does_not_declare_is_refused_by_name(dtype):
 def test_requirement_fields_are_built_after_padding_and_checked_once_built(dtype):
     """Collation and padding run before the requirements exist; once they are
     built, the layout check holds every field to its declaration."""
-    layout = _layout(requirement_fields=NODE_DEGREE)
+    layout = _layout(requirements=RECEIVER_RUNS)
     graph, _, info = _collated(_structures(), layout)
     padded, padded_info = pad_batch(graph, info, BUDGET, layout)
-    built = dict(padded)
-    built["node_degree"] = torch.bincount(
-        padded["edge_index"][1], minlength=padded_info.num_nodes
-    )
+    built = apply_batch_requirements(padded, padded_info, RECEIVER_RUNS, BUDGET)
     check_layout(built, layout, padded_info)
-    built["node_degree"] = built["node_degree"][:-1]
-    with pytest.raises(GraphValidationError, match="node_degree"):
+    built["edge_runs_receiver_counts"] = built["edge_runs_receiver_counts"][:-1]
+    with pytest.raises(GraphValidationError, match="edge_runs_receiver_counts"):
         check_layout(built, layout, padded_info)
 
 

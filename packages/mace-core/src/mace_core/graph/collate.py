@@ -138,7 +138,7 @@ def collate(
         ValueError: as :func:`sample_keys` does.
     """
     fields = layout.graph_fields()
-    keys = sample_keys(samples, fields, layout.requirement_fields)
+    keys = sample_keys(samples, fields, layout.requirement_fields())
     float_dtype = _numpy_float(layout)
     node_counts = [int(np.shape(sample["positions"])[0]) for sample in samples]
     node_offsets = np.cumsum([0, *node_counts[:-1]])

@@ -26,11 +26,13 @@ from mace_core.neighbors import (
     available_neighbor_backends,
     get_neighbor_backend,
     get_neighborhood,
+    get_neighborhoods,
     graph_cell,
     resolve_neighbor_backend,
     search_geometry,
 )
 from mace_core.neighbors import geometry as geometry_module
+from mace_core.neighbors.conformance import CONFORMANCE_CASES
 from mace_core.neighbors.matscipy_backend import MatscipyBackend
 
 MATSCIPY = MatscipyBackend()
@@ -52,38 +54,9 @@ def _cluster(n_atoms=8, spread=1.8, seed=20260810):
     return np.random.default_rng(seed).uniform(0.0, spread, size=(n_atoms, 3))
 
 
-TRICLINIC = np.array([[3.1, 0.2, 0.1], [0.9, 2.8, -0.2], [0.4, -0.3, 3.3]])
-HEXAGONAL_SLAB = np.array([[3.0, 0.0, 0.0], [1.5, 2.598, 0.0], [0.0, 0.0, 0.0]])
-
-CASES = {
-    "triclinic": (_cluster(5, 2.5, 1), 3.2, (True, True, True), TRICLINIC),
-    "cell_smaller_than_cutoff": (
-        np.zeros((1, 3)),
-        3.0,
-        (True, True, True),
-        np.eye(3) * 1.5,
-    ),
-    "aperiodic_cluster": (_cluster(), 2.0, (False, False, False), None),
-    "mixed_pbc_with_vacuum": (
-        _cluster(6, 2.0, 2),
-        3.5,
-        (True, True, False),
-        np.array([[3.0, 0.0, 0.0], [1.5, 2.598, 0.0], [0.0, 0.0, 12.0]]),
-    ),
-    "mixed_pbc_zero_vacuum_row": (
-        _cluster(6, 2.0, 3),
-        3.5,
-        (True, True, False),
-        HEXAGONAL_SLAB,
-    ),
-    "mixed_pbc_one_axis": (
-        _cluster(4, 2.0, 4),
-        3.0,
-        (True, False, False),
-        np.eye(3) * 2.7,
-    ),
-    "zero_edges": (np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]]), 2.0, None, None),
-}
+TRICLINIC = CONFORMANCE_CASES["triclinic"][3]
+HEXAGONAL_SLAB = CONFORMANCE_CASES["mixed_pbc_zero_vacuum_row"][3]
+CASES = CONFORMANCE_CASES
 
 
 @pytest.fixture(params=sorted(CASES), name="case")
@@ -327,7 +300,7 @@ def test_only_the_search_box_is_sized_from_the_extent():
 
     from mace_core.neighbors import all_pairs, matscipy_backend, neighborhood
 
-    assert "search_geometry(" in inspect.getsource(neighborhood.get_neighborhood)
+    assert "search_geometry(" in inspect.getsource(neighborhood._search_input)
     for module in (all_pairs, matscipy_backend, neighborhood):
         source = inspect.getsource(module)
         assert "2 * cutoff" not in source, module.__name__
@@ -573,3 +546,18 @@ def test_a_missing_matscipy_names_the_extra_to_install(monkeypatch):
     monkeypatch.delitem(sys.modules, "mace_core.neighbors.matscipy_backend")
     with pytest.raises(ImportError, match=r"mace-core\[matscipy\]"):
         importlib.import_module("mace_core.neighbors.matscipy_backend")
+
+
+def test_a_batched_search_returning_too_few_lists_is_refused():
+    class Short(AllPairsBackend):
+        def search_batch(self, positions, cutoff, geometries):
+            return [self.search(positions[0], cutoff, geometries[0])]
+
+    structures = [(_cluster(3), None, None), (_cluster(4), None, None)]
+    with pytest.raises(ValueError, match="1 results for 2 structures"):
+        get_neighborhoods(structures, 2.0, backend=Short())
+    found = get_neighborhoods(structures, 2.0, backend=AllPairsBackend())
+    assert [n.edge_index.shape[1] for n in found] == [
+        get_neighborhood(p, 2.0, backend=AllPairsBackend()).edge_index.shape[1]
+        for p, _, _ in structures
+    ]

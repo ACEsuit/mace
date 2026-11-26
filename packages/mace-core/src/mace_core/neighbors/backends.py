@@ -11,7 +11,15 @@ reproduce the all-pairs edge set.
 
 Backends register through the entry point group ``mace.neighbor_backends``,
 the same way kernel backends do, so one can live in its own distribution. The
-providers registered there return numpy arrays and import no framework.
+providers registered there return numpy arrays and import no framework. A
+framework registers providers whose edges stay on their device under
+``mace.neighbor_backends.<framework>`` (see ``mace_torch.neighbors``); a name
+is looked up in both groups, and registered in at most one.
+
+A provider may also implement :class:`BatchedNeighborListBackend`, which
+searches several structures in one call and returns, for each, the edges of
+``search`` in the same order. It is optional, and a provider that keeps state
+between calls on one system offers none.
 
 **Discovery records failures; resolution raises.** A backend whose import fails
 is listed with the reason. Asking for it by name raises with that reason,
@@ -44,7 +52,7 @@ hands the object to every
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.metadata import entry_points
 from typing import Any, Protocol, runtime_checkable
@@ -58,6 +66,7 @@ from mace_core.neighbors.geometry import SearchGeometry
 __all__ = [
     "DEFAULT_NEIGHBOR_BACKEND",
     "NEIGHBOR_BACKEND_GROUP",
+    "BatchedNeighborListBackend",
     "DiscoveredNeighborBackend",
     "DuplicateNeighborBackendError",
     "NeighborBackendNotAvailableError",
@@ -65,11 +74,21 @@ __all__ = [
     "NeighborListConfig",
     "available_neighbor_backends",
     "get_neighbor_backend",
+    "neighbor_backend_group",
+    "registered_neighbor_backends",
     "resolve_neighbor_backend",
 ]
 
 #: The entry point group framework-free neighbour-list providers register in.
 NEIGHBOR_BACKEND_GROUP = "mace.neighbor_backends"
+
+
+def neighbor_backend_group(framework: str | None = None) -> str:
+    """``mace.neighbor_backends``, or the group of ``framework``'s providers."""
+    if framework is None:
+        return NEIGHBOR_BACKEND_GROUP
+    return f"{NEIGHBOR_BACKEND_GROUP}.{framework}"
+
 
 #: The backend used when the config names none and no framework passes its
 #: own default. It ships with ``mace-core`` and needs nothing beyond numpy.
@@ -117,6 +136,21 @@ class NeighborListBackend(Protocol):
         ...
 
 
+@runtime_checkable
+class BatchedNeighborListBackend(Protocol):
+    """A provider that searches several structures in one call."""
+
+    def search_batch(
+        self,
+        positions: Sequence[np.ndarray],
+        cutoff: float,
+        geometries: Sequence[SearchGeometry],
+    ) -> Sequence[tuple[np.ndarray, np.ndarray]]:
+        """``(edge_index, unit_shifts)`` per structure, each the edges of
+        ``search`` in the same order."""
+        ...
+
+
 class NeighborListConfig(ConfigSection):
     """Which neighbour-list backend builds the graphs.
 
@@ -124,10 +158,11 @@ class NeighborListConfig(ConfigSection):
 
     Attributes:
         kind: A name registered in the ``mace.neighbor_backends`` entry point
-            group, or ``None`` for the default of the framework building the
-            graphs (see :func:`resolve_neighbor_backend`). ``all_pairs``
-            ships with ``mace-core``, ``matscipy`` with its extra of the same
-            name, and ``vesin`` with mace-torch, where it takes ``n_threads``.
+            group or in a framework's group, or ``None`` for the default of the
+            framework building the graphs (see
+            :func:`resolve_neighbor_backend`). ``all_pairs`` ships with
+            ``mace-core``, ``matscipy`` with its extra of the same name, and
+            ``vesin`` with mace-torch, where it takes ``n_threads``.
         settings: The backend's settings, validated against the section the
             backend declares (``settings_section``) when it is resolved. They
             stay a mapping here because a backend in its own distribution
@@ -191,26 +226,35 @@ def _describe(entry: Any) -> str:
     return f"{entry.name} = {getattr(entry, 'value', '?')} (from {origin})"
 
 
-def _registered() -> dict[str, Any]:
-    """Every entry point in the group by name, read from metadata only.
+def _registered(framework: str | None = None) -> dict[str, Any]:
+    """Every entry point of the framework-free group, and of ``framework``'s
+    group, by name, read from metadata only.
 
     Raises:
         DuplicateNeighborBackendError: if two entry points register different
-            objects under one name.
+            objects under one name, in one group or across the two.
     """
+    groups = [NEIGHBOR_BACKEND_GROUP]
+    if framework is not None:
+        groups.append(neighbor_backend_group(framework))
     by_name: dict[str, Any] = {}
-    for entry in entry_points(group=NEIGHBOR_BACKEND_GROUP):
-        seen = by_name.get(entry.name)
-        if seen is None:
-            by_name[entry.name] = entry
-        elif getattr(seen, "value", None) != getattr(entry, "value", None):
-            raise DuplicateNeighborBackendError(
-                f"two entry points in {NEIGHBOR_BACKEND_GROUP!r} register the "
-                f"backend name {entry.name!r}: {_describe(seen)} and "
-                f"{_describe(entry)}. Neither is chosen, because the choice would "
-                f"follow install order. Uninstall one of the two distributions, "
-                f"or register one under another name."
-            )
+    for group in groups:
+        for entry in entry_points(group=group):
+            seen = by_name.get(entry.name)
+            if seen is None:
+                by_name[entry.name] = entry
+            elif (seen.group, getattr(seen, "value", None)) != (
+                entry.group,
+                getattr(entry, "value", None),
+            ):
+                raise DuplicateNeighborBackendError(
+                    f"two entry points register the neighbour-list backend name "
+                    f"{entry.name!r}: {_describe(seen)} in {seen.group!r} and "
+                    f"{_describe(entry)} in {entry.group!r}. Neither is chosen, "
+                    f"because the choice would follow install order. Uninstall "
+                    f"one of the two distributions, or register one under another "
+                    f"name."
+                )
     return by_name
 
 
@@ -222,8 +266,21 @@ def _load(name: str, entry: Any) -> DiscoveredNeighborBackend:
     return DiscoveredNeighborBackend(name, True, "", factory)
 
 
-def available_neighbor_backends() -> list[DiscoveredNeighborBackend]:
-    """Every registered neighbour-list backend, loaded or not, sorted by name.
+def registered_neighbor_backends(framework: str | None = None) -> dict[str, str]:
+    """The group each registered name is in, from metadata alone: nothing is
+    imported.
+
+    Raises:
+        DuplicateNeighborBackendError: as :func:`available_neighbor_backends`.
+    """
+    return {name: entry.group for name, entry in _registered(framework).items()}
+
+
+def available_neighbor_backends(
+    framework: str | None = None,
+) -> list[DiscoveredNeighborBackend]:
+    """Every registered neighbour-list backend, loaded or not, sorted by name:
+    the framework-free group, and ``framework``'s group when one is named.
 
     Imports every registered backend to find the ones that fail. Use
     :func:`get_neighbor_backend` to resolve one; it imports only that one.
@@ -232,11 +289,16 @@ def available_neighbor_backends() -> list[DiscoveredNeighborBackend]:
         DuplicateNeighborBackendError: if two entry points register different
             objects under one name.
     """
-    return [_load(name, entry) for name, entry in sorted(_registered().items())]
+    return [
+        _load(name, entry) for name, entry in sorted(_registered(framework).items())
+    ]
 
 
 def get_neighbor_backend(
-    name: str, settings: Mapping[str, Any] | None = None
+    name: str,
+    settings: Mapping[str, Any] | None = None,
+    *,
+    framework: str | None = None,
 ) -> NeighborListBackend:
     """The backend registered under ``name``, built with ``settings``.
 
@@ -247,6 +309,8 @@ def get_neighbor_backend(
         settings: Its settings, usually ``NeighborListConfig.settings``,
             validated against the section the backend declares. ``None`` and
             an empty mapping give the section's defaults.
+        framework: Also look in ``framework``'s group, whose providers keep
+            their edges on their device.
 
     Raises:
         NeighborBackendNotAvailableError: if no backend of that name is
@@ -256,12 +320,13 @@ def get_neighbor_backend(
         DuplicateNeighborBackendError: if two entry points register different
             objects under one name.
     """
-    registered = _registered()
+    registered = _registered(framework)
     if name not in registered:
+        groups = sorted({entry.group for entry in registered.values()})
         raise NeighborBackendNotAvailableError(
             f"no neighbour-list backend is registered as {name!r}. The "
             f"registered names are {sorted(registered)}, from the entry point "
-            f"group {NEIGHBOR_BACKEND_GROUP!r}."
+            f"groups {groups or [neighbor_backend_group(framework)]}."
         )
     discovered = _load(name, registered[name])
     if not discovered.loaded:
@@ -305,13 +370,17 @@ def _build(name: str, factory: Any, settings: dict[str, Any]) -> Any:
 
 
 def resolve_neighbor_backend(
-    config: NeighborListConfig | None = None, default: str = DEFAULT_NEIGHBOR_BACKEND
+    config: NeighborListConfig | None = None,
+    default: str = DEFAULT_NEIGHBOR_BACKEND,
+    *,
+    framework: str | None = None,
 ) -> NeighborListBackend:
     """The backend a graph builder uses: the one the config names, or ``default``.
 
     Args:
         config: The ``neighbor_list`` section. ``None`` names no backend.
         default: The framework's default, used when the config names none.
+        framework: Also accept a name from ``framework``'s group.
 
     Raises:
         NeighborBackendNotAvailableError: if the backend is not registered,
@@ -322,5 +391,5 @@ def resolve_neighbor_backend(
     """
     config = config or NeighborListConfig()
     if config.kind is None:
-        return get_neighbor_backend(default)
-    return get_neighbor_backend(config.kind, config.settings)
+        return get_neighbor_backend(default, framework=framework)
+    return get_neighbor_backend(config.kind, config.settings, framework=framework)
