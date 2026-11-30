@@ -1,0 +1,311 @@
+"""Neighbour lists stored in v2 shards: written on request, read back as a
+search returns them, absent otherwise, and never replaced by a search."""
+
+from __future__ import annotations
+
+import json
+
+import h5py
+import numpy as np
+import pytest
+from mace_core.data import (
+    DataBackendError,
+    InMemoryBackend,
+    StoredNeighbors,
+    open_dataset,
+    structure_neighbors,
+)
+from mace_core.data_spec import MANIFEST_NAME, write_shards
+from mace_core.neighbors import (
+    STORED_NEIGHBOR_LIST,
+    NeighborBackendNotAvailableError,
+    NeighborListConfig,
+    get_neighbor_backend,
+    get_neighborhood,
+    resolve_neighbor_backend,
+    resolve_neighbor_search,
+)
+from mace_core_shard_fixtures import KEY_SPEC, configuration, configurations
+
+CUTOFF = 3.0
+ALL_PAIRS = get_neighbor_backend("all_pairs")
+
+
+def _cases():
+    """A cell smaller than the cutoff, an aperiodic cluster, a slab, and a
+    structure with no edge at all."""
+    generator = np.random.default_rng(7)
+    return [
+        configuration(
+            [8, 1],
+            [[0.1, 0.2, 0.3], [0.9, 0.8, 0.7]],
+            {"energy": -1.0},
+            cell=np.eye(3) * 1.4,
+            pbc=(True, True, True),
+        ),
+        configuration(
+            [8, 1, 1, 6],
+            generator.normal(scale=1.2, size=(4, 3)),
+            {"energy": -2.0},
+            cell=np.zeros((3, 3)),
+            pbc=(False, False, False),
+        ),
+        configuration(
+            [6, 6, 6],
+            generator.uniform(0, 2.5, size=(3, 3)),
+            {"energy": -3.0},
+            cell=np.diag([2.5, 2.5, 10.0]),
+            pbc=(True, True, False),
+        ),
+        configuration(
+            [1, 1],
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 9.0]],
+            {"energy": -4.0},
+        ),
+    ]
+
+
+def _stored(tmp_path, cases=None, **options):
+    directory = tmp_path / "stored"
+    write_shards(
+        cases or _cases(),
+        directory,
+        shard_size=2,
+        key_spec=KEY_SPEC,
+        neighbor_cutoff=CUTOFF,
+        **options,
+    )
+    return directory
+
+
+def _open(directory):
+    return open_dataset(directory, format="hdf5", key_spec=KEY_SPEC)
+
+
+def test_a_stored_list_is_the_search_at_its_cutoff(tmp_path):
+    backend = _open(_stored(tmp_path))
+    assert isinstance(backend, StoredNeighbors)
+    for index, case in enumerate(_cases()):
+        searched = get_neighborhood(
+            case.positions, CUTOFF, pbc=case.pbc, cell=case.cell, backend=ALL_PAIRS
+        )
+        stored = backend.stored_neighbors(index)
+        assert stored is not None
+        assert stored.cutoff == CUTOFF
+        for field in ("edge_index", "unit_shifts", "shifts"):
+            assert np.array_equal(getattr(stored, field), getattr(searched, field)), (
+                field
+            )
+            assert getattr(stored, field).dtype == getattr(searched, field).dtype, field
+            assert not getattr(stored, field).flags.writeable
+    assert backend.stored_neighbors(0).edge_index.shape[1] > 2, "no image was stored"
+    assert backend.stored_neighbors(3).edge_index.shape == (2, 0)
+
+
+def test_indices_are_int32_and_unit_shifts_int8_on_disk(tmp_path):
+    directory = _stored(tmp_path)
+    with h5py.File(directory / "shard_0.h5") as shard:
+        stored = shard["configs/0/neighbors"]
+        assert stored["edge_index"].dtype == np.int32
+        assert stored["unit_shifts"].dtype == np.int8
+        assert set(stored) == {"edge_index", "unit_shifts"}
+
+
+def test_unit_shifts_widen_when_int8_cannot_hold_them(tmp_path):
+    """A cell far smaller than the cutoff needs shifts past 127."""
+    tiny = configuration(
+        [1],
+        [[0.0, 0.0, 0.0]],
+        {"energy": -1.0},
+        cell=np.diag([0.01, 1.0, 1.0]),
+        pbc=(True, False, False),
+    )
+    directory = tmp_path / "tiny"
+    write_shards(
+        [tiny, tiny], directory, shard_size=2, key_spec=KEY_SPEC, neighbor_cutoff=2.0
+    )
+    with h5py.File(directory / "shard_0.h5") as shard:
+        assert shard["configs/0/neighbors/unit_shifts"].dtype == np.int16
+    stored = _open(directory).stored_neighbors(0)
+    assert stored.unit_shifts[:, 0].max() == 199
+
+
+def test_the_manifest_records_the_cutoff_and_backend_per_shard(tmp_path):
+    directory = _stored(tmp_path, neighbor_list=NeighborListConfig(kind="all_pairs"))
+    shards = json.loads((directory / MANIFEST_NAME).read_text())["shards"]
+    assert [s["neighbors"] for s in shards] == [
+        {"cutoff": CUTOFF, "backend": "all_pairs"}
+    ] * 2
+
+
+def test_parallel_writers_resolve_the_backend_by_name(tmp_path):
+    directory = _stored(
+        tmp_path, processes=2, neighbor_list=NeighborListConfig(kind="all_pairs")
+    )
+    backend = _open(directory)
+    assert backend.stored_neighbors(3) is not None
+
+
+def test_without_a_cutoff_nothing_is_stored_and_the_manifest_says_null(tmp_path):
+    directory = tmp_path / "plain"
+    write_shards(_cases(), directory, shard_size=2, key_spec=KEY_SPEC)
+    shards = json.loads((directory / MANIFEST_NAME).read_text())["shards"]
+    assert [s["neighbors"] for s in shards] == [None, None]
+    with h5py.File(directory / "shard_0.h5") as shard:
+        assert "neighbors" not in shard["configs/0"]
+    backend = _open(directory)
+    assert backend.stored_neighbors(0) is None
+
+
+def test_a_structure_reads_the_same_with_and_without_stored_lists(tmp_path):
+    with_lists = _open(_stored(tmp_path))
+    plain_directory = tmp_path / "plain"
+    write_shards(_cases(), plain_directory, shard_size=2, key_spec=KEY_SPEC)
+    plain = _open(plain_directory)
+    for a, b in zip(with_lists.iter_range(), plain.iter_range(), strict=True):
+        assert a.properties.keys() == b.properties.keys()
+        assert np.array_equal(a.positions, b.positions)
+        assert not any(name.startswith(("edge", "unit_shift")) for name in a.properties)
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (
+            {"neighbor_list": NeighborListConfig(kind="all_pairs")},
+            "without neighbor_cutoff",
+        ),
+        (
+            {
+                "neighbor_cutoff": 3.0,
+                "neighbor_list": NeighborListConfig(kind="stored"),
+            },
+            "nothing to store",
+        ),
+        ({"neighbor_cutoff": 0.0}, "neighbor_cutoff"),
+    ],
+)
+def test_the_writer_refuses_a_list_it_cannot_search(tmp_path, options, message):
+    with pytest.raises(ValueError, match=message):
+        write_shards(
+            _cases(), tmp_path / "out", shard_size=2, key_spec=KEY_SPEC, **options
+        )
+
+
+# kind = "stored": read, never searched.
+
+
+class _RefusesToSearch:
+    def search(self, positions, cutoff, geometry):
+        raise AssertionError("a search ran where the stored list was asked for")
+
+
+@pytest.fixture
+def refusing_default(monkeypatch):
+    """A registered search backend that fails if it is ever called."""
+    import mace_core.neighbors.backends as backends
+
+    real = backends.get_neighbor_backend
+
+    def get(name, settings=None):
+        return _RefusesToSearch() if name == "refuses" else real(name, settings)
+
+    monkeypatch.setattr(backends, "get_neighbor_backend", get)
+    return "refuses"
+
+
+def test_the_stored_kind_reads_the_list_and_searches_nothing(
+    tmp_path, refusing_default
+):
+    assert isinstance(
+        resolve_neighbor_search(None, default=refusing_default), _RefusesToSearch
+    )
+    search = resolve_neighbor_search(
+        NeighborListConfig(kind=STORED_NEIGHBOR_LIST), default=refusing_default
+    )
+    assert search is None
+    backend = _open(_stored(tmp_path))
+    neighbors = structure_neighbors(
+        backend, 2, backend[2], cutoff=CUTOFF, search=search
+    )
+    assert np.array_equal(neighbors.edge_index, backend.stored_neighbors(2).edge_index)
+
+
+def test_a_shard_without_lists_raises_under_the_stored_kind(tmp_path):
+    directory = tmp_path / "plain"
+    write_shards(_cases(), directory, shard_size=2, key_spec=KEY_SPEC)
+    backend = _open(directory)
+    with pytest.raises(DataBackendError, match="stores no neighbour list") as error:
+        structure_neighbors(backend, 1, backend[1], cutoff=CUTOFF, search=None)
+    assert error.value.index == 1
+
+
+def test_a_list_at_another_cutoff_raises_under_the_stored_kind(tmp_path):
+    backend = _open(_stored(tmp_path))
+    with pytest.raises(DataBackendError, match=r"searched at 3.0 A.*cutoff is 4.0 A"):
+        structure_neighbors(backend, 0, backend[0], cutoff=4.0, search=None)
+
+
+def test_a_backend_that_stores_no_lists_raises_under_the_stored_kind():
+    memory = InMemoryBackend(configurations())
+    with pytest.raises(DataBackendError, match="stores no neighbour lists"):
+        structure_neighbors(memory, 0, memory[0], cutoff=CUTOFF, search=None)
+
+
+def test_a_search_backend_searches(tmp_path):
+    backend = _open(_stored(tmp_path))
+    searched = structure_neighbors(backend, 0, backend[0], cutoff=2.0, search=ALL_PAIRS)
+    assert searched.cutoff == 2.0
+
+
+def test_stored_is_not_a_search_backend():
+    with pytest.raises(NeighborBackendNotAvailableError, match="not a search backend"):
+        get_neighbor_backend(STORED_NEIGHBOR_LIST)
+    with pytest.raises(NeighborBackendNotAvailableError, match="not a search backend"):
+        resolve_neighbor_backend(NeighborListConfig(kind=STORED_NEIGHBOR_LIST))
+
+
+def test_the_stored_kind_takes_no_settings():
+    with pytest.raises(ValueError, match="takes no settings"):
+        NeighborListConfig(kind=STORED_NEIGHBOR_LIST, settings={"n_threads": 2})
+
+
+def test_any_other_kind_resolves_as_before():
+    assert resolve_neighbor_search(NeighborListConfig(kind="all_pairs")) is not None
+    assert resolve_neighbor_search(None) is not None
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        lambda stored: stored["edge_index"][()].T,
+        lambda stored: stored["edge_index"][()].astype(float) + 0.5,
+    ],
+    ids=["transposed", "not-integer"],
+)
+def test_a_malformed_stored_list_raises_rather_than_reading_as_edges(tmp_path, corrupt):
+    directory = _stored(tmp_path)
+    with h5py.File(directory / "shard_0.h5", "a") as shard:
+        stored = shard["configs/0/neighbors"]
+        replacement = corrupt(stored)
+        del stored["edge_index"]
+        stored["edge_index"] = replacement
+    with pytest.raises(DataBackendError, match="stored neighbour list") as error:
+        _open(directory).stored_neighbors(0)
+    assert error.value.index == 0
+
+
+def test_stored_is_a_name_no_search_backend_can_register(monkeypatch):
+    from importlib.metadata import EntryPoint
+
+    import mace_core.neighbors.backends as backends
+
+    entry = EntryPoint(
+        name=STORED_NEIGHBOR_LIST,
+        value="mace_core.neighbors.all_pairs:AllPairsBackend",
+        group=backends.NEIGHBOR_BACKEND_GROUP,
+    )
+    monkeypatch.setattr(backends, "entry_points", lambda group: [entry])
+    (discovered,) = backends.available_neighbor_backends()
+    assert not discovered.loaded
+    assert "reserved for the lists" in discovered.reason

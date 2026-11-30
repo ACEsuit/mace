@@ -33,6 +33,15 @@ What is here so far:
   all_pairs without a framework. A named backend is used as named, or
   refused. A backend that bins may take its box from `search_geometry`; the
   graph carries the parsed cell, `graph_cell`, whichever backend runs.
+  `kind = "stored"` searches nothing and reads the lists a dataset was
+  prepared with, through `mace_core.data.structure_neighbors`.
+- `mace_core.data_spec` — the v2 shard format: one HDF5 file per shard with
+  flat `configs/{i}` groups under convention names, the typed `dataset.json`
+  manifest (`DatasetManifest`, versioned `major.minor`), and `write_shards`,
+  which can store a neighbour list per structure on request. The `hdf5`
+  backend reads it; `hdf5-legacy` reads the frozen tree's layout read-only and
+  `lmdb` reads fairchem-style corpora, all three through the
+  `mace.data_backends` entry point group.
 - `mace_core.graph` — the flat graph dict a model is handed: the structural
   core `GRAPH_CORE`, the per-run `GraphLayout` of declared inputs, embedding
   features, targets and batch-requirement fields, the `GraphInfo` kept beside a batch,

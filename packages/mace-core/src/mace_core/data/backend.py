@@ -26,11 +26,18 @@ from typing import Protocol, runtime_checkable
 
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
+from mace_core.neighbors import NeighborList
 
 __all__ = [
+    "REQUIRED_LABELS",
     "DataBackend",
     "DataBackendError",
+    "StoredNeighbors",
 ]
+
+#: The labels ``require_labels`` asks for, any one of which makes a structure
+#: labelled, among those the key specification declares.
+REQUIRED_LABELS = ("energy", "forces", "dipole")
 
 
 class DataBackendError(ValueError):
@@ -104,7 +111,7 @@ class DataBackend(Protocol):
                 ``config_type_weights`` by a format that stores parsed
                 configurations.
             require_labels: Refuse a dataset in which no structure it yields
-                carries an energy, forces or a dipole; isolated-atom
+                carries one of :data:`REQUIRED_LABELS`; isolated-atom
                 references taken out of it do not count. ``False`` reads an
                 unlabelled dataset, such as structures to evaluate.
 
@@ -153,5 +160,28 @@ class DataBackend(Protocol):
 
         Empty when the source has none. A conflict between two references of
         one element was already refused when the source was opened.
+        """
+        ...
+
+
+@runtime_checkable
+class StoredNeighbors(Protocol):
+    """A backend whose dataset may store a neighbour list per structure.
+
+    Asked for with ``isinstance``. The list comes beside the configuration,
+    never inside it: :meth:`DataBackend.__getitem__` returns the same
+    configuration whether a list is stored or not. A backend never searches
+    and never substitutes a list.
+    """
+
+    def stored_neighbors(self, index: int) -> NeighborList | None:
+        """The list stored for the structure at ``index``, ``None`` when its
+        part of the dataset stores none.
+
+        Its ``cutoff`` is the one it was searched at, and its ``shifts`` are
+        measured in the structure's own cell.
+
+        Raises:
+            DataBackendError: with the index, as :meth:`DataBackend.__getitem__`.
         """
         ...
