@@ -40,6 +40,12 @@ backend returns the same edge set, so it is not part of a model's state.
 **Resolve once.** A graph builder resolves its backend when it is set up and
 hands the object to every
 :func:`~mace_core.neighbors.neighborhood.get_neighborhood` call.
+
+**``stored`` is not a backend.** ``kind = "stored"`` reads the neighbour lists
+a dataset was prepared with and searches nothing, so asking for it as a search
+backend raises rather than searching with the default. A graph builder asks
+:func:`resolve_neighbor_search`, which answers ``None`` for it, and reads the
+lists with :func:`mace_core.data.structure_neighbors`.
 """
 
 from __future__ import annotations
@@ -58,6 +64,7 @@ from mace_core.neighbors.geometry import SearchGeometry
 __all__ = [
     "DEFAULT_NEIGHBOR_BACKEND",
     "NEIGHBOR_BACKEND_GROUP",
+    "STORED_NEIGHBOR_LIST",
     "DiscoveredNeighborBackend",
     "DuplicateNeighborBackendError",
     "NeighborBackendNotAvailableError",
@@ -66,6 +73,7 @@ __all__ = [
     "available_neighbor_backends",
     "get_neighbor_backend",
     "resolve_neighbor_backend",
+    "resolve_neighbor_search",
 ]
 
 #: The entry point group framework-free neighbour-list providers register in.
@@ -74,6 +82,10 @@ NEIGHBOR_BACKEND_GROUP = "mace.neighbor_backends"
 #: The backend used when the config names none and no framework passes its
 #: own default. It ships with ``mace-core`` and needs nothing beyond numpy.
 DEFAULT_NEIGHBOR_BACKEND = "all_pairs"
+
+#: The ``kind`` that reads the lists stored with a dataset instead of
+#: searching, so no backend can be registered under it.
+STORED_NEIGHBOR_LIST = "stored"
 
 
 @runtime_checkable
@@ -131,6 +143,9 @@ class NeighborListConfig(ConfigSection):
             graphs (see :func:`resolve_neighbor_backend`). ``all_pairs``
             ships with ``mace-core``, ``matscipy`` with its extra of the same
             name, and ``vesin`` with mace-torch, where it takes ``n_threads``.
+            ``"stored"`` searches nothing: every structure's list is read
+            from the dataset, which must have been prepared with lists at
+            the model's cutoff.
         settings: The backend's settings, validated against the section the
             backend declares (``settings_section``) when it is resolved. They
             stay a mapping here because a backend in its own distribution
@@ -160,6 +175,12 @@ class NeighborListConfig(ConfigSection):
                 f"neighbor_list.settings {sorted(self.settings)} are given "
                 f"without neighbor_list.kind. Settings belong to one backend; "
                 f"name it."
+            )
+        if self.settings and self.kind == STORED_NEIGHBOR_LIST:
+            raise ValueError(
+                f"neighbor_list.settings {sorted(self.settings)} are given with "
+                f"kind {STORED_NEIGHBOR_LIST!r}, which searches nothing and "
+                f"takes no settings."
             )
         return self
 
@@ -218,6 +239,13 @@ def _registered() -> dict[str, Any]:
 
 
 def _load(name: str, entry: Any) -> DiscoveredNeighborBackend:
+    if name == STORED_NEIGHBOR_LIST:
+        return DiscoveredNeighborBackend(
+            name,
+            False,
+            f"{STORED_NEIGHBOR_LIST!r} is reserved for the lists stored with a "
+            f"dataset; register under another name",
+        )
     try:
         factory = entry.load()
     except Exception as failure:
@@ -252,13 +280,20 @@ def get_neighbor_backend(
             an empty mapping give the section's defaults.
 
     Raises:
-        NeighborBackendNotAvailableError: if no backend of that name is
-            registered, if it failed to import, if the settings are not valid
-            for it, or if what it built does not implement
-            :class:`NeighborListBackend`. The message says which.
+        NeighborBackendNotAvailableError: if ``name`` is ``"stored"``, if no
+            backend of that name is registered, if it failed to import, if
+            the settings are not valid for it, or if what it built does not
+            implement :class:`NeighborListBackend`. The message says which.
         DuplicateNeighborBackendError: if two entry points register different
             objects under one name.
     """
+    if name == STORED_NEIGHBOR_LIST:
+        raise NeighborBackendNotAvailableError(
+            f"{STORED_NEIGHBOR_LIST!r} is not a search backend: it reads the "
+            f"neighbour lists stored with the dataset, and no backend searches in "
+            f"its place. Ask resolve_neighbor_search, which answers None for it, "
+            f"and read the lists with mace_core.data.structure_neighbors."
+        )
     registered = _registered()
     if name not in registered:
         raise NeighborBackendNotAvailableError(
@@ -317,9 +352,10 @@ def resolve_neighbor_backend(
         default: The framework's default, used when the config names none.
 
     Raises:
-        NeighborBackendNotAvailableError: if the backend is not registered,
-            did not import or refused its settings, as
-            :func:`get_neighbor_backend` does. No other backend is tried.
+        NeighborBackendNotAvailableError: if the config names ``"stored"``,
+            or the backend is not registered, did not import or refused its
+            settings, as :func:`get_neighbor_backend` does. No other backend
+            is tried.
         DuplicateNeighborBackendError: if two entry points register different
             objects under one name.
     """
@@ -327,3 +363,22 @@ def resolve_neighbor_backend(
     if config.kind is None:
         return get_neighbor_backend(default)
     return get_neighbor_backend(config.kind, config.settings)
+
+
+def resolve_neighbor_search(
+    config: NeighborListConfig | None = None, default: str = DEFAULT_NEIGHBOR_BACKEND
+) -> NeighborListBackend | None:
+    """The backend that searches, or ``None`` when the lists are read instead.
+
+    ``None`` for ``kind = "stored"``, whose lists
+    :func:`mace_core.data.structure_neighbors` reads from the dataset; ``default``
+    is then not consulted. Any other config resolves as
+    :func:`resolve_neighbor_backend` does.
+
+    Raises:
+        NeighborBackendNotAvailableError: as :func:`resolve_neighbor_backend`.
+        DuplicateNeighborBackendError: as :func:`resolve_neighbor_backend`.
+    """
+    if config is not None and config.kind == STORED_NEIGHBOR_LIST:
+        return None
+    return resolve_neighbor_backend(config, default)

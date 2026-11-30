@@ -13,7 +13,7 @@ from pathlib import Path
 
 from ase.io.formats import UnknownFileTypeError
 
-from mace_core.data.backend import DataBackendError
+from mace_core.data.backend import REQUIRED_LABELS, DataBackendError
 from mace_core.data.backends.memory import InMemoryBackend
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
@@ -41,7 +41,7 @@ def _require_labels(
     which holds ``None`` on every structure once rewritten.
     """
     keys = key_spec.graph_keys | key_spec.atom_keys
-    names = [name for name in ("energy", "forces", "dipole") if name in keys]
+    names = [name for name in REQUIRED_LABELS if name in keys]
     if any(
         configuration.is_labelled(name)
         for configuration in configurations

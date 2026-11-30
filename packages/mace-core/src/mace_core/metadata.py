@@ -31,6 +31,8 @@ __all__ = [
     "StageSummary",
     "TrainingSummary",
     "format_citations",
+    "is_readable_schema_version",
+    "parse_schema_version",
 ]
 
 #: The schema version this code writes, `"<major>.<minor>"`. A minor bump only
@@ -50,14 +52,28 @@ class MetadataSchemaError(ValueError):
     """Metadata that would not read back from its JSON as the same record."""
 
 
-def _parse_schema_version(version: object) -> tuple[int, int] | None:
-    """`(major, minor)` of a version string, or None when it is not one."""
+def parse_schema_version(version: object) -> tuple[int, int] | None:
+    """`(major, minor)` of a `"<major>.<minor>"` string, or None when it is not
+    one. Every versioned record mace-core writes is spelled this way."""
     if not isinstance(version, str):
         return None
     match = _SCHEMA_VERSION_PATTERN.fullmatch(version)
     if match is None:
         return None
     return int(match[1]), int(match[2])
+
+
+def is_readable_schema_version(version: object, writes: str) -> bool:
+    """Whether code that writes schema_version `writes` reads a record of
+    `version`: the same major, and the same minor or an older one. Every
+    versioned record mace-core writes is read by this rule."""
+    record, current = parse_schema_version(version), parse_schema_version(writes)
+    return (
+        record is not None
+        and current is not None
+        and record[0] == current[0]
+        and record[1] <= current[1]
+    )
 
 
 def _check_schema_version(version: object, *, present: bool = True) -> None:
@@ -69,7 +85,7 @@ def _check_schema_version(version: object, *, present: bool = True) -> None:
     # Here rather than at the top: `mace_core` imports this module.
     from mace_core import __version__
 
-    major, minor = (int(part) for part in SCHEMA_VERSION.split("."))
+    major = int(SCHEMA_VERSION.split(".")[0])
     reads = (
         f"mace-core {__version__} reads schema_version {SCHEMA_VERSION} and the "
         f"older minors of major {major}"
@@ -80,7 +96,9 @@ def _check_schema_version(version: object, *, present: bool = True) -> None:
             "by to_json always carries one, so this one was not written by "
             "mace-core or was edited"
         )
-    record = _parse_schema_version(version)
+    if is_readable_schema_version(version, SCHEMA_VERSION):
+        return
+    record = parse_schema_version(version)
     if record is None:
         raise ValueError(
             f"model metadata has schema_version {version!r}, which is not a "
@@ -92,12 +110,11 @@ def _check_schema_version(version: object, *, present: bool = True) -> None:
             f"than this code; {reads}. Records are not migrated across majors: "
             "reconvert the model with this mace-core"
         )
-    if record[0] > major or record[1] > minor:
-        raise ValueError(
-            f"model metadata has schema_version {version!r}, newer than this "
-            f"code; {reads}. Upgrade mace-core to a release that reads "
-            f"schema_version {version}"
-        )
+    raise ValueError(
+        f"model metadata has schema_version {version!r}, newer than this "
+        f"code; {reads}. Upgrade mace-core to a release that reads "
+        f"schema_version {version}"
+    )
 
 
 class _Record(BaseModel):
