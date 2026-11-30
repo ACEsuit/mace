@@ -8,7 +8,7 @@ resolved here, at the parse, and goes no further.
 :class:`DefaultKeys` is re-exported from :mod:`mace_core.elements`.
 """
 
-from mace_core.data.backend import DataBackend, DataBackendError
+from mace_core.data.backend import DataBackend, DataBackendError, StoredNeighbors
 from mace_core.data.backends.memory import InMemoryBackend
 from mace_core.data.configuration import (
     DEFAULT_CONFIG_TYPE,
@@ -21,6 +21,7 @@ from mace_core.data.keys import (
     EmbeddingFeatureSpec,
     KeySpecification,
 )
+from mace_core.data.neighbor_lists import structure_neighbors
 from mace_core.data.registry import (
     DataBackendNotAvailableError,
     DuplicateDataBackendError,
@@ -60,6 +61,7 @@ __all__ = [
     "InMemoryBackend",
     "KeySpecification",
     "ParsedConfigurations",
+    "StoredNeighbors",
     "available_data_backends",
     "collect_atomic_numbers",
     "compute_statistics",
@@ -70,4 +72,5 @@ __all__ = [
     "open_dataset",
     "random_train_valid_split",
     "read_configurations",
+    "structure_neighbors",
 ]
