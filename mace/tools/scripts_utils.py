@@ -10,6 +10,7 @@ import dataclasses
 import json
 import logging
 import os
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -227,6 +228,41 @@ def print_git_commit():
         return "None"
 
 
+def extract_les_arguments(model: torch.nn.Module) -> Dict[str, Any]:
+    """Recovers the ``les_arguments`` of a MACELES model from its attributes.
+
+    These settings are not part of the state dict, so a rebuilt model would
+    otherwise silently use the defaults.
+    """
+    # ``Les`` stores each of its settings under the name of the argument
+    les_arguments = {
+        name: value
+        for name, value in vars(model.les).items()
+        if not name.startswith("_") and name != "training"
+    }
+    # Older checkpoints may lack some of these attributes
+    for name, attribute in (
+        ("compute_bec", "compute_bec"),
+        ("bec_output_index", "bec_output_index"),
+        ("use_dipole", "use_dipoles"),
+        ("use_quad", "use_quads"),
+        ("use_induced_charge", "use_induced_charges"),
+        ("use_induced_dipole", "use_induced_dipoles"),
+        ("use_anisotropic_polarizability", "use_anisotropic_polarizability"),
+        ("alpha_irreps", "alpha_irreps"),
+        ("alpha_1o_nonlinear_readout", "alpha_1o_nonlinear_readout"),
+        ("alpha_1o_linear_w_pos", "alpha_1o_linear_w_pos"),
+        ("make_alpha_positive", "make_alpha_positive"),
+        ("make_kappa_positive", "make_kappa_positive"),
+    ):
+        if hasattr(model, attribute):
+            les_arguments[name] = getattr(model, attribute)
+    # MACELES.forward uses 1.0 for models saved without these scales
+    for name in ("output_scale", "kappa_scale", "alpha_scale"):
+        les_arguments[name] = getattr(model, f"les_{name}", 1.0)
+    return deepcopy(les_arguments)
+
+
 def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
     if model.__class__.__name__ not in [
         "ScaleShiftMACE",
@@ -345,6 +381,8 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
         config["atomic_inter_shift"] = shift.cpu().numpy()
     if model.__class__.__name__ in ["ScaleShiftMACE", "MACELES"]:
         config["MLP_irreps"] = o3.Irreps(f"{mlp_scalars_per_head}x0e")
+    if model.__class__.__name__ == "MACELES":
+        config["les_arguments"] = extract_les_arguments(model)
     if model.__class__.__name__ == "AtomicDielectricMACE":
         config["use_polarizability"] = model.use_polarizability
         config["only_dipole"] = False  # model.only_dipole
