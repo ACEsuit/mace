@@ -294,6 +294,44 @@ def test_mace_torchsim_no_stress(trained_model_path, water_sim_state):
     assert "forces" in results
 
 
+def test_mace_torchsim_compiled_batched_and_shrinking_edges(
+    trained_model_path, mace_model, water_batched_sim_state
+):
+    """Compiled padding path handles multi-system pbc + stress and shrinking edge counts."""
+    from mace.calculators.mace_torchsim import MaceTorchSimModel
+
+    compiled = MaceTorchSimModel(
+        model=trained_model_path,
+        device=DEVICE,
+        dtype=DTYPE,
+        compute_forces=True,
+        compute_stress=True,
+        compile_mode="default",
+    )
+    ref1 = mace_model(water_batched_sim_state)
+    out1 = compiled(water_batched_sim_state)
+    for key in ("energy", "forces", "stress"):
+        np.testing.assert_allclose(
+            out1[key].detach().cpu().numpy(),
+            ref1[key].detach().cpu().numpy(),
+            rtol=1e-5,
+            atol=1e-5,
+        )
+
+    # Expand the box and separate atoms so the neighbour count drops on the next step.
+    stretched = water_batched_sim_state.clone()
+    stretched.cell = stretched.cell * 3.0
+    stretched.positions = stretched.positions * 3.0
+    ref2 = mace_model(stretched)
+    out2 = compiled(stretched)
+    for key in ("energy", "forces", "stress"):
+        assert torch.isfinite(out2[key]).all()
+        np.testing.assert_allclose(
+            out2[key].detach().cpu().numpy(),
+            ref2[key].detach().cpu().numpy(),
+            rtol=1e-5,
+            atol=1e-5,
+        )
 
 
 @pytest.fixture(scope="module")
