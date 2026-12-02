@@ -709,3 +709,31 @@ def test_a_torch_entry_point_that_cannot_search_is_refused(tmp_path, monkeypatch
             NeighborListConfig(kind="test_searchless"),
             backend_capabilities=BackendCapabilities(),
         )
+
+
+def test_a_grown_budget_is_redone_with_no_edge_budget_to_start_from():
+    """Nodes at their budget and no edge budget: the batch built without edges
+    still keeps a padding atom, so the redone step at the grown budget joins."""
+    _, real = _host(LAYOUT, NoPadding())
+    policy = FixedPadding(
+        nodes_budget=real.num_nodes, edges_budget=0, graphs_budget=real.num_graphs
+    )
+    graph, info = _edgeless(LAYOUT, policy)
+    assert info.padding is not None and info.padding.n_real_nodes < info.num_nodes
+    provider = _provider("test_budgeted_pairs")
+    _, join = join_device_edges(
+        graph, info, LAYOUT, policy, provider, _geometries(), edges_budget=0
+    )
+    with pytest.raises(EdgeBudgetExceededError) as raised:
+        join.resolve()
+    _, join = join_device_edges(
+        graph,
+        info,
+        LAYOUT,
+        policy,
+        provider,
+        _geometries(),
+        edges_budget=raised.value.edges_budget,
+    )
+    padding = join.resolve().padding
+    assert padding is not None and padding.n_real_edges == real.num_edges

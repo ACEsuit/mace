@@ -26,10 +26,10 @@ The real edge count is known only after the search, in one of two modes:
   search is capturable in a CUDA graph.
 
 Both modes give the batch host edges give under the same budgets, provided
-the host batch has a padding atom too. An edgeless batch always reserves one
-under ``AutoPadding``, and under ``FixedPadding`` whenever ``edges_budget`` is
-positive, because its padding edges are only counted after the search; a host
-batch whose real edges fill the budget exactly has none.
+the host batch has a padding atom too. A batch built without edges always
+reserves one under a padding policy, because its padding edges are only
+counted after the search; a host batch whose real edges fill the budget
+exactly has none.
 
 The provider's lists are checked as cheaply as the host path checks a search:
 shapes, dtypes, device and the recorded cutoff, all read without touching a
@@ -352,12 +352,16 @@ def _join_budgeted(
     check_layout(joined, layout, pending)
     count, overflow, event = written.n_edges, written.overflow, None
     if positions.device.type == "cuda":
-        count = torch.empty((), dtype=torch.int64, pin_memory=True)
-        overflow = torch.empty((), dtype=torch.bool, pin_memory=True)
-        count.copy_(written.n_edges, non_blocking=True)
-        overflow.copy_(written.overflow, non_blocking=True)
-        event = torch.cuda.Event()
-        event.record()
+        # The copies and the event go on the stream the search ran on: the
+        # current stream of the edges' own device, whichever device is current.
+        stream = torch.cuda.current_stream(positions.device)
+        with torch.cuda.device(positions.device), torch.cuda.stream(stream):
+            count = torch.empty((), dtype=torch.int64, pin_memory=True)
+            overflow = torch.empty((), dtype=torch.bool, pin_memory=True)
+            count.copy_(written.n_edges, non_blocking=True)
+            overflow.copy_(written.overflow, non_blocking=True)
+            event = torch.cuda.Event()
+            event.record(stream)
     return joined, EdgeJoin(pending, policy, edges_budget, count, overflow, event)
 
 
