@@ -70,7 +70,7 @@ class HDF5Backend:
         self._recorded_names = frozenset(manifest.key_spec.property_names())
         self._head = head
         self._ends = list(accumulate(shard.n_structures for shard in manifest.shards))
-        self._files = OpenFiles()
+        self._open = OpenFiles()
 
     @classmethod
     def sniff(cls, source: str) -> bool:
@@ -143,7 +143,7 @@ class HDF5Backend:
         entry = self._manifest.shards[shard]
         path = self._directory / entry.name
         try:
-            handle = self._files.get(
+            handle = self._open.get(
                 shard, lambda: open_shard(path, n_structures=entry.n_structures)
             )
             return read(handle["configs"][str(local)])

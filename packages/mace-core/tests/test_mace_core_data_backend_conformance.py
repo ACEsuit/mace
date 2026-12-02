@@ -485,3 +485,18 @@ def test_a_structure_error_names_the_dataset_and_its_index(tmp_path):
     assert error.value.source == str(directory)
     assert error.value.index == 3
     assert "structure 1 of" in str(error.value) and "train_1.h5" in str(error.value)
+
+
+def test_lmdb_reads_a_nine_number_stress_row_by_row(tmp_path):
+    """The frozen reader's consumer read nine numbers as the matrix, row by row."""
+    from ase import Atoms
+    from ase.calculators.singlepoint import SinglePointCalculator
+
+    atoms = Atoms("OH2", positions=np.eye(3), cell=np.eye(3) * 6.0, pbc=True)
+    atoms.calc = SinglePointCalculator(atoms, energy=-1.0, forces=np.zeros((3, 3)))
+    row = lmdb_row(atoms)
+    row["data"] = {"REF_stress": list(range(9))}
+    path = tmp_path / "stress9.aselmdb"
+    write_lmdb(path, [row])
+    stress = _open(str(path), "lmdb")[0].properties["stress"]
+    assert np.array_equal(stress, np.arange(9.0).reshape(3, 3))

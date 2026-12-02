@@ -200,7 +200,7 @@ def test_a_structure_reads_the_same_with_and_without_stored_lists(tmp_path):
             {"neighbor_list": NeighborListConfig(kind="all_pairs")},
             "without neighbor_cutoff",
         ),
-        ({"neighbor_cutoff": 0.0}, "cutoff"),
+        ({"neighbor_cutoff": 0.0}, "neighbor_cutoff is 0.0"),
     ],
 )
 def test_the_writer_refuses_a_list_it_cannot_search(tmp_path, options, message):

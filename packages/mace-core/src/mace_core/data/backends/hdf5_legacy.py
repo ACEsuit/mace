@@ -55,6 +55,7 @@ from mace_core.data.backends.parts import (
     OpenFiles,
     files_with_suffix,
     iterate_by_index,
+    legacy_matrix,
     locate_in_parts,
     refuse_parsing_options,
     require_each_part_labelled,
@@ -97,21 +98,6 @@ def _value(value: Any) -> Any:
         return None
     if isinstance(value, np.generic):
         return value.item()
-    return value
-
-
-#: The two labels the frozen tree accepts as nine numbers, read row by row.
-_MATRICES = frozenset({"stress", "virials"})
-
-
-def _files(path: Path) -> list[Path]:
-    return files_with_suffix(path, _SUFFIXES) if path.is_dir() else [path]
-
-
-def _property(name: str, value: Any) -> Any:
-    value = _value(value)
-    if name in _MATRICES and np.shape(value) == (9,):
-        return np.asarray(value).reshape(3, 3)
     return value
 
 
@@ -212,7 +198,7 @@ class LegacyHDF5Backend:
         path = Path(text)
         if not path.exists():
             raise DataBackendError(text, reason="no such file or directory")
-        files = _files(path)
+        files = files_with_suffix(path, _SUFFIXES) if path.is_dir() else [path]
         if not files:
             raise DataBackendError(text, reason="the directory holds no .h5 files")
         entries = [cls._index(file) for file in files]
@@ -290,7 +276,9 @@ class LegacyHDF5Backend:
         stored = group["properties"]
         weights = group["property_weights"]
         properties = {
-            name: _property(name, stored[name][()]) if name in stored else None
+            name: legacy_matrix(name, _value(stored[name][()]))
+            if name in stored
+            else None
             for name in self._property_names
         }
         property_weights = {
