@@ -228,6 +228,42 @@ def test_a_short_last_group_is_counted_where_the_frozen_reader_overstates(tmp_pa
         assert_same(ours[index], frozen[index], index)
 
 
+def test_a_legacy_file_trains_the_head_it_is_opened_for(tmp_path, fp64):
+    """The recorded DROP: the frozen reader assigns a head only to a structure
+    without one, its structures always carry the default, and a run whose
+    heads lack the default fell back to the last head."""
+    from mace.data import KeySpecification as LegacyKeys
+    from mace.data import config_from_atoms
+    from mace.data.atomic_data import AtomicData
+    from mace.data.hdf5_dataset import HDF5Dataset
+    from mace.data.utils import save_configurations_as_HDF5
+    from mace.tools import AtomicNumberTable
+
+    path = tmp_path / "head.h5"
+    with h5py.File(path, "w") as handle:
+        save_configurations_as_HDF5(
+            [
+                config_from_atoms(
+                    frames(1, 4)[0], key_specification=LegacyKeys.from_defaults()
+                )
+            ],
+            None,
+            handle,
+        )
+    heads = ["mine", "pt_head"]
+    frozen = HDF5Dataset(
+        str(path),
+        r_max=5.0,
+        z_table=AtomicNumberTable([1, 8]),
+        atomic_dataclass=AtomicData,
+        heads=heads,
+        head="mine",
+    )
+    assert heads[int(frozen[0].head)] == "pt_head"
+    ours = LegacyHDF5Backend.open(str(path), key_spec=KEY_SPEC, head="mine")
+    assert ours[0].head == "mine"
+
+
 # LMDB, written by the vendored fairchem database.
 
 

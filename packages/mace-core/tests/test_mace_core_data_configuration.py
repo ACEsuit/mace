@@ -885,9 +885,9 @@ def test_a_reserved_key_is_rewritten_onto_its_default_spelling():
     Spelled once, on the key table. A second copy here would keep saying
     `REF_energy` while the table moved.
     """
-    from mace_core.data.xyz import _RESERVED_KEYS
+    from mace_core.data.xyz import RESERVED_CALCULATOR_KEYS
 
-    for name, reserved in _RESERVED_KEYS.items():
+    for name, reserved in RESERVED_CALCULATOR_KEYS.items():
         assert reserved.rewritten == DefaultKeys[name.upper()].value
 
 

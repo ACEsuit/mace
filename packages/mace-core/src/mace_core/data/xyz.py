@@ -34,6 +34,7 @@ from mace_core.elements.default_keys import DefaultKeys, Storage
 
 __all__ = [
     "ISOLATED_ATOM_CONFIG_TYPE",
+    "RESERVED_CALCULATOR_KEYS",
     "ParsedConfigurations",
     "configuration_from_atoms",
     "read_configurations",
@@ -91,7 +92,7 @@ _CALCULATOR_KEYS: dict[Storage, frozenset[str]] = {
 #: is back-filled there from the calculator's getter, ``None`` when it fails.
 #: Every other calculator key is read where ase put it, through
 #: :data:`_CALCULATOR_KEYS`, with no rewrite.
-_RESERVED_KEYS: dict[str, _ReservedKey] = {
+RESERVED_CALCULATOR_KEYS: dict[str, _ReservedKey] = {
     "energy": _ReservedKey(
         "energy", DefaultKeys.ENERGY.value, "get_potential_energy", "info"
     ),
@@ -285,7 +286,7 @@ def _rewrite_reserved_keys(
     the key counts as present, so a file whose values all failed to recover
     passes the check and yields ``None`` labels at full weight.
     """
-    for name, reserved in _RESERVED_KEYS.items():
+    for name, reserved in RESERVED_CALCULATOR_KEYS.items():
         store = (
             key_spec.atom_keys
             if reserved.stored_in == "arrays"

@@ -32,8 +32,9 @@ ALL_PAIRS = get_neighbor_backend("all_pairs")
 
 
 def _cases():
-    """A cell smaller than the cutoff, an aperiodic cluster, a slab, and a
-    structure with no edge at all."""
+    """A cell smaller than the cutoff, an aperiodic cluster, a slab, a
+    structure with no edge at all, a triclinic cell and a slab whose
+    aperiodic cell row is zero, as ase writes one."""
     generator = np.random.default_rng(7)
     return [
         configuration(
@@ -61,6 +62,20 @@ def _cases():
             [1, 1],
             [[0.0, 0.0, 0.0], [0.0, 0.0, 9.0]],
             {"energy": -4.0},
+        ),
+        configuration(
+            [14, 8],
+            [[0.1, 0.2, 0.1], [1.0, 0.9, 1.1]],
+            {"energy": -5.0},
+            cell=np.array([[1.7, 0.0, 0.0], [0.5, 1.9, 0.0], [0.3, 0.2, 2.1]]),
+            pbc=(True, True, True),
+        ),
+        configuration(
+            [29, 29],
+            [[0.2, 0.3, 0.0], [1.1, 1.2, 1.5]],
+            {"energy": -6.0},
+            cell=np.diag([2.0, 2.0, 0.0]),
+            pbc=(True, True, False),
         ),
     ]
 
@@ -135,22 +150,32 @@ def test_the_manifest_records_the_cutoff_and_backend_per_shard(tmp_path):
     shards = json.loads((directory / MANIFEST_NAME).read_text())["shards"]
     assert [s["neighbors"] for s in shards] == [
         {"cutoff": CUTOFF, "backend": "all_pairs"}
-    ] * 2
+    ] * len(shards)
 
 
-def test_parallel_writers_resolve_the_backend_by_name(tmp_path):
-    directory = _stored(
-        tmp_path, processes=2, neighbor_list=NeighborListConfig(kind="all_pairs")
+def test_parallel_writers_store_the_same_lists_as_one_writer(tmp_path):
+    """Each writer process resolves the backend by name and searches its own
+    shards; the lists match the ones a single writer stores."""
+    serial = _open(_stored(tmp_path / "serial"))
+    parallel = _open(
+        _stored(
+            tmp_path / "parallel",
+            processes=2,
+            neighbor_list=NeighborListConfig(kind="all_pairs"),
+        )
     )
-    backend = _open(directory)
-    assert backend.stored_neighbors(3) is not None
+    for index in range(len(_cases())):
+        one, other = serial.stored_neighbors(index), parallel.stored_neighbors(index)
+        for field in ("edge_index", "unit_shifts", "shifts"):
+            assert np.array_equal(getattr(one, field), getattr(other, field)), field
+    assert parallel.stored_neighbors(0).edge_index.shape[1] > 0
 
 
 def test_without_a_cutoff_nothing_is_stored_and_the_manifest_says_null(tmp_path):
     directory = tmp_path / "plain"
     write_shards(_cases(), directory, shard_size=2, key_spec=KEY_SPEC)
     shards = json.loads((directory / MANIFEST_NAME).read_text())["shards"]
-    assert [s["neighbors"] for s in shards] == [None, None]
+    assert [s["neighbors"] for s in shards] == [None] * len(shards)
     with h5py.File(directory / "shard_0.h5") as shard:
         assert "neighbors" not in shard["configs/0"]
     backend = _open(directory)
@@ -175,14 +200,7 @@ def test_a_structure_reads_the_same_with_and_without_stored_lists(tmp_path):
             {"neighbor_list": NeighborListConfig(kind="all_pairs")},
             "without neighbor_cutoff",
         ),
-        (
-            {
-                "neighbor_cutoff": 3.0,
-                "neighbor_list": NeighborListConfig(kind="stored"),
-            },
-            "nothing to store",
-        ),
-        ({"neighbor_cutoff": 0.0}, "neighbor_cutoff"),
+        ({"neighbor_cutoff": 0.0}, "cutoff"),
     ],
 )
 def test_the_writer_refuses_a_list_it_cannot_search(tmp_path, options, message):
@@ -285,24 +303,42 @@ def test_any_other_kind_resolves_as_before():
     assert resolve_neighbor_search(None) is not None
 
 
+def _out_of_range(stored, n_atoms):
+    edges = stored["edge_index"][()]
+    edges[1, 0] = n_atoms
+    return "edge_index", edges
+
+
+def _aperiodic_image(stored, n_atoms):
+    shifts = stored["unit_shifts"][()]
+    shifts[0, 2] = 1
+    return "unit_shifts", shifts
+
+
 @pytest.mark.parametrize(
-    "corrupt",
+    ("index", "corrupt"),
     [
-        lambda stored: stored["edge_index"][()].T,
-        lambda stored: stored["edge_index"][()].astype(float) + 0.5,
+        (0, lambda stored, n: ("edge_index", stored["edge_index"][()].T)),
+        (0, lambda stored, n: ("edge_index", stored["edge_index"][()] + 0.5)),
+        (0, _out_of_range),
+        # The slab is periodic in x and y only.
+        (2, _aperiodic_image),
     ],
-    ids=["transposed", "not-integer"],
+    ids=["transposed", "not-integer", "out-of-range", "aperiodic-image"],
 )
-def test_a_malformed_stored_list_raises_rather_than_reading_as_edges(tmp_path, corrupt):
+def test_a_malformed_stored_list_raises_rather_than_reading_as_edges(
+    tmp_path, index, corrupt
+):
     directory = _stored(tmp_path)
-    with h5py.File(directory / "shard_0.h5", "a") as shard:
-        stored = shard["configs/0/neighbors"]
-        replacement = corrupt(stored)
-        del stored["edge_index"]
-        stored["edge_index"] = replacement
+    shard, local = divmod(index, 2)
+    with h5py.File(directory / f"shard_{shard}.h5", "a") as handle:
+        group = handle[f"configs/{local}"]
+        name, replacement = corrupt(group["neighbors"], len(group["atomic_numbers"]))
+        del group["neighbors"][name]
+        group["neighbors"][name] = replacement
     with pytest.raises(DataBackendError, match="stored neighbour list") as error:
-        _open(directory).stored_neighbors(0)
-    assert error.value.index == 0
+        _open(directory).stored_neighbors(index)
+    assert error.value.index == index
 
 
 def test_stored_is_a_name_no_search_backend_can_register(monkeypatch):
@@ -319,3 +355,18 @@ def test_stored_is_a_name_no_search_backend_can_register(monkeypatch):
     (discovered,) = backends.available_neighbor_backends()
     assert not discovered.loaded
     assert "reserved for the lists" in discovered.reason
+
+
+@pytest.mark.parametrize("kind", ["stored", "no_such_backend"])
+def test_the_writer_refuses_a_backend_that_cannot_search_before_writing(tmp_path, kind):
+    directory = tmp_path / "out"
+    with pytest.raises(NeighborBackendNotAvailableError, match=kind):
+        write_shards(
+            _cases(),
+            directory,
+            shard_size=2,
+            key_spec=KEY_SPEC,
+            neighbor_cutoff=CUTOFF,
+            neighbor_list=NeighborListConfig(kind=kind),
+        )
+    assert not directory.exists()
