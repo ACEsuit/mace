@@ -137,13 +137,13 @@ class HDF5Backend:
                 )
         property_names = key_spec.property_names()
         if require_labels:
-            searched = [name for name in REQUIRED_LABELS if name in property_names]
-            if not any(manifest.label_counts.get(name, 0) for name in searched):
+            labels = [name for name in REQUIRED_LABELS if name in property_names]
+            if not any(manifest.label_counts.get(name, 0) for name in labels):
                 raise DataBackendError(
                     str(directory),
                     reason=(
                         f"the manifest counts no structure labelled with any of "
-                        f"{searched}. Pass require_labels=False to open it "
+                        f"{labels}. Pass require_labels=False to open it "
                         f"unlabelled."
                     ),
                 )
@@ -171,9 +171,10 @@ class HDF5Backend:
             return self._configs(shard)[str(local)], shard, local
         except (KeyError, OSError, ValueError) as failure:
             raise DataBackendError(
-                str(self._shard_path(shard)),
+                self.source,
                 index,
-                f"structure {local} of this shard cannot be read: {failure!r}",
+                f"structure {local} of {str(self._shard_path(shard))!r} cannot be "
+                f"read: {failure!r}",
             ) from failure
 
     def __getitem__(self, index: int) -> Configuration:
@@ -187,9 +188,10 @@ class HDF5Backend:
             )
         except (KeyError, OSError, ValueError, TypeError) as failure:
             raise DataBackendError(
-                str(self._shard_path(shard)),
+                self.source,
                 index,
-                f"structure {local} of this shard cannot be read: {failure!r}",
+                f"structure {local} of {str(self._shard_path(shard))!r} cannot be "
+                f"read: {failure!r}",
             ) from failure
 
     def __iter__(self) -> Iterator[Configuration]:
@@ -219,10 +221,10 @@ class HDF5Backend:
             return read_neighbors(group, searched.cutoff)
         except (KeyError, OSError, ValueError, TypeError) as failure:
             raise DataBackendError(
-                str(self._shard_path(shard)),
+                self.source,
                 index,
-                f"the neighbour list of structure {local} of this shard cannot "
-                f"be read: {failure!r}",
+                f"the neighbour list of structure {local} of "
+                f"{str(self._shard_path(shard))!r} cannot be read: {failure!r}",
             ) from failure
 
     def isolated_atom_energies(self) -> dict[int, float]:

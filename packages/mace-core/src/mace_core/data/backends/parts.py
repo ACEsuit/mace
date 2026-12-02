@@ -8,12 +8,13 @@ running totals of their lengths.
 from __future__ import annotations
 
 import bisect
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from pathlib import Path
 
-from mace_core.data.backend import DataBackend, DataBackendError
+from mace_core.data.backend import REQUIRED_LABELS, DataBackend, DataBackendError
 from mace_core.data.configuration import Configuration
 
-__all__ = ["iterate_by_index", "locate_in_parts"]
+__all__ = ["iterate_by_index", "locate_in_parts", "require_each_part_labelled"]
 
 
 def locate_in_parts(ends: Sequence[int], index: int, source: str) -> tuple[int, int]:
@@ -51,3 +52,49 @@ def iterate_by_index(
     stop = len(backend) if stop is None else stop
     for index in range(start, stop, step):
         yield backend[index]
+
+
+def require_each_part_labelled(
+    backend: DataBackend,
+    parts: Sequence[Path],
+    ends: Sequence[int],
+    file_keys: Mapping[str, str],
+    *,
+    structure: str,
+) -> None:
+    """Refuse a dataset that is empty, or one of whose parts starts unlabelled.
+
+    A part is labelled uniformly, and a mis-pointed key shows on its first
+    structure, so only that one is read. An empty part is skipped.
+
+    Args:
+        backend: The dataset, already opened.
+        parts: Its parts in reading order, one per entry of ``ends``.
+        ends: The running totals of the parts' lengths.
+        file_keys: Convention name to the key it was read from, per declared
+            label; an error names the keys.
+        structure: What one structure of this format is called in a message.
+
+    Raises:
+        DataBackendError: if the dataset holds nothing, or a part's first
+            structure carries none of :data:`REQUIRED_LABELS`.
+    """
+    if not len(backend):
+        raise DataBackendError(
+            backend.source,
+            reason=(
+                f"it holds no {structure}. Pass require_labels=False to open it empty."
+            ),
+        )
+    names = [name for name in REQUIRED_LABELS if name in file_keys]
+    for part, start, end in zip(parts, [0, *ends[:-1]], ends, strict=True):
+        if start == end:
+            continue
+        if not any(backend[start].is_labelled(name) for name in names):
+            raise DataBackendError(
+                backend.source,
+                start,
+                f"the first {structure} of {str(part)!r} carries none of "
+                f"{[file_keys[name] for name in names]}. Pass "
+                f"require_labels=False to open it unlabelled.",
+            )
