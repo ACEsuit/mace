@@ -46,7 +46,6 @@ from mace_core.observables import ObservableSpec
 from torch import Tensor, nn
 
 from mace_torch.backends import layout
-from mace_torch.backends.layout import expanded_irreps
 from mace_torch.nn.gate import ScalarActivation
 
 __all__ = [
@@ -379,7 +378,9 @@ class ObservableReadout(nn.Module):
         gated: list[bool] = []
         self._grouped: list[str] = []
         for index in reachable:
-            grouped = expanded_irreps(self.layer_irreps[index], num_features)
+            grouped = str(
+                Irreps.parse(self.layer_irreps[index]).with_channels(num_features)
+            )
             # The first layer's readout is linear even when it is also the
             # last, which is the frozen tree's rule for a one-layer model.
             last = index == len(self.layer_irreps) - 1 and index > 0

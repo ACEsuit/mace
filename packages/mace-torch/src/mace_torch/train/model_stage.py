@@ -97,7 +97,7 @@ def run_model_stage(
     if requested.derivatives:
         # Training on a derivative differentiates through it once more.
         require_double_backward(
-            config.model.backend,
+            config.runtime.backend,
             "training on " + ", ".join(sorted(requested.derivatives)),
         )
         solver_capabilities = getattr(engine.model, "solver_capabilities", None)
@@ -154,7 +154,7 @@ def run_model_stage(
 
 #: The model settings that are the run's own even when it starts from a
 #: foundation model. Everything else is architecture, and the foundation's.
-_RUN_OWNED_MODEL_FIELDS = frozenset({"observables", "backend"})
+_RUN_OWNED_MODEL_FIELDS = frozenset({"observables"})
 
 
 def with_foundation_architecture(

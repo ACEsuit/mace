@@ -105,7 +105,7 @@ def test_responses_match_finite_differences_without_mixing_structures(
     )
     components = 1 if scalar else 2
     rows = 3 if per_atom or wrt in {"pos", "site_feature"} else 2
-    expected = response.new_zeros(components, rows, *target.shape[1:])
+    expected = response.new_zeros(rows, components, *target.shape[1:])
     step = 1e-5
     for index in itertools.product(*(range(size) for size in target.shape)):
         samples = []
@@ -127,15 +127,15 @@ def test_responses_match_finite_differences_without_mixing_structures(
         difference = (samples[1] - samples[0]) / (2 * step)
         if per_atom:
             selected = data["batch"] == index[0]
-            expected[(slice(None), selected, *index[1:])] = -difference[selected].T
+            expected[(selected, slice(None), *index[1:])] = -difference[selected]
         else:
             structure = (
                 data["batch"][index[0]] if wrt in {"pos", "site_feature"} else index[0]
             )
-            expected[(slice(None), *index)] = -difference[structure]
+            expected[(index[0], slice(None), *index[1:])] = -difference[structure]
     torch.testing.assert_close(
         response,
-        expected[0] if scalar else expected,
+        expected[:, 0] if scalar else expected,
         atol=FP64_CPU_REFERENCE.atol,
         rtol=FP64_CPU_REFERENCE.rtol,
     )
@@ -257,9 +257,8 @@ def test_a_zero_input_is_present_and_an_unused_target_has_zero_response():
 @fp64_only
 @pytest.mark.parametrize("wrt,per_atom", [("drive", False), ("strain", True)])
 def test_unpadding_keeps_all_components_of_each_real_response(wrt, per_atom):
-    from mace_core.graph import PaddingInfo
+    from mace_core.graph import GraphInfo, PaddingInfo, unpad_outputs
     from mace_core.observables import DEFAULT_CATALOGUE, ObservableCatalogue
-    from mace_torch.graph import unpad_outputs
 
     spec = specification(wrt, per_atom)
     catalogue = ObservableCatalogue(
@@ -269,7 +268,14 @@ def test_unpadding_keeps_all_components_of_each_real_response(wrt, per_atom):
         ResponseModel(spec), None, inputs=INPUTS, responses=[spec]
     )
     output = engine(graph(), compute=("response",))
-    real = unpad_outputs(output, PaddingInfo(1, 0, 1), catalogue=catalogue)
+    info = GraphInfo(
+        num_graphs=2,
+        num_nodes=2,
+        num_edges=0,
+        structure_sizes=(1, 1),
+        padding=PaddingInfo(1, 0, 1),
+    )
+    real = unpad_outputs(output, info, catalogue=catalogue)
     torch.testing.assert_close(
-        real.get("response"), output.get("response")[:, :1], atol=0, rtol=0
+        real.get("response"), output.get("response")[:1], atol=0, rtol=0
     )

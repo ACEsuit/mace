@@ -17,7 +17,7 @@ the package initializer and the four unregistered executable modules.
 | `mace_polar_density_cube` | `polar_density_cube.py` | `mace eval density-cube` | Native Polar model and declared density inputs. |
 | `mace_finetuning_select` | `fine_tuning_select.py` | `mace data select` | Selection also belongs to training head config. Standalone: `--config`, `--head`, `--output`. |
 | `mace_convert_device` | `convert_device.py` | `mace model convert-device` | `--model` and `--device` verify loading; writes no device-specific checkpoint. Precision is chosen at loading. |
-| `mace_e3nn_cueq` | `convert_e3nn_cueq.py` | removed | Canonical weights; choose `model.backend` when building or a supported deployment backend override. |
+| `mace_e3nn_cueq` | `convert_e3nn_cueq.py` | removed | Canonical weights; choose `runtime.backend` when building or a supported deployment backend override. |
 | `mace_cueq_to_e3nn` | `convert_cueq_e3nn.py` | removed | Same canonical checkpoint for reference and accelerated backends. |
 | `mace_active_learning_md` | `active_learning_md.py` | removed | Use ASE dynamics with the V1 calculator's committee mean and variance; the MD driver is outside V1 scope. |
 | — | `convert_e3nn_oeq.py` | removed | Backend layouts require no separate checkpoint conversion. |

@@ -259,10 +259,19 @@ def test_engine_builds_runs_before_compilation_and_restores_edge_force_order():
     "pair, key",
     [
         (
-            (lambda: BesselBasis(3.0, 3), lambda: GaussianBasis(3.0, 3)),
+            (
+                lambda: BesselBasis(3.0, 3, trainable=True),
+                lambda: GaussianBasis(3.0, 3, trainable=True),
+            ),
             "model.radial_basis.kind",
         ),
-        ((AgnesiTransform, SoftTransform), "model.distance_transform.kind"),
+        (
+            (
+                lambda: AgnesiTransform(trainable=True),
+                lambda: SoftTransform(trainable=True),
+            ),
+            "model.distance_transform.kind",
+        ),
         (
             (
                 lambda: ReferenceBackend().make_radial_mlp(
@@ -386,11 +395,11 @@ def test_a_layer_without_a_described_span_still_has_a_report_entry():
         backend, ModelConfig(num_channels=2, apply_cutoff=False), ATOMIC_NUMBERS
     )
     assert (
-        "layer 0 span: reference; op by op (a member has no complete kernel_spec)"
+        "layer 0 span: reference; op by op (backend declined this span shape)"
         in backend.report()
     )
     assert (
-        "layer 1 span: reference; op by op (a member has no complete kernel_spec)"
+        "layer 1 span: reference; op by op (backend declined this span shape)"
         in backend.report()
     )
 

@@ -1,5 +1,6 @@
-"""The data backends shipped with this package. Others register the same way."""
+"""Dataset backends shipped with mace-core.
 
-from mace_core.data.backends.xyz import XYZBackend
-
-__all__ = ["XYZBackend"]
+A format is registered through the ``mace.data_backends`` entry point group and
+resolved by :func:`mace_core.data.registry.open_dataset`; nothing imports a
+format module by name.
+"""

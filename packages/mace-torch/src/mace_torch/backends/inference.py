@@ -135,6 +135,12 @@ class PreparedInference(nn.Module):
             "save the source model's canonical checkpoint, not prepared inference"
         )
 
+    def load_canonical(self, state: Mapping[str, Tensor]) -> None:
+        raise CheckpointError(
+            "load the source model's canonical checkpoint and prepare it again; "
+            "prepared inference holds no weights of its own"
+        )
+
 
 @torch.inference_mode(False)
 def prepare_inference(

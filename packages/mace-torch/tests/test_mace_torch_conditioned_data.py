@@ -136,7 +136,7 @@ def test_conditioned_checkpoint_cli_calculator_padding_and_cache(
         cutoff=loaded.r_max,
         z_table=loaded.z_table,
         targets=(),
-        features=config.model.feature_storages,
+        features=config.model.feature_declarations,
     )
     graph = (
         next(iter(make_loader(dataset, batch_size=6, shuffle=False))).to(device).graph
@@ -260,7 +260,7 @@ def test_conditioned_checkpoint_cli_calculator_padding_and_cache(
         z_table=foundation.z_table,
         cutoff=loaded.r_max,
         head_index=0,
-        features=config.model.feature_storages,
+        features=config.model.feature_declarations,
         batch_size=3,
     )
     close([item.properties["energy"] for item in labelled], expected_energy)

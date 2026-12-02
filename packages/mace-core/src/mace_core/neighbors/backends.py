@@ -1,18 +1,60 @@
-"""Neighbour-list providers, config and entry-point resolution.
+"""Neighbour-list backends: the protocol, the registry and the config section.
 
-Host providers receive ``SearchGeometry`` and return numpy ``(edge_index,
-unit_shifts)`` arrays matching the all-pairs edge set. Framework groups add
-device providers; their framework owns the tensor protocol. The core decides
-the effective cell through ``search_geometry`` for both kinds.
+A backend finds the edges and nothing else. It receives the
+:class:`~mace_core.neighbors.geometry.SearchGeometry` the graph builder already
+computed and returns ``(edge_index, unit_shifts)``; the shifts, measured in the
+cell the graph carries, are filled in afterwards by
+:func:`~mace_core.neighbors.neighborhood.get_neighborhood`, the same way
+whichever backend ran. Swapping backends is therefore a choice about speed and
+robustness and never about the numbers: every registered backend has to
+reproduce the all-pairs edge set.
 
-Listing imports all providers and records failures; named resolution imports
-only the requested provider and raises on failure. Identical registrations
-coalesce; conflicting names raise before imports.
+Backends register through the entry point group ``mace.neighbor_backends``,
+the same way kernel backends do, so one can live in its own distribution. The
+providers registered there return numpy arrays and import no framework.
 
-Graph builders resolve a provider once and reuse it. Each framework supplies
-its default; standalone core defaults to ``all_pairs``. Core optionally provides
-``matscipy``; mace-torch provides ``vesin`` because importing it may import torch.
-Provider choice changes performance, not the edge set or model state.
+**Discovery records failures; resolution raises.** A backend whose import fails
+is listed with the reason. Asking for it by name raises with that reason,
+because substituting another one would hide that the request was not met.
+
+**A name is registered once.** Two entry points under one name would resolve by
+install order. Two that name the same object are one registration; two that
+name different objects raise wherever discovery runs.
+
+**Resolving a name imports one backend.** Listing imports every registered
+backend, because that is how it learns which ones fail; a backend that sets up
+a device at import pays for it there. :func:`get_neighbor_backend` reads the
+metadata of all of them and imports only the one it names.
+
+**One default per framework; anything else is asked for by name.** A config
+section that names no backend gets the default of the framework building the
+graphs, which it passes to :func:`resolve_neighbor_backend`; ``all_pairs``
+when no framework is involved. A named backend is used as named. Either is
+built or refused, never replaced by another. Only ``all_pairs`` is
+guaranteed by ``mace-core``. ``matscipy`` is its extra of the same name;
+``vesin`` is registered by mace-torch, because importing vesin also imports
+torch whenever torch is installed. Each framework package requires the
+library of its default. The choice never changes a number, since every
+backend returns the same edge set, so it is not part of a model's state.
+
+**A backend declares what it supports.** :meth:`NeighborListBackend.capabilities`
+names its devices, the edge order it guarantees and whether it is stateful,
+and :func:`neighbor_capabilities` checks the declaration when the backend is
+resolved. A stateless backend may also search several structures at once
+(:class:`BatchedNeighborListBackend`). A framework registers device backends
+in its own group, ``mace.neighbor_backends.<framework>``, whose tensor
+protocol that framework owns; :func:`get_neighbor_backend` reads it beside the
+host group when asked for that framework.
+
+**``stored`` is not a backend.** ``kind = "stored"`` reads the neighbour lists
+a dataset was prepared with and searches nothing, so asking for it as a search
+backend raises rather than searching with the default. A graph builder asks
+:func:`resolve_neighbor_search`, which answers ``None`` for it, and reads the
+lists with :func:`mace_core.data.structure_neighbors`.
+
+**Resolve once.** A graph builder resolves its backend when it is set up and
+hands the object to every
+:func:`~mace_core.neighbors.neighborhood.get_neighborhood` call.
 """
 
 from __future__ import annotations
@@ -33,6 +75,7 @@ from mace_core.neighbors.geometry import SearchGeometry
 __all__ = [
     "DEFAULT_NEIGHBOR_BACKEND",
     "NEIGHBOR_BACKEND_GROUP",
+    "STORED_NEIGHBOR_LIST",
     "BatchedNeighborListBackend",
     "DiscoveredNeighborBackend",
     "DuplicateNeighborBackendError",
@@ -43,6 +86,7 @@ __all__ = [
     "get_neighbor_backend",
     "neighbor_capabilities",
     "resolve_neighbor_backend",
+    "resolve_neighbor_search",
 ]
 
 #: The entry point group framework-free neighbour-list providers register in.
@@ -51,6 +95,10 @@ NEIGHBOR_BACKEND_GROUP = "mace.neighbor_backends"
 #: The backend used when the config names none and no framework passes its
 #: own default. It ships with ``mace-core`` and needs nothing beyond numpy.
 DEFAULT_NEIGHBOR_BACKEND = "all_pairs"
+
+#: The ``kind`` that reads the lists stored with a dataset instead of
+#: searching, so no backend can be registered under it.
+STORED_NEIGHBOR_LIST = "stored"
 
 
 @runtime_checkable
@@ -64,10 +112,6 @@ class NeighborListBackend(Protocol):
     the validated section. A factory without one is called with no arguments
     and accepts no settings.
     """
-
-    def capabilities(self) -> NeighborListCapabilities:
-        """Declare supported devices, edge ordering and statefulness."""
-        ...
 
     def search(
         self, positions: np.ndarray, cutoff: float, geometry: SearchGeometry
@@ -113,12 +157,26 @@ class BatchedNeighborListBackend(Protocol):
 def neighbor_capabilities(
     backend: NeighborListBackend, name: str
 ) -> NeighborListCapabilities:
-    """Read and validate the provider's required capability declaration."""
+    """What the backend declares it supports, checked.
+
+    A backend may declare its devices, edge order and statefulness with a
+    ``capabilities()`` method. One without it is taken as a stateless host
+    search with no guaranteed edge order.
+
+    Raises:
+        NeighborBackendNotAvailableError: if the backend has no ``search``, its
+            declaration is not a :class:`NeighborListCapabilities`, or a
+            stateful backend also offers ``search_batch``.
+    """
     if not isinstance(backend, NeighborListBackend):
         raise NeighborBackendNotAvailableError(
-            f"neighbour provider {name!r} must define capabilities() and search()"
+            f"neighbour provider {name!r} has no search(positions, cutoff, "
+            f"geometry) method."
         )
-    capabilities = backend.capabilities()
+    declare = getattr(backend, "capabilities", None)
+    if not callable(declare):
+        return NeighborListCapabilities(name)
+    capabilities = declare()
     if not isinstance(capabilities, NeighborListCapabilities):
         raise NeighborBackendNotAvailableError(
             f"neighbour provider {name!r} must declare NeighborListCapabilities."
@@ -147,7 +205,10 @@ class NeighborListConfig(ConfigSection):
             stay a mapping here because a backend in its own distribution
             declares fields this schema cannot know. A backend without a
             section accepts none, and settings are only accepted with a
-            ``kind``, because they belong to one backend.
+            ``kind``, because they belong to one backend. ``"stored"``
+            searches nothing: every structure's list is read from the
+            dataset, which must have been prepared with lists at the model's
+            cutoff.
     """
 
     kind: str | None = None
@@ -171,6 +232,12 @@ class NeighborListConfig(ConfigSection):
                 f"neighbor_list.settings {sorted(self.settings)} are given "
                 f"without neighbor_list.kind. Settings belong to one backend; "
                 f"name it."
+            )
+        if self.settings and self.kind == STORED_NEIGHBOR_LIST:
+            raise ValueError(
+                f"neighbor_list.settings {sorted(self.settings)} are given with "
+                f"kind {STORED_NEIGHBOR_LIST!r}, which searches nothing and "
+                f"takes no settings."
             )
         return self
 
@@ -223,6 +290,13 @@ def _registered(framework: str | None = None) -> dict[str, Any]:
 
 
 def _load(name: str, entry: Any) -> DiscoveredNeighborBackend:
+    if name == STORED_NEIGHBOR_LIST:
+        return DiscoveredNeighborBackend(
+            name,
+            False,
+            f"{STORED_NEIGHBOR_LIST!r} is reserved for the lists stored with a "
+            f"dataset; register under another name",
+        )
     factory, reason = load_entry_point(entry)
     group = getattr(entry, "group", NEIGHBOR_BACKEND_GROUP)
     framework = (
@@ -270,13 +344,20 @@ def get_neighbor_backend(
             is responsible for using that framework's search protocol.
 
     Raises:
-        NeighborBackendNotAvailableError: if no backend of that name is
-            registered, if it failed to import, if the settings are not valid
-            for it, or if what it built does not implement
-            :class:`NeighborListBackend`. The message says which.
+        NeighborBackendNotAvailableError: if ``name`` is ``"stored"``, if no
+            backend of that name is registered, if it failed to import, if
+            the settings are not valid for it, or if what it built does not
+            implement :class:`NeighborListBackend`. The message says which.
         DuplicateNeighborBackendError: if two entry points register different
             objects under one name.
     """
+    if name == STORED_NEIGHBOR_LIST:
+        raise NeighborBackendNotAvailableError(
+            f"{STORED_NEIGHBOR_LIST!r} is not a search backend: it reads the "
+            f"neighbour lists stored with the dataset, and no backend searches in "
+            f"its place. Ask resolve_neighbor_search, which answers None for it, "
+            f"and read the lists with mace_core.data.structure_neighbors."
+        )
     registered = _registered(framework)
     if name not in registered:
         raise NeighborBackendNotAvailableError(
@@ -331,9 +412,10 @@ def resolve_neighbor_backend(
         default: The framework's default, used when the config names none.
 
     Raises:
-        NeighborBackendNotAvailableError: if the backend is not registered,
-            did not import or refused its settings, as
-            :func:`get_neighbor_backend` does. No other backend is tried.
+        NeighborBackendNotAvailableError: if the config names ``"stored"``,
+            or the backend is not registered, did not import or refused its
+            settings, as :func:`get_neighbor_backend` does. No other backend
+            is tried.
         DuplicateNeighborBackendError: if two entry points register different
             objects under one name.
     """
@@ -341,3 +423,22 @@ def resolve_neighbor_backend(
     if config.kind is None:
         return get_neighbor_backend(default)
     return get_neighbor_backend(config.kind, config.settings)
+
+
+def resolve_neighbor_search(
+    config: NeighborListConfig | None = None, default: str = DEFAULT_NEIGHBOR_BACKEND
+) -> NeighborListBackend | None:
+    """The backend that searches, or ``None`` when the lists are read instead.
+
+    ``None`` for ``kind = "stored"``, whose lists
+    :func:`mace_core.data.structure_neighbors` reads from the dataset; ``default``
+    is then not consulted. Any other config resolves as
+    :func:`resolve_neighbor_backend` does.
+
+    Raises:
+        NeighborBackendNotAvailableError: as :func:`resolve_neighbor_backend`.
+        DuplicateNeighborBackendError: as :func:`resolve_neighbor_backend`.
+    """
+    if config is not None and config.kind == STORED_NEIGHBOR_LIST:
+        return None
+    return resolve_neighbor_backend(config, default)

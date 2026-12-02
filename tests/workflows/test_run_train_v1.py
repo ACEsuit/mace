@@ -153,8 +153,11 @@ def test_the_tiny_task_trains_on_the_v1_engine(tmp_path):
     assert (tmp_path / "tiny.json").is_file()
     losses = validation_losses(tmp_path)
     assert len(losses) == 4
-    assert losses[3] < losses[0]
     initial = training_records(tmp_path)[0]
+    # The forces are noise around the geometry, so no epoch is expected to
+    # beat another; the run keeps its best epoch, which has to improve on the
+    # model it started from.
+    assert min(losses.values()) < initial["loss"]
     assert (initial["epoch"], initial["mode"], initial["head"]) == (
         None,
         "valid",

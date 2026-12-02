@@ -10,6 +10,7 @@ OxidationDependentSymmetricPredictionSourceBlock at
 import math
 
 import torch
+from mace_core.clebsch_gordan.irreps import Irreps
 from mace_core.config.local_sources import LocalSplitChargeConfig
 from mace_core.config.model import ModelConfig
 from mace_core.kernels.precision import Precision
@@ -20,9 +21,9 @@ from mace_core.kernels.specs import (
 )
 from torch import Tensor, nn
 
-from mace_torch.backends.layout import expanded_irreps, layout_of
+from mace_torch.backends import require_built
+from mace_torch.backends.layout import layout_of
 from mace_torch.nn.field import ScalarModulation
-from mace_torch.nn.interaction import _radial_network
 from mace_torch.nn.local_sources import OxidationEmbedding
 
 
@@ -35,7 +36,7 @@ class ChargeTransfer(nn.Module):
         super().__init__()
         self.channels = config.num_channels
         self.compressed = compressed
-        node_irreps = expanded_irreps(config.node_irreps, self.channels)
+        node_irreps = str(Irreps.parse(config.node_irreps).with_channels(self.channels))
         edge_irreps = "+".join(
             f"{degree}{'e' if degree % 2 == 0 else 'o'}"
             for degree in range(config.max_ell + 1)
@@ -56,7 +57,7 @@ class ChargeTransfer(nn.Module):
         self.sender = backend.make_linear(linear)
         self.receiver = backend.make_linear(linear)
         self.product = backend.make_channelwise_tp_conv(kernel_spec)
-        self.radial = _radial_network(
+        self.radial = require_built(
             backend,
             RadialMLPSpec(
                 channels=(
@@ -74,7 +75,9 @@ class ChargeTransfer(nn.Module):
             LinearSpec(
                 irreps_in=f"{self.channels}x0e"
                 if compressed
-                else expanded_irreps(kernel_spec.irreps_paths, self.channels),
+                else str(
+                    Irreps.parse(kernel_spec.irreps_paths).with_channels(self.channels)
+                ),
                 irreps_out="0e",
                 precision=precision,
             )
@@ -122,7 +125,9 @@ class SplitChargeSource(nn.Module):
         )
         self.modulation = (
             ScalarModulation(
-                expanded_irreps(config.node_irreps, config.num_channels),
+                str(
+                    Irreps.parse(config.node_irreps).with_channels(config.num_channels)
+                ),
                 config.num_channels,
                 feature_layout=layout_of(backend),
             )
@@ -132,7 +137,11 @@ class SplitChargeSource(nn.Module):
         self.density_map = (
             backend.make_linear(
                 LinearSpec(
-                    irreps_in=expanded_irreps(config.node_irreps, config.num_channels),
+                    irreps_in=str(
+                        Irreps.parse(config.node_irreps).with_channels(
+                            config.num_channels
+                        )
+                    ),
                     irreps_out="+".join(
                         f"{ell}{'e' if ell % 2 == 0 else 'o'}"
                         for ell in range(1, degree + 1)

@@ -38,6 +38,7 @@ from mace_core.kernels.specs import LinearSpec
 from torch import Tensor, nn
 
 from mace_torch.backends import layout
+from mace_torch.kernels.canonical import SavedParameters
 from mace_torch.nn.gate import ScalarActivation
 
 __all__ = [
@@ -73,7 +74,11 @@ def _scalar_channels(irreps: str) -> int:
     )
 
 
-class _AccumulatingLayerNorm(nn.LayerNorm):
+class _SavedLinear(SavedParameters, nn.Linear):
+    """A linear layer that saves its own weight and bias."""
+
+
+class _AccumulatingLayerNorm(SavedParameters, nn.LayerNorm):
     """Layer normalization with the configured reduction floor.
 
     Polar density updates can feed values near 1e19 into this reduction.
@@ -111,7 +116,7 @@ class LayerNormMLP(nn.Module):
         super().__init__()
         layers: list[nn.Module] = []
         for index, (width_in, width_out) in enumerate(itertools.pairwise(widths)):
-            layers.append(nn.Linear(width_in, width_out, bias=True))
+            layers.append(_SavedLinear(width_in, width_out, bias=True))
             if index < len(widths) - 2:
                 layers.append(_AccumulatingLayerNorm(width_out, accumulate))
                 layers.append(nn.SiLU())
@@ -121,13 +126,11 @@ class LayerNormMLP(nn.Module):
         return self.net(inputs)
 
     def to_canonical(self) -> dict[str, Tensor]:
-        """Each layer's parameters, under ``<layer>.<name>``."""
-        return {name: value.detach() for name, value in self.net.named_parameters()}
+        """Nothing of its own: each layer saves its own parameters."""
+        return {}
 
     def load_canonical(self, state: dict[str, Tensor]) -> None:
-        with torch.no_grad():
-            for name, value in self.net.named_parameters():
-                value.copy_(state[name])
+        """Nothing to put back; see :meth:`to_canonical`."""
 
     def initialize_weights(self, seed: int) -> None:
         """The usual draw for a linear, uniform within ``1 / sqrt(fan_in)``,

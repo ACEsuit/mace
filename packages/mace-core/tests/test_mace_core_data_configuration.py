@@ -22,17 +22,16 @@ from ase import Atoms
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.stress import voigt_6_to_full_3x3_stress
 from mace_core.data import (
-    AtomicNumberTable,
     Configuration,
     DefaultKeys,
     EmbeddingFeatureSpec,
     KeySpecification,
-    atomic_number_table_from_zs,
     configuration_from_atoms,
     group_by_config_type,
     random_train_valid_split,
     read_configurations,
 )
+from mace_core.elements import AtomicNumberTable, atomic_number_table_from_zs
 
 #: The default file keys, where each is stored and the shape of one value (of
 #: one atom's entry, for a per-atom property), written out rather than read
@@ -881,6 +880,24 @@ def test_a_reserved_key_with_nothing_to_recover_yields_none(tmp_path):
     assert config.property_weights["energy"] == 1.0
 
 
+def test_a_reserved_key_is_rewritten_onto_its_default_spelling():
+    """The rewrite has to land where the parser then looks.
+
+    Spelled once, on the key table. A second copy here would keep saying
+    `REF_energy` while the table moved. The dipole is the exception: its
+    default spelling is the reserved one, so it is what gets rewritten.
+    """
+    from mace_core.data.xyz import _RESERVED_KEYS
+
+    for name, reserved in _RESERVED_KEYS.items():
+        default = DefaultKeys[name.upper()].value
+        if reserved.convention:
+            assert reserved.reserved == default
+            assert reserved.rewritten != default
+        else:
+            assert reserved.rewritten == default
+
+
 # ---------------------------------------------------------------------------
 # The presence check
 # ---------------------------------------------------------------------------
@@ -1182,11 +1199,6 @@ def test_grouping_reads_an_absent_head_as_the_empty_string():
     assert config.head == ""
 
 
-# ---------------------------------------------------------------------------
-# The element table
-# ---------------------------------------------------------------------------
-
-
 def test_the_factory_sorts_and_de_duplicates():
     table = atomic_number_table_from_zs([8, 1, 8, 6, 1])
     assert list(table.zs) == [1, 6, 8]
@@ -1252,21 +1264,3 @@ def test_an_undeclared_property_is_not_labelled_either():
     )
     with pytest.raises(ValueError, match="not a declared property"):
         configuration.is_labelled("a_property_nobody_declared")
-
-
-def test_a_reserved_key_is_rewritten_onto_its_default_spelling():
-    """The rewrite has to land where the parser then looks.
-
-    Spelled once, on the key table. A second copy here would keep saying
-    `REF_energy` while the table moved. The dipole is the exception: its
-    default spelling is the reserved one, so it is what gets rewritten.
-    """
-    from mace_core.data.xyz import _RESERVED_KEYS
-
-    for name, reserved in _RESERVED_KEYS.items():
-        default = DefaultKeys[name.upper()].value
-        if reserved.convention:
-            assert reserved.reserved == default
-            assert reserved.rewritten != default
-        else:
-            assert reserved.rewritten == default

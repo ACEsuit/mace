@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ import numpy as np
 from flax import nnx
 from mace_core.artifacts import resolve_checkpoint
 from mace_core.config.resolved import ResolvedConfig
+from mace_core.kernels.precision import Precision
 from mace_core.kernels.registry import get_backend
 from mace_core.metadata import ModelMetadata
 from mace_core.model_registry import get_model
@@ -47,7 +49,7 @@ class ApplyFn:
     elements: tuple[int, ...]
 
     @property
-    def dtype(self) -> str:
+    def dtype(self) -> Precision:
         return self.config.precision.model
 
     def __call__(
@@ -77,8 +79,10 @@ def _architecture(config: ResolvedConfig) -> None:
         )
     if model.model not in {"plain", "scale_shift"}:
         missing.append(f"model={model.model}")
-    for name in ("interaction_first", "interaction"):
-        value = getattr(model, name)
+    for name, value in (
+        ("interaction_first", model.interaction_of(0)),
+        ("interaction", model.interaction),
+    ):
         if value not in SUPPORTED_INTERACTIONS:
             missing.append(f"{name}={value}")
     if model.radial_basis.kind != "bessel":
@@ -128,6 +132,59 @@ def _paths(reference: str | Path) -> tuple[Path, Path]:
     except ValueError as error:
         raise ModelLoadError(str(error)) from error
     return files.metadata, files.tensors
+
+
+#: Operators holding only constants the model derives from its config. A
+#: checkpoint saves those only when they are trained, so a value it leaves out
+#: is the one the model was built with.
+_DERIVED_CONSTANTS = (
+    "model.backbone.radial_embedding.basis",
+    "model.backbone.radial_embedding.distance_transform",
+    "model.repulsion",
+)
+
+
+def _in_this_layout(
+    state: dict[str, dict[str, Any]],
+    expected: Mapping[str, Any],
+    elements: tuple[int, ...],
+) -> dict[str, dict[str, Any]]:
+    """A checkpoint's tensors in the components this model holds.
+
+    The torch engine saves the element embedding as ``element_embedding``,
+    the element table beside a ``[n_elements, num_channels]`` weight, where
+    this model holds the same map as a linear ``node_embedding`` whose flat
+    weight has the channels outermost. Constants it does not train are left
+    out of the checkpoint and come from the model as built.
+
+    Raises:
+        ModelLoadError: If the saved element table is not the record's.
+    """
+    state = {path: dict(values) for path, values in state.items()}
+    embedding, linear = (
+        "model.backbone.element_embedding",
+        "model.backbone.node_embedding",
+    )
+    if embedding in state and linear in expected and linear not in state:
+        saved = state.pop(embedding)
+        if tuple(int(z) for z in np.asarray(saved["atomic_numbers"])) != elements:
+            raise ModelLoadError(
+                f"{embedding}: element table {saved['atomic_numbers'].tolist()} "
+                f"is not the record's {list(elements)}"
+            )
+        defaults = expected[linear].to_canonical()
+        weight = np.asarray(saved["weight"])
+        state[linear] = {
+            "weight": weight.T.reshape(defaults["weight"].shape),
+            "bias": np.zeros(defaults["bias"].shape, dtype=weight.dtype),
+        }
+    for path in _DERIVED_CONSTANTS:
+        if path in expected:
+            built = expected[path].to_canonical()
+            saved = state.setdefault(path, {})
+            for name, value in built.items():
+                saved.setdefault(name, np.asarray(value))
+    return state
 
 
 def load_model(
@@ -185,7 +242,7 @@ def load_model(
     config = config.model_copy(
         update={
             "precision": precision,
-            "model": config.model.model_copy(update={"backend": backend}),
+            "runtime": config.runtime.model_copy(update={"backend": backend}),
         }
     )
     model = MACEModel(
@@ -203,6 +260,7 @@ def load_model(
     state = {}
     for entry in document.tensors:
         state.setdefault(entry.module, {})[entry.name] = flat[entry.key]
+    state = _in_this_layout(state, expected, elements)
     if set(state) != set(expected):
         raise ModelLoadError(
             "canonical operators differ; "

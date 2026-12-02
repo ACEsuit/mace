@@ -66,8 +66,9 @@ from mace_torch.backends.radial import (
     GaussianBasis,
     PolynomialCutoff,
 )
-from mace_torch.canonical import require_member_state
+from mace_torch.kernels.canonical import require_member_state
 from mace_torch.kernels.contraction import monomial_basis, symmetric_contraction_grouped
+from mace_torch.kernels.initialization import standard_normal_like
 from mace_torch.kernels.ops import (
     channelwise_tp_conv,
     equivariant_linear,
@@ -85,7 +86,7 @@ __all__ = [
 #: The torch dtype of each precision name this backend computes in.
 TORCH_DTYPES = {"float64": torch.float64, "float32": torch.float32}
 
-#: The two bases, by the name a kernel_spec records. A lookup rather than a
+#: The two bases, by the name a kernel specification records. A lookup rather than a
 #: conditional, so a name outside the set raises instead of selecting the
 #: fallback branch.
 _BASIS_BUILDERS = {
@@ -172,26 +173,6 @@ def _skip_path_normalizations(kernel_spec: FullyConnectedTPSpec) -> list[float]:
     return scales
 
 
-def _draw(like: Tensor, seed: int) -> Tensor:
-    """A standard normal shaped, typed and placed like ``like``.
-
-    Its own generator rather than the global one: a model's weights must not
-    depend on how many random numbers anything else drew first, which is what
-    makes a run reproducible from its recorded seed.
-
-    Drawn on the host and moved, never drawn on the device. A device generator
-    seeded the same way produces different numbers, so drawing where the model
-    happens to live would make a recorded seed rebuild a different model on a
-    different machine. It is moved rather than left behind because a model that
-    has been sent to a device has its buffers there, and multiplying a host
-    tensor by one of them is a device mismatch.
-    """
-    generator = torch.Generator().manual_seed(seed)
-    return torch.randn(like.shape, generator=generator, dtype=torch.float64).to(
-        device=like.device, dtype=like.dtype
-    )
-
-
 class ReferenceLinear(nn.Module):
     """An equivariant linear map with first-class bias.
 
@@ -214,10 +195,18 @@ class ReferenceLinear(nn.Module):
         rows, columns, sources, count, bias_rows = _linear_plan(kernel_spec)
         dtype = TORCH_DTYPES[kernel_spec.precision]
         self.dim_out = Irreps.parse(kernel_spec.irreps_out).dimension
-        self.register_buffer("row", torch.tensor(rows, dtype=torch.long))
-        self.register_buffer("column", torch.tensor(columns, dtype=torch.long))
-        self.register_buffer("source", torch.tensor(sources, dtype=torch.long))
-        self.register_buffer("bias_row", torch.tensor(bias_rows, dtype=torch.long))
+        self.register_buffer(
+            "row", torch.tensor(rows, dtype=torch.long), persistent=False
+        )
+        self.register_buffer(
+            "column", torch.tensor(columns, dtype=torch.long), persistent=False
+        )
+        self.register_buffer(
+            "source", torch.tensor(sources, dtype=torch.long), persistent=False
+        )
+        self.register_buffer(
+            "bias_row", torch.tensor(bias_rows, dtype=torch.long), persistent=False
+        )
         self.weight = nn.Parameter(torch.zeros(count, dtype=dtype))
         self.bias = nn.Parameter(torch.zeros(len(bias_rows), dtype=dtype))
         self.register_buffer(
@@ -252,7 +241,7 @@ class ReferenceLinear(nn.Module):
         structure. The frozen tree's linear does the same.
         """
         with torch.no_grad():
-            self.weight.copy_(_draw(self.weight, seed))
+            self.weight.copy_(standard_normal_like(self.weight, seed))
             self.bias.zero_()
 
     def to_canonical(self) -> dict[str, Tensor]:
@@ -356,7 +345,9 @@ class ReferenceSymmetricContraction(nn.Module):
         with torch.no_grad():
             for position, parameter in enumerate(self.weights):
                 scale = symmetric_contraction_initial_scale(int(parameter.shape[1]))
-                parameter.copy_(_draw(parameter, seed + position) * scale)
+                parameter.copy_(
+                    standard_normal_like(parameter, seed + position) * scale
+                )
 
     def forward(self, features: Tensor, element: Tensor) -> Tensor:
         """Grouped features in and out.
@@ -597,9 +588,15 @@ class ReferenceFullyConnectedTP(nn.Module):
         )
         self.num_scalars = second.dimension
         self.dim_out = Irreps.parse(kernel_spec.irreps_out).dimension
-        self.register_buffer("row", torch.tensor(rows, dtype=torch.long))
-        self.register_buffer("column", torch.tensor(columns, dtype=torch.long))
-        self.register_buffer("source", torch.tensor(sources, dtype=torch.long))
+        self.register_buffer(
+            "row", torch.tensor(rows, dtype=torch.long), persistent=False
+        )
+        self.register_buffer(
+            "column", torch.tensor(columns, dtype=torch.long), persistent=False
+        )
+        self.register_buffer(
+            "source", torch.tensor(sources, dtype=torch.long), persistent=False
+        )
         self.weight = nn.Parameter(torch.zeros(self.num_scalars, count, dtype=dtype))
         self.register_buffer(
             "path_normalization",
@@ -633,7 +630,7 @@ class ReferenceFullyConnectedTP(nn.Module):
     def initialize_weights(self, seed: int) -> None:
         """A standard normal, unscaled, since the forward applies the fan-in."""
         with torch.no_grad():
-            self.weight.copy_(_draw(self.weight, seed))
+            self.weight.copy_(standard_normal_like(self.weight, seed))
 
     def to_canonical(self) -> dict[str, Tensor]:
         return {"weight": self.weight.detach()}
@@ -678,11 +675,13 @@ class ReferenceSphericalHarmonics(nn.Module):
 
 
 class ReferenceRadialBasis(nn.Module):
-    """The radial embedding and its optional cutoff envelope.
+    """The radial embedding, enveloped by the polynomial cutoff when the
+    specification applies it.
 
-    Built and computed in the kernel specification's precision, never in the process
-    default dtype. ``apply_cutoff`` multiplies by a polynomial envelope of
-    the kernel_spec's ``cutoff_order``.
+    Built and computed in the specification's precision, never in the process
+    default dtype. The envelope is a polynomial cutoff of the specification's
+    ``cutoff_order``, held as ``cutoff`` so that a caller can evaluate it on
+    lengths the basis does not see.
     """
 
     def __init__(self, kernel_spec: RadialBasisSpec) -> None:
@@ -716,19 +715,25 @@ class ReferenceRadialBasis(nn.Module):
             kernel_spec.cutoff, kernel_spec.cutoff_order, dtype=self.dtype
         )
 
+    @property
+    def num_basis(self) -> int:
+        return self.kernel_spec.num_basis
+
     def forward(self, lengths: Tensor, envelope: Tensor | None = None) -> Tensor:
         """``[n_edges, 1]`` lengths in Angstrom -> ``[n_edges, num_basis]``.
 
-        ``envelope``, when supplied, is the cutoff on the raw distances,
-        before a distance transform. It has shape ``[n_edges, 1]``.
+        ``envelope``, ``[n_edges, 1]``, is the cutoff already evaluated on the
+        raw lengths. A distance transform changes the lengths the basis sees
+        and never the cutoff's argument, so a caller that transformed them
+        hands the envelope in; without one it is evaluated on ``lengths``.
         """
         lengths = lengths.to(self.dtype)
         features = self.basis(lengths)
-        if self.kernel_spec.apply_cutoff:
-            features = features * (
-                self.cutoff(lengths) if envelope is None else envelope
-            )
-        return features
+        if not self.kernel_spec.apply_cutoff:
+            return features
+        if envelope is None:
+            return features * self.cutoff(lengths)
+        return features * envelope.to(self.dtype)
 
     def canonical_components(self) -> dict[str, nn.Module]:
         return {"basis": self.basis, "cutoff": self.cutoff}
@@ -803,7 +808,7 @@ class ReferenceNormalizedSiluMLP(nn.Module):
         fan-in. Each layer draws from ``seed`` plus its position."""
         with torch.no_grad():
             for index, weight in enumerate(self.weights):
-                weight.copy_(_draw(weight, seed + index))
+                weight.copy_(standard_normal_like(weight, seed + index))
 
     def to_canonical(self) -> dict[str, Tensor]:
         """A view: ``layer_{i}``, one raw matrix per layer."""
@@ -946,7 +951,7 @@ class ReferenceLayerNormSiluMLP(nn.Module):
         return {"model.radial_mlp": self.kernel_spec.kind}
 
 
-#: The radial MLP classes, by the kind a kernel_spec records.
+#: The radial MLP classes, by the kind a kernel specification records.
 _RADIAL_MLPS: dict[
     str, type[ReferenceNormalizedSiluMLP] | type[ReferenceLayerNormSiluMLP]
 ] = {
@@ -997,7 +1002,7 @@ class ReferenceBackend:
             devices=frozenset({"cpu", "cuda"}),
             dtypes=frozenset({"float64", "float32"}),
             max_lmax=0,
-            weight_layouts=frozenset({"mul_ir"}),
+            layouts=frozenset({"mul_ir"}),
             activation_layouts=frozenset({"mul_ir", "ir_mul"}),
             bases=frozenset({"reduced", "full"}),
             supports_double_backward=True,

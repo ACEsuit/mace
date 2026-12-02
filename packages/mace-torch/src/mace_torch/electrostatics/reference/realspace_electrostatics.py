@@ -170,13 +170,19 @@ class RealSpaceFiniteDiffereneEnergy(torch.nn.Module):
 
         self.offset = offset
         self.register_buffer(
-            "x", torch.tensor([offset, 0.0, 0.0], dtype=torch.get_default_dtype())
+            "x",
+            torch.tensor([offset, 0.0, 0.0], dtype=torch.get_default_dtype()),
+            persistent=False,
         )
         self.register_buffer(
-            "y", torch.tensor([0.0, offset, 0.0], dtype=torch.get_default_dtype())
+            "y",
+            torch.tensor([0.0, offset, 0.0], dtype=torch.get_default_dtype()),
+            persistent=False,
         )
         self.register_buffer(
-            "z", torch.tensor([0.0, 0.0, offset], dtype=torch.get_default_dtype())
+            "z",
+            torch.tensor([0.0, 0.0, offset], dtype=torch.get_default_dtype()),
+            persistent=False,
         )
 
     def energy_l0(
@@ -357,17 +363,25 @@ class RealSpaceFiniteDifferenceElectrostaticFeatures(torch.nn.Module):
         total_width_factors = torch.pow(
             (density_smearing_width**2 + projection_smearing_widths_tensor**2) / 2, 0.5
         )
-        self.register_buffer("total_width_factors", total_width_factors)
+        self.register_buffer(
+            "total_width_factors", total_width_factors, persistent=False
+        )
 
         self.offset = offset
         self.register_buffer(
-            "x", torch.tensor([offset, 0.0, 0.0], dtype=torch.get_default_dtype())
+            "x",
+            torch.tensor([offset, 0.0, 0.0], dtype=torch.get_default_dtype()),
+            persistent=False,
         )
         self.register_buffer(
-            "y", torch.tensor([0.0, offset, 0.0], dtype=torch.get_default_dtype())
+            "y",
+            torch.tensor([0.0, offset, 0.0], dtype=torch.get_default_dtype()),
+            persistent=False,
         )
         self.register_buffer(
-            "z", torch.tensor([0.0, 0.0, offset], dtype=torch.get_default_dtype())
+            "z",
+            torch.tensor([0.0, 0.0, offset], dtype=torch.get_default_dtype()),
+            persistent=False,
         )
 
         l0_factors = [
@@ -376,7 +390,9 @@ class RealSpaceFiniteDifferenceElectrostaticFeatures(torch.nn.Module):
             for sigma in projection_smearing_widths
         ]
         self.register_buffer(
-            "l0_factors", torch.tensor(l0_factors, dtype=torch.get_default_dtype())
+            "l0_factors",
+            torch.tensor(l0_factors, dtype=torch.get_default_dtype()),
+            persistent=False,
         )
         l1_factors = [
             3**0.5
@@ -389,7 +405,9 @@ class RealSpaceFiniteDifferenceElectrostaticFeatures(torch.nn.Module):
             for sigma in projection_smearing_widths
         ]
         self.register_buffer(
-            "l1_factors", torch.tensor(l1_factors, dtype=torch.get_default_dtype())
+            "l1_factors",
+            torch.tensor(l1_factors, dtype=torch.get_default_dtype()),
+            persistent=False,
         )
 
     def call_density_0_feats_0(

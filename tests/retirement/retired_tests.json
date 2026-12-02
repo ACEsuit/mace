@@ -1634,12 +1634,12 @@
       ],
       "coverage_group": "backend",
       "native_successors": [
-        "packages/mace-core/tests/test_data_backend_conformance.py::test_a_damaged_lmdb_row_raises_naming_its_database_and_index",
-        "packages/mace-core/tests/test_data_backend_conformance.py::test_an_lmdb_row_s_calculator_labels_become_its_properties",
-        "packages/mace-core/tests/test_data_backend_conformance.py::test_the_legacy_statistics_parse_follows_a_named_energies_file",
-        "packages/mace-core/tests/test_data_backend_conformance.py::test_uneven_shards_are_counted_exactly",
-        "packages/mace-core/tests/test_data_shard_format.py::test_every_field_and_property_round_trips",
-        "packages/mace-core/tests/test_data_shard_format.py::test_the_manifest_is_real_json_with_real_types"
+        "packages/mace-core/tests/test_mace_core_data_backend_conformance.py::test_a_corrupt_lmdb_row_raises_naming_the_database_and_index",
+        "packages/mace-core/tests/test_mace_core_data_backend_conformance.py::test_an_lmdb_row_s_calculator_labels_become_its_properties",
+        "packages/mace-core/tests/test_mace_core_shard_format.py::test_the_legacy_statistics_shim_follows_an_energies_file",
+        "packages/mace-core/tests/test_mace_core_shard_format.py::test_uneven_shards_have_an_exact_length_in_both_hdf5_formats",
+        "packages/mace-core/tests/test_mace_core_data_backend_conformance.py::test_the_v2_round_trip_reproduces_every_field",
+        "packages/mace-core/tests/test_mace_core_shard_format.py::test_the_statistics_round_trip_through_json_with_real_types"
       ],
       "mapping": "Feature-inventory native pins where available; otherwise the family-level replacement gate. This is not a claim of literal test-for-test identity."
     },
@@ -2876,7 +2876,7 @@
       "coverage_group": "data",
       "native_successors": [
         "packages/mace-core/tests/test_mace_core_neighbors.py::test_every_registered_backend_reproduces_the_all_pairs_edge_set",
-        "packages/mace-core/tests/test_mace_core_neighbors.py::test_the_three_regimes_are_three_different_matrices",
+        "packages/mace-core/tests/test_mace_core_neighbors.py::test_the_search_box_is_wider_than_the_graph_cell_along_an_aperiodic_axis",
         "packages/mace-torch/tests/test_mace_torch_neighbor_providers.py::test_default_cpu_providers_match_the_oracle"
       ],
       "mapping": "Feature-inventory native pins where available; otherwise the family-level replacement gate. This is not a claim of literal test-for-test identity."
@@ -3171,8 +3171,8 @@
       ],
       "coverage_group": "data",
       "native_successors": [
-        "packages/mace-core/tests/test_data_backend_conformance.py::test_a_damaged_lmdb_row_raises_naming_its_database_and_index",
-        "packages/mace-core/tests/test_data_backend_conformance.py::test_an_lmdb_row_s_calculator_labels_become_its_properties",
+        "packages/mace-core/tests/test_mace_core_data_backend_conformance.py::test_a_corrupt_lmdb_row_raises_naming_the_database_and_index",
+        "packages/mace-core/tests/test_mace_core_data_backend_conformance.py::test_an_lmdb_row_s_calculator_labels_become_its_properties",
         "packages/mace-core/tests/test_mace_core_data_configuration.py::test_a_custom_file_key_reads_only_when_the_specification_names_it",
         "packages/mace-core/tests/test_mace_core_data_configuration.py::test_the_default_keys_are_exactly_these_twelve"
       ],
@@ -3909,7 +3909,7 @@
       ],
       "coverage_group": "training",
       "native_successors": [
-        "packages/mace-core/tests/test_data_backend_conformance.py::test_uneven_shards_are_counted_exactly"
+        "packages/mace-core/tests/test_mace_core_shard_format.py::test_uneven_shards_have_an_exact_length_in_both_hdf5_formats"
       ],
       "mapping": "Feature-inventory native pins where available; otherwise the family-level replacement gate. This is not a claim of literal test-for-test identity."
     },
@@ -3973,9 +3973,9 @@
       ],
       "coverage_group": "data",
       "native_successors": [
-        "packages/mace-core/tests/test_data_backend_conformance.py::test_the_legacy_statistics_parse_follows_a_named_energies_file",
-        "packages/mace-core/tests/test_data_shard_format.py::test_every_field_and_property_round_trips",
-        "packages/mace-core/tests/test_data_shard_format.py::test_the_manifest_is_real_json_with_real_types",
+        "packages/mace-core/tests/test_mace_core_shard_format.py::test_the_legacy_statistics_shim_follows_an_energies_file",
+        "packages/mace-core/tests/test_mace_core_data_backend_conformance.py::test_the_v2_round_trip_reproduces_every_field",
+        "packages/mace-core/tests/test_mace_core_shard_format.py::test_the_statistics_round_trip_through_json_with_real_types",
         "packages/mace-torch/tests/test_mace_torch_cli_commands.py::test_prepare_roundtrips_the_training_split"
       ],
       "mapping": "Feature-inventory native pins where available; otherwise the family-level replacement gate. This is not a claim of literal test-for-test identity."

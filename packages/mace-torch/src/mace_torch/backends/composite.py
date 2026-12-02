@@ -94,7 +94,7 @@ class CompositeBackend:
             devices=fallback.devices,
             dtypes=fallback.dtypes,
             max_lmax=fallback.max_lmax,
-            weight_layouts=fallback.weight_layouts,
+            layouts=fallback.layouts,
             activation_layouts=frozenset({self.activation_layout.name}),
             native_activation_layout=self.activation_layout.name,
             products=primary.products | fallback.products,

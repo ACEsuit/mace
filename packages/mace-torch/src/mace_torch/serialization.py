@@ -37,6 +37,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, TypeVar
 
+import torch
 from mace_core.metadata import ModelMetadata
 from mace_core.weights import CHECKPOINT_FORMAT as FORMAT
 from mace_core.weights import CHECKPOINT_VERSION as VERSION
@@ -50,7 +51,13 @@ from mace_core.weights.checkpoint import (
 from safetensors.torch import load_file, save_file
 from torch import Tensor, nn
 
-from mace_torch.canonical import canonical_modules
+from mace_torch.kernels.canonical import (
+    canonical_modules,
+    canonical_state,
+)
+from mace_torch.kernels.canonical import (
+    load_canonical_state as _load_canonical_state,
+)
 
 #: Keep the concrete module type when loading weights into an existing model.
 Model = TypeVar("Model", bound=nn.Module)
@@ -71,59 +78,35 @@ __all__ = [
 ]
 
 # Raw linear/skip weights, canonical layout and logical component paths are
-# part of the initial format. Unpublished intermediate formats are not read.
+# part of the initial format. The one earlier layout still read is the one the
+# committed reference checkpoints were written in; see _earlier_layout_read.
 
 #: Separates a module's path from the name its own canonical form gives a
 #: tensor. A dot would be ambiguous against the module path itself.
 _SEPARATOR = "::"
 
 
-def canonical_state(model: nn.Module) -> dict[str, dict[str, Tensor]]:
-    """Every operator's canonical tensors, keyed by where it sits.
-
-    Args:
-        model: Anything holding operators that define ``to_canonical``.
-
-    Returns:
-        ``logical operator identity -> name -> tensor``. Modules without a
-        canonical form contribute nothing, which is how a module with only derived
-        buffers stays out of the file.
-    """
-    state: dict[str, dict[str, Tensor]] = {}
-    for path, module in canonical_modules(model).items():
-        writer = getattr(module, "to_canonical", None)
-        if writer is None:
-            continue
-        state[path] = {name: value.detach() for name, value in writer().items()}
-    return state
-
-
 def load_canonical_state(
     model: nn.Module, state: Mapping[str, Mapping[str, Tensor]]
 ) -> None:
-    """Put canonical tensors back, dispatching to each operator's own loader.
+    """Put a saved state back, refusing one that does not fit the model.
+
+    The walk and its checks are
+    :func:`mace_torch.kernels.canonical.load_canonical_state`'s; a refusal is
+    reported here as a :class:`CheckpointError`. A state in the earlier layout
+    the committed reference checkpoints use is read first, see
+    :func:`_earlier_layout_read`.
 
     Raises:
-        CheckpointError: If the model and the file disagree about which
-            operators exist. Loading the intersection would give a model that
-            runs with some of its weights left at their initial values.
+        CheckpointError: If the model and the state disagree about which
+            tensors exist or their shapes. Loading the intersection would give
+            a model that runs with some of its weights left at their initial
+            values.
     """
-    expected = set(canonical_state(model))
-    found = set(state)
-    if expected != found:
-        missing = sorted(expected - found)
-        extra = sorted(found - expected)
-        raise CheckpointError(
-            f"the checkpoint and this model do not hold the same operators. "
-            f"Missing from the file: {missing or 'none'}. Present in the file "
-            f"and not in the model: {extra or 'none'}. A partial load leaves "
-            f"weights at their initial values and still runs."
-        )
-    for path, module in canonical_modules(model).items():
-        reader = getattr(module, "load_canonical", None)
-        if reader is None:
-            continue
-        reader(dict(state[path]))
+    try:
+        _load_canonical_state(model, _earlier_layout_read(model, state))
+    except ValueError as failure:
+        raise CheckpointError(str(failure)) from failure
 
 
 def canonical_metadata(model: nn.Module) -> dict[str, dict[str, Any]]:
@@ -222,11 +205,69 @@ def load_checkpoint(
     """
     document = manifest or read_checkpoint_manifest(_refuse_pickle(path))
     check_layout(model, document.layout)
-    load_canonical_state(
-        model,
-        read_canonical_state(path, manifest=document, tensors_path=tensors_path),
-    )
+    state = read_canonical_state(path, manifest=document, tensors_path=tensors_path)
+    load_canonical_state(model, state)
     return model
+
+
+def _earlier_layout_read(
+    model: nn.Module, state: Mapping[str, Mapping[str, Tensor]]
+) -> dict[str, dict[str, Tensor]]:
+    """A state written before the element embedding held its own table, read
+    into the layout ``model`` saves.
+
+    Two things differ in those files. The element embedding was a linear map
+    named ``node_embedding``, its weight ``[num_channels * n_elements]`` with
+    the channels outermost; it is now ``element_embedding``, the weight
+    ``[n_elements, num_channels]`` beside the element table. And constants that
+    are not trained, such as a fixed radial basis's frequencies or the pair
+    repulsion's screening, were saved although the model derives them from its
+    config. Such a constant is dropped only when it equals what the model
+    derived, compared in the model's dtype to within its rounding, so a file
+    whose constants were edited is still refused. A tensor saved for a
+    quantity the model holds as ``None``, such as a neighbour count in a block
+    that learns its own density, is dropped too, since nothing reads it.
+
+    A state already in the current layout is returned unchanged.
+    """
+    expected = canonical_state(model)
+    modules = canonical_modules(model)
+    read = {path: dict(tensors) for path, tensors in state.items()}
+    for path in [path for path in read if path.endswith("node_embedding")]:
+        target = path.removesuffix("node_embedding") + "element_embedding"
+        if path in expected or target not in expected or target in read:
+            continue
+        table = expected[target]["atomic_numbers"]
+        n_elements, num_channels = expected[target]["weight"].shape
+        weight = read.pop(path)["weight"]
+        read[target] = {
+            "atomic_numbers": table.clone(),
+            "weight": weight.reshape(num_channels, n_elements).T.contiguous(),
+        }
+    for path, tensors in read.items():
+        module = modules.get(path)
+        saved = expected.get(path, {})
+        for name in [name for name in tensors if name not in saved]:
+            if module is None or not hasattr(module, name):
+                continue
+            derived = getattr(module, name)
+            if derived is None or (
+                isinstance(derived, Tensor) and _same_constant(derived, tensors[name])
+            ):
+                del tensors[name]
+    return {
+        path: tensors for path, tensors in read.items() if tensors or path in expected
+    }
+
+
+def _same_constant(derived: Tensor, saved: Tensor) -> bool:
+    if derived.shape != saved.shape or not derived.is_floating_point():
+        return derived.shape == saved.shape and torch.equal(
+            derived.detach().cpu(), saved.to(derived.dtype).cpu()
+        )
+    derived = derived.detach().cpu()
+    saved = saved.to(derived.dtype).cpu()
+    return torch.allclose(saved, derived, rtol=torch.finfo(derived.dtype).eps, atol=0.0)
 
 
 def _refuse_pickle(path: str | Path) -> Path:

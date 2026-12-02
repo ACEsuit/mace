@@ -1,114 +1,127 @@
-"""The XYZ backend: anything ase can read, held in memory.
+"""Files ase can read, parsed whole when opened and held in memory.
 
-Parsing is not reimplemented here. It delegates to
-:func:`mace_core.data.xyz.read_configurations`, so the property-key variants,
-the weights and the isolated-atom detection are inherited rather than written
-twice and then drifting apart.
-
-In memory because that is what the format is: an extended-XYZ file has no
-index, so random access means having parsed it. A format that can be read
-lazily gets its own backend rather than this one growing a mode.
+Parsing is :func:`~mace_core.data.xyz.read_configurations`, so the key
+resolution, the weights and the isolated-atom references are the ones every
+other reader of ase structures gets. What this backend adds is the opening:
+the rest is an in-memory dataset.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from mace_core.data.backend import DataBackendError, DatasetManifest, DatasetStatistics
-from mace_core.data.configuration import Configuration
+from ase.io.formats import UnknownFileTypeError
+
+from mace_core.data.backend import DataBackendError, required_labels
+from mace_core.data.backends.memory import InMemoryBackend
+from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
 from mace_core.data.xyz import read_configurations
 
 __all__ = ["XYZBackend"]
 
-#: What ase reads and this backend therefore claims. Checked as a suffix and
-#: nothing more: sniffing must not parse the file.
-SUFFIXES = (".xyz", ".extxyz")
+#: The suffixes ``format="auto"`` claims. Any other format ase reads is opened
+#: by naming this backend, ``format="xyz"``: guessing a format from an
+#: arbitrary suffix is the fall-through the registry exists to remove.
+_SUFFIXES = frozenset({".xyz", ".extxyz"})
 
 
-class XYZBackend:
-    """An ase-readable file of structures."""
+def _require_labels(
+    source: str,
+    key_spec: KeySpecification,
+    configurations: Sequence[Configuration],
+    references_taken_out: bool,
+) -> None:
+    """Refuse a dataset none of whose structures carries a label.
 
-    name = "xyz"
+    Checked on the structures the dataset holds, through ``is_labelled``,
+    rather than by the parser's check over the whole file, which counts the
+    isolated-atom references that are taken out, and a key that ase reserves,
+    which holds ``None`` on every structure once rewritten.
+    """
+    if not required_labels(key_spec):
+        return
+    keys = key_spec.graph_keys | key_spec.atom_keys
+    names = [name for name in required_labels(key_spec) if name in keys]
+    if any(
+        configuration.is_labelled(name)
+        for configuration in configurations
+        for name in names
+    ):
+        return
+    searched = [keys[name] for name in names]
+    if not configurations:
+        what = "it holds no structure besides the isolated-atom references"
+    elif references_taken_out:
+        what = (
+            f"no structure it keeps carries any of {searched}; the isolated-atom "
+            f"references taken out of the dataset do not count"
+        )
+    else:
+        what = f"no structure carries any of {searched}"
+    raise DataBackendError(
+        source, reason=f"{what}. Pass require_labels=False to open it unlabelled."
+    )
 
-    def __init__(
-        self,
-        source: str,
-        configurations: list[Configuration],
-        isolated_atom_energies: dict[int, float],
-    ) -> None:
-        self.source = source
-        self._configurations = configurations
-        self.isolated_atom_energies = isolated_atom_energies
+
+class XYZBackend(InMemoryBackend):
+    """Every structure of one file, parsed when the backend is opened."""
 
     @classmethod
     def sniff(cls, source: str) -> bool:
-        return Path(source).suffix.lower() in SUFFIXES
+        """An existing file with an extended-XYZ suffix."""
+        path = Path(source)
+        return path.suffix.lower() in _SUFFIXES and path.is_file()
 
     @classmethod
     def open(
         cls,
-        source: str | Path,
+        source: str,
         *,
         key_spec: KeySpecification,
-        head: str = "Default",
+        head: str = DEFAULT_HEAD,
+        config_type_weights: Mapping[str, float] | None = None,
         keep_isolated_atoms: bool = False,
+        require_labels: bool = True,
     ) -> XYZBackend:
-        text = str(source)
-        if not Path(text).is_file():
-            raise DataBackendError(text, reason="no such file")
+        """Parse ``source``. See :meth:`~mace_core.data.backend.DataBackend.open`.
+
+        Raises:
+            DataBackendError: wrapping whatever the parse refused: an
+                unreadable file, a label of the wrong shape, two isolated
+                atoms of one element that disagree, or, while
+                ``require_labels`` is set, no structure it keeps that carries
+                an energy, forces or a dipole.
+        """
         try:
             parsed = read_configurations(
-                text,
+                source,
                 key_spec,
                 head_name=head,
+                config_type_weights=config_type_weights,
                 extract_isolated_atom_energies=True,
                 keep_isolated_atoms=keep_isolated_atoms,
+                # The labels are checked below, on the structures kept.
+                no_data_ok=True,
             )
-        except DataBackendError:
-            raise
-        except Exception as failure:
-            raise DataBackendError(text, reason=repr(failure)) from failure
-        return cls(text, parsed.configurations, parsed.isolated_atom_energies)
-
-    def __len__(self) -> int:
-        return len(self._configurations)
-
-    def __getitem__(self, index: int) -> Configuration:
-        try:
-            return self._configurations[index]
-        except IndexError as failure:
+        except (OSError, ValueError, KeyError, UnknownFileTypeError) as failure:
+            # What a malformed file raises: ase's XYZError is an OSError, an
+            # empty file an UnknownFileTypeError, an unknown element symbol a
+            # KeyError; the parser reports bad labels as a ValueError.
             raise DataBackendError(
-                self.source,
-                index,
-                f"the dataset holds {len(self._configurations)} configurations",
+                str(source), reason=f"{type(failure).__name__}: {failure}"
             ) from failure
-
-    def iter_range(
-        self, start: int = 0, stop: int | None = None, step: int = 1
-    ) -> Iterator[Configuration]:
-        end = len(self._configurations) if stop is None else stop
-        for index in range(start, end, step):
-            yield self[index]
-
-    def statistics(self) -> DatasetStatistics | None:
-        """None. An XYZ file carries no precomputed statistics, so the caller
-        computes them."""
-        return None
-
-    def metadata(self) -> DatasetManifest | None:
-        """None. The manifest belongs to a written shard, which is DATA-2's."""
-        return None
-
-    def __getstate__(self) -> dict:
-        """Everything here is already plain data, so pickling is the default.
-
-        Stated rather than omitted because the Protocol requires a backend to
-        survive being sent to a dataloader worker, and a backend that holds an
-        open handle has to drop it here.
-        """
-        return self.__dict__
-
-    def __setstate__(self, state: dict) -> None:
-        self.__dict__.update(state)
+        if require_labels:
+            _require_labels(
+                str(source),
+                key_spec,
+                parsed.configurations,
+                references_taken_out=bool(parsed.isolated_atom_energies)
+                and not keep_isolated_atoms,
+            )
+        return cls(
+            parsed.configurations,
+            source=str(source),
+            isolated_atom_energies=parsed.isolated_atom_energies,
+        )

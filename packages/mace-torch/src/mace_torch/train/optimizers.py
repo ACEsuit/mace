@@ -55,7 +55,7 @@ GROUPS = ("embedding", "interactions", "products", "readouts")
 #: What a parameter's name contains when it belongs to each group. Stated once,
 #: because freezing a group and optimizing it have to agree on what it holds.
 GROUP_MARKERS: dict[str, tuple[str, ...]] = {
-    "embedding": ("node_embedding", "graph_embedding"),
+    "embedding": ("element_embedding", "node_embedding", "graph_embedding"),
     "interactions": (".interactions.",),
     "products": (".products.",),
     "readouts": (".readouts.", ".multipoles.", ".polarizability_readouts."),

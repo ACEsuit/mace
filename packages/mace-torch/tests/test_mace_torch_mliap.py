@@ -51,7 +51,9 @@ def data_for(calculator, atoms, halo=False):
         - graph["positions"][sender]
         + graph["shifts"][order]
     )
-    elements = graph["node_attrs"].argmax(-1).cpu().numpy()
+    elements = np.searchsorted(
+        calculator.models[0].z_table.zs, graph["node_atomic_numbers"].cpu().numpy()
+    )
     cls = HaloData if halo else PlainData
     return cls(
         nlocal=len(atoms),

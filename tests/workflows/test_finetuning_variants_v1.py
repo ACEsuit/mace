@@ -62,7 +62,7 @@ def test_cli_freezing_preserves_weights_while_other_groups_train(adaptation_task
     steps = assert_trained(tmp_path / 'fit')
     after = weights(tmp_path / 'fit/tiny.safetensors')
     assert before.keys() == after.keys()
-    markers = {'embedding': 'node_embedding', 'interactions': '.interactions.',
+    markers = {'embedding': 'element_embedding', 'interactions': '.interactions.',
                'products': '.products.', 'readouts': '.readouts.'}
     changes = {}
     for group, marker in markers.items():

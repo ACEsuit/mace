@@ -464,11 +464,12 @@ def test_passed_through_entries_reach_the_graph(checkpoints):
     atoms.info["charge"] = 1.0
     atoms.arrays["Qs"] = np.array([0.5, -0.25, -0.25])
     graph, info = calculator._graph(atoms, padded=True)
+    assert info.padding is not None
     np.testing.assert_array_equal(graph["total_charge"].numpy(), [1.0, 0.0])
     np.testing.assert_array_equal(
-        graph["charges"][: info.n_real_nodes].numpy(), [0.5, -0.25, -0.25]
+        graph["charges"][: info.padding.n_real_nodes].numpy(), [0.5, -0.25, -0.25]
     )
-    assert not torch.any(graph["charges"][info.n_real_nodes :])
+    assert not torch.any(graph["charges"][info.padding.n_real_nodes :])
 
 
 @fp64_only
@@ -543,9 +544,9 @@ def test_precision_override_survives_checkpoint_roundtrip(
     )
     source_record = original.source_metadata.model_dump(mode="json")
     path = write_model(tmp_path / "converted", converted.engine, converted.metadata)
-    restored = load_deployed(path)
+    restored = load_deployed(path, backend=backend)
     assert restored.config.precision == policy
-    assert restored.config.model.backend == backend
+    assert restored.config.runtime.backend == backend
     assert restored.metadata.config.resolved == converted.config.to_resolved_dict()
     assert converted.source_metadata.model_dump(mode="json") == source_record
     assert original.config.precision.model == "float64"

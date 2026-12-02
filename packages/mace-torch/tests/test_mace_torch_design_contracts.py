@@ -179,8 +179,8 @@ def test_custom_observable_trains_saves_and_loads_without_energy(
             if wrt == "pos":
                 moved["positions"] = batch.graph["positions"].clone()
                 moved["positions"][0, 0] += offset
-                tested = response[:, 0, 0]
-                assert response.shape == (width, len(moved["positions"]), 3)
+                tested = response[0, :, 0]
+                assert response.shape == (len(moved["positions"]), width, 3)
             elif wrt == "strain":
                 strain = torch.zeros_like(batch.graph["cell"])
                 strain[0, 0, 0] = offset
@@ -193,13 +193,17 @@ def test_custom_observable_trains_saves_and_loads_without_energy(
                     batch.graph["unit_shifts"].to(moved["cell"]),
                     moved["cell"][batch.graph["batch"][batch.graph["edge_index"][0]]],
                 )
-                tested = response[:, 0, 0, 0]
-                assert response.shape == (width, len(moved["cell"]), 3, 3)
+                tested = response[0, :, 0, 0]
+                assert response.shape == (len(moved["cell"]), width, 3, 3)
             else:
                 moved[wrt] = batch.graph[wrt].clone()
                 moved[wrt][0] += offset
-                tested = response[:, 0].reshape(width)
-                assert response.shape[1:] == moved[wrt].shape
+                tested = response[0].reshape(width)
+                assert response.shape == (
+                    moved[wrt].shape[0],
+                    width,
+                    *moved[wrt].shape[1:],
+                )
             samples.append(loaded.engine(moved, compute=()).get("custom_property")[0])
         from tests.golden.harness import FP64_CPU_REFERENCE
 
@@ -276,7 +280,7 @@ def test_model_config_controls_repulsion_and_readout(tmp_path):
 def test_checkpoint_survives_an_implementation_wrapper_and_a_renamed_attribute(
     tmp_path,
 ):
-    from mace_torch.canonical import canonical_modules
+    from mace_torch.kernels.canonical import canonical_modules
     from mace_torch.serialization import load_checkpoint, save_checkpoint
     from mace_torch_engine_fixtures import build_graph
     from test_mace_torch_serialization import SETTINGS, trained
@@ -311,7 +315,7 @@ def test_checkpoint_survives_an_implementation_wrapper_and_a_renamed_attribute(
 
 
 def test_a_component_cannot_silently_omit_canonical_state():
-    from mace_torch.canonical import canonical_modules
+    from mace_torch.kernels.canonical import canonical_modules
     from test_mace_torch_serialization import trained
 
     model = trained()
@@ -368,7 +372,7 @@ def test_custom_scalar_position_response_and_double_backward():
 
 
 def test_distinct_components_cannot_claim_the_same_checkpoint_role():
-    from mace_torch.canonical import canonical_modules
+    from mace_torch.kernels.canonical import canonical_modules
 
     class Ambiguous(torch.nn.Module):
         def __init__(self):

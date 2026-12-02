@@ -45,7 +45,7 @@ def test_bundle_roundtrip_and_cli(artifact, tmp_path):
     manifest = deployed.manifest
     assert manifest is not None
     assert not manifest.halo_exchange and not manifest.compile_regions
-    assert manifest.backend is None and deployed.config.model.backend == "reference"
+    assert manifest.backend is None and deployed.config.runtime.backend == "reference"
     assert (
         manifest.receptive_field
         == deployed.r_max * deployed.config.model.num_interactions

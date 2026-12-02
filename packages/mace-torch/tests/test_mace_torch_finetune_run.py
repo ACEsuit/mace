@@ -374,7 +374,7 @@ def test_a_frozen_fine_tune_leaves_the_frozen_groups_where_they_were(foundation_
     trained = run_train_stage(config, built)
     after = snapshot(trained.engine)
     for name in before:
-        frozen = "node_embedding" in name or ".interactions." in name
+        frozen = "element_embedding" in name or ".interactions." in name
         changed = not torch.equal(before[name], after[name])
         if frozen:
             assert not changed, name

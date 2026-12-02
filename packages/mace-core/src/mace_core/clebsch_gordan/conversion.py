@@ -38,6 +38,10 @@ basis has 8) and leaves a residual of order one, which looks like a broken
 projection rather than a wrong formulation. The residual of the symmetrized fit
 is measured on every call and refused above a tolerance, since a reduced basis
 short of a direction still produces weights of the right shape.
+
+Both directions compute at float64 whatever the input, and hand the result back
+in the input's floating dtype; anything that is not a floating array comes back
+as float64.
 """
 
 from __future__ import annotations
@@ -192,7 +196,7 @@ def full_to_reduced(
             ``[Z, A, mul]`` arrangement puts it at ``-2``, which is the default.
         irreps_in: The input irreps the basis was built over.
         correlation: The body order.
-        target: The output irrep these weights belong to.
+        target: The one output irrep these weights belong to, such as ``"1o"``.
         axis: Which axis indexes the paths.
         source: The full basis the weights were trained against, path axis
             first. Required for weights from an artifact; see the module
@@ -202,13 +206,16 @@ def full_to_reduced(
             this package's own basis.
 
     Returns:
-        The same array with the path axis replaced by the reduced one.
+        An array of the same shape except along ``axis``, which now has the
+        reduced basis's length. Computed at float64 and returned in the dtype
+        of ``weights`` if that is floating, float64 otherwise.
 
     Raises:
         BasisConversionError: If the path axis does not have the length the
             full basis has, or the projection is not exact. The message gives
             both numbers, since the usual cause is weights built for a
-            different correlation.
+            different correlation. It is a ``ValueError``.
+        IrrepsError: If ``target`` is not a single irrep such as ``"1o"``.
     """
     weights = np.asarray(weights)
     if tolerance is None:
@@ -218,7 +225,7 @@ def full_to_reduced(
     if moved.shape[-1] != matrix.shape[0]:
         raise BasisConversionError(
             f"the path axis has length {moved.shape[-1]}, but the full basis "
-            f"for {target!r} at correlation {correlation} has "
+            f"for {str(target)!r} at correlation {correlation} has "
             f"{matrix.shape[0]} paths."
         )
     return np.moveaxis(moved @ matrix, -1, axis).astype(_output_dtype(weights))

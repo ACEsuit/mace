@@ -19,6 +19,7 @@ from torch import Tensor, nn
 from torch.overrides import TorchFunctionMode
 
 from mace_torch.backends.precision import constructed_in
+from mace_torch.graph.padding import padding_structures
 from mace_torch.models.base import MACEModel
 from mace_torch.models.energy import EnergyReadout
 from mace_torch.models.inputs import EXTERNAL_FIELD
@@ -210,7 +211,8 @@ class LatentEwaldModel(MACEModel):
     def extra_observables(self) -> tuple[ObservableSpec, ...]:
         return super().extra_observables + tuple(self._physical_observables.values())
 
-    def transform_outputs(self, graph, layers, output: MACEOutput[Tensor]):
+    def transform_outputs(self, graph, features, output: MACEOutput[Tensor]):
+        layers = features.layers
         settings = self.settings
         extras = output.extras
         charge = extras["latent_charges"].reshape(-1) * settings.output_scale
@@ -272,12 +274,9 @@ class LatentEwaldModel(MACEModel):
 
     def prepare_model_inputs(self, graph, requested):
         """Record real structure boundaries before entering the external solver."""
-        counts = graph.get("structure_sizes")
-        if counts is None:
-            counts = graph["ptr"].diff().tolist()
         graph["les_structures"] = (
-            counts,
-            graph.get("structure_padding", (False,) * len(counts)),
+            graph["ptr"].diff().tolist(),
+            padding_structures(graph),
         )
         graph["les_bec"] = self.requires_position_grad or "BEC" in requested
 

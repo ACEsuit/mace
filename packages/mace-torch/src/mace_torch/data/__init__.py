@@ -10,6 +10,7 @@ from mace_torch.data.batch import (
     Item,
     TrainingBatch,
     collate_training,
+    float_dtype_name,
     make_collate,
     make_loader,
 )
@@ -41,6 +42,7 @@ __all__ = [
     "UnknownTransformError",
     "apply_transforms",
     "collate_training",
+    "float_dtype_name",
     "graph_from_configuration",
     "make_collate",
     "make_loader",

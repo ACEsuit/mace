@@ -350,6 +350,7 @@ class GTOElectrostaticFeatures(torch.nn.Module):
                 max_l=feature_max_l,
                 n_radial=len(feature_smearing_widths),
             ),
+            persistent=False,
         )
 
         # Store the function itself: Dynamo guards its identity. Cached bound

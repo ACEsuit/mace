@@ -64,6 +64,7 @@ class OpenMMEvaluator:
         self.inputs = dict(inputs or {})
         self.input_names = set(graph_inputs_of(self.deployed.config.model))
         self.neighbors = resolve_neighbor_provider(neighbor_list, device=self.device)
+        self.layout = self.deployed.graph_layout()
         self._check_inputs(self.inputs)
 
     def _check_inputs(self, values: Mapping[str, Any]) -> None:
@@ -99,17 +100,16 @@ class OpenMMEvaluator:
                 else np.asarray(host(cell), dtype=np.float64) * NM_TO_ANGSTROM
             ),
             pbc=(self.periodic, self.periodic, self.periodic),
-            properties={key: host(value) for key, value in properties.items()},
+            properties={
+                **dict.fromkeys(self.layout.inputs),
+                **{key: host(value) for key, value in properties.items()},
+            },
             head=self.head,
         )
-        graph = build_batch(
+        graph, _, _ = build_batch(
             [configuration],
-            atomic_number_table=self.deployed.z_table,
-            cutoff=self.deployed.r_max,
+            self.layout,
             neighbor_backend=self.neighbors,
-            heads=self.deployed.heads,
-            features=self.deployed.config.model.feature_storages,
-            dtype=self.dtype,
             device=self.device,
         )
         # External engines may call with grad mode disabled. MACE's forces

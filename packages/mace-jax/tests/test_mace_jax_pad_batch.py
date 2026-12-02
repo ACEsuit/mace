@@ -1,4 +1,4 @@
-"""The DATA-3 construction, including its inactive edges and its host-only counts."""
+"""Padding a jax batch: append-only, with inert padding structures."""
 
 from typing import Any
 
@@ -7,68 +7,49 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from ase import Atoms
-from mace_core.elements import AtomicNumberTable
-from mace_core.graph import FixedPadding, NoPadding, PaddingInfo
-from mace_jax.graph import graph_from_atoms, pad_batch, unpad_outputs
+from mace_core.graph import FixedPadding, GraphInfo, NoPadding, PaddingInfo
+from mace_jax.graph import graph_from_atoms, graph_layout_for, pad_batch, unpad_outputs
 from mace_jax.nn.radial import polynomial_envelope
 
 
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
 def test_padding_is_append_only_and_uses_inert_last_atom_loops(dtype):
     jax.config.update("jax_enable_x64", True)
-    table = AtomicNumberTable((6, 8))
+    layout = graph_layout_for(elements=(6, 8), cutoff=2.5, dtype=dtype)
     graph: dict[str, Any] = graph_from_atoms(
         Atoms("CO", positions=[[0, 0, 0], [1, 0, 0]]),
         elements=(6, 8),
         cutoff=2.5,
         dtype=dtype,
     )
-    graph.update(
-        sender_order=jnp.arange(2),
-        sender_counts=jnp.ones(2, dtype=int),
-        structure_sizes=(2,),
-        structure_periodic=(False,),
-        structure_padding=(False,),
-        tags=("CO",),
-        custom=jnp.ones((2, 2)),
+    real = PaddingInfo(n_real_nodes=2, n_real_edges=2, n_real_graphs=1)
+
+    natural, info = pad_batch(graph, NoPadding(), layout)
+    assert natural.keys() == graph.keys()
+    assert info == GraphInfo(
+        num_graphs=1, num_nodes=2, num_edges=2, structure_sizes=(2,), padding=real
     )
-
-    def pad(data, policy):
-        return pad_batch(
-            data, policy, 2.5, atomic_number_table=table, features={"custom": "atom"}
-        )
-
-    natural, info = pad(graph, NoPadding())
-    assert natural.keys() == graph.keys() and info == PaddingInfo(2, 2, 1)
     budget = FixedPadding(
         nodes_budget=5, edges_budget=7, graphs_budget=3, on_overflow="error"
     )
-    padded, info = pad(graph, budget)
+    padded, info = pad_batch(graph, budget, layout)
     for key, value in graph.items():
         if key == "edge_index":
             np.testing.assert_array_equal(padded[key][:, :2], value)
         else:
             np.testing.assert_array_equal(padded[key][: len(value)], value)
-    assert info == PaddingInfo(2, 2, 1)
-    np.testing.assert_array_equal(padded["node_attrs"][2:], [[1, 0]] * 3)
-    np.testing.assert_array_equal(padded["node_atomic_numbers"][2:], 6)
+    assert info == GraphInfo(
+        num_graphs=3, num_nodes=5, num_edges=7, structure_sizes=(2, 0, 3), padding=real
+    )
+    np.testing.assert_array_equal(padded["node_atomic_numbers"][2:], 0)
     np.testing.assert_array_equal(padded["edge_index"][:, 2:], 4)
     np.testing.assert_array_equal(padded["unit_shifts"][2:], [[1, 0, 0]] * 5)
     np.testing.assert_array_equal(padded["shifts"][2:], [[5, 0, 0]] * 5)
     np.testing.assert_array_equal(padded["cell"][1:], [5 * np.eye(3)] * 2)
-    np.testing.assert_allclose(padded["rcell"][1:], [np.eye(3) * (2 * np.pi / 5)] * 2)
-    np.testing.assert_array_equal(padded["volume"][1:], 125)
-    for key in ("pbc", "total_charge", "positions", "custom"):
+    for key in ("pbc", "positions"):
         np.testing.assert_array_equal(padded[key][len(graph[key]) :], 0)
-    np.testing.assert_array_equal(padded["total_spin"][1:], 1)
     np.testing.assert_array_equal(padded["batch"], [0, 0, 2, 2, 2])
     np.testing.assert_array_equal(padded["ptr"], [0, 2, 2, 5])
-    np.testing.assert_array_equal(padded["sender_order"], np.arange(7))
-    np.testing.assert_array_equal(padded["sender_counts"], [1, 1, 0, 0, 5])
-    assert padded["structure_sizes"] == (2, 0, 3)
-    assert padded["structure_periodic"] == (False, False, False)
-    assert padded["structure_padding"] == (False, True, True)
-    assert padded["tags"] == ("CO", None, None)
     src, dst = padded["edge_index"]
     vectors = padded["positions"][dst] - padded["positions"][src] + padded["shifts"]
     cutoff = jax.jit(
@@ -77,9 +58,9 @@ def test_padding_is_append_only_and_uses_inert_last_atom_loops(dtype):
     np.testing.assert_array_equal(cutoff[2:], 0)
     assert np.all(np.asarray(cutoff[:2]) > 0)
     out = unpad_outputs(
-        {"forces": padded["positions"], "energy": padded["volume"]}, info
+        {"forces": padded["positions"], "total_energy": padded["cell"][:, 0, 0]}, info
     )
     np.testing.assert_array_equal(out["forces"], graph["positions"])
-    np.testing.assert_array_equal(out["energy"], graph["volume"])
+    np.testing.assert_array_equal(out["total_energy"], graph["cell"][:, 0, 0])
     with pytest.raises(ValueError, match="unknown_label"):
-        pad(dict(graph, unknown_label=graph["forces"]), budget)
+        pad_batch(dict(graph, unknown_label=graph["positions"]), budget, layout)

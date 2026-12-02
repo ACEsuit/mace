@@ -10,7 +10,6 @@ import torch
 from conftest import fp64_only
 from mace_core.config.precision import PrecisionConfig, PrecisionPolicy
 from mace_core.config.resolved import ResolvedConfig
-from mace_core.data.backend import DatasetStatistics
 from mace_core.elements import AtomicNumberTable, ResolvedE0s
 from mace_core.kernels.canonical import KERNEL_SPEC_VERSION
 from mace_core.kernels.capabilities import BackendCapabilities
@@ -26,7 +25,7 @@ from mace_torch.backends.precision import (
     boundary_precision,
 )
 from mace_torch.backends.reference import ReferenceBackend
-from mace_torch.models.build import build_model
+from mace_torch.models.build import ModelStatistics, build_model
 from mace_torch_engine_fixtures import ATOMIC_NUMBERS, build_graph, molecule
 from torch import nn
 
@@ -51,7 +50,7 @@ def engine(precision: PrecisionConfig):
         z_table=AtomicNumberTable(ATOMIC_NUMBERS),
         heads=("default",),
         e0s=ResolvedE0s({"default": {1: -13.6, 8: -2040.0}}),
-        statistics=DatasetStatistics(avg_num_neighbors=3.0),
+        statistics=ModelStatistics(avg_num_neighbors=3.0),
     )
     return built
 

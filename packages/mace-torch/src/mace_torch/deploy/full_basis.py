@@ -21,9 +21,9 @@ from mace_core.clebsch_gordan import (
 from mace_core.kernels.specs import SymmetricContractionSpec
 from safetensors.torch import save_file
 
-from mace_torch.canonical import canonical_modules
 from mace_torch.deploy.loader import DeployError, load_deployed
 from mace_torch.deploy.manifest import DeployManifest
+from mace_torch.kernels.canonical import canonical_modules
 from mace_torch.serialization import canonical_state
 
 FORMAT = "mace-full-basis-weights"

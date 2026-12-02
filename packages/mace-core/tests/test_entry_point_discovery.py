@@ -18,7 +18,7 @@ from mace_core.neighbors import backends as neighbors
             neighbors.available_neighbor_backends,
             neighbors.DuplicateNeighborBackendError,
         ),
-        (data, data.available_backends, data.DuplicateDataBackendError),
+        (data, data.available_data_backends, data.DuplicateDataBackendError),
         (solvers, solvers.available_solvers, solvers.DuplicateSolverError),
     ],
     ids=["kernels", "neighbors", "data", "solvers"],
@@ -55,7 +55,19 @@ def test_identical_registrations_load_once(registry, monkeypatch):
     module, discover, _ = registry
     entry = EntryPoint(name="same", value="provider:Backend", group="test")
     loaded = []
-    factory = object()
+
+    class Factory:
+        """Stands in for any provider, a dataset backend's two methods included."""
+
+        @classmethod
+        def sniff(cls, source):
+            return False
+
+        @classmethod
+        def open(cls, source, **options):
+            return None
+
+    factory = Factory
 
     def load(entry):
         loaded.append(entry.value)
@@ -66,7 +78,10 @@ def test_identical_registrations_load_once(registry, monkeypatch):
     result = discover()
     records = list(result.values()) if isinstance(result, dict) else result
     assert len(records) == 1
-    assert records[0].loaded and records[0].factory is factory
+    record = records[0]
+    assert record.loaded
+    assert getattr(record, "factory", None) or record.backend_class is factory
+    assert getattr(record, "factory", factory) is factory
     assert loaded == ["provider:Backend"]
 
 

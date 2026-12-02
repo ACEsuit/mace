@@ -6,6 +6,7 @@ The external packages load in a child process with their required MACE version.
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import numpy as np
@@ -15,12 +16,14 @@ from mace_core.config.model import ModelConfig
 from mace_core.config.precision import PrecisionConfig
 from mace_core.data.configuration import Configuration
 from mace_core.elements import AtomicNumberTable, ResolvedE0s
+from mace_core.graph import graph_layout
 from mace_core.kernels.precision import widest
 from mace_core.observables import DEFAULT_CATALOGUE
 from mace_torch.backends import resolve_backend
 from mace_torch.graph import build_batch
 from mace_torch.models import EnergyReadout, ScaleShiftSpec
 from mace_torch.models.electrostatics import LocalChargeModel
+from mace_torch.models.inputs import EXTERNAL_FIELD, TOTAL_CHARGE, TOTAL_SPIN
 from mace_torch.models.registry import registered_architectures
 from mace_torch.neighbors import resolve_neighbor_backend
 from mace_torch.physics import DerivativeEngine
@@ -96,6 +99,10 @@ def build_model(
     )
 
 
+#: The inputs the charge-aware models read.
+INPUTS = (TOTAL_CHARGE, TOTAL_SPIN, EXTERNAL_FIELD)
+
+
 def configurations(profile):
     positions = np.array(
         [[0.5, 0.4, 0.3], [1.45, 0.4, 0.3], [0.26, 1.33, 0.3], [3.1, 0.8, 0.5]]
@@ -142,14 +149,28 @@ def configurations(profile):
 
 
 def graph_for(profile, dtype=torch.float64):
-    graph = build_batch(
-        configurations(profile),
-        atomic_number_table=AtomicNumberTable([1, 8]),
+    # Every structure declares the model's inputs; a value it lacks is absent.
+    structures = [
+        dataclasses.replace(
+            item,
+            properties={**dict.fromkeys(s.name for s in INPUTS), **item.properties},
+        )
+        for item in configurations(profile)
+    ]
+    layout = graph_layout(
+        [1, 8],
         cutoff=5.0,
-        neighbor_backend=resolve_neighbor_backend(),
-        dtype=dtype,
+        heads=(structures[0].head,),
+        float_dtype=str(dtype).removeprefix("torch."),
+        inputs=INPUTS,
     )
-    graph["charges"] = graph["node_attrs"] @ torch.tensor([1.0, -2.0], dtype=dtype)
+    graph, _, _ = build_batch(
+        structures, layout, neighbor_backend=resolve_neighbor_backend()
+    )
+    formal = {1: 1.0, 8: -2.0}
+    graph["charges"] = torch.tensor(
+        [formal[int(z)] for z in graph["node_atomic_numbers"]], dtype=dtype
+    )
     return graph
 
 

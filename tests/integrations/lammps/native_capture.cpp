@@ -22,14 +22,13 @@ int main(int argc, char** argv) {
     std::ifstream samples(argv[2], std::ios::binary);
     const double tolerance = std::stod(argv[4]);
     for (int step = 0; step < std::stoi(argv[3]); ++step) {
-        int64_t shape[3];
+        int64_t shape[2];
         if (!samples.read(reinterpret_cast<char*>(shape), sizeof(shape))) return 2;
-        const auto [n, edges, species] = shape;
+        const auto [n, edges] = shape;
         std::vector<at::Tensor> inputs{
             read_tensor(samples, {n, 3}, at::kDouble),
             read_tensor(samples, {edges, 3}, at::kDouble),
             read_tensor(samples, {2, edges}, at::kLong),
-            read_tensor(samples, {n, species}, at::kDouble),
             read_tensor(samples, {n}, at::kLong)
         };
         auto expected_energy = read_tensor(samples, {}, at::kDouble);

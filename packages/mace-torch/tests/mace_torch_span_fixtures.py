@@ -160,7 +160,9 @@ class SpanBackend(ReferenceBackend):
 
     def make_interaction_layer(self, kernel_specs):
         shape = EdgeConvolutionSpan.from_specs(kernel_specs)
-        if shape is None:
+        # The composition multiplies the envelope into the basis only, so a
+        # basis whose envelope multiplies the radial network instead is declined.
+        if shape is None or not shape.radial_basis.apply_cutoff:
             return None
         span = ReferenceSpan(shape)
         span.capabilities = self.span_capabilities

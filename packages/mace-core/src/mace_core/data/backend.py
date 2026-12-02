@@ -1,215 +1,197 @@
-"""Framework-independent random-access datasets of ``Configuration`` objects.
+"""The one interface the data pipeline reads datasets through.
 
-Backends provide an exact length and raise on unreadable items. Graph building
-and collation happen downstream. Samplers own sharding; ``iter_range`` lets
-backends serve contiguous reads efficiently. Iterable-only sources are unsupported.
+A dataset backend turns a source (a file, a directory of shards, a database)
+into a sized, indexable sequence of
+:class:`~mace_core.data.configuration.Configuration`. It never builds graphs:
+neighbour search, collation and padding happen once, above every backend, so
+the same backend feeds every framework.
+
+**Random access and an exact length are the whole contract.** They are what a
+map-style loader, a seeded train/validation split and a distributed sampler
+need. Which rank reads which index is the sampler's business; a backend never
+knows about ranks.
+
+**A read that fails raises.** A backend never hands back ``None`` or a
+placeholder for a structure it could not read: :class:`DataBackendError`
+names the source and, when the failure is one structure's, its index.
+
+**A capability some formats have and others lack is a protocol of its own**,
+checked with ``isinstance``, so adding one never changes :class:`DataBackend`.
 """
 
 from __future__ import annotations
 
-import json
-from collections.abc import Iterator
-from dataclasses import asdict, dataclass, field
-from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from collections.abc import Iterator, Mapping
+from typing import Protocol, runtime_checkable
 
-from mace_core.config.model import ScalingMethod
-from mace_core.data.configuration import Configuration
+from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
+from mace_core.neighbors import NeighborList
 
 __all__ = [
-    "DATASET_SCHEMA_VERSION",
+    "REQUIRED_LABELS",
     "DataBackend",
     "DataBackendError",
-    "DatasetManifest",
-    "DatasetStatistics",
+    "StoredNeighbors",
+    "required_labels",
 ]
 
-DATASET_SCHEMA_VERSION = "1.0"
+#: The labels ``require_labels`` asks for, any one of which makes a structure
+#: labelled, among those the key specification declares.
+REQUIRED_LABELS = ("energy", "forces", "dipole")
 
 
-class DataBackendError(RuntimeError):
-    """A dataset could not be read.
+def required_labels(key_spec: KeySpecification) -> tuple[str, ...]:
+    """The labels ``require_labels`` asks for under ``key_spec``: the ones it
+    names in ``label_names`` when it names any, else :data:`REQUIRED_LABELS`.
+    Empty for a key specification that asks for structures only."""
+    if key_spec.label_names is not None:
+        return key_spec.label_names
+    return REQUIRED_LABELS
 
-    Carries the source and, where it applies, the index.
+
+class DataBackendError(ValueError):
+    """A dataset could not be opened, or one of its structures read.
+
+    Args:
+        source: The source as the backend was given it.
+        index: The structure that failed, or ``None`` when the source as a
+            whole did.
+        reason: What went wrong and, where there is one, the fix.
     """
 
     def __init__(self, source: str, index: int | None = None, reason: str = "") -> None:
-        where = f"{source!r}" if index is None else f"{source!r} at index {index}"
-        super().__init__(
-            f"could not read {where}: {reason}" if reason else f"could not read {where}"
-        )
         self.source = source
         self.index = index
-        self.reason = reason
-
-
-@dataclass
-class DatasetStatistics:
-    """The numbers a model needs from its data before it can be built.
-
-    Attributes:
-        atomic_energies: Isolated-atom reference energies, ``{Z: eV}``. Passed
-            in already resolved, so the interaction-energy mean and standard
-            deviation are always taken against the same values that become the
-            model buffer, whatever their origin.
-        avg_num_neighbors: Mean edge count per atom at ``r_max``.
-        mean: Mean interaction energy per atom, in eV.
-        normalization_scale: Scale selected by ``normalization_method``: eV
-            per atom for energy spread, eV/Angstrom for force RMS, e*Angstrom
-            for dipole RMS, or dimensionless one for no scaling.
-        normalization_method: How the scale was computed; None when unknown
-            (for example, imported legacy statistics).
-        atomic_numbers: Every element present, ascending.
-        r_max: The cutoff the neighbour count was taken at, in Angstrom.
-    """
-
-    atomic_energies: dict[int, float] = field(default_factory=dict)
-    avg_num_neighbors: float = 0.0
-    mean: float = 0.0
-    normalization_scale: float = 1.0
-    normalization_method: ScalingMethod | None = None
-    atomic_numbers: list[int] = field(default_factory=list)
-    r_max: float = 0.0
-
-    def to_json(self) -> str:
-        """Real JSON, with real types.
-
-        The frozen tree writes these as stringified Python dicts and reads them
-        back with ``ast.literal_eval`` (``mace/cli/preprocess_data.py:250-260``
-        against ``run_train.py:313-334``), which makes the file unreadable by
-        anything that is not Python and silently accepts whatever eval returns.
-        """
-        payload = asdict(self)
-        payload["atomic_energies"] = {
-            str(number): value for number, value in self.atomic_energies.items()
-        }
-        return json.dumps(payload, indent=2, sort_keys=True)
-
-    @classmethod
-    def from_json(cls, text: str) -> DatasetStatistics:
-        payload = json.loads(text)
-        payload["atomic_energies"] = {
-            int(number): float(value)
-            for number, value in payload.get("atomic_energies", {}).items()
-        }
-        payload["atomic_numbers"] = [int(z) for z in payload.get("atomic_numbers", [])]
-        return cls(**payload)
-
-
-@dataclass
-class DatasetManifest:
-    """The typed description a persisted dataset carries beside its data.
-
-    Attributes:
-        schema_version: The initial V1 schema; other versions are refused.
-        shards: The shard files, relative to the manifest, in reading order.
-            Listed rather than globbed, so a missing shard is an error and the
-            order does not depend on how a directory happens to sort.
-        shard_counts: How many configurations each shard holds, one entry per
-            file in ``shards``. Stored per shard rather than as one group size,
-            so an exact length never has to assume the shards are uniform.
-        key_specification: The specification used at write time. A dataset read
-            back under a different one is a different dataset.
-        atomic_numbers: The element table.
-        r_max: The cutoff, in Angstrom.
-        e0_provenance: Where the isolated-atom energies came from, in words.
-        statistics: Embedded statistics, when the format carries them.
-    """
-
-    schema_version: str = DATASET_SCHEMA_VERSION
-    shards: list[str] = field(default_factory=list)
-    shard_counts: list[int] = field(default_factory=list)
-    key_specification: dict[str, Any] = field(default_factory=dict)
-    atomic_numbers: list[int] = field(default_factory=list)
-    r_max: float = 0.0
-    e0_provenance: str = ""
-    statistics: DatasetStatistics | None = None
-
-    def __post_init__(self) -> None:
-        if self.schema_version != DATASET_SCHEMA_VERSION:
-            raise ValueError(
-                f"unsupported dataset schema_version {self.schema_version!r}; "
-                f"expected {DATASET_SCHEMA_VERSION!r}"
-            )
-
-    @property
-    def length(self) -> int:
-        """The exact number of configurations, summed over the shards."""
-        return sum(self.shard_counts)
-
-    def to_json(self) -> str:
-        payload = asdict(self)
-        if self.statistics is not None:
-            payload["statistics"] = json.loads(self.statistics.to_json())
-        return json.dumps(payload, indent=2, sort_keys=True)
-
-    @classmethod
-    def from_json(cls, text: str) -> DatasetManifest:
-        payload = json.loads(text)
-        statistics = payload.pop("statistics", None)
-        manifest = cls(**payload)
-        if statistics is not None:
-            manifest.statistics = DatasetStatistics.from_json(json.dumps(statistics))
-        return manifest
+        where = f"{source!r}" if index is None else f"structure {index} of {source!r}"
+        super().__init__(f"{where}: {reason}" if reason else where)
 
 
 @runtime_checkable
 class DataBackend(Protocol):
-    """Map-style, lazy and picklable.
+    """A dataset as a sized, indexable sequence of configurations.
 
-    Picklable matters for a concrete reason: dataloader workers and distributed
-    training send the dataset to another process. A backend holding an open file
-    handle drops it in ``__getstate__`` and reopens on demand.
+    A backend is picklable, so a loader worker or another rank can receive
+    it: a backend holding an open file handle drops it in ``__getstate__`` and
+    reopens it on the next read.
+
+    The head is not read from the source. Every structure a backend yields
+    carries the ``head`` its :meth:`open` was given, so one opened backend
+    serves one head.
     """
 
-    name: str
+    #: The source the backend was opened on, as given. Errors name it.
+    source: str
 
     @classmethod
     def sniff(cls, source: str) -> bool:
-        """Whether this backend claims ``source``. Cheap: an extension or magic
-        bytes, never a full parse.
+        """Whether ``source`` is in this backend's format.
+
+        Cheap: a suffix or a few magic bytes, never a parse. ``format="auto"``
+        calls the ``sniff`` of every registered backend and requires exactly
+        one to answer ``True``.
         """
         ...
 
     @classmethod
     def open(
         cls,
-        source: str | Path,
+        source: str,
         *,
         key_spec: KeySpecification,
-        head: str = "Default",
+        head: str = DEFAULT_HEAD,
+        config_type_weights: Mapping[str, float] | None = None,
         keep_isolated_atoms: bool = False,
+        require_labels: bool = True,
     ) -> DataBackend:
-        """Open a dataset. Raises :class:`DataBackendError` if it cannot.
+        """Open ``source``, resolving file keys to convention names.
 
-        ``keep_isolated_atoms`` leaves the single-atom reference structures in
-        the dataset. They are dropped by default because they are references
-        rather than training structures, and a caller that resolves the
-        isolated-atom energies itself needs them present: reading them off a
-        table the backend built instead would take whatever that backend does
-        with an unlabelled one.
+        Args:
+            source: Whatever the format reads from: a file, a directory.
+            key_spec: Which file key each convention name is read from.
+            head: The head every structure of this dataset trains.
+            config_type_weights: Per-config-type multiplier on the structure
+                weight. It acts where structures are parsed from the source. A
+                format that stores configurations already parsed applied it
+                when it was written, and refuses any value here other than
+                ``None``, since applying it again would square it.
+            keep_isolated_atoms: Keep the single-atom structures labelled
+                ``IsolatedAtom`` among the configurations as well as in
+                :meth:`isolated_atom_energies`. Refused like
+                ``config_type_weights`` by a format that stores parsed
+                configurations.
+            require_labels: Refuse a dataset in which no structure it yields
+                carries one of :data:`REQUIRED_LABELS`; isolated-atom
+                references taken out of it do not count. ``False`` reads an
+                unlabelled dataset, such as structures to evaluate.
+
+        Raises:
+            DataBackendError: if the source cannot be read, yields no
+                labelled structure while ``require_labels`` is set, or refuses
+                an option.
         """
         ...
 
     def __len__(self) -> int:
-        """Exact, and cheap once open."""
+        """The exact number of structures, known without reading them."""
         ...
 
     def __getitem__(self, index: int) -> Configuration:
-        """One configuration. Raises :class:`DataBackendError` on a bad read."""
+        """The structure at ``index``, ``0 <= index < len(self)``.
+
+        Raises:
+            DataBackendError: with the index, for an index out of range or a
+                structure that cannot be read.
+        """
+        ...
+
+    def __iter__(self) -> Iterator[Configuration]:
+        """Every structure, in order, as ``iter_range()`` yields them.
+
+        Declared rather than left to Python's fallback through
+        :meth:`__getitem__`, which stops only on an ``IndexError`` and would
+        read past the end into a :class:`DataBackendError`.
+        """
         ...
 
     def iter_range(
         self, start: int = 0, stop: int | None = None, step: int = 1
     ) -> Iterator[Configuration]:
-        """A sequential run. Shard formats override this; the default loops."""
+        """The structures at ``range(start, stop, step)``, in that order.
+
+        ``stop=None`` is the length and ``step`` is positive. Every index is
+        in range, as for :meth:`__getitem__`. A format stored in shards reads them in
+        sequence here instead of seeking per structure.
+        """
         ...
 
-    def statistics(self) -> DatasetStatistics | None:
-        """Precomputed statistics if the format carries them, else ``None``."""
+    def isolated_atom_energies(self) -> dict[int, float]:
+        """``{atomic number: energy in eV}`` from the isolated-atom references.
+
+        Empty when the source has none. A conflict between two references of
+        one element was already refused when the source was opened.
+        """
         ...
 
-    def metadata(self) -> DatasetManifest | None:
-        """The manifest if the format carries one, else ``None``."""
+
+@runtime_checkable
+class StoredNeighbors(Protocol):
+    """A backend whose dataset may store a neighbour list per structure.
+
+    Asked for with ``isinstance``. The list comes beside the configuration,
+    never inside it: :meth:`DataBackend.__getitem__` returns the same
+    configuration whether a list is stored or not. A backend never searches
+    and never substitutes a list.
+    """
+
+    def stored_neighbors(self, index: int) -> NeighborList | None:
+        """The list stored for the structure at ``index``, ``None`` when its
+        part of the dataset stores none.
+
+        Its ``cutoff`` is the one it was searched at, and its ``shifts`` are
+        measured in the structure's own cell.
+
+        Raises:
+            DataBackendError: with the index, as :meth:`DataBackend.__getitem__`.
+        """
         ...

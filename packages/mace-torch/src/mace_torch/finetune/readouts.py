@@ -6,7 +6,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from mace_core.config.resolved import ResolvedConfig
-from mace_core.data.backend import DatasetStatistics
 from mace_core.elements import ResolvedE0s
 from mace_core.metadata import ConfigRecord, ParentModel, Provenance
 from mace_core.observables import DEFAULT_CATALOGUE, ObservableCatalogue, ObservableSpec
@@ -36,7 +35,7 @@ def extend_readouts(
     tensors, E0s and normalization are copied without modification. Predictions
     of new heads require training, and descendants inherit no support badge.
     """
-    from mace_torch.models.build import build_model
+    from mace_torch.models.build import ModelStatistics, build_model
     from mace_torch.serialization import write_model
 
     if not observables:
@@ -72,7 +71,7 @@ def extend_readouts(
         z_table=parent.z_table,
         heads=parent.heads,
         e0s=ResolvedE0s(parent.e0s),
-        statistics=DatasetStatistics(),
+        statistics=ModelStatistics(),
         initialize=True,
     )
     original_layout = canonical_metadata(parent.derivative_engine)

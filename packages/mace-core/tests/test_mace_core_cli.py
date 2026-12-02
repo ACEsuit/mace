@@ -17,7 +17,7 @@ import pytest
 from mace_core import cli
 from mace_core.cli import Command, discover, main
 from mace_core.cli import registry as registry_module
-from mace_core.config import BaseConfig, ConfigError, ConfigSection
+from mace_core.config import BaseConfig, ConfigSection
 from mace_core.config.cli import apply_overrides, set_value
 
 
@@ -236,9 +236,10 @@ def test_set_value_creates_sections_and_leaves_neighbours():
     }
 
 
-def test_set_value_refuses_to_write_through_a_value():
-    with pytest.raises(ConfigError, match="training holds float"):
-        set_value({"training": 0.1}, "training.lr", 0.2)
+def test_set_value_replaces_a_parent_that_is_not_a_mapping():
+    document: dict[str, Any] = {"training": 0.1}
+    set_value(document, "training.lr", 0.2)
+    assert document == {"training": {"lr": 0.2}}
 
 
 PROBE = """

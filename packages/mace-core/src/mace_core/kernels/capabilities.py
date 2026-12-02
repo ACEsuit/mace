@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import get_args
 
 from mace_core.edges import EdgeFeature, edge_features
-from mace_core.kernels.canonical import CANONICAL_LAYOUT, KERNEL_SPEC_VERSION
+from mace_core.kernels.canonical import KERNEL_SPEC_VERSION
 from mace_core.kernels.precision import PRODUCTS, Product
 from mace_core.kernels.specs import (
     ActivationLayout,
@@ -43,14 +43,14 @@ class BackendCapabilities:
     Attributes:
         ops: Which factory names the backend implements, for example
             ``"linear"`` or ``"symmetric_contraction"``, matched against each
-            kernel_spec's ``op``. The default is empty: a backend declares
+            kernel specification's ``op``. The default is empty: a backend declares
             what it builds.
         devices: Device kinds, as names: ``"cpu"``, ``"cuda"``.
         dtypes: Precision names it computes in.
         max_lmax: The highest rotation order it can build, checked against
             every kernel specification's declared irreps. Zero means it declares no
             limit.
-        weight_layouts: Which weight layouts it can consume. Every backend must accept
+        layouts: Which weight layouts it can consume. Every backend must accept
             ``"mul_ir"``, since that is the canonical one and the only one a
             checkpoint is written in.
         activation_layouts: Layouts supported for input and output features.
@@ -75,9 +75,7 @@ class BackendCapabilities:
     devices: frozenset[str] = field(default_factory=lambda: frozenset({"cpu"}))
     dtypes: frozenset[str] = field(default_factory=lambda: frozenset({"float64"}))
     max_lmax: int = 0
-    weight_layouts: frozenset[str] = field(
-        default_factory=lambda: frozenset({"mul_ir"})
-    )
+    layouts: frozenset[str] = field(default_factory=lambda: frozenset({"mul_ir"}))
     activation_layouts: frozenset[ActivationLayout] = field(
         default_factory=lambda: frozenset({"mul_ir"}), kw_only=True
     )
@@ -115,7 +113,7 @@ class BackendCapabilities:
         """Whether this backend can build exactly this op.
 
         The authoritative answer, and the one a factory must agree with: a
-        kernel_spec this returns ``True`` for is one the backend builds. It is
+        kernel specification this returns ``True`` for is one the backend builds. It is
         :meth:`unsupported_reason` with the reason dropped.
         """
         return self.unsupported_reason(kernel_spec) is None
@@ -123,7 +121,7 @@ class BackendCapabilities:
     def unsupported_reason(self, kernel_spec: KernelSpec) -> str | None:
         """Why this backend cannot build ``kernel_spec``, or ``None`` if it can.
 
-        The default checks every coarse field that applies to the kernel_spec:
+        The default checks every coarse field that applies to the kernel specification:
         the op is declared, the precision is declared, the layout the op works
         in is declared, the declared irreps stay within ``max_lmax``, and a
         symmetric contraction's basis is declared. A backend whose limits
@@ -141,8 +139,11 @@ class BackendCapabilities:
                 f"it does not compute in {kernel_spec.precision!r}; its "
                 f"precisions are {sorted(self.dtypes)}"
             )
-        if CANONICAL_LAYOUT not in self.weight_layouts and kernel_spec.weight_numel:
-            return "it does not accept canonical mul_ir weights"
+        if kernel_spec.layout is not None and kernel_spec.layout not in self.layouts:
+            return (
+                f"it does not consume the {kernel_spec.layout!r} layout this op "
+                f"works in; its layouts are {sorted(self.layouts)}"
+            )
         if (
             kernel_spec.activation_layout is not None
             and kernel_spec.activation_layout not in self.activation_layouts
@@ -182,7 +183,7 @@ class BackendCapabilities:
         """Raise unless this backend can build ``kernel_spec``.
 
         Raises:
-            UnsupportedKernelSpecError: With the kernel_spec, the backend and
+            UnsupportedKernelSpecError: With the kernel specification, the backend and
                 the reason all named, because the usual cause is a model
                 config asking for something the chosen backend declared it
                 cannot do, and either side might be the one to change.
@@ -191,7 +192,7 @@ class BackendCapabilities:
             return
         reason = (
             self.unsupported_reason(kernel_spec)
-            or "its supports() declines this kernel_spec"
+            or "its supports() declines this kernel specification"
         )
         raise UnsupportedKernelSpecError(
             f"backend {backend_name!r} does not support {kernel_spec!r}: "

@@ -162,11 +162,6 @@ def test_the_layout_change_refuses_a_declaration_it_cannot_reshape():
         mul_ir_to_ir_mul(np.zeros((1, 4)), "1x0e+1x1o")
 
 
-# ---------------------------------------------------------------------------
-# From an artifact's own full basis
-# ---------------------------------------------------------------------------
-
-#: The coupling every published foundation model uses, one channel of it.
 PUBLISHED = "1x0e+1x1o+1x2e+1x3o"
 
 

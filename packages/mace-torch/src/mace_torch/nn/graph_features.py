@@ -20,7 +20,17 @@ import torch
 from mace_core.config.model import GraphFeatureConfig
 from torch import Tensor, nn
 
+from mace_torch.kernels.canonical import SavedParameters
+
 __all__ = ["GraphFeatureEmbedding"]
+
+
+class _SavedLinear(SavedParameters, nn.Linear):
+    """A linear map that saves its own weight and bias."""
+
+
+class _SavedEmbedding(SavedParameters, nn.Embedding):
+    """A label embedding that saves its own table."""
 
 
 class GraphFeatureEmbedding(nn.Module):
@@ -64,19 +74,19 @@ class GraphFeatureEmbedding(nn.Module):
         total = 0
         for spec in self.specs:
             if spec.kind == "categorical":
-                embedders[spec.name] = nn.Embedding(
+                embedders[spec.name] = _SavedEmbedding(
                     spec.num_classes, spec.embedding_dim, dtype=dtype
                 )
             else:
                 embedders[spec.name] = nn.Sequential(
-                    nn.Linear(
+                    _SavedLinear(
                         spec.input_dim,
                         spec.embedding_dim,
                         bias=spec.use_bias,
                         dtype=dtype,
                     ),
                     nn.SiLU(),
-                    nn.Linear(
+                    _SavedLinear(
                         spec.embedding_dim,
                         spec.embedding_dim,
                         bias=spec.use_bias,
@@ -86,7 +96,7 @@ class GraphFeatureEmbedding(nn.Module):
             total += spec.embedding_dim
         self.embedders = nn.ModuleDict(embedders)
         self.project = nn.Sequential(
-            nn.Linear(total, self.width, bias=False, dtype=dtype), nn.SiLU()
+            _SavedLinear(total, self.width, bias=False, dtype=dtype), nn.SiLU()
         )
 
     def forward(self, graph: Mapping[str, Any], features: Tensor) -> Tensor:
@@ -138,13 +148,11 @@ class GraphFeatureEmbedding(nn.Module):
         )
 
     def to_canonical(self) -> dict[str, Tensor]:
-        """Every embedder's and the projection's parameters, by their path."""
-        return {name: value.detach() for name, value in self.named_parameters()}
+        """Nothing of its own: each embedder and map saves its own parameters."""
+        return {}
 
     def load_canonical(self, state: dict[str, Tensor]) -> None:
-        with torch.no_grad():
-            for name, value in self.named_parameters():
-                value.copy_(state[name])
+        """Nothing to put back; see :meth:`to_canonical`."""
 
     def initialize_weights(self, seed: int) -> None:
         """A standard normal for each label's embedding, and the usual uniform

@@ -288,9 +288,11 @@ def test_nonmagnetic_models_refuse_projection(tmp_path):
 @pytest.mark.parametrize("mode", ["batched", "sequential"])
 def test_unequal_structures_and_heads_remain_independent(tmp_path, mode):
     from mace_core.data.configuration import Configuration
+    from mace_torch.data.graphs import layout_for
     from mace_torch.finetune.stages import build
     from mace_torch.graph.collate import build_batch
     from mace_torch.graph.padding import pad_batch
+    from mace_torch.models.registry import model_inputs
     from mace_torch.neighbors import resolve_neighbor_backend
 
     config = configuration(tmp_path)
@@ -314,19 +316,23 @@ def test_unequal_structures_and_heads_remain_independent(tmp_path, mode):
         for count, head in ((4, "default"), (2, "other"))
     ]
 
-    def batch(samples):
+    layout = layout_for(
+        built.data.z_table,
+        cutoff=4.0,
+        heads=("default", "other"),
+        inputs=model_inputs(config.model),
+    )
+
+    def batch(samples, check=True):
         return build_batch(
             samples,
-            atomic_number_table=built.data.z_table,
-            cutoff=4.0,
+            layout,
             neighbor_backend=resolve_neighbor_backend(),
-            heads=("default", "other"),
+            check=check,
         )
 
-    joint = batch(frames)
-    padded, _ = pad_batch(
-        joint, AutoPadding(), 4.0, atomic_number_table=built.data.z_table
-    )
+    joint, _, info = batch(frames, check=False)
+    padded, _ = pad_batch(joint, info, AutoPadding(), layout)
     before = {
         key: value.clone() if isinstance(value, torch.Tensor) else value
         for key, value in padded.items()
@@ -343,7 +349,7 @@ def test_unequal_structures_and_heads_remain_independent(tmp_path, mode):
     assert counts == ([(2 * n, 2 * g)] if mode == "batched" else [(n, g), (n, g)])
     offset = 0
     for index, frame in enumerate(frames):
-        single = native(batch([frame]), compute=("forces", "magforces"))
+        single = native(batch([frame])[0], compute=("forces", "magforces"))
         size = len(frame.positions)
         assert_close(
             actual.total_energy[index], single.total_energy[0].detach().numpy()

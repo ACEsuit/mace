@@ -160,7 +160,7 @@ _RUNTIME: dict[str, Disposition] = {
         "default_dtype",
     ),
     **_merged(
-        "model.backend",
+        "runtime.backend",
         "one backend name; the third flag only chose between building in a "
         "layout and converting after, and canonical weights remove the "
         "conversion",
@@ -438,7 +438,7 @@ _FINETUNE: dict[str, Disposition] = {
     "foundation_model_kwargs": Dropped(
         "foundation loading uses a native safetensors path; only an empty "
         "dictionary is accepted for compatibility. Configure runtime.device, "
-        "precision.model, model.backend and data.heads.<name>.readout_from "
+        "precision.model, runtime.backend and data.heads.<name>.readout_from "
         "explicitly."
     ),
     **_reserved(
@@ -777,6 +777,16 @@ def _collapse_model(namespace: Any, values: dict[str, Any]) -> None:
         radial.setdefault("kind", ModelConfig().radial_basis.kind)
     if (model := _read(namespace, "model")) is not None:
         _set(values, "model.model", model)
+    # The frozen command line names the first layer's block on a flag of its
+    # own, and an unset `interaction_first` means the block of the rest, so a
+    # changed `interaction` carries the first layer's block with it.
+    chosen = values.get("model", {})
+    if (
+        "interaction" in chosen
+        and "interaction_first" not in chosen
+        and (first := _read(namespace, "interaction_first")) is not None
+    ):
+        _set(values, "model.interaction_first", interaction_kind(first))
     if (reduced := _read(namespace, "use_reduced_cg")) is not None:
         _set(values, "model.clebsch_gordan_basis", "reduced" if reduced else "full")
     for dest, field in (

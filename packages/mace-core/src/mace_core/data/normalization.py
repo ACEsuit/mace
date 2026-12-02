@@ -9,10 +9,14 @@ import numpy as np
 
 from mace_core.config.model import ScalingConfig
 from mace_core.data.configuration import Configuration
-from mace_core.data.statistics import root_mean_square
 from mace_core.elements import ResolvedE0s
 from mace_core.observables import ObservableSpec
 from mace_core.observables.grammar import parse_irreps
+
+
+def _root_mean_square(values: np.ndarray) -> float:
+    """Over samples and components; the spread of centred values."""
+    return float(np.sqrt(np.mean(np.asarray(values, dtype=float) ** 2)))
 
 
 @dataclass(frozen=True)
@@ -85,7 +89,7 @@ def compute_normalization(
             if not np.all(np.isfinite(values)):
                 raise ValueError(f"model.normalization.{name}.{head}: nonfinite labels")
             shift[scalar] = values.mean(axis=0)[scalar]
-            spread = root_mean_square(
+            spread = _root_mean_square(
                 values - shift if recipe.kind == "std" else np.concatenate(targets)
             )
             if not np.isfinite(spread) or not np.all(np.isfinite(shift)):

@@ -76,8 +76,8 @@ from mace_core.config.precision import PrecisionConfig
 from mace_core.data.configuration import Configuration
 from mace_core.graph import (
     FixedPadding,
+    GraphInfo,
     PaddingBudget,
-    PaddingInfo,
     PaddingPolicy,
     padding_budget,
     unpad_outputs,
@@ -91,12 +91,15 @@ from mace_torch.calculators.padding import (
     output_rows,
     requested_padding,
 )
+from mace_torch.data.batch import float_dtype_name
+from mace_torch.data.graphs import layout_for
 from mace_torch.data.inputs import graph_inputs_of, key_specification
 from mace_torch.deploy.loader import DeployedModel, load_deployed
 from mace_torch.graph import build_batch, pad_batch
 from mace_torch.models.outputs import ENERGY_OBSERVABLE
+from mace_torch.models.registry import model_inputs
 from mace_torch.neighbors import resolve_neighbor_provider
-from mace_torch.nn import MACEBackbone
+from mace_torch.nn.backbone import MACEBackbone
 from mace_torch.physics import DerivativeEngine
 from mace_torch.physics.fixed_point import FixedPointDriver
 from mace_torch.serialization import FORMAT as CHECKPOINT_FORMAT
@@ -225,6 +228,8 @@ class MACECalculator(Calculator):
             an independent copy on its evaluation device.
         device: Where to evaluate.
         precision: Evaluation precision; defaults to the saved model policy.
+        backend: The kernel backend ``model_paths`` are built on. Models
+            already loaded keep the one they were loaded with.
         default_dtype: Compatibility spelling for the model interface dtype.
             Use precision for per-operator policies. Supplying both is an error.
         energy_units_to_eV: What one model energy unit is in eV.
@@ -290,6 +295,7 @@ class MACECalculator(Calculator):
         precision: PrecisionConfig | None = None,
         default_dtype: str | None = None,
         neighbor_list: NeighborListConfig | None = None,
+        backend: str = "reference",
         **kwargs: Any,
     ) -> None:
         if "model_path" in kwargs:
@@ -297,8 +303,8 @@ class MACECalculator(Calculator):
         for flag in ("enable_cueq", "enable_oeq"):
             if kwargs.pop(flag, False):
                 raise TypeError(
-                    f"{flag} is replaced by model.backend in the checkpoint "
-                    "configuration; canonical weights need no conversion"
+                    f"{flag} is replaced by the backend argument; canonical "
+                    "weights need no conversion"
                 )
         Calculator.__init__(self, **kwargs)
         if default_dtype is not None:
@@ -318,7 +324,7 @@ class MACECalculator(Calculator):
             else np.asarray(external_field, dtype=float).reshape(3)
         )
         self.device = device
-        self.models = _committee(model_paths, models, device, precision)
+        self.models = _committee(model_paths, models, device, precision, backend)
         self.neighbor_provider = resolve_neighbor_provider(neighbor_list, device=device)
         cutoffs = [model.r_max for model in self.models]
         if len(set(cutoffs)) != 1:
@@ -362,7 +368,8 @@ class MACECalculator(Calculator):
         self.graph_inputs = inputs.pop()
         self.features = first.config.model.feature_storages
         if any(
-            model.config.model.feature_storages != self.features
+            model.config.model.feature_declarations
+            != first.config.model.feature_declarations
             for model in self.models
         ):
             raise ValueError("the committee disagrees on input feature storage")
@@ -422,6 +429,14 @@ class MACECalculator(Calculator):
             pad_num_atoms, pad_num_edges, compiled=compile_mode is not None
         )
         self._padding_budget: PaddingBudget | None = None
+        self._layout = layout_for(
+            self.z_table,
+            cutoff=self.r_max,
+            heads=self.heads,
+            float_dtype=float_dtype_name(first.dtype),
+            inputs=model_inputs(first.config.model),
+            features=first.config.model.feature_declarations,
+        )
         self._catalogue = ObservableCatalogue(
             inputs=first.outputs.inputs, observables=first.outputs.observables
         )
@@ -608,7 +623,9 @@ class MACECalculator(Calculator):
 
         ``dmu_dr`` is ``[3, n_atoms, 3]``, ``d mu_i / d r_aj`` at ``[i, a, j]``,
         and ``dalpha_dr`` is ``[9, n_atoms, 3]`` with the polarizability's nine
-        components row major. Both are left in the model's units.
+        components row major. Both are left in the model's units. The engine
+        gives atoms first, ``[n_atoms, components, 3]``; the component axis is
+        moved to the front here, which is the frozen tree's shape.
 
         Returns:
             For one model, ``dmu_dr``, or ``(dmu_dr, dalpha_dr)`` when the model
@@ -637,7 +654,10 @@ class MACECalculator(Calculator):
             for engine in self._engines
         ]
         values = [
-            [output.extras[name].detach().cpu().numpy() for output in per_model]
+            [
+                output.extras[name].detach().transpose(0, 1).cpu().numpy()
+                for output in per_model
+            ]
             for name in wanted
         ]
         if len(self.models) == 1:
@@ -686,16 +706,21 @@ class MACECalculator(Calculator):
             raise ValueError("no structure given and none calculated before.")
         return self.atoms
 
-    def _graph(
-        self, atoms: Atoms, *, padded: bool
-    ) -> tuple[dict[str, Any], PaddingInfo]:
+    def _graph(self, atoms: Atoms, *, padded: bool) -> tuple[dict[str, Any], GraphInfo]:
         """One structure's batch, padded to the budget when asked, on device."""
         periodic = atoms.get_pbc()
-        properties = {
-            name: atoms.info[self.info_keys[name]]
-            for name in self.graph_inputs
-            if name in self.info_keys and self.info_keys[name] in atoms.info
-        }
+        # Every input the layout declares is a declared property of the
+        # structure, ``None`` where the structure has no value for it.
+        properties: dict[str, Any] = dict.fromkeys(
+            [*self._layout.inputs, *self._layout.features]
+        )
+        properties.update(
+            {
+                name: atoms.info[self.info_keys[name]]
+                for name in self.graph_inputs
+                if name in self.info_keys and self.info_keys[name] in atoms.info
+            }
+        )
         properties.update(
             {
                 name: atoms.arrays[self.arrays_keys[name]]
@@ -726,24 +751,19 @@ class MACECalculator(Calculator):
             head=self.head,
         )
         dtype = self.models[0].dtype
-        graph = build_batch(
+        graph, _, info = build_batch(
             [configuration],
-            cutoff=self.r_max,
-            atomic_number_table=self.z_table,
-            heads=self.heads,
-            features=self.features,
+            self._layout,
             neighbor_backend=self.neighbor_provider,
-            dtype=dtype,
             device=self.device,
+            check=not padded,
         )
         if padded:
-            nodes = len(atoms)
-            edges = int(graph["edge_index"].shape[1])
             budget = padding_budget(
                 self.padding,
-                n_nodes=nodes,
-                n_edges=edges,
-                n_graphs=1,
+                n_nodes=info.num_nodes,
+                n_edges=info.num_edges,
+                n_graphs=info.num_graphs,
                 previous=self._padding_budget,
             )
             if self._padding_budget is not None and budget != self._padding_budget:
@@ -764,34 +784,19 @@ class MACECalculator(Calculator):
                     on_overflow="error",
                 )
             )
-            graph, info = pad_batch(
-                graph,
-                policy,
-                self.r_max,
-                atomic_number_table=self.z_table,
-                features=self.features,
-            )
+            graph, info = pad_batch(graph, info, policy, self._layout)
             # Reuse a real category so padding is valid for every committee
             # member, including members with different category offsets.
+            assert info.padding is not None
             for feature in self.models[0].config.model.graph_features:
-                if feature.kind == "categorical":
+                if feature.kind == "categorical" and feature.name in graph:
                     count = (
-                        info.n_real_nodes
+                        info.padding.n_real_nodes
                         if feature.per == "atom"
-                        else info.n_real_graphs
+                        else info.padding.n_real_graphs
                     )
                     values = graph[feature.name]
                     values[count:] = values[0].clone() if count else -feature.offset
-        else:
-            info = PaddingInfo(
-                n_real_nodes=len(atoms),
-                n_real_edges=int(graph["edge_index"].shape[1]),
-                n_real_graphs=1,
-            )
-        graph = {
-            name: value.to(self.device) if isinstance(value, Tensor) else value
-            for name, value in graph.items()
-        }
         graph.update(self._passed_through(atoms, graph, info, dtype))
         return graph, info
 
@@ -799,7 +804,7 @@ class MACECalculator(Calculator):
         self,
         atoms: Atoms,
         graph: Mapping[str, Any],
-        info: PaddingInfo,
+        info: GraphInfo,
         dtype: torch.dtype,
     ) -> dict[str, Tensor]:
         """The ``atoms.info`` and ``atoms.arrays`` entries the model reads,
@@ -823,7 +828,7 @@ class MACECalculator(Calculator):
             if key in atoms.arrays:
                 rows = torch.as_tensor(np.asarray(atoms.arrays[key]), dtype=dtype)
                 padded = torch.zeros((nodes, *rows.shape[1:]), dtype=dtype)
-                padded[: info.n_real_nodes] = rows
+                padded[: len(atoms)] = rows
                 values[field] = padded.to(self.device)
         return values
 
@@ -907,6 +912,7 @@ def _committee(
     models: DeployedModel | Sequence[DeployedModel] | None,
     device: str,
     precision: PrecisionConfig | None,
+    backend: str = "reference",
 ) -> list[DeployedModel]:
     if models is not None:
         members = [models] if isinstance(models, DeployedModel) else list(models)
@@ -932,7 +938,10 @@ def _committee(
         paths = list(model_paths)
     if not paths:
         raise ValueError("an empty list of model paths was given.")
-    return [load_deployed(path, device=device, precision=precision) for path in paths]
+    return [
+        load_deployed(path, device=device, precision=precision, backend=backend)
+        for path in paths
+    ]
 
 
 def _models_matching(pattern: str) -> list[str | Path]:

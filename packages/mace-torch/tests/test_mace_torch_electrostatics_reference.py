@@ -22,15 +22,19 @@ from mace_core.data.configuration import Configuration
 from mace_core.electrostatics import ElectrostaticsSpec
 from mace_core.elements import AtomicNumberTable
 from mace_torch.data import collate_training
-from mace_torch.data.graphs import graph_from_configuration
+from mace_torch.data.graphs import graph_from_configuration, layout_for
 from mace_torch.electrostatics import (
+    LONG_RANGE_PLAN,
     ReferenceSolver,
     build_long_range,
+    long_range_geometry,
+    long_range_plan,
     reciprocal_cell_and_volume,
 )
 from mace_torch.electrostatics.reference.energy import GTOElectrostaticEnergy
 from mace_torch.electrostatics.reference.gto_utils import gto_basis_kspace_cutoff
 from mace_torch.electrostatics.reference.kspace import compute_k_vectors_flat
+from mace_torch.models.inputs import EXTERNAL_FIELD, TOTAL_CHARGE, TOTAL_SPIN
 
 REFERENCE = json.loads(
     (Path(__file__).with_name("electrostatics_reference.json")).read_text()
@@ -71,14 +75,21 @@ def graph_of(case: dict) -> dict:
 
 
 def graph_from_builder(positions, cell, pbc, cutoff: float = 5.0) -> dict:
+    inputs = (TOTAL_CHARGE, TOTAL_SPIN, EXTERNAL_FIELD)
     configuration = Configuration(
         atomic_numbers=np.array([8, 1, 1]),
         positions=np.asarray(positions, dtype=float),
         cell=np.asarray(cell, dtype=float),
         pbc=pbc,
+        properties=dict.fromkeys(spec.name for spec in inputs),
     )
-    item = graph_from_configuration(configuration, cutoff=cutoff, z_table=TABLE)
-    return dict(collate_training([(item, {}, {})]).graph)
+    layout = layout_for(
+        TABLE, cutoff=cutoff, heads=(configuration.head,), inputs=inputs
+    )
+    item = graph_from_configuration(
+        configuration, cutoff=cutoff, z_table=TABLE, layout=layout
+    )
+    return dict(collate_training([(item, {}, {})], layout).graph)
 
 
 #: A neutral water's multipoles, charges then dipoles, in the component order.
@@ -223,11 +234,20 @@ def test_the_stress_is_the_derivative_of_the_energy_it_computed():
 # ---------------------------------------------------------------------------
 
 
+def solve_cell(graph: dict, profile: Any = "partial", cutoff: float = 5.0):
+    """The cell the solve reads, planned with the model's neighbour cutoff."""
+    spec = solver_spec(profile)
+    planned = {**graph, LONG_RANGE_PLAN: long_range_plan(graph, spec, cutoff=cutoff)}
+    return long_range_geometry(planned, spec).cell
+
+
 def test_an_open_molecule_reaches_the_solve_in_the_box_around_it():
-    """The regime the long-range models depend on: the box the graph builder
-    made, with a finite volume, rather than a degenerate or identity cell."""
+    """The regime the long-range models depend on: the box around the
+    molecule, with a finite volume, rather than the zero cell the graph
+    carries for it."""
     graph = graph_from_builder(WATER + 40.0, np.zeros((3, 3)), (False, False, False))
-    cell = graph["cell"].view(3, 3)
+    assert not graph["cell"].any()
+    cell = solve_cell(graph).view(3, 3)
     rcell, volume = reciprocal_cell_and_volume(cell)
     extent = WATER.max(axis=0) - WATER.min(axis=0)
     np.testing.assert_allclose(np.diag(cell.numpy()), extent + 2 * 5.0 + 1.0)
@@ -247,7 +267,9 @@ def test_a_molecule_in_its_box_converges_on_the_open_molecule():
     gaps = []
     for cutoff in (5.0, 10.0, 20.0):
         graph = graph_from_builder(WATER, np.zeros((3, 3)), (False,) * 3, cutoff)
-        gaps.append(float(abs(boxed(graph, charges) - exact(graph, charges))))
+        plan = long_range_plan(graph, solver_spec("partial"), cutoff=cutoff)
+        in_box = boxed({**graph, LONG_RANGE_PLAN: plan}, charges)
+        gaps.append(float(abs(in_box - exact(graph, charges))))
     assert gaps[0] > gaps[1] > gaps[2]
     assert gaps[2] < 1e-5
 
@@ -264,8 +286,10 @@ def test_a_slab_with_no_vacuum_gets_a_finite_volume_and_reciprocal_cell():
     graph = graph_from_builder(
         WATER + 2.0, np.diag([6.0, 6.0, 0.0]), (True, True, False)
     )
-    rcell, volume = reciprocal_cell_and_volume(graph["cell"])
+    cell = solve_cell(graph)
+    rcell, volume = reciprocal_cell_and_volume(cell)
     assert float(volume) > 0 and torch.isfinite(rcell).all()
+    np.testing.assert_array_equal(cell[0, :2].numpy(), np.diag([6.0, 6.0, 0.0])[:2])
 
 
 def test_a_cell_with_no_volume_has_a_zero_reciprocal_cell():

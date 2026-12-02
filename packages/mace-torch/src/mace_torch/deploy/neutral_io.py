@@ -22,6 +22,7 @@ Three rules make it a conversion rather than an approximation:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -38,7 +39,6 @@ from mace_core.config import FixedPointSpec
 from mace_core.config.legacy import LegacyFlagError, interaction_kind
 from mace_core.config.precision import PrecisionConfig
 from mace_core.config.resolved import ResolvedConfig
-from mace_core.data.backend import DatasetStatistics
 from mace_core.elements import AtomicNumberTable, ResolvedE0s
 from mace_core.kernels.canonical import (
     fully_connected_tp_path_normalization,
@@ -58,8 +58,8 @@ from mace_core.weights.neutral_format import NeutralArtifact, read_neutral
 from torch import Tensor
 
 from mace_torch import __version__
-from mace_torch.canonical import canonical_modules
 from mace_torch.electrostatics.reference.gto_utils import gto_basis_kspace_cutoff
+from mace_torch.kernels.canonical import canonical_modules
 from mace_torch.models.readouts import ObservableReadout
 from mace_torch.physics import DerivativeEngine
 from mace_torch.physics.fixed_point import FixedPointDriver
@@ -619,6 +619,27 @@ def _contraction(
     }
 
 
+def _element_embedding(artifact: NeutralArtifact, expected: dict[str, Tensor]):
+    """The element table the model was built with, and the node embedding's
+    weight as the embedding's ``[n_elements, num_channels]``."""
+    if artifact.tensor("node_embedding", "bias").size:
+        raise NeutralImportError(
+            "the artifact's node embedding has a bias, which the element "
+            "embedding does not hold."
+        )
+    weight = expected["weight"]
+    elements, channels = weight.shape
+    effective = np.asarray(artifact.tensor("node_embedding", "weight"))
+    # The artifact holds the map with its output copies, the channels,
+    # outermost, and folds the 1/sqrt(n_elements) the embedding applies in its
+    # forward into the number. The embedding's rows are the elements.
+    raw = effective.reshape(channels, elements).T * math.sqrt(elements)
+    return {
+        "atomic_numbers": expected["atomic_numbers"].clone(),
+        "weight": _as(raw, weight),
+    }
+
+
 def _linear(artifact: NeutralArtifact, op: str, expected: dict[str, Tensor]):
     return {
         "weight": _as(artifact.tensor(op, "weight"), expected["weight"]),
@@ -670,8 +691,14 @@ def _state(
     state: dict[str, dict[str, Tensor]] = {}
     responses: dict[str, dict[str, Tensor]] | None = None
     for path, tensors in expected.items():
-        if path == f"{backbone}node_embedding":
-            state[path] = _linear(artifact, "node_embedding", tensors)
+        mlp_op, _, mlp_layer = path.removeprefix("model.").rpartition(".net.")
+        if path == f"{backbone}element_embedding":
+            state[path] = _element_embedding(artifact, tensors)
+        elif mlp_op in ops and ops[mlp_op].op_kind == "layer_norm_mlp":
+            state[path] = {
+                name: _as(artifact.tensor(mlp_op, f"{mlp_layer}.{name}"), value)
+                for name, value in tensors.items()
+            }
         elif path.startswith(f"{backbone}interactions."):
             index, _, rest = path.removeprefix(f"{backbone}interactions.").partition(
                 "."
@@ -737,18 +764,17 @@ def _state(
             else:
                 raise NeutralImportError(f"the model holds {path}, which no op fills.")
         elif path in {f"{backbone}radial_embedding.basis", f"{backbone}radial.basis"}:
+            # A basis saves only what it trains, here the Bessel frequencies.
             state[path] = {
                 "frequencies": _as(
                     artifact.tensor("radial_basis", "weights"), tensors["frequencies"]
-                ),
-                "prefactor": _as(
-                    artifact.tensor("radial_basis", "prefactor").reshape(()),
-                    tensors["prefactor"],
                 ),
             }
         elif path == "model.repulsion":
             state[path] = {}
             for name, source in _REPULSION_TENSORS.items():
+                if name not in tensors:
+                    continue
                 value = artifact.tensor("pair_repulsion", source)
                 if tensors[name].dim() == 0:
                     value = value.reshape(())
@@ -757,6 +783,8 @@ def _state(
             names = _TRANSFORM_TENSORS[ops["distance_transform"].op_kind]
             state[path] = {}
             for name, source in names.items():
+                if name not in tensors:
+                    continue
                 value = artifact.tensor("distance_transform", source)
                 if tensors[name].dim() == 0:
                     value = value.reshape(())
@@ -776,9 +804,12 @@ def _state(
                 raise NeutralImportError(f"the model holds {path}, which no op fills.")
         elif path == f"{outputs}energy_readout":
             state[path] = _energy_constants(artifact, tensors)
-        elif path == f"{backbone}graph_embedding":
+        elif path.startswith(f"{backbone}graph_embedding."):
+            # Each map saves its own parameters, which the artifact keeps under
+            # their path within the embedding.
+            within = path.removeprefix(f"{backbone}graph_embedding.")
             state[path] = {
-                name: _as(artifact.tensor("graph_features", name), value)
+                name: _as(artifact.tensor("graph_features", f"{within}.{name}"), value)
                 for name, value in tensors.items()
             }
         elif path == f"{outputs}embedding_readout":
@@ -1135,7 +1166,7 @@ def import_neutral(
     """
     from mace_core.config.precision import DEFAULT_PRECISION
 
-    from mace_torch.models.build import build_model
+    from mace_torch.models.build import ModelStatistics, build_model
 
     if basis != "reduced":
         raise NeutralImportError(
@@ -1177,10 +1208,10 @@ def import_neutral(
         z_table=AtomicNumberTable(numbers),
         heads=heads,
         e0s=ResolvedE0s(e0s),
-        statistics=DatasetStatistics(
+        statistics=ModelStatistics(
             avg_num_neighbors=average.pop(),
-            mean=float(np.asarray(shift).reshape(-1)[0]),
-            normalization_scale=float(np.asarray(scale).reshape(-1)[0]),
+            shift=float(np.asarray(shift).reshape(-1)[0]),
+            scale=float(np.asarray(scale).reshape(-1)[0]),
         ),
         initialize=False,
     )

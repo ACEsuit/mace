@@ -1,7 +1,6 @@
 """Preparation preserves data and fits references only on training structures."""
 
 import json
-from dataclasses import asdict
 
 import numpy as np
 import pytest
@@ -11,6 +10,7 @@ from ase.io import write
 from conftest import fp64_only
 from mace_core.config.resolved import ResolvedConfig
 from mace_core.data import KeySpecification, open_dataset
+from mace_core.data_spec import read_manifest
 from mace_torch.cli.preprocess_data import main
 from mace_torch.train import DataStageError, run_data_stage
 from test_mace_torch_training_pipeline import CATALOGUE, configuration
@@ -32,9 +32,7 @@ def molecules(path, count=12, offset=0):
 
 
 def dataset(path):
-    return open_dataset(
-        path, key_spec=KeySpecification.from_defaults(), keep_isolated_atoms=True
-    )
+    return open_dataset(path, key_spec=KeySpecification.from_defaults())
 
 
 def test_average_references_use_only_the_training_split(tmp_path):
@@ -72,7 +70,7 @@ def test_average_references_use_only_the_training_split(tmp_path):
         [
             json.loads((output / "e0s.json").read_text())["1"],
             stats.atomic_energies[1],
-            stats.mean,
+            stats.energy_mean,
         ],
         [expected, expected, 0.0],
         atol=CLOSED_FORM_FP64.atol,
@@ -128,7 +126,7 @@ def test_typed_config_lists_and_cli_overrides_preserve_weights(tmp_path):
     ]
     assert {item.weight for item in train.iter_range()} == {0.5}
     assert len(dataset(output / "valid")) == len(dataset(output / "test")) == 2
-    assert train.statistics().r_max == 4.0
+    assert train.statistics().cutoff == 4.0
     assert train.statistics().atomic_energies == {1: 2.0}
     assert not (tmp_path / "ignored").exists()
 
@@ -187,6 +185,23 @@ def test_an_existing_output_is_not_partially_replaced(tmp_path):
     assert marker.read_text() == "existing dataset"
 
 
+def _measured(baseline, **changes):
+    """A measured statistics record against the run's own E0s."""
+    record = {
+        "cutoff": 5.0,
+        "atomic_energies": {
+            str(z): e for z, e in baseline.e0s.values["default"].items()
+        },
+        "n_edges": 70,
+        "n_receivers": 10,
+        "energy_mean": 2.5,
+        "energy_std": 3.0,
+        "rms_forces": 3.0,
+    }
+    record.update(changes)
+    return record
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_explicit_statistics_are_consumed_without_recomputation(
     tmp_path, monkeypatch, legacy
@@ -195,13 +210,18 @@ def test_explicit_statistics_are_consumed_without_recomputation(
 
     config = configuration(tmp_path)
     baseline = run_data_stage(config, CATALOGUE)
-    saved = asdict(baseline.statistics)
-    saved.update(mean=2.5, normalization_scale=3.0, avg_num_neighbors=7.0)
     if legacy:
-        saved["std"] = saved.pop("normalization_scale")
-        saved.pop("normalization_method")
-        for name in ("atomic_numbers", "atomic_energies"):
-            saved[name] = str(saved[name])
+        energies = baseline.e0s.values["default"]
+        saved = {
+            "atomic_energies": str(dict(energies)),
+            "avg_num_neighbors": 7.0,
+            "mean": 2.5,
+            "std": 3.0,
+            "atomic_numbers": str(sorted(energies)),
+            "r_max": config.model.r_max,
+        }
+    else:
+        saved = _measured(baseline, cutoff=config.model.r_max)
     path = tmp_path / "statistics.json"
     path.write_text(json.dumps(saved))
     settings = config.to_resolved_dict()
@@ -212,9 +232,11 @@ def test_explicit_statistics_are_consumed_without_recomputation(
         lambda *a, **kw: pytest.fail("explicit statistics must be used"),
     )
     actual = run_data_stage(ResolvedConfig.model_validate(settings), CATALOGUE)
+    scale = actual.statistics.scale
+    shift = actual.statistics.shift
     assert (
-        actual.statistics.mean,
-        actual.statistics.normalization_scale,
+        shift[0] if isinstance(shift, tuple) else shift,
+        scale[0] if isinstance(scale, tuple) else scale,
         actual.statistics.avg_num_neighbors,
     ) == (2.5, 3.0, 7.0)
     assert actual.e0s == baseline.e0s
@@ -223,18 +245,17 @@ def test_explicit_statistics_are_consumed_without_recomputation(
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("r_max", 9.0),
-        ("atomic_numbers", [1]),
-        ("atomic_energies", {1: 0.0, 8: 0.0}),
-        ("normalization_method", "std"),
-        ("normalization_scale", -1.0),
-        ("mean", float("nan")),
-        ("avg_num_neighbors", -1.0),
+        ("cutoff", 9.0),
+        ("atomic_energies", {"1": 0.0, "8": 0.0}),
+        ("energy_std", -1.0),
+        ("energy_mean", float("nan")),
+        ("n_receivers", 1000),
     ],
 )
 def test_statistics_must_match_the_resolved_model_inputs(tmp_path, field, value):
     config = configuration(tmp_path)
-    saved = asdict(run_data_stage(config, CATALOGUE).statistics)
+    baseline = run_data_stage(config, CATALOGUE)
+    saved = _measured(baseline, cutoff=config.model.r_max)
     saved[field] = value
     path = tmp_path / "statistics.json"
     path.write_text(json.dumps(saved))
@@ -244,26 +265,23 @@ def test_statistics_must_match_the_resolved_model_inputs(tmp_path, field, value)
         run_data_stage(ResolvedConfig.model_validate(settings), CATALOGUE)
 
 
-def test_energy_spread_cannot_be_reused_as_force_rms(tmp_path):
+def test_one_measured_file_serves_every_scaling(tmp_path):
+    """The record holds every spread it measured; which one normalises the
+    model is the model's own choice."""
     config = configuration(tmp_path)
-    source = config.model_copy(
-        update={"model": config.model.model_copy(update={"scaling": "std"})}
+    baseline = run_data_stage(config, CATALOGUE)
+    path = tmp_path / "statistics.json"
+    path.write_text(
+        json.dumps(_measured(baseline, cutoff=config.model.r_max, rms_forces=4.0))
     )
-    measured = run_data_stage(source, CATALOGUE).statistics
-    path = tmp_path / "energy-statistics.json"
-    path.write_text(measured.to_json())
-    selected = config.model_copy(
-        update={"data": config.data.model_copy(update={"statistics_file": str(path)})}
-    )
-    assert selected.model.scaling == "rms_forces"
-    with pytest.raises(DataStageError, match="normalization_method"):
-        run_data_stage(selected, CATALOGUE)
-
-    # Disabling normalization still permits reuse of the neighbour count.
-    unscaled = selected.model_copy(
-        update={"model": selected.model.model_copy(update={"scaling": "none"})}
-    )
-    assert run_data_stage(unscaled, CATALOGUE).statistics == measured
+    for scaling, scale in (("std", 3.0), ("rms_forces", 4.0)):
+        selected = config.model_copy(
+            update={
+                "model": config.model.model_copy(update={"scaling": scaling}),
+                "data": config.data.model_copy(update={"statistics_file": str(path)}),
+            }
+        )
+        assert run_data_stage(selected, CATALOGUE).statistics.scale == (scale,)
 
 
 @pytest.mark.parametrize("scaling", ["no_scaling", "std_scaling", "rms_forces_scaling"])
@@ -295,23 +313,16 @@ def test_scaling_and_reference_json_are_used_in_preparation(tmp_path, scaling):
             "1",
         ]
     )
-    stats = dataset(output / "train").statistics()
-    assert (
-        stats.normalization_method
-        == {
-            "no_scaling": "none",
-            "std_scaling": "std",
-            "rms_forces_scaling": "rms_forces",
-        }[scaling]
-    )
-    expected = {
-        "no_scaling": 1.0,
-        "std_scaling": np.std(np.arange(5) ** 2 / 2),
-        "rms_forces_scaling": np.sqrt(np.mean((np.arange(1, 6) / 10) ** 2)),
-    }
+    stats = read_manifest(output / "train").statistics
+    assert stats is not None
+    # Every spread is measured whatever the scaling, the energy's with ddof=1.
     np.testing.assert_allclose(
-        [stats.mean, stats.normalization_scale],
-        [np.mean(np.arange(5) ** 2 / 2 - 2), expected[scaling]],
+        [stats.energy_mean, stats.energy_std, stats.rms_forces],
+        [
+            np.mean(np.arange(5) ** 2 / 2 - 2),
+            np.std(np.arange(5) ** 2 / 2, ddof=1),
+            np.sqrt(np.mean((np.arange(1, 6) / 10) ** 2)),
+        ],
         atol=CLOSED_FORM_FP64.atol,
         rtol=CLOSED_FORM_FP64.rtol,
     )

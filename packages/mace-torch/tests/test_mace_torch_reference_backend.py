@@ -61,7 +61,7 @@ def test_it_declares_every_op_and_a_second_derivative(backend):
     assert "symmetric_contraction" in capabilities.ops
     assert "spherical_harmonics" in capabilities.ops
     assert capabilities.supports_double_backward
-    assert "mul_ir" in capabilities.weight_layouts
+    assert "mul_ir" in capabilities.layouts
 
 
 def test_it_refuses_a_precision_it_did_not_declare(backend):
@@ -80,7 +80,7 @@ def test_it_fuses_nothing_and_says_so_rather_than_failing(backend):
 # ---------------------------------------------------------------------------
 
 
-def test_the_linear_weight_count_matches_what_the_descriptor_promised(backend):
+def test_the_linear_weight_count_matches_what_the_kernel_spec_promised(backend):
     kernel_spec = LinearSpec(
         irreps_in="4x0e+2x1o", irreps_out="3x0e+2x1o", has_bias=True
     )
@@ -113,6 +113,44 @@ def test_a_bias_lands_only_on_the_scalars(backend):
     out = built(torch.zeros(1, 2))
     assert torch.allclose(out[0, :2], torch.full((2,), 3.0))
     assert torch.allclose(out[0, 2:], torch.zeros(3))
+
+
+# ---------------------------------------------------------------------------
+# A batch without nodes
+# ---------------------------------------------------------------------------
+
+
+def test_a_batch_without_nodes_passes_through_the_grouped_ops(backend):
+    channels = 2
+    convolution = backend.make_channelwise_tp_conv(
+        ChannelwiseTPConvSpec(
+            irreps_node="0e+1o",
+            irreps_edge="0e+1o",
+            irreps_out="0e+1o",
+            num_features=channels,
+        )
+    )
+    paths = convolution.kernel_spec.irreps_paths
+    contraction = backend.make_symmetric_contraction(
+        SymmetricContractionSpec(
+            irreps_in=paths,
+            irreps_out="0e+1o",
+            correlation=2,
+            num_elements=1,
+            num_features=channels,
+        )
+    )
+    no_edges = torch.zeros(0, dtype=torch.long)
+    messages = convolution(
+        torch.zeros(0, channels * 4),
+        torch.zeros(0, 4),
+        torch.zeros(0, len(convolution.kernel_spec.paths), channels),
+        no_edges,
+        no_edges,
+        0,
+    )
+    assert messages.shape == (0, channels * Irreps.parse(paths).dimension)
+    assert contraction(messages, no_edges).shape == (0, channels * 4)
 
 
 # ---------------------------------------------------------------------------
@@ -254,7 +292,7 @@ def _drawn_mlp(backend, kind, channels=(8, 16, 12), precision="float64"):
 
 
 @pytest.mark.parametrize("kind", RADIAL_MLP_KINDS)
-def test_the_radial_mlp_holds_the_weights_its_descriptor_counts(backend, kind):
+def test_the_radial_mlp_holds_the_weights_its_kernel_spec_counts(backend, kind):
     mlp = _drawn_mlp(backend, kind, channels=(8, 16, 16, 12))
     assert sum(p.numel() for p in mlp.parameters()) == mlp.kernel_spec.weight_numel
     assert sum(t.numel() for t in mlp.to_canonical().values()) == (
@@ -310,7 +348,7 @@ def test_the_radial_mlp_compiles_whole_for_every_edge_count(backend, kind):
 
 @pytest.mark.parametrize("kind", RADIAL_MLP_KINDS)
 @pytest.mark.parametrize("precision", ["float32", "float64"])
-def test_the_radial_mlp_holds_its_descriptor_precision(backend, kind, precision):
+def test_the_radial_mlp_holds_its_kernel_spec_precision(backend, kind, precision):
     mlp = _drawn_mlp(backend, kind, precision=precision)
     expected = {"float32": torch.float32, "float64": torch.float64}[precision]
     assert all(p.dtype == expected for p in mlp.parameters())
@@ -373,7 +411,7 @@ def test_what_the_factory_refuses_supports_refuses_too(
 
 
 def test_the_contraction_constructor_refuses_a_basis_it_does_not_know(backend):
-    """The kernel_spec refuses a typo itself, so this needs one forced past it.
+    """The kernel specification refuses a typo itself, so this needs one forced past it.
     The constructor still looks the basis up rather than reading "reduced or
     else full", so nothing reaching it can select the full basis by accident."""
     kernel_spec = SymmetricContractionSpec(irreps_in="0e+1o", irreps_out="0e")
@@ -431,7 +469,7 @@ def test_an_output_irrep_no_body_order_reaches_is_still_built(backend):
 
 
 def test_the_skip_connection_advertises_the_weights_it_holds(backend):
-    """The kernel_spec's count is what a capability filter reads and what sizes
+    """The kernel specification's count is what a capability filter reads and what sizes
     a checkpoint, and it used to be whatever the caller passed."""
     kernel_spec = FullyConnectedTPSpec(
         irreps_in1="4x0e+4x1o", irreps_in2="2x0e", irreps_out="4x0e+4x1o"
@@ -484,7 +522,7 @@ def test_the_chebyshev_basis_is_the_polynomial_it_claims_to_be(backend):
     a checkpoint trained with this basis saw the ``cosh`` branch, so the
     reference has to reproduce it. Compared against torch's own polynomials,
     with the envelope at order five, the legacy command line's default, so
-    the kernel_spec's ``cutoff_order`` is shown to be read rather than the
+    the kernel specification's ``cutoff_order`` is shown to be read rather than the
     module default of six.
     """
     from mace_torch.backends.radial import polynomial_envelope
@@ -558,14 +596,16 @@ def test_a_mixed_contraction_round_trips_through_a_fresh_instance(backend):
 
 @pytest.mark.parametrize("precision", ["float32", "float64"])
 @pytest.mark.parametrize("kind", ["bessel", "gaussian", "chebyshev"])
-def test_a_radial_basis_computes_in_its_descriptor_precision(backend, precision, kind):
+def test_a_radial_basis_computes_in_its_kernel_spec_precision(backend, precision, kind):
     """Not in the process default, which this file sets to float64. A float32
-    kernel_spec used to build float64 buffers here and return float64."""
+    kernel specification used to build float64 buffers here and return float64."""
     operation = backend.make_radial_basis(
         RadialBasisSpec(kind=kind, precision=precision)
     )
     lengths = torch.tensor([[1.5]], dtype=torch.float64)
+    envelope = torch.tensor([[0.5]], dtype=torch.float64)
     assert operation(lengths).dtype == getattr(torch, precision)
+    assert operation(lengths, envelope=envelope).dtype == getattr(torch, precision)
     assert all(
         buffer.dtype == getattr(torch, precision)
         for buffer in operation.buffers()
@@ -574,7 +614,7 @@ def test_a_radial_basis_computes_in_its_descriptor_precision(backend, precision,
 
 
 @pytest.mark.parametrize("precision", ["float32", "float64"])
-def test_the_harmonics_compute_in_their_descriptor_precision(backend, precision):
+def test_the_harmonics_compute_in_their_kernel_spec_precision(backend, precision):
     operation = backend.make_spherical_harmonics(
         SphericalHarmonicsSpec(lmax=2, precision=precision)
     )

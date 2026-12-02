@@ -56,7 +56,6 @@ from mace_core.observables import (
 from mace_core.outputs import MACEOutput
 from torch import Tensor, nn
 
-from mace_torch.backends.layout import expanded_irreps
 from mace_torch.backends.precision import cast_at_boundary, constructed_in
 from mace_torch.electrostatics import (
     LONG_RANGE_PLAN,
@@ -69,6 +68,7 @@ from mace_torch.electrostatics.reference.gto_utils import (
     DisplacedGTOExternalFieldBlock,
     gto_basis_kspace_cutoff,
 )
+from mace_torch.graph.padding import padding_structures
 from mace_torch.kernels import segment_sum
 from mace_torch.models.base import MACEModel
 from mace_torch.models.energy import EnergyReadout
@@ -267,7 +267,7 @@ class PolarModel(_ElectrostaticModel):
         )
         self.total_dtype = getattr(torch, self.solver_spec.precision)
 
-        node_irreps = expanded_irreps(hidden_irreps, num_features)
+        node_irreps = str(Irreps.parse(hidden_irreps).with_channels(num_features))
         one_spin = _spherical(settings.multipole_max_l)
         self.density_irreps = f"{one_spin}+{one_spin}"
         self.density_width = (settings.multipole_max_l + 1) ** 2
@@ -330,7 +330,9 @@ class PolarModel(_ElectrostaticModel):
                 for _ in range(2 * degree + 1)
             ]
             self.register_buffer(
-                "field_norms", torch.tensor(expanded, dtype=getattr(torch, precision))
+                "field_norms",
+                torch.tensor(expanded, dtype=getattr(torch, precision)),
+                persistent=False,
             )
         solver_backend = self._resolve_solver(solver, trains_derivatives)
         with constructed_in(self.solver_spec.precision):
@@ -386,7 +388,8 @@ class PolarModel(_ElectrostaticModel):
                 graph,
                 self.solver_spec,
                 (self.projection, self.coulomb),
-                dense_pairs=any(graph.get("structure_padding", ())),
+                dense_pairs=any(padding_structures(graph)),
+                cutoff=self.config.r_max,
             )
 
     def forward(self, graph: Mapping[str, Any]) -> MACEOutput[Tensor]:
@@ -409,8 +412,9 @@ class PolarModel(_ElectrostaticModel):
                     f"reads. The data stage writes it for every structure, "
                     f"from the file or from its default."
                 )
-        features = list(self.backbone(graph).layers)
-        output = self.outputs(graph, features, None)
+        node_features = self.backbone(graph)
+        features = list(node_features.layers)
+        output = self.outputs(graph, node_features, None)
         assert output.total_energy is not None
 
         positions = graph["positions"]
@@ -418,10 +422,7 @@ class PolarModel(_ElectrostaticModel):
         num_graphs = int(graph["ptr"].shape[0] - 1)
         nodes = positions.shape[0]
         dtype = positions.dtype
-        element = graph["node_attrs"].argmax(-1)
-        one_hot = torch.nn.functional.one_hot(
-            element, len(self.backbone.atomic_numbers)
-        ).to(dtype)
+        one_hot = node_features.node_attrs.to(dtype)
 
         geometry = long_range_geometry(graph, self.solver_spec)
         cache = self.projection.prepare(geometry)
@@ -545,7 +546,9 @@ class _ChargeAwareModel(_ElectrostaticModel):
 
     def prepare_model_inputs(self, graph: dict[str, Any], requests=()) -> None:
         if LONG_RANGE_PLAN not in graph:
-            graph[LONG_RANGE_PLAN] = long_range_plan(graph, self.solver_spec)
+            graph[LONG_RANGE_PLAN] = long_range_plan(
+                graph, self.solver_spec, cutoff=self.config.r_max
+            )
 
 
 class LocalChargeModel(_ChargeAwareModel):
@@ -681,7 +684,8 @@ class LocalChargeModel(_ChargeAwareModel):
             )
         )
 
-    def density_and_dipole(self, graph, layers) -> tuple[Tensor, Tensor]:
+    def density_and_dipole(self, graph, features) -> tuple[Tensor, Tensor]:
+        layers = features.layers
         density = torch.stack(
             [
                 source(layer)
@@ -696,13 +700,13 @@ class LocalChargeModel(_ChargeAwareModel):
         )
         return density, dipole
 
-    def transform_outputs(self, graph, layers, output) -> MACEOutput[Tensor]:
+    def transform_outputs(self, graph, features, output) -> MACEOutput[Tensor]:
         """Add Coulomb and +field·dipole energies (eV) before differentiation.
 
         Site energies retain their short-range meaning, as in the reference.
         The shared solver and graph builder own periodic/aperiodic boundaries.
         """
-        density, dipole = self.density_and_dipole(graph, layers)
+        density, dipole = self.density_and_dipole(graph, features)
         batch, count = graph["batch"], graph["ptr"].shape[0] - 1
         if self.settings.multipole_max_l:
             dipole = (
@@ -847,13 +851,14 @@ class LocalSplitChargeModel(LocalChargeModel):
                 else None
             )
 
-    def density_and_dipole(self, graph, layers) -> tuple[Tensor, Tensor]:
+    def density_and_dipole(self, graph, features) -> tuple[Tensor, Tensor]:
+        layers = features.layers
         settings = self.settings
         assert isinstance(settings, LocalSplitChargeConfig)
         formal = (
             graph[settings.formal_charge_input].reshape(-1)
             if settings.formal_charge_input
-            else graph["node_attrs"] @ self.formal_charges
+            else self.formal_charges[features.element_index]
         ).to(self.total_dtype)
         positions, batch = graph["positions"], graph["batch"]
         sender, receiver = graph["edge_index"]
@@ -906,8 +911,9 @@ class LocalSplitChargeModel(LocalChargeModel):
         )
         return density, dipole
 
-    def transform_outputs(self, graph, layers, output):
-        output = super().transform_outputs(graph, layers, output)
+    def transform_outputs(self, graph, features, output):
+        output = super().transform_outputs(graph, features, output)
+        layers = features.layers
         if self.polarizability_readouts is not None:
             atomic = torch.stack(
                 [
@@ -1074,13 +1080,14 @@ class QEqModel(_ChargeAwareModel):
                 span = ChargeEquilibration(solver_backend.long_range_features(settings))
             self.charge_solve = span
 
-    def transform_outputs(self, graph, layers, output) -> MACEOutput[Tensor]:
+    def transform_outputs(self, graph, features, output) -> MACEOutput[Tensor]:
         """Add QEq energy at the constrained solution; emit charges in e.
 
         Electronegativity includes ``+position·field`` (eV/e); this yields
         ``+field·dipole`` in the energy and changes the equilibrium charges.
         Site energies retain the short-range meaning of the shared backbone.
         """
+        layers = list(features.layers)
         batch, count = graph["batch"], graph["ptr"].shape[0] - 1
         node_head = graph.get("node_head")
         if node_head is None and "head" in graph:
@@ -1147,6 +1154,7 @@ class FixedPointSCFModel(_ChargeAwareModel):
     """
 
     projection: Any
+    density_scales: Tensor
 
     @staticmethod
     def declared_inputs(config: ModelConfig) -> tuple[InputSpec, ...]:
@@ -1442,8 +1450,9 @@ class FixedPointSCFModel(_ChargeAwareModel):
             )
         )
 
-    def transform_outputs(self, graph, layers, output):
+    def transform_outputs(self, graph, features, output):
         """Add the converged electrostatic and local electron energies, in eV."""
+        layers = features.layers
         count = graph["ptr"].shape[0] - 1
         batch = graph["batch"]
         positions = graph["positions"].to(self.solve_dtype)
@@ -1454,7 +1463,7 @@ class FixedPointSCFModel(_ChargeAwareModel):
             for source, layer in zip(self.source_maps, layers, strict=True)
         )
         if self.settings.local_source == "linear":
-            local = local * (graph["node_attrs"] @ self.density_scales)[:, None]
+            local = local * self.density_scales[features.element_index][:, None]
         mixed = sum(
             mixer(layer) for mixer, layer in zip(self.layer_mixer, layers, strict=True)
         )
@@ -1475,11 +1484,11 @@ class FixedPointSCFModel(_ChargeAwareModel):
             dim=-1,
         )
         external = self.applied_potential(batch, positions, applied)
-        one_hot = graph["node_attrs"]
+        one_hot = features.node_attrs
         edge_attributes, edge_radial = self._response_edges(graph)
         if self.settings.affine_response:
             density, fermi = self._solve_affine(
-                graph, cache, local, mixed, membership, fermi, external
+                graph, cache, local, mixed, one_hot, membership, fermi, external
             )
         else:
             density, fermi = self._solve_nonlinear(
@@ -1487,6 +1496,7 @@ class FixedPointSCFModel(_ChargeAwareModel):
                 cache,
                 local,
                 mixed,
+                one_hot,
                 membership,
                 fermi,
                 edge_attributes,
@@ -1563,10 +1573,11 @@ class FixedPointSCFModel(_ChargeAwareModel):
         )
         return edges.attributes[:, :9], edges.radial
 
-    def _solve_affine(self, graph, cache, local, mixed, membership, fermi, external):
+    def _solve_affine(
+        self, graph, cache, local, mixed, one_hot, membership, fermi, external
+    ):
         positions = graph["positions"].to(self.solve_dtype)
         batch, count = graph["batch"], graph["ptr"].shape[0] - 1
-        one_hot = graph["node_attrs"]
         # Assemble the affine map from its linear response; keep the learned
         # offset separate so column construction never subtracts large biases.
         update = cast(AffineFieldUpdate, self.updates[0])
@@ -1629,6 +1640,7 @@ class FixedPointSCFModel(_ChargeAwareModel):
         cache,
         local,
         mixed,
+        one_hot,
         membership,
         fermi,
         edge_attributes,
@@ -1682,7 +1694,7 @@ class FixedPointSCFModel(_ChargeAwareModel):
             else fermi.new_zeros(fermi.shape),
             fermi,
             self.layout.to_canonical(mixed, self.node_terms).to(self.solve_dtype),
-            graph["node_attrs"].to(self.solve_dtype),
+            one_hot.to(self.solve_dtype),
             edge_attributes.to(self.solve_dtype),
             edge_radial.to(self.solve_dtype),
             graph["edge_index"],

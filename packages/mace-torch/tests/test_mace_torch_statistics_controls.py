@@ -1,7 +1,7 @@
 """Explicit statistics replace legacy scalar flags without entering the model config."""
 
 import json
-from dataclasses import asdict, replace
+from dataclasses import replace
 
 import pytest
 import torch
@@ -44,13 +44,26 @@ def test_explicit_statistics_reach_the_model_and_reload_without_data(
 ):
     config = configuration(tmp_path)
     measured = run_data_stage(config, DEFAULT_CATALOGUE)
-    statistics = asdict(measured.statistics)
-    statistics.update(mean=1.5, normalization_scale=2.5, avg_num_neighbors=7.5)
+    energies = measured.e0s.values["default"]
     if legacy_json:
-        statistics["std"] = statistics.pop("normalization_scale")
-        statistics.pop("normalization_method")
-        for name in ("atomic_numbers", "atomic_energies"):
-            statistics[name] = str(statistics[name])
+        statistics = {
+            "atomic_energies": str(dict(energies)),
+            "avg_num_neighbors": 7.5,
+            "mean": 1.5,
+            "std": 2.5,
+            "atomic_numbers": str(sorted(energies)),
+            "r_max": config.model.r_max,
+        }
+    else:
+        statistics = {
+            "cutoff": config.model.r_max,
+            "atomic_energies": {str(z): e for z, e in energies.items()},
+            "n_edges": 75,
+            "n_receivers": 10,
+            "energy_mean": 1.5,
+            "energy_std": 2.5,
+            "rms_forces": 2.5,
+        }
     stats_path = tmp_path / "statistics.json"
     stats_path.write_text(json.dumps(statistics))
     config_path = tmp_path / "config.json"

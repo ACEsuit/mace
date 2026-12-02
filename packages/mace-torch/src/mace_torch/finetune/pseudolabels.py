@@ -53,12 +53,13 @@ from mace_core.data.configuration import Configuration, structures_fingerprint
 from mace_core.data.keys import KeySpecification
 from mace_core.data_spec.shard_format import MANIFEST_NAME, read_manifest, write_shards
 from mace_core.elements import AtomicNumberTable
-from mace_core.elements.default_keys import Storage
 from torch import nn
 from torch.func import functional_call
 
 from mace_torch.data import collate_training
 from mace_torch.data.batch import GraphDataset
+from mace_torch.data.graphs import FeatureDeclaration
+from mace_torch.models.registry import model_inputs
 
 __all__ = [
     "PseudolabelError",
@@ -117,7 +118,7 @@ def generate_pseudolabels(
     z_table: AtomicNumberTable,
     cutoff: float,
     head_index: int,
-    features: Mapping[str, Storage] | None = None,
+    features: Mapping[str, FeatureDeclaration] | None = None,
     batch_size: int = 10,
     device: str = "cpu",
 ) -> list[Configuration]:
@@ -132,7 +133,8 @@ def generate_pseudolabels(
         z_table: The model's element table.
         cutoff: Its cutoff, in Angstrom.
         head_index: Which of its heads labels them.
-        features: Custom input storage, retained through graph collation.
+        features: Custom inputs with their storage and value shape, retained
+            through graph collation.
         batch_size: How many are evaluated at once.
         device: Where.
 
@@ -147,12 +149,14 @@ def generate_pseudolabels(
     # autograd keep every activation that multiplies it, for a weight gradient
     # nothing asks for.
     constants = {name: value.detach() for name, value in engine.named_parameters()}
+    config = getattr(getattr(engine, "model", None), "config", None)
     dataset = GraphDataset(
         list(configurations),
         cutoff=cutoff,
         z_table=z_table,
         targets=(),
         features=features,
+        inputs=model_inputs(config) if config is not None else (),
     )
     labelled: list[Configuration] = []
     batches = (len(dataset) + batch_size - 1) // batch_size
@@ -161,8 +165,8 @@ def generate_pseudolabels(
         try:
             batch = collate_training(
                 [dataset[index] for index in range(start, start + len(chunk))],
+                dataset.layout,
                 float_dtype="float64" if dtype == torch.float64 else "float32",
-                features=features,
             ).to(device)
             graph = dict(batch.graph)
             heads = graph["head"]
@@ -247,6 +251,9 @@ def write_pseudolabel_artifact(
     The provenance supplies the head when the dataset is reopened. Every
     structure must therefore belong to that head, and the recorded count must
     agree. Repeated generation replaces the run's previously written files.
+
+    A dataset declares one set of properties, so a property some structures
+    lack is written as missing for them and reads back as ``None``.
     """
     if len(configurations) != provenance.n_configs or any(
         item.head != provenance.head for item in configurations
@@ -254,6 +261,17 @@ def write_pseudolabel_artifact(
         raise PseudolabelError(
             "pseudolabel provenance head or n_configs disagrees with the structures"
         )
+    declared = {name for item in configurations for name in item.properties}
+    configurations = [
+        dataclasses.replace(
+            item,
+            properties={
+                **dict.fromkeys(sorted(declared - set(item.properties))),
+                **item.properties,
+            },
+        )
+        for item in configurations
+    ]
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     # The core writer requires an empty dataset directory. Stage a complete
@@ -263,13 +281,40 @@ def write_pseudolabel_artifact(
             configurations,
             staging,
             shard_size=max(len(configurations), 1),
-            key_spec=KeySpecification(),
+            key_spec=_key_spec_of(configurations),
             prefix="labels",
         )
         (Path(staging) / _PROVENANCE).write_text(provenance.model_dump_json(indent=1))
-        for name in (*manifest.shards, _PROVENANCE, MANIFEST_NAME):
+        for name in (
+            *(entry.name for entry in manifest.shards),
+            _PROVENANCE,
+            MANIFEST_NAME,
+        ):
             (Path(staging) / name).replace(directory / name)
     return directory
+
+
+def _key_spec_of(configurations: Sequence[Configuration]) -> KeySpecification:
+    """Every property the structures carry, under its own name.
+
+    The shard writer stores only the properties its key specification
+    declares, so the labels are declared here; the reader takes the same
+    specification back from the manifest.
+    """
+    present = {name for item in configurations for name in item.properties}
+    defaults = KeySpecification.from_defaults()
+    graph_keys = {name: name for name in defaults.graph_keys if name in present}
+    atom_keys = {name: name for name in defaults.atom_keys if name in present}
+    for name in sorted(present - set(graph_keys) - set(atom_keys)):
+        per_atom = all(
+            value is not None
+            and np.ndim(value) > 0
+            and np.shape(value)[0] == len(item.atomic_numbers)
+            for item in configurations
+            if (value := item.properties.get(name)) is not None
+        )
+        (atom_keys if per_atom else graph_keys)[name] = name
+    return KeySpecification(graph_keys=graph_keys, atom_keys=atom_keys)
 
 
 def load_pseudolabel_artifact(
@@ -292,16 +337,16 @@ def load_pseudolabel_artifact(
             (directory / _PROVENANCE).read_text()
         )
         dataset = HDF5Backend.open(
-            directory, key_spec=KeySpecification(), head=provenance.head
+            str(directory),
+            key_spec=read_manifest(directory).key_spec,
+            head=provenance.head,
+            require_labels=False,
         )
-        try:
-            if len(dataset) != provenance.n_configs:
-                raise PseudolabelError(
-                    f"{directory}: dataset count disagrees with provenance.n_configs"
-                )
-            return list(dataset.iter_range()), provenance
-        finally:
-            dataset.close()
+        if len(dataset) != provenance.n_configs:
+            raise PseudolabelError(
+                f"{directory}: dataset count disagrees with provenance.n_configs"
+            )
+        return list(dataset), provenance
     except (DataBackendError, OSError, ValueError) as error:
         raise PseudolabelError(
             f"cannot read pseudolabel artifact {directory}: {error}"
@@ -396,7 +441,7 @@ def relabelling(
 
     fingerprint = foundation_fingerprint(foundation.name)
     inputs = graph_inputs_of(foundation.config.model)
-    backend = foundation.config.model.backend
+    backend = foundation.config.runtime.backend
 
     def relabel(name: str, structures: list[Configuration]) -> list[Configuration]:
         if name not in heads:
@@ -439,7 +484,7 @@ def relabelling(
                 z_table=foundation.z_table,
                 cutoff=foundation.config.model.r_max,
                 head_index=foundation.heads.index(labels_head),
-                features=foundation.config.model.feature_storages,
+                features=foundation.config.model.feature_declarations,
                 batch_size=spec.batch_size or config.training.batch_size,
                 device=device,
             )
@@ -504,7 +549,11 @@ def _share(directory: Path, context) -> None:
     import torch.distributed as dist
 
     names = (
-        (MANIFEST_NAME, _PROVENANCE, *read_manifest(directory).shards)
+        (
+            MANIFEST_NAME,
+            _PROVENANCE,
+            *(entry.name for entry in read_manifest(directory).shards),
+        )
         if context.is_main
         else ()
     )

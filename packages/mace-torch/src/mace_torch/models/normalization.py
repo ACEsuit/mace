@@ -7,7 +7,7 @@ from mace_core.data.normalization import NormalizationValues
 from mace_core.observables import ObservableSpec
 from torch import Tensor, nn
 
-from mace_torch.canonical import require_member_state
+from mace_torch.kernels.canonical import require_member_state
 
 
 class ObservableNormalization(nn.Module):

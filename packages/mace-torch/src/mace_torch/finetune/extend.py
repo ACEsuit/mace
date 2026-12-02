@@ -44,7 +44,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from ase.data import chemical_symbols
-from mace_core.data.backend import DatasetStatistics
 from mace_core.elements import AtomicNumberTable, ResolvedE0s
 from mace_core.metadata import (
     E0Details,
@@ -123,7 +122,7 @@ def extend_elements(
             or a per-element tensor has no rule here.
     """
     from mace_torch.deploy.loader import DeployedModel, load_deployed
-    from mace_torch.models.build import build_model
+    from mace_torch.models.build import ModelStatistics, build_model
     from mace_torch.serialization import write_model
 
     init = init or NewSpeciesInit()
@@ -150,7 +149,7 @@ def extend_elements(
         z_table=table,
         heads=parent.heads,
         e0s=ResolvedE0s(energies),
-        statistics=DatasetStatistics(avg_num_neighbors=1.0),
+        statistics=ModelStatistics(avg_num_neighbors=1.0),
         initialize=True,
     )
     model = engine.get_submodule("model")
@@ -279,6 +278,16 @@ def _per_element(
         for column, origin in enumerate(own):
             if origin is not None:
                 result[:, column] = parent[:, origin]
+        return result
+    if path.endswith("element_embedding"):
+        if name == "atomic_numbers":
+            return fresh.clone()
+        # One row per element; the forward divides by the square root of
+        # their count, so a copied row is rescaled to compute what it did.
+        result = fresh.clone()
+        for row, origin in enumerate(sources):
+            if origin is not None:
+                result[row] = parent[origin] * (new_count / old_count) ** 0.5
         return result
     if (
         path.endswith(("node_embedding", "sender_embedding", "receiver_embedding"))

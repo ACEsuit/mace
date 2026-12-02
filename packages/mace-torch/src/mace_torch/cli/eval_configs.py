@@ -76,6 +76,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    import dataclasses
+
     import numpy as np
     import torch
     from ase.io import read, write
@@ -85,11 +87,12 @@ def run(args: argparse.Namespace) -> int:
 
     from mace_torch.calculators.ase_calculator import produced_outputs
     from mace_torch.cli.reporting import print_citations
-    from mace_torch.data.graphs import graph_from_configuration
+    from mace_torch.data.graphs import graph_from_configuration, layout_for
     from mace_torch.data.inputs import graph_inputs_of, key_specification
     from mace_torch.deploy.loader import load_deployed
     from mace_torch.graph import collate
-    from mace_torch.nn import MACEBackbone
+    from mace_torch.models.registry import model_inputs
+    from mace_torch.nn.backbone import MACEBackbone
 
     for name in ("configs", "model", "output"):
         if getattr(args, name) is None:
@@ -140,12 +143,20 @@ def run(args: argparse.Namespace) -> int:
     structures = list(read(args.configs, index=":"))
     inputs = graph_inputs_of(deployed.config.model)
     keys = key_specification(deployed.config.data, model=deployed.config.model)
-    features = deployed.config.model.feature_storages
+    features = deployed.config.model.feature_declarations
     columns = dict(OUTPUT_COLUMNS)
     for spec in deployed.outputs.observables:
         columns.setdefault(spec.name, OutputColumn(spec.name, spec.per_atom))
     if "magmom" in inputs:
         keys.update(atom_keys={"magmom": args.magmom_key})
+    layout = layout_for(
+        deployed.z_table,
+        cutoff=deployed.r_max,
+        heads=deployed.heads,
+        float_dtype=args.default_dtype,
+        inputs=model_inputs(deployed.config.model),
+        features=features,
+    )
     for start in range(0, len(structures), args.batch_size):
         batch_atoms = structures[start : start + args.batch_size]
         if "magmom" in inputs and any(
@@ -154,20 +165,15 @@ def run(args: argparse.Namespace) -> int:
             raise ValueError(f"the model requires atoms.arrays[{args.magmom_key!r}]")
         samples = [
             graph_from_configuration(
-                configuration_from_atoms(atoms, keys),
+                dataclasses.replace(configuration_from_atoms(atoms, keys), head=head),
                 cutoff=deployed.r_max,
                 z_table=deployed.z_table,
                 head=deployed.heads.index(head),
-                features=features,
+                layout=layout,
             )
             for atoms in batch_atoms
         ]
-        graph = {
-            name: value.to(args.device) if isinstance(value, torch.Tensor) else value
-            for name, value in collate(
-                samples, dtype=getattr(torch, args.default_dtype), features=features
-            ).items()
-        }
+        graph, _ = collate(samples, layout, device=args.device)
         output = deployed.compute(graph, compute=compute)
         if args.return_descriptors:
             backbone = deployed.model.get_submodule("backbone")

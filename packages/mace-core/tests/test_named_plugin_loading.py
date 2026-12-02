@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 import pytest
+from mace_core.data import InMemoryBackend
 from mace_core.data import registry as datasets
 from mace_core.data.keys import KeySpecification
 from mace_core.electrostatics import registry as solvers
@@ -13,7 +14,7 @@ from mace_core.kernels import registry as kernels
 @pytest.mark.parametrize("name", ["selected", "missing"])
 def test_named_resolution_only_imports_the_selected_plugin(monkeypatch, registry, name):
     imported = []
-    result = object()
+    result = InMemoryBackend([]) if registry is datasets else object()
 
     class Entry:
         def __init__(self, name):
@@ -25,7 +26,9 @@ def test_named_resolution_only_imports_the_selected_plugin(monkeypatch, registry
             if self.name == "unrelated":
                 raise ImportError("optional runtime absent")
             if registry is datasets:
-                return SimpleNamespace(open=lambda *args, **kwargs: result)
+                return SimpleNamespace(
+                    sniff=lambda source: False, open=lambda *args, **kwargs: result
+                )
             return lambda: result
 
     monkeypatch.setattr(
@@ -52,7 +55,7 @@ def test_named_resolution_only_imports_the_selected_plugin(monkeypatch, registry
                 "unused.xyz", format=name, key_spec=KeySpecification()
             )
 
-        error = datasets.UnknownBackendError
+        error = datasets.DataBackendNotAvailableError
     if name == "selected":
         assert resolve() is result
         assert imported == ["selected"]

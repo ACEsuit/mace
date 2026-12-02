@@ -30,13 +30,10 @@ def test_native_cluster_matches_frozen_lammps_export():
     configuration = configuration_from_atoms(
         atoms, KeySpecification.from_defaults(), head_name=loaded.heads[0]
     )
-    graph = build_batch(
+    graph, _, _ = build_batch(
         [configuration],
-        atomic_number_table=loaded.z_table,
-        cutoff=loaded.config.model.r_max,
-        heads=loaded.heads,
+        loaded.graph_layout().model_copy(update={"float_dtype": "float64"}),
         neighbor_backend=resolve_neighbor_backend(),
-        dtype=torch.float64,
     )
     graph["positions"].requires_grad_(True)
     output = loaded.engine(graph, compute=(), training=True)

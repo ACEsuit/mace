@@ -73,7 +73,9 @@ def batch_of(*configurations):
     dataset = GraphDataset(
         list(configurations), cutoff=0.5, z_table=Z_TABLE, targets=SPECS
     )
-    return collate_training([dataset[index] for index in range(len(configurations))])
+    return collate_training(
+        [dataset[index] for index in range(len(configurations))], dataset.layout
+    )
 
 
 def measured(batch, energies, forces) -> dict[str, float]:

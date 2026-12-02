@@ -4,6 +4,7 @@ from dataclasses import replace
 from typing import Any
 
 import torch
+from mace_core.clebsch_gordan.irreps import Irreps
 from mace_core.config import AgnesiTransformConfig, SoftTransformConfig
 from mace_core.kernels.inference import InteractionFusionSpec, ProductReadoutSpec
 from mace_core.kernels.spans import EdgeConvolutionSpan
@@ -19,7 +20,6 @@ from mace_core.kernels.specs import (
 )
 from mace_torch.backends.composite import CompositeBackend
 from mace_torch.backends.inference import InferencePreparation
-from mace_torch.backends.layout import expanded_irreps
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.backends.spans import SpanCapabilities
 from mace_torch.kernels import initialize_model_weights
@@ -80,7 +80,7 @@ def interaction_spec(
         ),
         product.linear,
         LinearSpec(
-            irreps_in=expanded_irreps(convolution.irreps_paths, 2),
+            irreps_in=str(Irreps.parse(convolution.irreps_paths).with_channels(2)),
             irreps_out="2x0e+2x1o",
             **policy,
         ),

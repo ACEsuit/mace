@@ -206,7 +206,7 @@ def test_an_input_missing_from_the_graph_is_refused_at_call_time():
     engine = build_engine(inputs=[NODE_INPUT])
     positions, numbers = molecule()
     graph = build_graph(positions, numbers)
-    del graph["magmom"]
+    graph.pop("magmom", None)
     with pytest.raises(KeyError, match="magmom"):
         engine(graph, compute=("magforces",))
 

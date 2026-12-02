@@ -53,6 +53,7 @@ __all__ = [
     "build_scf_solve",
     "long_range_geometry",
     "long_range_plan",
+    "open_structure_cell",
     "reciprocal_cell_and_volume",
     "resolve_solver",
 ]
@@ -126,11 +127,11 @@ class LongRangeGeometry:
         k_norm2: ``[n_k]``.
         k_vector_batch: ``[n_k]``, which structure each belongs to.
         k0_mask: ``[n_k]``.
-        sizes: Each structure's atom count, as host integers, when the batch
-            carries them as ``structure_sizes``.
+        sizes: Each structure's atom count, as host integers, read from the
+            batch when the plan is made.
         periodic: Whether each structure is periodic along any axis, as host
-            booleans, when the batch carries them as ``structure_periodic``.
-            With both, no count and no branch of the long-range solve is read
+            booleans, read from ``pbc`` when the plan is made. With both, no
+            count and no branch of the long-range solve is read
             off the device, so a compiled model traces it at static shapes.
         dense_pairs: Whether a real-space sum runs over every pair of atoms of
             the batch, masked to the pairs within one structure, so its shapes
@@ -195,6 +196,11 @@ class LongRangePlan:
             one size needs, since the pairs of each structure change with the
             atom counts.
         solvers: What each solver derives from these alone, by its own key.
+        open_cell: ``[n_graphs, 3, 3]``, the box :func:`open_structure_cell`
+            gives the structures with no volume of their own, or ``None`` when
+            the plan was made without a cutoff to size it from.
+        open_rows: ``[n_graphs, 3]``, which rows of ``open_cell`` replace the
+            graph's cell.
     """
 
     kspace_cutoff: float
@@ -204,6 +210,48 @@ class LongRangePlan:
     kept: Tensor | None = None
     dense_pairs: bool = False
     solvers: Mapping[str, Any] = field(default_factory=dict)
+    open_cell: Tensor | None = None
+    open_rows: Tensor | None = None
+
+
+def open_structure_cell(
+    cell: Tensor, positions: Tensor, batch: Tensor, pbc: Tensor, cutoff: float
+) -> tuple[Tensor, Tensor]:
+    """The cell a structure is solved in, where its own has no volume.
+
+    The graph carries the parsed cell, zero when there is none. A structure
+    with no periodic axis is solved in an axis-aligned box, and a structure
+    with a periodic axis keeps its cell but for an aperiodic row that is all
+    zero. Each replaced row is sized from the atom extent along its axis,
+    ``extent + 2 * cutoff + 1``, the box the neighbour search bins into. It is
+    read from detached positions, so no force differentiates it; under a
+    strain it deforms with the cell, see :func:`long_range_geometry`.
+
+    Args:
+        cell: ``[n_graphs, 3, 3]``, the graph's.
+        positions: ``[n_atoms, 3]``.
+        batch: ``[n_atoms]``.
+        pbc: ``[n_graphs, 3]``.
+        cutoff: The neighbour cutoff, in Angstrom.
+
+    Returns:
+        The solve cell, ``[n_graphs, 3, 3]``, and which rows of it replace the
+        graph's, ``[n_graphs, 3]``.
+    """
+    cell = cell.view(-1, 3, 3)
+    pbc = pbc.view(-1, 3).bool()
+    points = positions.detach().to(cell.dtype)
+    index = batch.view(-1, 1).expand(-1, 3)
+    low = cell.new_full((cell.shape[0], 3), torch.inf).scatter_reduce(
+        0, index, points, "amin"
+    )
+    high = cell.new_full((cell.shape[0], 3), -torch.inf).scatter_reduce(
+        0, index, points, "amax"
+    )
+    extent = torch.where(torch.isfinite(high - low), high - low, torch.zeros_like(low))
+    box = torch.diag_embed(extent + (2 * cutoff + 1))
+    open_rows = ~pbc & ((cell == 0).all(dim=-1) | ~pbc.any(dim=-1, keepdim=True))
+    return torch.where(open_rows.unsqueeze(-1), box, cell.detach()), open_rows
 
 
 def _sums_k_vectors(
@@ -226,6 +274,7 @@ def long_range_plan(
     solver_spec: ElectrostaticsSpec,
     ops: tuple[Any, ...] = (),
     dense_pairs: bool = False,
+    cutoff: float | None = None,
 ) -> LongRangePlan:
     """The plan of one batch's solve, with each op's own part of it.
 
@@ -239,24 +288,31 @@ def long_range_plan(
         solver_spec: The solve.
         ops: The model's long-range ops.
         dense_pairs: Plan the real-space sums over every pair of the batch.
+        cutoff: The model's neighbour cutoff, which sizes the box a structure
+            without a volume of its own is solved in; see
+            :func:`open_structure_cell`. Without it such a structure keeps
+            its cell, and a k-space sum sees no volume.
     """
     from mace_torch.electrostatics.reference.kspace import k_vector_selection
+    from mace_torch.graph.padding import padding_structures
 
     batch = graph["batch"]
     cell = (
         graph["cell"].detach().to(getattr(torch, solver_spec.precision)).view(-1, 3, 3)
     )
+    open_cell = open_rows = None
+    if cutoff is not None:
+        open_cell, open_rows = open_structure_cell(
+            cell, graph["positions"], batch, graph["pbc"], cutoff
+        )
+        cell = open_cell
     num_graphs = cell.shape[0]
-    sizes = graph.get("structure_sizes")
-    if sizes is None:
-        sizes = torch.bincount(batch, minlength=num_graphs).tolist()
-    periodic = graph.get("structure_periodic")
-    if periodic is None:
-        periodic = graph["pbc"].view(-1, 3).any(dim=1).tolist()
-    padding = graph.get("structure_padding")
-    if padding is not None and any(
-        flag and not pad for flag, pad in zip(periodic, padding, strict=True)
-    ):
+    sizes = torch.bincount(batch, minlength=num_graphs).tolist()
+    periodic = graph["pbc"].view(-1, 3).any(dim=1).tolist()
+    padding = padding_structures(graph)
+    # A padding structure follows the real ones: beside a periodic structure
+    # it is planned as periodic, so it adds no profile of its own.
+    if any(flag and not pad for flag, pad in zip(periodic, padding, strict=True)):
         periodic = [flag or pad for flag, pad in zip(periodic, padding, strict=True)]
     coefficients = kept = None
     if _sums_k_vectors(solver_spec, tuple(periodic)):
@@ -271,6 +327,8 @@ def long_range_plan(
         coefficients=coefficients,
         kept=kept,
         dense_pairs=dense_pairs,
+        open_cell=open_cell,
+        open_rows=open_rows,
     )
     planners = [op.plan for op in ops if hasattr(op, "plan")]
     if not planners:
@@ -304,8 +362,18 @@ def long_range_geometry(
     dtype = getattr(torch, solver_spec.precision)
     positions = graph["positions"].to(dtype)
     cell = graph["cell"].to(dtype).view(-1, 3, 3)
-    rcell, volume = reciprocal_cell_and_volume(cell)
     plan: LongRangePlan | None = graph.get(LONG_RANGE_PLAN)
+    if plan is not None and plan.open_rows is not None:
+        assert plan.open_cell is not None
+        open_cell = plan.open_cell.to(cell)
+        displacement = graph.get("displacement")
+        if displacement is not None:
+            # The graph's own rows arrive strained; a replaced row follows the
+            # same strain, so the stress sees the box deform with the cell.
+            symmetric = 0.5 * (displacement + displacement.transpose(-1, -2))
+            open_cell = open_cell + torch.matmul(open_cell, symmetric.to(dtype))
+        cell = torch.where(plan.open_rows.unsqueeze(-1), open_cell, cell)
+    rcell, volume = reciprocal_cell_and_volume(cell)
     sizes = periodic = None
     if plan is not None:
         if plan.kspace_cutoff != float(solver_spec.kspace_cutoff):

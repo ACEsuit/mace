@@ -19,10 +19,11 @@ Conventions shared by every class:
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 
 import torch
 
-from mace_torch.canonical import require_member_state
+from mace_torch.kernels.canonical import TrainableConstants, require_member_state
 
 __all__ = [
     "BesselBasis",
@@ -38,7 +39,7 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 
-class BesselBasis(torch.nn.Module):
+class BesselBasis(TrainableConstants):
     """Spherical Bessel functions of order zero, equation (7) of the MACE paper.
 
     ``f_n(r) = sqrt(2 / r_max) * sin(n * pi * r / r_max) / r`` for ``n = 1..num_basis``.
@@ -65,13 +66,14 @@ class BesselBasis(torch.nn.Module):
             / r_max
             * torch.linspace(start=1.0, end=num_basis, steps=num_basis, dtype=dtype)
         )
-        if trainable:
-            self.frequencies = torch.nn.Parameter(frequencies)
-        else:
-            self.register_buffer("frequencies", frequencies)
-        self.register_buffer("r_max", torch.tensor(r_max, dtype=dtype))
+        self.register_constant("frequencies", frequencies, trainable)
         self.register_buffer(
-            "prefactor", torch.tensor(math.sqrt(2.0 / r_max), dtype=dtype)
+            "r_max", torch.tensor(r_max, dtype=dtype), persistent=False
+        )
+        self.register_buffer(
+            "prefactor",
+            torch.tensor(math.sqrt(2.0 / r_max), dtype=dtype),
+            persistent=False,
         )
 
     @property
@@ -96,20 +98,9 @@ class BesselBasis(torch.nn.Module):
             torch.sin(self.frequencies * edge_lengths) / safe_lengths,
         )
 
-    def to_canonical(self) -> dict[str, torch.Tensor]:
-        """Carry trained frequencies and source-precision constants in checkpoints."""
-        return {
-            "frequencies": self.frequencies.detach(),
-            "prefactor": self.prefactor.detach(),
-        }
-
-    def load_canonical(self, state: dict[str, torch.Tensor]) -> None:
-        require_member_state(
-            state, ("frequencies", "prefactor"), "model.radial_basis.kind"
-        )
-        with torch.no_grad():
-            self.frequencies.copy_(state["frequencies"])
-            self.prefactor.copy_(state["prefactor"])
+    def load_canonical(self, state: Mapping[str, torch.Tensor]) -> None:
+        require_member_state(state, self.to_canonical(), "model.radial_basis.kind")
+        super().load_canonical(state)
 
     def span_weights(self) -> tuple[torch.Tensor, ...]:
         return self.frequencies, self.prefactor
@@ -164,17 +155,17 @@ class ChebyshevBasis(torch.nn.Module):
             polynomials[first_order : first_order + self.num_basis], dim=-1
         )
 
-    def extra_repr(self) -> str:
-        return f"num_basis={self.num_basis}, include_constant={self.include_constant}"
-
     def span_weights(self) -> tuple[torch.Tensor, ...]:
         return ()
 
     def canonical_metadata(self) -> dict[str, str]:
         return {"model.radial_basis.kind": "chebyshev"}
 
+    def extra_repr(self) -> str:
+        return f"num_basis={self.num_basis}, include_constant={self.include_constant}"
 
-class GaussianBasis(torch.nn.Module):
+
+class GaussianBasis(TrainableConstants):
     """Gaussians on evenly spaced centres in ``[0, r_max]``, ``--radial_type gaussian``.
 
     ``g_k(r) = exp(-0.5 * ((r - c_k) / w)^2)`` with centres
@@ -205,10 +196,7 @@ class GaussianBasis(torch.nn.Module):
             steps=num_basis,
             dtype=dtype or torch.get_default_dtype(),
         )
-        if trainable:
-            self.centers = torch.nn.Parameter(centers)
-        else:
-            self.register_buffer("centers", centers)
+        self.register_constant("centers", centers, trainable)
         self.exponent_coefficient = -0.5 / (r_max / (num_basis - 1)) ** 2
         self.num_basis = num_basis
 
@@ -217,22 +205,18 @@ class GaussianBasis(torch.nn.Module):
         offsets = edge_lengths - self.centers
         return torch.exp(self.exponent_coefficient * torch.pow(offsets, 2))
 
-    def extra_repr(self) -> str:
-        return f"num_basis={self.num_basis}, trainable={self.centers.requires_grad}"
+    def load_canonical(self, state: Mapping[str, torch.Tensor]) -> None:
+        require_member_state(state, self.to_canonical(), "model.radial_basis.kind")
+        super().load_canonical(state)
 
     def span_weights(self) -> tuple[torch.Tensor, ...]:
         return (self.centers,)
 
-    def to_canonical(self) -> dict[str, torch.Tensor]:
-        return {"centers": self.centers.detach()}
-
-    def load_canonical(self, state: dict[str, torch.Tensor]) -> None:
-        require_member_state(state, ("centers",), "model.radial_basis.kind")
-        with torch.no_grad():
-            self.centers.copy_(state["centers"])
-
     def canonical_metadata(self) -> dict[str, str]:
         return {"model.radial_basis.kind": "gaussian"}
+
+    def extra_repr(self) -> str:
+        return f"num_basis={self.num_basis}, trainable={self.centers.requires_grad}"
 
 
 # ---------------------------------------------------------------------------
@@ -277,7 +261,9 @@ class PolynomialCutoff(torch.nn.Module):
         super().__init__()
         self.polynomial_order = int(polynomial_order)
         self.register_buffer(
-            "r_max", torch.tensor(r_max, dtype=dtype or torch.get_default_dtype())
+            "r_max",
+            torch.tensor(r_max, dtype=dtype or torch.get_default_dtype()),
+            persistent=False,
         )
 
     def forward(self, edge_lengths: torch.Tensor) -> torch.Tensor:

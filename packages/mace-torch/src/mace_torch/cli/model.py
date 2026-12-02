@@ -27,11 +27,10 @@ def convert_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _rebuild(source, config, heads):
-    from mace_core.data.backend import DatasetStatistics
     from mace_core.elements import ResolvedE0s
     from mace_core.observables import DEFAULT_CATALOGUE
 
-    from mace_torch.models.build import build_model
+    from mace_torch.models.build import ModelStatistics, build_model
 
     return build_model(
         config,
@@ -39,7 +38,7 @@ def _rebuild(source, config, heads):
         z_table=source.z_table,
         heads=heads,
         e0s=ResolvedE0s({name: source.e0s[name] for name in heads}),
-        statistics=DatasetStatistics(),
+        statistics=ModelStatistics(),
         initialize=False,
     )[0]
 
@@ -120,9 +119,9 @@ def convert(args: argparse.Namespace) -> int:
     from mace_core.kernels.specs import SymmetricContractionSpec
     from mace_core.metadata import BasisConversionRecord, ConfigRecord
 
-    from mace_torch.canonical import canonical_modules
     from mace_torch.deploy.loader import load_deployed
     from mace_torch.deploy.reference import verify_against_reference
+    from mace_torch.kernels.canonical import canonical_modules
     from mace_torch.serialization import (
         canonical_state,
         load_canonical_state,

@@ -29,8 +29,6 @@ from mace_core.kernels.paths import channelwise_paths
 from mace_core.kernels.specs import ChannelwiseTPConvSpec, KernelSpec
 from torch import Tensor, nn
 
-from mace_torch.backends.layout import expanded_irreps
-
 __all__ = ["OeqBackend"]
 
 _DTYPES = {"float64": np.float64, "float32": np.float32}
@@ -64,7 +62,7 @@ class OeqChannelwiseTPConv(nn.Module):
         self.weight_width = self.num_paths * kernel_spec.num_features
         dtype = _DTYPES[kernel_spec.precision]
         problem = oeq.TPProblem(
-            expanded_irreps(kernel_spec.irreps_node, features),
+            str(Irreps.parse(kernel_spec.irreps_node).with_channels(features)),
             kernel_spec.irreps_edge,
             "+".join(f"{features}x{path.irrep}" for path in paths),
             [
@@ -110,7 +108,7 @@ class OeqBackend:
             ops=frozenset({"channelwise_tp_conv"}),
             devices=frozenset({"cuda"}),
             dtypes=frozenset({"float64", "float32"}),
-            weight_layouts=frozenset({"mul_ir"}),
+            layouts=frozenset({"mul_ir"}),
             bases=frozenset({"reduced"}),
             supports_double_backward=True,
         )

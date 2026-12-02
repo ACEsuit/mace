@@ -1,43 +1,56 @@
-"""Padding a batch to fixed sizes: the policy, the budget and the sidecar.
+"""Padding a batch to fixed sizes: the policy, the budget and the padding structure.
 
-**A padded batch is a valid batch.** Padding is expressed inside the schema as
-physically inert structures, atoms and edges, never as a mask the forward has
-to read, so the model, its kernels and a compiler all stay unaware of it:
+**A padded batch is a valid batch, because padding is a structure.** Padding is
+expressed inside the graph as physically inert structures, never as a mask the
+forward has to read, so the model, its kernels and a compiler all stay unaware
+of it. :func:`padding_sample` builds one: an aperiodic structure whose atoms
+have Z = 0 and sit at the origin, whose cell is ``eye(3) * max(2 * cutoff, 1)``
+with the layout's cutoff, whose edges are self loops on its last atom with unit
+shift ``(1, 0, 0)``, so every padding edge is ``max(2 * cutoff, 1)`` long and
+the polynomial cutoff is exactly zero on it, and whose declared inputs carry
+their absent value (``total_spin`` 1). Padding is then ``collate([*real, *padding])``:
 
 * real graphs, nodes and edges come first and keep their order and indices;
   padding only appends;
-* every padding atom belongs to the last padding structure. Its element is the
-  first of the element table, its position is the origin, it is not periodic,
-  and its cell is ``eye(3) * max(2 * r_max, 1)``, with the ``rcell`` and
-  ``volume`` derived from that cell as for any structure, so nothing that
-  divides by a volume meets a zero;
-* every padding edge is a self loop on the last padding atom with unit shift
-  ``(1, 0, 0)`` and shift ``max(2 * r_max, 1)`` on x, so its length is at least
-  ``2 * r_max`` and the polynomial cutoff is exactly zero on it;
-* ``total_spin`` pads to 1, everything else to its schema pad value;
-* ``batch`` and ``ptr`` cover the padded sizes, so ``num_nodes`` and
-  ``num_graphs`` are the padded counts a compiler sees. A padding structure
-  other than the last holds no atoms.
+* ``batch`` and ``ptr`` cover the padded sizes by construction, so
+  ``num_nodes`` and ``num_graphs`` are the padded counts a compiler sees;
+* when more than one padding structure is needed, the extra ones are empty
+  and the last holds every padding atom.
 
-The real counts are kept beside the dict, in :class:`PaddingInfo`, never in it.
+So under :class:`FixedPadding` the padding structure holds every padding atom,
+all at the origin. A consumer that works per structure reads the
+:class:`~mace_core.graph.info.PaddingInfo` in the batch's ``GraphInfo`` and
+skips padding structures; whatever rows it must write for one are self-pairs on
+one padding atom. Classifying it from ``pbc`` alone would see a large open
+structure with every pair at ``r = 0``.
 
-**The policy** is a config section, a union discriminated on ``kind``:
-``none`` (training's default, dynamic shapes), ``fixed`` (explicit budgets) and
-``auto`` (budgets sized from the batch, edges rounded up with headroom).
+**The policy** is a config section, a union discriminated on ``kind``, and it
+follows the regime. ``none`` is eager training's, with dynamic shapes.
+``fixed`` is compiled training's, with budgets computed once before the first
+step and identical on every DDP rank, and ``on_overflow: error``. ``auto``
+sizes each budget from its own batch, by the frozen calculator's rule; keeping
+one budget across calls and growing it, with one recompile per growth, is the
+calculator's to do, since it suits one system that changes little and over a
+training stream it would recompile again and again.
+
+:func:`unpad_outputs` keeps the leading real slots of a model's outputs. It
+only slices, so it serves every framework.
 """
 
 from __future__ import annotations
 
-import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, overload
 
-from pydantic import Field, field_validator
+import numpy as np
+from pydantic import Field
 
 from mace_core.config.base import ConfigSection
+from mace_core.graph.info import GraphInfo, PaddingInfo
+from mace_core.graph.layout import GraphLayout
 from mace_core.observables import DEFAULT_CATALOGUE, ObservableCatalogue, ObservableSpec
-from mace_core.outputs import CORE_FIELD_NAMES, CORE_FIELD_ROWS, MACEOutput
+from mace_core.outputs import CORE_FIELD_NAMES, MACEOutput
 
 __all__ = [
     "AutoPadding",
@@ -49,23 +62,10 @@ __all__ = [
     "PaddingPolicy",
     "padding_budget",
     "padding_length",
+    "padding_sample",
+    "padding_samples",
     "unpad_outputs",
 ]
-
-
-@dataclass(frozen=True)
-class PaddingInfo:
-    """The real sizes of a padded batch. Real slots come first in each.
-
-    Attributes:
-        n_real_nodes: Nodes before the first padding atom.
-        n_real_edges: Edges before the first padding edge.
-        n_real_graphs: Structures before the first padding structure.
-    """
-
-    n_real_nodes: int
-    n_real_edges: int
-    n_real_graphs: int
 
 
 @dataclass(frozen=True)
@@ -107,31 +107,25 @@ class FixedPadding(ConfigSection):
 
 
 class AutoPadding(ConfigSection):
-    """Size the budgets from the batch: one padding structure with one atom,
-    and ``int(n_edges * headroom)`` edges rounded up to a multiple of
-    ``edge_multiple``, which is the frozen calculator's rule.
+    """Size the budgets from the batch as the frozen calculator does: the edge
+    budget is ``int(n_edges * headroom)`` rounded up to a multiple of
+    ``edge_multiple``, and when that leaves padding edges they go on one
+    padding structure with one atom. A batch without edges is not padded.
 
     Attributes:
         edge_multiple: The edge budget is a multiple of this.
         headroom: The real edge count is scaled by this, then truncated,
             before rounding up.
-        on_overflow: For a caller that keeps the first budget across calls,
-            what to do when a later batch exceeds it. A single
-            :func:`padding_budget` call sizes from its own batch and cannot
+        on_overflow: For a caller that keeps its budget across calls, what to
+            do when a later batch exceeds it: ``grow`` it, or raise
+            :class:`PaddingOverflowError`. A batch sized on its own cannot
             overflow.
     """
 
     kind: Literal["auto"] = "auto"
     edge_multiple: int = Field(default=64, ge=1)
-    headroom: float = Field(default=1.25, ge=1.0)
+    headroom: float = Field(default=1.25, ge=1.0, allow_inf_nan=False)
     on_overflow: Literal["grow", "error"] = "grow"
-
-    @field_validator("headroom")
-    @classmethod
-    def _finite(cls, headroom: float) -> float:
-        if not math.isfinite(headroom):
-            raise ValueError("headroom must be finite.")
-        return headroom
 
 
 PaddingPolicy = Annotated[
@@ -156,12 +150,18 @@ def padding_budget(
 ) -> PaddingBudget | None:
     """The padded sizes for a batch of these real sizes, or ``None`` for none.
 
-    ``previous`` retains a caller's capacity until it overflows, including
-    edge headroom when an automatic budget grows.
+    ``previous`` is a caller's budget, kept across calls: a batch that fits it
+    is padded to it, and one that does not grows it to the smallest budget
+    that fits both, so a calculator recompiles once per growth.
 
     A budget always fits: it is at least the real sizes, it has a padding
     structure whenever it has a padding atom or edge, and a padding atom
     whenever it has a padding edge, since a padding edge is a self loop on one.
+
+    A batch without edges is held to the fixed edge budget all the same. A
+    device search joins its real edges and then its padding edges after the
+    batch is padded, and it can add neither an atom nor a structure, so the
+    padding atom and structure those edges loop on are reserved here.
 
     Raises:
         PaddingOverflowError: for a fixed policy with ``on_overflow="error"``
@@ -173,6 +173,8 @@ def padding_budget(
         wanted = int(n_edges * policy.headroom)
         multiple = policy.edge_multiple
         edges = (wanted + multiple - 1) // multiple * multiple
+        if edges == n_edges and previous is None:
+            return PaddingBudget(nodes=n_nodes, edges=n_edges, graphs=n_graphs)
         proposed = PaddingBudget(nodes=n_nodes + 1, edges=edges, graphs=n_graphs + 1)
         if previous is None:
             return proposed
@@ -209,6 +211,8 @@ def padding_budget(
     graphs = max(policy.graphs_budget, n_graphs)
     if (nodes > n_nodes or edges > n_edges) and graphs == n_graphs:
         graphs += 1
+    # A kept budget holds a padding atom whenever it holds a padding
+    # structure, so a later batch that needs padding edges still fits it.
     if nodes == n_nodes and (
         edges > n_edges or (previous is not None and graphs > n_graphs)
     ):
@@ -220,135 +224,223 @@ def padding_budget(
         graphs=policy.graphs_budget,
     )
     if grown != asked and policy.on_overflow == "error":
+        over = [
+            f"{name} ({needed} needed, budget {budget})"
+            for name, needed, budget in (
+                ("nodes", grown.nodes, asked.nodes),
+                ("edges", grown.edges, asked.edges),
+                ("structures", grown.graphs, asked.graphs),
+            )
+            if needed > budget
+        ]
         raise PaddingOverflowError(
             f"a batch of {n_nodes} nodes, {n_edges} edges and {n_graphs} "
-            f"structures does not fit the budget of {asked.nodes} nodes, "
-            f"{asked.edges} edges and {asked.graphs} structures; it needs "
-            f"{grown.nodes}, {grown.edges} and {grown.graphs}, counting one "
-            f"padding structure and one padding atom whenever anything is "
+            f"structures is over its fixed budget in {', '.join(over)}, counting "
+            f"one padding structure and one padding atom whenever anything is "
             f"padded. Raise the budget, or set on_overflow to 'grow'."
         )
     return grown
 
 
+def padding_sample(
+    n_atoms: int,
+    n_edges: int | None,
+    layout: GraphLayout,
+) -> dict[str, Any]:
+    """One padding structure, as a graph sample :func:`collate` batches.
+
+    Args:
+        n_atoms: Its atoms, at the origin with Z = 0.
+        n_edges: Its edges, self loops on its last atom, or ``None`` for a
+            sample without edge keys, as a batch a device search completes.
+        layout: What the run batches; every declared input takes its absent
+            value, every embedding feature zero.
+
+    Raises:
+        ValueError: for edges without an atom to loop on.
+    """
+    if n_atoms < 0 or (n_edges is not None and n_edges < 0):
+        raise ValueError(
+            f"a padding structure of {n_atoms} atoms and {n_edges} edges; both "
+            f"are counts."
+        )
+    if n_edges and not n_atoms:
+        raise ValueError(
+            f"a padding structure with {n_edges} edges and no atom: a padding "
+            f"edge is a self loop on one."
+        )
+    length = padding_length(layout.cutoff)
+    sample: dict[str, Any] = {
+        "positions": np.zeros((n_atoms, 3)),
+        "node_atomic_numbers": np.zeros(n_atoms, dtype=np.int64),
+        "cell": np.eye(3) * length,
+        "pbc": np.zeros(3, dtype=bool),
+        "head": np.int64(0),
+    }
+    if n_edges is not None:
+        unit_shifts = np.zeros((n_edges, 3))
+        unit_shifts[:, 0] = 1.0
+        sample["edge_index"] = np.full((2, n_edges), n_atoms - 1, dtype=np.int64)
+        sample["unit_shifts"] = unit_shifts
+        sample["shifts"] = unit_shifts * length
+    for name, spec in {**layout.inputs, **layout.features}.items():
+        sample[name] = np.full(spec.sample_shape(n_atoms), spec.absent_value)
+    return sample
+
+
+def padding_samples(
+    budget: PaddingBudget,
+    real: PaddingInfo,
+    layout: GraphLayout,
+    *,
+    with_edges: bool = True,
+) -> list[dict[str, Any]]:
+    """The padding structures that take a batch of ``real`` sizes to
+    ``budget``: empty ones first, then the one holding every padding atom."""
+    graphs = budget.graphs - real.n_real_graphs
+    nodes = budget.nodes - real.n_real_nodes
+    edges = budget.edges - real.n_real_edges if with_edges else None
+    if graphs < 0 or nodes < 0 or (edges is not None and edges < 0):
+        raise ValueError(
+            f"the budget {budget} is below the real sizes {real}; a budget is "
+            f"at least the batch it pads."
+        )
+    if graphs == 0:
+        if nodes or edges:
+            raise ValueError(
+                f"the budget {budget} pads atoms or edges but no structure to "
+                f"hold them; a padding atom needs a padding structure."
+            )
+        return []
+    empty = padding_sample(0, 0 if with_edges else None, layout)
+    last = padding_sample(nodes, edges, layout)
+    return [*(dict(empty) for _ in range(graphs - 1)), last]
+
+
+#: Whether each core field of a model output is per atom.
+_CORE_FIELD_PER_ATOM = {
+    "total_energy": False,
+    "node_energies": True,
+    "forces": True,
+    "stress": False,
+    "virials": False,
+    "dipole": False,
+}
+
+
+#: Where the rows of a value lie: per atom, per structure or per edge.
+Rows = Literal["atom", "graph", "edge"]
+
+
 @overload
 def unpad_outputs(
     outputs: MACEOutput,
-    info: PaddingInfo,
+    info: GraphInfo,
     *,
     catalogue: ObservableCatalogue = ...,
-    extra_observables: tuple[ObservableSpec, ...] = ...,
-    extra_rows: Mapping[str, str] = ...,
+    extra_observables: Sequence[ObservableSpec] = ...,
+    extra_rows: Mapping[str, Rows] | None = ...,
 ) -> MACEOutput: ...
 
 
 @overload
 def unpad_outputs(
     outputs: Mapping[str, Any],
-    info: PaddingInfo,
+    info: GraphInfo,
     *,
     catalogue: ObservableCatalogue = ...,
-    extra_observables: tuple[ObservableSpec, ...] = ...,
-    extra_rows: Mapping[str, str] = ...,
+    extra_observables: Sequence[ObservableSpec] = ...,
+    extra_rows: Mapping[str, Rows] | None = ...,
 ) -> dict[str, Any]: ...
 
 
 def unpad_outputs(
     outputs: MACEOutput | Mapping[str, Any],
-    info: PaddingInfo,
+    info: GraphInfo,
     *,
     catalogue: ObservableCatalogue = DEFAULT_CATALOGUE,
-    extra_observables: tuple[ObservableSpec, ...] = (),
-    extra_rows: Mapping[str, str] | None = None,
+    extra_observables: Sequence[ObservableSpec] = (),
+    extra_rows: Mapping[str, Rows] | None = None,
 ) -> MACEOutput | dict[str, Any]:
     """The real slots of a padded model's outputs.
 
     Per-graph values keep their first ``n_real_graphs`` rows and per-atom
-    values their first ``n_real_nodes``. Tensor responses keep their leading
-    component axis and trim their second axis. Whether a value is per atom comes
-    from the core fields of :class:`~mace_core.outputs.MACEOutput` and, for
-    anything else, from ``catalogue``; it is never inferred from a shape.
+    values their first ``n_real_nodes``, along the leading axis, the
+    derivatives of a tensor observable included. Whether a value is per atom
+    comes from the core fields of
+    :class:`~mace_core.outputs.MACEOutput` and, for anything else, from
+    ``catalogue``; it is never inferred from a shape.
 
     Args:
         outputs: A :class:`~mace_core.outputs.MACEOutput`, or a mapping from
-            observable name to tensor. ``None`` values are kept.
-        info: What :func:`pad_batch` returned.
+            observable name to array, of any framework. ``None`` values are
+            kept.
+        info: What ``pad_batch`` returned. An unpadded batch's info keeps
+            every slot.
         catalogue: The declared observables of the model.
-        extra_observables: Model-owned diagnostic declarations. These may echo
-            an input, such as total charge, without redefining the derivative
-            catalogue or its input/output naming contract.
-        extra_rows: Engine diagnostics outside the observable catalogue, with
-            one row per "atom", "graph", or "edge".
+        extra_observables: Diagnostics a model declares beside its catalogue,
+            such as an echo of an input.
+        extra_rows: Outputs declared nowhere else, with the rows each has.
 
     Returns:
         A new object of the same kind.
 
     Raises:
-        KeyError: for a value the catalogue does not declare.
+        KeyError: for a value nothing declares.
     """
+    real = info.padding or PaddingInfo(
+        n_real_nodes=info.num_nodes,
+        n_real_edges=info.num_edges,
+        n_real_graphs=info.num_graphs,
+    )
+    rows = dict(extra_rows or {})
+
+    def keep(name: str, value: Any) -> Any:
+        return _keep_real(value, _rows(name, catalogue, extra_observables, rows), real)
+
     if isinstance(outputs, MACEOutput):
         unpadded: MACEOutput = MACEOutput()
         for name in CORE_FIELD_NAMES:
-            value = getattr(outputs, name)
-            setattr(
-                unpadded,
-                name,
-                _keep_real(value, CORE_FIELD_ROWS[name], info=info),
-            )
+            setattr(unpadded, name, keep(name, getattr(outputs, name)))
         unpadded.extras = {
-            name: _keep_real(
-                value,
-                *_layout(name, catalogue, extra_observables, extra_rows or {}),
-                info=info,
-            )
-            for name, value in outputs.extras.items()
+            name: keep(name, value) for name, value in outputs.extras.items()
         }
         return unpadded
-    return {
-        name: _keep_real(
-            value,
-            *_layout(name, catalogue, extra_observables, extra_rows or {}),
-            info=info,
-        )
-        for name, value in outputs.items()
-    }
+    return {name: keep(name, value) for name, value in outputs.items()}
 
 
-def _layout(
+def _rows(
     name: str,
     catalogue: ObservableCatalogue,
-    extra_observables: tuple[ObservableSpec, ...],
-    extra_rows: Mapping[str, str],
-) -> tuple[str, int]:
-    if name in CORE_FIELD_ROWS:
-        return CORE_FIELD_ROWS[name], 0
+    extra_observables: Sequence[ObservableSpec],
+    extra_rows: Mapping[str, Rows],
+) -> Rows:
+    """Where the rows of output ``name`` lie."""
+    if name in _CORE_FIELD_PER_ATOM:
+        return "atom" if _CORE_FIELD_PER_ATOM[name] else "graph"
     for spec in catalogue.observables:
         if spec.name == name:
-            return "atom" if spec.per_atom else "graph", 0
-        for request in spec.derivatives:
-            if spec.derivative_name(request.wrt) == name:
-                derivative = catalogue.derivative(spec.name, request.wrt)
-                return (
-                    "atom" if derivative.per_atom else "graph",
-                    0 if spec.is_scalar else 1,
-                )
+            return "atom" if spec.per_atom else "graph"
+    for derivative in catalogue.requested_derivatives():
+        if derivative.name == name:
+            return "atom" if derivative.per_atom else "graph"
     for spec in extra_observables:
         if spec.name == name:
-            return "atom" if spec.per_atom else "graph", 0
+            return "atom" if spec.per_atom else "graph"
     if name in extra_rows:
-        return extra_rows[name], 0
+        return extra_rows[name]
     raise KeyError(
         f"{name!r} is not an observable the catalogue declares, so whether it is "
         f"per atom is unknown. Declare it, or pass the model's catalogue."
     )
 
 
-def _keep_real(value: Any, row: str, axis: int = 0, *, info: PaddingInfo) -> Any:
+def _keep_real(value: Any, rows: Rows, real: PaddingInfo) -> Any:
     if value is None:
         return None
     count = {
-        "atom": info.n_real_nodes,
-        "graph": info.n_real_graphs,
-        "edge": info.n_real_edges,
-    }[row]
-    return value[:count] if axis == 0 else value[:, :count]
+        "atom": real.n_real_nodes,
+        "graph": real.n_real_graphs,
+        "edge": real.n_real_edges,
+    }[rows]
+    return value[:count]

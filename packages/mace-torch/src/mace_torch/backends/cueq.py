@@ -74,7 +74,6 @@ from mace_core.kernels.specs import (
 )
 from torch import Tensor, nn
 
-from mace_torch.backends.layout import expanded_irreps
 from mace_torch.backends.reference import ReferenceBackend
 
 __all__ = ["CuEqBackend", "compiled_operations_available"]
@@ -287,7 +286,13 @@ class CuEqChannelwiseTPConv(nn.Module):
             path.irrep.dimension for path in paths
         )
         self.operation = cuet.ChannelWiseTensorProduct(
-            _irreps(expanded_irreps(kernel_spec.irreps_node, kernel_spec.num_features)),
+            _irreps(
+                str(
+                    Irreps.parse(kernel_spec.irreps_node).with_channels(
+                        kernel_spec.num_features
+                    )
+                )
+            ),
             _irreps(kernel_spec.irreps_edge),
             [ir for _, ir in _irreps(kernel_spec.irreps_out)],
             layout=_layout(kernel_spec),
@@ -428,8 +433,8 @@ class CuEqSymmetricContraction(nn.Module):
         self.kernel_spec = kernel_spec
         features = kernel_spec.num_features
         self.operation = cuet.SymmetricContraction(
-            _irreps(expanded_irreps(kernel_spec.irreps_in, features)),
-            _irreps(expanded_irreps(kernel_spec.irreps_out, features)),
+            _irreps(str(Irreps.parse(kernel_spec.irreps_in).with_channels(features))),
+            _irreps(str(Irreps.parse(kernel_spec.irreps_out).with_channels(features))),
             kernel_spec.correlation,
             kernel_spec.num_elements,
             layout=_layout(kernel_spec),
@@ -505,7 +510,7 @@ class CuEqBackend:
             # anywhere and is what a CPU host gets.
             devices=frozenset({"cuda"} if self.compiled else {"cpu"}),
             dtypes=frozenset({"float64", "float32"}),
-            weight_layouts=frozenset({"mul_ir"}),
+            layouts=frozenset({"mul_ir"}),
             activation_layouts=frozenset({"mul_ir", "ir_mul"}),
             native_activation_layout="ir_mul",
             bases=frozenset({"reduced"}),

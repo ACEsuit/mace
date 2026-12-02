@@ -63,7 +63,7 @@ from mace_core.kernels.specs import (
 from torch import Tensor, nn
 
 from mace_torch.backends.composite import CompositeBackend
-from mace_torch.backends.layout import Layout, Terms, expanded_irreps
+from mace_torch.backends.layout import Layout, Terms
 from mace_torch.backends.reference import ReferenceBackend
 
 __all__ = [
@@ -109,8 +109,8 @@ def conformance_cases(precision: Precision = "float64") -> list[Any]:
     target = "0e+1o+2e+3o"
     paths = channelwise_paths(node, edge, target)
     path_flat = "+".join(f"{features}x{path.irrep}" for path in paths)
-    target_flat = expanded_irreps(target, features)
-    node_flat = expanded_irreps(node, features)
+    target_flat = str(Irreps.parse(target).with_channels(features))
+    node_flat = str(Irreps.parse(node).with_channels(features))
     return [
         LinearSpec(irreps_in=node_flat, irreps_out=node_flat, precision=precision),
         LinearSpec(irreps_in=path_flat, irreps_out=target_flat, precision=precision),
@@ -221,7 +221,7 @@ def _inputs(kernel_spec: Any, dtype: torch.dtype, device: str, seed: int) -> _In
         paths = channelwise_paths(
             kernel_spec.irreps_node, kernel_spec.irreps_edge, kernel_spec.irreps_out
         )
-        node_irreps = expanded_irreps(kernel_spec.irreps_node, features)
+        node_irreps = str(Irreps.parse(kernel_spec.irreps_node).with_channels(features))
         out_irreps = "+".join(f"{features}x{path.irrep}" for path in paths)
         nodes, sender, receiver = 4, [0, 1, 2, 3, 0, 2, 1], [1, 0, 3, 2, 2, 0, 3]
         node_features = randn(nodes, Irreps.parse(node_irreps).dimension)
@@ -243,8 +243,8 @@ def _inputs(kernel_spec: Any, dtype: torch.dtype, device: str, seed: int) -> _In
 
     if isinstance(kernel_spec, SymmetricContractionSpec):
         features = kernel_spec.num_features
-        in_irreps = expanded_irreps(kernel_spec.irreps_in, features)
-        out_irreps = expanded_irreps(kernel_spec.irreps_out, features)
+        in_irreps = str(Irreps.parse(kernel_spec.irreps_in).with_channels(features))
+        out_irreps = str(Irreps.parse(kernel_spec.irreps_out).with_channels(features))
         source = randn(5, Irreps.parse(in_irreps).dimension)
         element = (
             torch.tensor([0, 1, 1, 0, 1], device=device) % kernel_spec.num_elements
@@ -286,7 +286,7 @@ def _layout_terms(kernel_spec: Any) -> tuple[dict[int, Terms], Terms]:
         paths = channelwise_paths(
             kernel_spec.irreps_node, kernel_spec.irreps_edge, kernel_spec.irreps_out
         )
-        node = terms(expanded_irreps(kernel_spec.irreps_node, features))
+        node = terms(str(Irreps.parse(kernel_spec.irreps_node).with_channels(features)))
         edge = terms(kernel_spec.irreps_edge)
         return {0: node, 1: edge}, tuple(
             (features, path.irrep.dimension) for path in paths
@@ -294,8 +294,12 @@ def _layout_terms(kernel_spec: Any) -> tuple[dict[int, Terms], Terms]:
     if isinstance(kernel_spec, SymmetricContractionSpec):
         features = kernel_spec.num_features
         return (
-            {0: terms(expanded_irreps(kernel_spec.irreps_in, features))},
-            terms(expanded_irreps(kernel_spec.irreps_out, features)),
+            {
+                0: terms(
+                    str(Irreps.parse(kernel_spec.irreps_in).with_channels(features))
+                )
+            },
+            terms(str(Irreps.parse(kernel_spec.irreps_out).with_channels(features))),
         )
     if isinstance(kernel_spec, FullyConnectedTPSpec):
         return (
@@ -736,7 +740,7 @@ def _check_chain_layout(backend: Any, capabilities: Any) -> None:
     boundary, and that only holds if the backend really builds its ops in the
     layout it calls native.
     """
-    if "mul_ir" not in capabilities.weight_layouts:
+    if "mul_ir" not in capabilities.layouts:
         raise AssertionError(f"{backend.name} cannot load canonical mul_ir weights")
     native = capabilities.native_activation_layout
     if native not in capabilities.activation_layouts:

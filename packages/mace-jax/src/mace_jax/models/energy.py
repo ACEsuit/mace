@@ -124,6 +124,7 @@ class MACEModel(nnx.Module):
         import ase.data
 
         self.config = config
+        self.atomic_numbers = tuple(int(z) for z in atomic_numbers)
         elements = len(atomic_numbers)
         self.backbone = MACEBackbone(backend, config, elements, precision.model)
         self.outputs = MACEOutputs(
@@ -151,6 +152,20 @@ class MACEModel(nnx.Module):
         )
 
     def __call__(self, graph):
+        # The graph carries atomic numbers; the element one-hot over this
+        # model's table is formed here. A padding atom, Z = 0, reads as the
+        # first element and contributes nothing that is kept.
+        elements = jnp.searchsorted(
+            jnp.asarray(self.atomic_numbers), graph["node_atomic_numbers"]
+        )
+        graph = {
+            **graph,
+            "node_attrs": jax.nn.one_hot(
+                jnp.clip(elements, 0, len(self.atomic_numbers) - 1),
+                len(self.atomic_numbers),
+                dtype=graph["positions"].dtype,
+            ),
+        }
         layers, lengths = self.backbone(graph)
         repulsion = (
             0

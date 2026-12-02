@@ -15,7 +15,13 @@ from mace_core.data_spec.shard_format import write_shards
 from mace_core.elements import AtomicNumberTable, DefaultKeys
 from mace_core.observables import DEFAULT_CATALOGUE, resolve_requested
 from mace_torch.cli.run_train import parse, run
-from mace_torch.data import GraphDataset, graph_from_configuration, make_loader
+from mace_torch.data import (
+    GraphDataset,
+    float_dtype_name,
+    graph_from_configuration,
+    make_loader,
+)
+from mace_torch.data.graphs import layout_for
 from mace_torch.graph.collate import collate
 from mace_torch.train import build_loss, run_data_stage, run_model_stage
 from mace_torch.train.checkpoint import latest_run_checkpoint
@@ -167,18 +173,21 @@ def test_retired_head_keys_and_undeclared_property_promotion_stay_absent(dtype):
         head="source",
     )
     graph = graph_from_configuration(item, cutoff=2.0, z_table=AtomicNumberTable([1]))
-    batch = collate([graph], dtype=dtype)
-    assert batch["note"] == ("untyped metadata",)
-    assert isinstance(batch["payload"], tuple) and batch["payload"][0] is array
+    # An undeclared property is not part of the graph.
+    assert "payload" not in graph and "note" not in graph
     assert item.properties["payload"] is array and array.shape == (2,)
-    declared = graph_from_configuration(
-        item,
+    layout = layout_for(
+        AtomicNumberTable([1]),
         cutoff=2.0,
-        z_table=AtomicNumberTable([1]),
+        heads=("source",),
+        float_dtype=float_dtype_name(dtype),
         features={"payload": "atom"},
     )
+    declared = graph_from_configuration(
+        item, cutoff=2.0, z_table=AtomicNumberTable([1]), layout=layout
+    )
     np.testing.assert_array_equal(declared["payload"], array)
-    batch = collate([declared], dtype=dtype, features={"payload": "atom"})
+    batch, _ = collate([declared], layout)
     assert batch["payload"].dtype == dtype and batch["payload"].shape == (2,)
 
 
@@ -207,7 +216,7 @@ def test_prepared_weights_and_run_weights_are_applied_once(tmp_path, prepared_we
             for item in items
         ]
     destination = tmp_path / "prepared"
-    write_shards(items, destination, shard_size=5, key_spec=keys, r_max=5.0)
+    write_shards(items, destination, shard_size=5, key_spec=keys, cutoff=5.0)
     head.update(
         train_file=str(destination),
         valid_file=str(destination),

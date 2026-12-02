@@ -196,9 +196,8 @@ def test_trained_descriptors_on_cueq(trained_calculators, tmp_path):
     target = tmp_path / source.name
     shutil.copyfile(source, target)
     metadata = json.loads(source.with_suffix(".json").read_text())
-    metadata["config"]["config"]["resolved"]["model"]["backend"] = "cueq"
     target.with_suffix(".json").write_text(json.dumps(metadata))
-    calc = MACECalculator(model_paths=target, device="cuda")
+    calc = MACECalculator(model_paths=target, device="cuda", backend="cueq")
     reference = calculator(trained_calculators, "cpu")
     atoms = molecule(trained_calculators)
     called = set()

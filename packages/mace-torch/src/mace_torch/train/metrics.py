@@ -78,14 +78,11 @@ class MetricSpec:
             value per structure and grows with the structure, which is the pair
             of properties that makes a raw error say more about the structure
             sizes than about the model.
-        output_row_axis: The engine's row axis, aligned with row-first labels
-            before applying masks or accumulating errors.
     """
 
     name: str
     per_atom: bool
     per_atom_variant: bool
-    output_row_axis: int = 0
 
 
 def metric_specs(requested: RequestedOutputs) -> tuple[MetricSpec, ...]:
@@ -110,7 +107,6 @@ def metric_specs(requested: RequestedOutputs) -> tuple[MetricSpec, ...]:
                     name,
                     per_atom,
                     request.extensive and not per_atom,
-                    layouts[name].output_row_axis,
                 )
             )
     return tuple(specs)
@@ -173,7 +169,7 @@ class RunningMetrics:
         self._structures += int(batch.graph["ptr"].shape[0] - 1)
         counts = atom_counts(batch)
         for spec in self.specs:
-            value = predicted(output, spec.name, row_axis=spec.output_row_axis).detach()
+            value = predicted(output, spec.name).detach()
             reference = reference_for(batch, spec.name, value)
             # Broadcast, because the weight is one number per row and the
             # mask has to name every component of it: a vector quantity is

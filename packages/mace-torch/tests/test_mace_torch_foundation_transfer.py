@@ -18,7 +18,6 @@ from ase import Atoms
 from ase.io import write
 from conftest import fp64_only
 from mace_core.config.resolved import ResolvedConfig
-from mace_core.data.backend import DatasetStatistics
 from mace_core.elements import AtomicNumberTable, ResolvedE0s
 from mace_core.observables import DEFAULT_CATALOGUE
 from mace_torch.data import GraphDataset, collate_training
@@ -28,7 +27,7 @@ from mace_torch.finetune.transfer import (
     readout_sources,
     transfer_foundation,
 )
-from mace_torch.models.build import build_model
+from mace_torch.models.build import ModelStatistics, build_model
 from mace_torch.train import (
     run_data_stage,
     run_model_stage,
@@ -125,8 +124,8 @@ def checkpoint(tmp_path_factory, request):
 
 
 def water_graph(z_table, head=0):
-    configuration = run_water(z_table)
-    batch = collate_training([configuration])
+    item, layout = run_water(z_table)
+    batch = collate_training([item], layout)
     batch.graph["head"] = torch.tensor([head])
     return batch.graph
 
@@ -146,7 +145,7 @@ def run_water(z_table):
         z_table=z_table,
         targets=(),
     )
-    return dataset_[0]
+    return dataset_[0], dataset_.layout
 
 
 # ---------------------------------------------------------------------------
@@ -245,7 +244,7 @@ def fine_tune_model(foundation, heads=("replay", "target"), elements=(1, 8)):
         z_table=table,
         heads=tuple(heads),
         e0s=energies,
-        statistics=DatasetStatistics(avg_num_neighbors=1.0),
+        statistics=ModelStatistics(avg_num_neighbors=1.0),
     )
     return engine, table
 

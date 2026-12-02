@@ -116,7 +116,7 @@ def test_readout_gate_training_resume_and_reload(tmp_path, gate, backend, device
         root.mkdir(exist_ok=True)
         document = configuration(root, max_num_epochs=epochs).to_resolved_dict()
         document["runtime"].update(device=device, restart_latest=restart)
-        document["model"]["backend"] = backend
+        document["runtime"]["backend"] = backend
         document["training"]["ema"] = {"enabled": True, "decay": 0.9}
         path = root / "config.json"
         path.write_text(json.dumps(document))
@@ -202,7 +202,7 @@ def test_backend_flags_select_one_dispatch_policy(tmp_path, source, enabled, exp
         if source != "flags":
             arguments = ["--config", str(migrate_config(path))]
         config = parse(arguments)
-        assert config.model.backend == expected
+        assert config.runtime.backend == expected
         assert ResolvedConfig.from_dict(config.to_resolved_dict()) == config
 
 
@@ -221,9 +221,9 @@ def test_only_cueq_overrides_native_backend_only_when_enabled(
     tmp_path, backend, enabled
 ):
     path = tmp_path / "native.yaml"
-    path.write_text(yaml.safe_dump({"model": {"backend": backend}}))
+    path.write_text(yaml.safe_dump({"runtime": {"backend": backend}}))
     config = parse(["--config", str(path), "--only_cueq", str(enabled)])
-    assert config.model.backend == ("cueq" if enabled else backend)
+    assert config.runtime.backend == ("cueq" if enabled else backend)
 
 
 def test_unknown_config_and_options_are_errors(tmp_path):
@@ -664,6 +664,7 @@ def test_multihead_selection_matches_selected_head(tmp_path, embedding, capsys):
 
 
 def test_prepare_roundtrips_the_training_split(tmp_path):
+    from mace_core.data.backends.hdf5 import HDF5Backend
     from mace_core.data.keys import KeySpecification
     from mace_core.data.registry import open_dataset
 
@@ -694,8 +695,9 @@ def test_prepare_roundtrips_the_training_split(tmp_path):
         str(destination / "valid"), key_spec=KeySpecification.from_defaults()
     )
     assert len(train_set) + len(valid_set) == 15
-    statistics = train_set.statistics()
-    assert statistics is not None and statistics.atomic_numbers == [1, 8]
+    assert isinstance(train_set, HDF5Backend)
+    assert train_set.statistics() is not None
+    assert list(train_set.metadata().atomic_numbers) == [1, 8]
     assert train_set[len(train_set) - 1].properties["forces"].shape[1] == 3
 
 
@@ -998,6 +1000,7 @@ def test_loss_presets_train_resume_and_preserve_the_resolved_objective(
 
 def test_prepare_without_statistics_preserves_training_references(tmp_path):
     from mace_core.data import open_dataset
+    from mace_core.data.backends.hdf5 import HDF5Backend
     from mace_core.data.keys import KeySpecification
 
     config = configuration(tmp_path, max_num_epochs=1)
@@ -1020,6 +1023,7 @@ def test_prepare_without_statistics_preserves_training_references(tmp_path):
     dataset = open_dataset(
         str(destination / "train"), key_spec=KeySpecification.from_defaults()
     )
+    assert isinstance(dataset, HDF5Backend)
     assert dataset.statistics() is None
     assert not (destination / "statistics.json").exists()
     document = config.to_resolved_dict()

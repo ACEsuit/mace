@@ -1,6 +1,8 @@
 """Resolve isolated-atom energies for every element before model construction.
 
-Missing references and singular fits raise instead of supplying zero energies.
+Missing references raise instead of supplying zero energies. ``average`` is
+:func:`~mace_core.data.statistics.fit_atomic_energies`: a composition that
+does not determine every energy gets the minimum-norm fit, with a warning.
 The ``estimated`` mode receives its foundation predictor as a callable so
 resolution remains independent of torch and jax.
 """
@@ -21,7 +23,10 @@ from mace_core.config.e0s import (
     E0Spec,
     E0sTable,
 )
+from mace_core.data.backend import DataBackendError
+from mace_core.data.backends.memory import InMemoryBackend
 from mace_core.data.configuration import Configuration
+from mace_core.data.statistics import fit_atomic_energies
 from mace_core.data.xyz import ISOLATED_ATOM_CONFIG_TYPE
 from mace_core.elements.number_table import AtomicNumberTable
 
@@ -248,15 +253,32 @@ def _labelled_energies(
 
 def _from_least_squares(spec, z_table, configurations, **_: Any):
     configurations = _needs(configurations, "the head's training structures", spec.kind)
-    kept, energies = _labelled_energies(configurations, spec.kind)
-    values, rank = _least_squares(kept, z_table, energies, spec.kind)
+    kept, _energies = _labelled_energies(configurations, spec.kind)
+    try:
+        values = fit_atomic_energies(
+            InMemoryBackend(kept, source="the head's training structures"),
+            atomic_numbers=z_table.zs,
+        )
+    except (ValueError, DataBackendError) as error:
+        raise E0ResolutionError(f"the {spec.kind!r} fit: {error}") from error
     return values, E0Provenance(
         kind=spec.kind,
         solver="least_squares",
         dataset_fingerprint=_fingerprint(kept),
         num_configurations=len(kept),
-        rank=rank,
+        rank=_composition_rank(kept, z_table),
     )
+
+
+def _composition_rank(
+    configurations: Sequence[Configuration], z_table: AtomicNumberTable
+) -> int:
+    """The rank of the element counts of ``configurations`` over ``z_table``."""
+    counts = np.zeros((len(configurations), len(z_table.zs)), dtype=np.float64)
+    for row, configuration in enumerate(configurations):
+        for number in configuration.atomic_numbers:
+            counts[row, z_table.z_to_index(int(number))] += 1.0
+    return int(np.linalg.matrix_rank(counts))
 
 
 def _from_foundation(spec, z_table, configurations, **kwargs: Any):

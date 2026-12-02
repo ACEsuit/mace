@@ -322,7 +322,7 @@ def test_combined_training_and_deployment(tmp_path):
         value = deployed.compute(dict(graph, positions=positions))
         shifted.append(value.extras["polarizability"][0].flatten())
     torch.testing.assert_close(
-        response[:, 0, 0], (shifted[0] - shifted[1]) / (2 * step), atol=1e-7, rtol=0
+        response[0, :, 0], (shifted[0] - shifted[1]) / (2 * step), atol=1e-7, rtol=0
     )
 
 

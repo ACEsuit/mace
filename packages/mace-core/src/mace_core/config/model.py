@@ -13,6 +13,10 @@ handed to each section's module when the model is built.
 
 Defaults are the legacy command-line defaults (`--num_radial_basis 8`,
 `--num_cutoff_basis 5`), which differ from some of the legacy class defaults.
+
+A section with `trainable` set gives the starting value of what it makes
+trainable. The trained value is saved with the weights, and is what a loaded
+model computes with.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, field_validator, model_validator
 
+from mace_core.clebsch_gordan.irreps import Irrep, Irreps, IrrepsError
 from mace_core.config.base import ConfigSection
 from mace_core.config.fixed_point_scf import FixedPointSCFConfig
 from mace_core.config.local_sources import LocalSourcesConfig
@@ -135,8 +140,9 @@ class PolynomialCutoffConfig(ConfigSection):
 # ---------------------------------------------------------------------------
 
 #: The interaction blocks. Each is a different function and a trained model
-#: depends on which one each layer has, so the first layer and the rest are
-#: named separately.
+#: depends on which one each layer has. The first layer reads only the element
+#: embedding, and published models choose its block separately, so it can be
+#: set apart from the rest.
 #:
 #: * `plain` applies the skip connection to the message, which replaces it.
 #: * `residual` takes the skip from the layer's input and adds it after the
@@ -188,6 +194,27 @@ class ReadoutConfig(ConfigSection):
     bias: bool = False
 
 
+def _default_properties() -> frozenset[str]:
+    """The convention names of the default keys."""
+    from mace_core.elements.default_keys import DefaultKeys
+
+    return frozenset(key.convention_name for key in DefaultKeys)
+
+
+def _input_fields() -> dict[str, tuple[str, tuple[int, ...]]]:
+    """The model inputs a feature may embed, with where each is stored and the
+    shape of one value: the default inputs, and the electric field and Fermi
+    level the charge-aware models read."""
+    from mace_core.elements.default_keys import DefaultKeys
+
+    defaults = {
+        key.convention_name: (key.storage, key.value_shape)
+        for key in DefaultKeys
+        if key.convention_name in {"total_charge", "total_spin", "elec_temp", "magmom"}
+    }
+    return {**defaults, "external_field": ("graph", (3,)), "fermi_level": ("graph", ())}
+
+
 class GraphFeatureConfig(ConfigSection):
     """One input embedded beside the elements, such as the total charge.
 
@@ -216,26 +243,33 @@ class GraphFeatureConfig(ConfigSection):
     def _valid_input(self) -> GraphFeatureConfig:
         from math import prod
 
-        from mace_core.graph import GRAPH_SCHEMA, INPUT_KEYS
-        from mace_core.graph.collate import feature_levels
-        from mace_core.graph.schema import NODE_LEVEL
+        from mace_core.graph.layout import feature_field
+        from mace_core.graph.schema import GRAPH_CORE, PRESENCE_SUFFIX, WEIGHT_SUFFIX
 
         if not self.name or "." in self.name:
             raise ValueError("graph feature name must be nonempty and contain no '.'")
         if self.kind == "categorical" and not self.num_classes:
             raise ValueError(f"categorical feature {self.name!r} needs num_classes")
-        if self.name in INPUT_KEYS:
-            shape = GRAPH_SCHEMA[self.name].shape
-            storage = "atom" if shape[0] == NODE_LEVEL else "graph"
+        inputs = _input_fields()
+        if (
+            self.name in GRAPH_CORE
+            or self.name.endswith((PRESENCE_SUFFIX, WEIGHT_SUFFIX))
+            or (self.name in _default_properties() and self.name not in inputs)
+        ):
+            raise ValueError(
+                f"feature {self.name!r} is named like a key of the graph schema "
+                f"or a label. Give the feature a name of its own."
+            )
+        if self.name in inputs:
+            storage, value_shape = inputs[self.name]
             if self.per != storage:
                 raise ValueError(f"feature {self.name!r} must be per {storage}")
-            if all(isinstance(size, int) for size in shape[1:]):
-                width = prod(int(size) for size in shape[1:])
-                expected = self.input_dim if self.kind == "continuous" else 1
-                if expected != width:
-                    raise ValueError(f"feature {self.name!r} needs {width} components")
+            width = prod(value_shape)
+            expected = self.input_dim if self.kind == "continuous" else 1
+            if expected != width:
+                raise ValueError(f"feature {self.name!r} needs {width} components")
         else:
-            feature_levels({self.name: self.per})
+            feature_field(self.name, self.per, ())
         return self
 
 
@@ -427,8 +461,6 @@ class ModelConfig(ConfigSection):
     with natural parity, `0e+1o+2e+...`; the last carries only the scalars.
     """
 
-    #: The cutoff radius in Angstrom, shared by the radial basis, the envelope
-    #: and the neighbour list.
     model: str = "scale_shift"
     observables: tuple[str, ...] = ("energy", "forces")
     hidden_irreps: str | None = None
@@ -439,7 +471,6 @@ class ModelConfig(ConfigSection):
     normalization: dict[str, dict[str, ScalingConfig]] = Field(default_factory=dict)
     readout: ReadoutConfig = ReadoutConfig()
     graph_features: tuple[GraphFeatureConfig, ...] = ()
-    backend: str = "reference"
     les: LESConfig | None = None
     local_sources: LocalSourcesConfig | None = None
     qeq: QEqConfig | None = None
@@ -447,6 +478,8 @@ class ModelConfig(ConfigSection):
     polar: PolarConfig = PolarConfig()
     magnetic: MagneticConfig = MagneticConfig()
 
+    #: The cutoff radius in Angstrom, shared by the radial basis, the envelope
+    #: and the neighbour list.
     r_max: float = Field(default=5.0, gt=0.0)
     num_interactions: int = Field(default=2, ge=1)
     num_channels: int = Field(default=128, ge=1)
@@ -464,8 +497,12 @@ class ModelConfig(ConfigSection):
     apply_cutoff: bool = True
     #: The hidden widths of every interaction's radial network.
     radial_mlp: tuple[int, ...] = (64, 64, 64)
-    interaction_first: InteractionKind = "residual"
+    #: The interaction block of every layer, the first included unless
+    #: `interaction_first` names another.
     interaction: InteractionKind = "residual"
+    #: The interaction block of the first layer, when it differs from
+    #: `interaction`.
+    interaction_first: InteractionKind | None = None
     #: What a `nonlinear` layer convolves, a whole declaration with one
     #: multiplicity for every term, such as `128x0e+128x1o`. Unset, the node
     #: features at their own width.
@@ -489,14 +526,14 @@ class ModelConfig(ConfigSection):
     def feature_storages(self) -> dict[str, Storage]:
         """Custom inputs' row ownership for graph building, batching and padding.
 
-        Schema inputs already carry their row declaration in GRAPH_SCHEMA.
+        A model input, such as ``total_charge``, is batched as an input with
+        its own row declaration, not as a feature.
         """
-        from mace_core.graph import INPUT_KEYS
-
+        inputs = _input_fields()
         storages: dict[str, Storage] = {
             spec.name: spec.per
             for spec in self.graph_features
-            if spec.name not in INPUT_KEYS
+            if spec.name not in inputs
         }
         charge_input = getattr(self.local_sources, "formal_charge_input", None)
         if charge_input:
@@ -504,6 +541,23 @@ class ModelConfig(ConfigSection):
         if self.qeq is not None:
             storages.update(dict.fromkeys(self.qeq.atomic_inputs, "atom"))
         return storages
+
+    @property
+    def feature_declarations(self) -> dict[str, tuple[Storage, tuple[int, ...]]]:
+        """Each custom input with where it is stored and the shape of one value.
+
+        A continuous feature of several components is a vector of that many;
+        every other one is one number. This is what a graph layout declares.
+        """
+        widths = {
+            spec.name: spec.input_dim
+            for spec in self.graph_features
+            if spec.kind == "continuous" and spec.input_dim > 1
+        }
+        return {
+            name: (storage, (widths[name],) if name in widths else ())
+            for name, storage in self.feature_storages.items()
+        }
 
     @field_validator("graph_features")
     @classmethod
@@ -573,7 +627,7 @@ class ModelConfig(ConfigSection):
         """`edge_irreps` and `use_edge_irreps_first` are read by `nonlinear`
         layers only, and a setting nothing reads is refused rather than kept."""
         later_nonlinear = self.num_interactions > 1 and self.interaction == "nonlinear"
-        first_nonlinear = self.interaction_first == "nonlinear"
+        first_nonlinear = self.interaction_of(0) == "nonlinear"
         first_reads = first_nonlinear and self.use_edge_irreps_first
         if self.edge_irreps is not None and not (later_nonlinear or first_reads):
             raise ValueError(
@@ -587,7 +641,38 @@ class ModelConfig(ConfigSection):
             raise ValueError(
                 "use_edge_irreps_first needs edge_irreps and a 'nonlinear' first layer."
             )
+        if self.edge_irreps is not None:
+            try:
+                edge_irreps = Irreps.parse(self.edge_irreps)
+            except IrrepsError as error:
+                raise ValueError(f"edge_irreps={self.edge_irreps!r}: {error}") from None
+            multiplicities = sorted({mul for mul, _ in edge_irreps.terms})
+            if len(multiplicities) != 1:
+                raise ValueError(
+                    f"edge_irreps={self.edge_irreps!r} has the multiplicities "
+                    f"{multiplicities}; every term needs the same one, such as "
+                    f"'128x0e+128x1o', since the convolution has one radial "
+                    f"weight per path and channel."
+                )
+            if self.use_edge_irreps_first and not edge_irreps.multiplicity(Irrep(0, 1)):
+                raise ValueError(
+                    f"use_edge_irreps_first convolves the scalars of edge_irreps, "
+                    f"and edge_irreps={self.edge_irreps!r} has no '0e' term."
+                )
         return self
+
+    def interaction_of(self, layer: int) -> InteractionKind:
+        """The interaction block layer `layer` builds, counting from 0."""
+        if isinstance(layer, bool) or not isinstance(layer, int):
+            raise TypeError(f"layer is an integer, not {layer!r}.")
+        if not 0 <= layer < self.num_interactions:
+            raise ValueError(
+                f"layer {layer} is not one of the {self.num_interactions} layers "
+                f"of this model, 0 to {self.num_interactions - 1}."
+            )
+        if layer == 0 and self.interaction_first is not None:
+            return self.interaction_first
+        return self.interaction
 
 
 __all__ += [

@@ -1,176 +1,291 @@
 """Graph samples to a batched torch graph dict, with no torch_geometric.
 
 :func:`collate` implements :func:`mace_core.graph.collate` in torch and binds
-the schema's floating dtype: every floating array becomes ``dtype``, indices
-stay ``int64`` and flags ``bool``. ``ptr``, ``batch`` and ``shifts`` are bit
-for bit what the frozen legacy collater produces on the same structures, and
-``cell`` is the same values stacked as ``[n_graphs, 3, 3]`` rather than
-concatenated as ``[3 * n_graphs, 3]``.
+the layout's floating dtype: every floating array takes it, indices stay
+``int64`` and flags ``bool``. ``ptr``, ``batch`` and ``shifts`` are bit for bit
+what the frozen legacy collater produces on the same structures, and ``cell``
+is the parsed cells stacked as ``[n_graphs, 3, 3]`` rather than concatenated as
+``[3 * n_graphs, 3]``. The sizes come back beside the dict, in a
+:class:`~mace_core.graph.GraphInfo`.
 
-:func:`build_batch` is the whole path from parsed structures: it resolves the
-neighbour-list backend once from its config section, builds one sample per
-structure, and collates them.
+:func:`collate_targets` batches the targets of the same structures, and
+:func:`build_batch` is the whole path from parsed structures. A device
+neighbour provider searches on the device instead: the samples are built
+without edges, collated on the host, moved, and
+:func:`join_neighborhoods` joins the device lists without a host copy.
 """
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from typing import Any
 
 import numpy as np
 import torch
-from mace_core.data.configuration import DEFAULT_HEAD, Configuration
-from mace_core.edges import plan_edges
-from mace_core.elements import AtomicNumberTable
-from mace_core.elements.default_keys import Storage
-from mace_core.graph import graph_sample, validate_graph
-from mace_core.graph.collate import batching_levels, sample_keys
-from mace_core.graph.schema import DERIVED_KEYS, EDGE_LEVEL, NODE_LEVEL
+from mace_core.data.configuration import Configuration
+from mace_core.graph import (
+    GraphInfo,
+    GraphLayout,
+    SampleError,
+    check_batch_invariants,
+    check_layout,
+    graph_sample,
+)
+from mace_core.graph.collate import sample_keys
+from mace_core.graph.schema import EDGE_KEYS, EDGE_LEVEL, FLOAT, NODE_LEVEL, FieldSpec
 from mace_core.neighbors import (
     NeighborList,
     NeighborListBackend,
-    get_neighborhoods,
+    get_neighborhood,
     search_geometry,
 )
 
-from mace_torch.graph.edges import apply_edge_plan
 from mace_torch.neighbors.providers import ResolvedNeighborProvider
 
-__all__ = [
-    "build_batch",
-    "collate",
-    "derived_cell_quantities",
-    "dtype_name",
-    "join_neighborhoods",
-]
+__all__ = ["build_batch", "collate", "collate_targets", "join_neighborhoods"]
 
 
-def dtype_name(dtype: torch.dtype) -> str:
-    """The schema's name for a torch dtype: ``torch.float64`` is ``float64``."""
-    return str(dtype).removeprefix("torch.")
+def _float_dtype(layout: GraphLayout) -> torch.dtype:
+    """The torch dtype the layout's floating fields take."""
+    return getattr(torch, layout.float_dtype)
 
 
-#: Where a batch is assembled and validated, named on every tensor created
+#: Where a batch is assembled and checked, named on every tensor created
 #: here so that a process default device set with ``torch.set_default_device``
 #: cannot move part of it.
 _HOST = torch.device("cpu")
 
 
-def _as_tensor(value: Any, dtype: torch.dtype) -> torch.Tensor:
-    """A host tensor; floating values in ``dtype``."""
+#: The torch dtype of each fixed dtype name a field can declare.
+_FIXED_DTYPES = {"int64": torch.int64, "bool": torch.bool}
+
+
+def _as_tensor(value: Any, spec: FieldSpec, float_dtype: torch.dtype) -> torch.Tensor:
+    """A host tensor in the dtype ``spec`` declares, as the numpy reference
+    casts it. A value that is not a tensor goes through numpy first, so a
+    Python float is read as float64, never at the process default dtype."""
+    if not isinstance(value, torch.Tensor):
+        value = np.asarray(value)
     tensor = torch.as_tensor(value, device=_HOST)
-    if tensor.is_floating_point():
-        tensor = tensor.to(dtype)
-    return tensor
+    return tensor.to(float_dtype if spec.dtype == FLOAT else _FIXED_DTYPES[spec.dtype])
+
+
+def _join(tensors: list[torch.Tensor], spec: FieldSpec) -> torch.Tensor:
+    if spec.level() in (NODE_LEVEL, EDGE_LEVEL):
+        return torch.cat(tensors, dim=0)
+    return torch.stack(tensors)
+
+
+def _to(batch: dict[str, torch.Tensor], device: torch.device | str | None) -> dict:
+    if device is None:
+        return batch
+    return {key: value.to(device) for key, value in batch.items()}
 
 
 def collate(
     samples: Sequence[Mapping[str, Any]],
+    layout: GraphLayout,
     *,
-    dtype: torch.dtype = torch.float64,
     device: torch.device | str | None = None,
-    features: Mapping[str, Storage] | None = None,
-    neighborhoods: Sequence[NeighborList[torch.Tensor]] | None = None,
-) -> dict[str, Any]:
-    """Batch graph samples into one torch graph dict.
+    check: bool = True,
+    validate: bool = False,
+) -> tuple[dict[str, torch.Tensor], GraphInfo]:
+    """Batch graph samples into one torch graph dict and its ``GraphInfo``.
+
+    Floating arrays take the layout's floating dtype, never
+    ``torch.get_default_dtype()``, so a process default cannot change the
+    batch.
 
     Args:
-        samples: One mapping per structure, as
-            :func:`~mace_core.graph.graph_sample` returns; arrays may be numpy
-            or torch, on any device. Not modified.
-        dtype: The model's floating dtype. Given explicitly rather than read
-            from ``torch.get_default_dtype()``, so a process default cannot
-            change the batch.
-        device: Where the tensors go. The batch is assembled and validated on
+        samples: One graph per structure, as
+            :func:`~mace_core.graph.graph_sample` returns it; arrays may be
+            numpy or torch, on any device. Not modified.
+        layout: What the run batches.
+        device: Where the tensors go. The batch is assembled and checked on
             the host first; ``None`` leaves it there.
-        features: The declared embedding features, ``atom`` or ``graph``.
-        neighborhoods: Lists already searched on ``device``, one per sample.
-            Samples must omit edges. Only the host part is validated before
-            transfer; the lists are joined on device without a host copy.
-
-    Returns:
-        The graph dict. It has passed
-        :func:`~mace_core.graph.validate_graph`.
+        check: Run :func:`~mace_core.graph.check_layout`. A caller that goes
+            on to extend the batch (padding) turns it off and checks the
+            result once.
+        validate: Also run :func:`~mace_core.graph.check_batch_invariants`,
+            which reads the index arrays.
 
     Raises:
         ValueError: as :func:`mace_core.graph.collate` does.
     """
-    keys = sample_keys(samples)
-    levels = batching_levels(keys, features)
-
-    node_counts = [int(sample["positions"].shape[0]) for sample in samples]
-    batched: dict[str, Any] = {}
+    fields = layout.graph_fields()
+    keys = sample_keys(samples, fields, layout.requirement_fields)
+    dtype = _float_dtype(layout)
+    node_counts = [len(sample["positions"]) for sample in samples]
+    batch: dict[str, torch.Tensor] = {}
     for key in keys:
-        level = levels[key]
-        if level is None:
-            batched[key] = tuple(sample[key] for sample in samples)
-            continue
-        tensors = [_as_tensor(sample[key], dtype) for sample in samples]
+        tensors = [_as_tensor(sample[key], fields[key], dtype) for sample in samples]
         if key == "edge_index":
             offset, shifted = 0, []
             for tensor, count in zip(tensors, node_counts, strict=True):
                 shifted.append(tensor + offset)
                 offset += count
-            batched[key] = torch.cat(shifted, dim=1)
-        elif level in (NODE_LEVEL, EDGE_LEVEL):
-            batched[key] = torch.cat(tensors, dim=0)
+            batch[key] = torch.cat(shifted, dim=1)
         else:
-            batched[key] = torch.stack(tensors)
-
+            batch[key] = _join(tensors, fields[key])
     counts = torch.tensor(node_counts, dtype=torch.int64, device=_HOST)
     graph_ids = torch.arange(len(samples), device=_HOST)
-    batched["batch"] = torch.repeat_interleave(graph_ids, counts)
-    batched["ptr"] = torch.tensor(
+    batch["batch"] = torch.repeat_interleave(graph_ids, counts)
+    batch["ptr"] = torch.tensor(
         [0, *np.cumsum(node_counts).tolist()], dtype=torch.int64, device=_HOST
     )
-    batched["rcell"], batched["volume"] = derived_cell_quantities(batched["cell"])
-    batched["structure_sizes"] = tuple(node_counts)
-    batched["structure_periodic"] = tuple(bool(row.any()) for row in batched["pbc"])
-    batched["structure_padding"] = (False,) * len(samples)
-    if neighborhoods is not None:
-        if any(key in batched for key in ("edge_index", "shifts", "unit_shifts")):
-            raise ValueError(
-                "device neighborhoods require samples without edges; "
-                "use graph_sample(include_edges=False)."
-            )
-        batched.update(
-            edge_index=torch.empty((2, 0), dtype=torch.int64, device=_HOST),
-            shifts=torch.empty((0, 3), dtype=dtype, device=_HOST),
-            unit_shifts=torch.empty((0, 3), dtype=dtype, device=_HOST),
+    n_edges = int(batch["edge_index"].shape[1]) if "edge_index" in batch else 0
+    info = GraphInfo(
+        num_graphs=len(samples),
+        num_nodes=sum(node_counts),
+        num_edges=n_edges,
+        structure_sizes=tuple(node_counts),
+    )
+    if check:
+        check_layout(batch, layout, info)
+    if validate:
+        check_batch_invariants(batch, info)
+    return _to(batch, device), info
+
+
+def collate_targets(
+    samples: Sequence[Mapping[str, Any]],
+    layout: GraphLayout,
+    *,
+    device: torch.device | str | None = None,
+) -> dict[str, torch.Tensor]:
+    """Batch the targets of the same structures, in the same order, floats in
+    the layout's floating dtype.
+
+    Raises:
+        ValueError: as :func:`mace_core.graph.collate_targets` does.
+    """
+    fields = layout.target_fields()
+    keys = sample_keys(samples, fields)
+    dtype = _float_dtype(layout)
+    batch = {
+        key: _join(
+            [_as_tensor(sample[key], fields[key], dtype) for sample in samples],
+            fields[key],
         )
-    validate_graph(batched, float_dtype=dtype_name(dtype))
+        for key in keys
+    }
+    return _to(batch, device)
+
+
+def build_batch(
+    configurations: Sequence[Configuration],
+    layout: GraphLayout,
+    *,
+    neighbor_backend: NeighborListBackend | ResolvedNeighborProvider,
+    device: torch.device | str | None = None,
+    check: bool = True,
+) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], GraphInfo]:
+    """Parsed structures to one batched graph dict, its targets and its info.
+
+    ``neighbor_backend`` searches every structure at the layout's cutoff. The
+    caller resolves it once, with
+    :func:`~mace_torch.neighbors.resolve_neighbor_backend` from its
+    ``neighbor_list`` section, or as a device provider with
+    :func:`~mace_torch.neighbors.resolve_neighbor_provider`, and passes the
+    same object to every batch. A device provider searches on its own device,
+    which is where the batch goes. ``check`` is :func:`collate`'s: a caller
+    that pads next turns it off.
+
+    Raises:
+        SampleError: as :func:`~mace_core.graph.graph_sample` does, or naming
+            the structure the neighbour search refuses.
+        ValueError: as :func:`collate` does, or for a ``device`` other than
+            the provider's.
+    """
+    if isinstance(neighbor_backend, ResolvedNeighborProvider):
+        return _build_on_device(configurations, layout, neighbor_backend, device, check)
+    pairs = []
+    for index, configuration in enumerate(configurations):
+        source = f"batch position {index}"
+        neighbors = _search(configuration, source, layout, neighbor_backend)
+        pairs.append(graph_sample(configuration, neighbors, layout, source=source))
+    graph, info = collate(
+        [graph for graph, _ in pairs], layout, device=device, check=check
+    )
+    targets = collate_targets([targets for _, targets in pairs], layout, device=device)
+    return graph, targets, info
+
+
+def _build_on_device(
+    configurations: Sequence[Configuration],
+    layout: GraphLayout,
+    provider: ResolvedNeighborProvider,
+    device: torch.device | str | None,
+    check: bool,
+) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], GraphInfo]:
     if device is not None:
-        batched = {
-            key: value.to(device) if isinstance(value, torch.Tensor) else value
-            for key, value in batched.items()
-        }
-    if neighborhoods is not None:
-        batched = join_neighborhoods(batched, neighborhoods)
-    return batched
+        requested = torch.device(device)
+        if requested.type != provider.device.type or (
+            requested.index is not None and requested.index != provider.device.index
+        ):
+            raise ValueError(
+                f"batch device {requested} differs from provider device "
+                f"{provider.device}."
+            )
+    geometries = [
+        search_geometry(c.positions, layout.cutoff, c.pbc, c.cell)
+        for c in configurations
+    ]
+    points = [
+        torch.tensor(c.positions, dtype=torch.float64, device=provider.device)
+        for c in configurations
+    ]
+    neighborhoods = provider.search_batch(points, layout.cutoff, geometries)
+    pairs = [
+        graph_sample(configuration, None, layout, source=f"batch position {index}")
+        for index, configuration in enumerate(configurations)
+    ]
+    graph, info = collate(
+        [graph for graph, _ in pairs], layout, device=provider.device, check=False
+    )
+    graph, info = join_neighborhoods(graph, info, neighborhoods, layout)
+    if check:
+        check_layout(graph, layout, info)
+    targets = collate_targets(
+        [targets for _, targets in pairs], layout, device=provider.device
+    )
+    return graph, targets, info
 
 
 def join_neighborhoods(
-    data: Mapping[str, Any], neighborhoods: Sequence[NeighborList[torch.Tensor]]
-) -> dict[str, Any]:
-    """Join device-resident edge lists to collated host data before padding.
+    graph: Mapping[str, torch.Tensor],
+    info: GraphInfo,
+    neighborhoods: Sequence[NeighborList[torch.Tensor]],
+    layout: GraphLayout,
+) -> tuple[dict[str, torch.Tensor], GraphInfo]:
+    """Join device-resident neighbour lists to a collated batch without edges.
 
-    Offsets come from host structure sizes; edge tensors are never read back
-    to the host. The effective cells must match the host graph's cells.
+    The node offsets come from ``info``'s structure sizes, so no edge tensor
+    is read back to the host. Every list must have been searched at the
+    layout's cutoff, and every structure is a real one: join before padding.
+
+    Raises:
+        ValueError: if the batch has edges or is padded already, the lists do
+            not match its structures one to one, or a list is malformed, on
+            another device, or searched at another cutoff.
     """
-    sizes = data["structure_sizes"]
-    if DERIVED_KEYS & data.keys() or (
-        "edge_index" in data and data["edge_index"].shape[1]
-    ):
+    if EDGE_KEYS & graph.keys() or info.padding is not None:
         raise ValueError(
-            "join_neighborhoods needs host data without edges or derived runs."
+            "join_neighborhoods needs an unpadded batch without edges; join "
+            "before padding."
         )
-    if len(neighborhoods) != len(sizes) or any(data["structure_padding"]):
-        raise ValueError("join_neighborhoods needs one list per unpadded structure.")
-    positions = data["positions"]
+    if len(neighborhoods) != info.num_graphs:
+        raise ValueError(
+            f"{len(neighborhoods)} neighbour lists for {info.num_graphs} structures."
+        )
+    positions = graph["positions"]
+    float_dtype = _float_dtype(layout)
     shifted, shifts, unit_shifts = [], [], []
     offset = 0
-    for index, (neighbors, count) in enumerate(zip(neighborhoods, sizes, strict=True)):
+    for index, (neighbors, count) in enumerate(
+        zip(neighborhoods, info.structure_sizes, strict=True)
+    ):
         edges = neighbors.edge_index
         if (
             edges.device != positions.device
@@ -179,130 +294,48 @@ def join_neighborhoods(
             or edges.shape[0] != 2
         ):
             raise ValueError(
-                "neighbor edge_index must be [2, n_edges] int64 on the graph device."
+                f"neighbour list {index}: edge_index must be [2, n_edges] int64 "
+                f"on the graph's device."
             )
-        if torch.any(edges < 0) or torch.any(edges >= count):
+        if float(neighbors.cutoff) != layout.cutoff:
             raise ValueError(
-                f"neighborhood {index} has an edge outside its {count} nodes."
+                f"neighbour list {index} was searched at cutoff "
+                f"{neighbors.cutoff} A; the layout's cutoff is {layout.cutoff} A."
             )
         for key in ("shifts", "unit_shifts"):
             value = getattr(neighbors, key)
             if value.device != positions.device or value.shape != (edges.shape[1], 3):
                 raise ValueError(
-                    f"neighborhood {index}: {key} must be [n_edges, 3] "
-                    "on the graph device."
+                    f"neighbour list {index}: {key} must be [n_edges, 3] on the "
+                    f"graph's device."
                 )
-        if not torch.equal(neighbors.cell.to(positions), data["cell"][index]):
-            raise ValueError(
-                f"neighborhood {index} has a different effective cell "
-                "from the host graph."
-            )
         shifted.append(edges + offset)
-        shifts.append(neighbors.shifts.to(dtype=positions.dtype))
-        unit_shifts.append(neighbors.unit_shifts.to(dtype=positions.dtype))
+        shifts.append(neighbors.shifts.to(float_dtype))
+        unit_shifts.append(neighbors.unit_shifts.to(float_dtype))
         offset += count
-    return {
-        **data,
-        "edge_index": torch.cat(shifted, dim=1),
+    edge_index = torch.cat(shifted, dim=1)
+    joined = {
+        **graph,
+        "edge_index": edge_index,
         "shifts": torch.cat(shifts),
         "unit_shifts": torch.cat(unit_shifts),
     }
+    return joined, dataclasses.replace(info, num_edges=int(edge_index.shape[1]))
 
 
-def derived_cell_quantities(cell: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """``(rcell, volume)``: ``2π · inv(cellᵀ)``, zero where ``det(cell) == 0``,
-    and ``det(cell)``."""
-    volume = torch.linalg.det(cell)
-    nonzero = (torch.abs(volume) > 0)[:, None, None]
-    identity = torch.eye(3, dtype=cell.dtype, device=cell.device).expand_as(cell)
-    rcell = 2 * torch.pi * torch.linalg.inv(torch.where(nonzero, cell, identity).mT)
-    return torch.where(nonzero, rcell, torch.zeros_like(rcell)), volume
-
-
-def build_batch(
-    configurations: Sequence[Configuration],
-    *,
-    atomic_number_table: AtomicNumberTable,
-    cutoff: float,
-    neighbor_backend: NeighborListBackend | ResolvedNeighborProvider,
-    heads: Sequence[str] = (DEFAULT_HEAD,),
-    features: Mapping[str, Storage] | None = None,
-    dtype: torch.dtype = torch.float64,
-    device: torch.device | str | None = None,
-) -> dict[str, Any]:
-    """Parsed structures to one batched graph dict.
-
-    ``neighbor_backend`` searches every structure. The caller resolves it once,
-    with :func:`~mace_torch.neighbors.resolve_neighbor_backend` from its
-    ``neighbor_list`` section, and passes the same object to every batch.
-
-    Raises:
-        ValueError: as :func:`~mace_core.graph.graph_sample` and
-            :func:`collate` do.
-    """
-    if isinstance(neighbor_backend, ResolvedNeighborProvider):
-        provider = neighbor_backend
-        if device is not None:
-            requested = torch.device(device)
-            if requested.type != provider.device.type or (
-                requested.index is not None and requested.index != provider.device.index
-            ):
-                raise ValueError(
-                    f"batch device {requested} differs from provider "
-                    f"device {provider.device}."
-                )
-        geometries = [
-            search_geometry(c.positions, cutoff, c.pbc, c.cell) for c in configurations
-        ]
-        points = [
-            torch.tensor(c.positions, dtype=torch.float64, device=provider.device)
-            for c in configurations
-        ]
-        neighborhoods = provider.search_batch(points, cutoff, geometries)
-        # The effective cell is already known on the host. Reuse it without
-        # copying any part of a device neighbourhood back from the accelerator.
-        samples = [
-            graph_sample(
-                c,
-                atomic_number_table=atomic_number_table,
-                cutoff=cutoff,
-                heads=heads,
-                features=features,
-                neighborhood=replace(n, cell=g.cell),
-                include_edges=False,
-            )
-            for c, n, g in zip(configurations, neighborhoods, geometries, strict=True)
-        ]
-        graph = collate(
-            samples,
-            dtype=dtype,
-            device=provider.device,
-            features=features,
-            neighborhoods=neighborhoods,
+def _search(
+    configuration: Configuration,
+    source: str,
+    layout: GraphLayout,
+    backend: NeighborListBackend,
+) -> NeighborList:
+    try:
+        return get_neighborhood(
+            configuration.positions,
+            layout.cutoff,
+            pbc=configuration.pbc,
+            cell=configuration.cell,
+            backend=backend,
         )
-        guaranteed = provider.capabilities.features
-        return apply_edge_plan(
-            graph, plan_edges(guaranteed, guaranteed & {"sorted_by_sender"})
-        )
-
-    neighborhoods = get_neighborhoods(
-        [c.positions for c in configurations],
-        cutoff,
-        [c.pbc for c in configurations],
-        [c.cell for c in configurations],
-        backend=neighbor_backend,
-    )
-    samples = [
-        graph_sample(
-            configuration,
-            atomic_number_table=atomic_number_table,
-            cutoff=cutoff,
-            heads=heads,
-            features=features,
-            neighborhood=neighborhood,
-        )
-        for configuration, neighborhood in zip(
-            configurations, neighborhoods, strict=True
-        )
-    ]
-    return collate(samples, dtype=dtype, device=device, features=features)
+    except ValueError as error:
+        raise SampleError(f"the structure from {source}: {error}") from None

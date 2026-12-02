@@ -15,7 +15,7 @@ from mace_core.graph import (
 )
 from mace_core.outputs import MACEOutput
 
-from mace_jax.graph import pad_batch, unpad_outputs
+from mace_jax.graph import graph_layout_for, pad_batch, unpad_outputs
 from mace_jax.physics.outputs import strain_outputs
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,6 @@ _TOPOLOGY = (
     "batch",
     "ptr",
     "pbc",
-    "node_attrs",
     "node_atomic_numbers",
     "edge_index",
     "unit_shifts",
@@ -40,6 +39,9 @@ class JITPipeline:
         self.capacity = None
         self.r_max = apply.config.model.r_max
         self.elements = AtomicNumberTable(apply.elements)
+        self.layout = graph_layout_for(
+            elements=tuple(apply.elements), cutoff=self.r_max
+        )
         self.params = params
         self.energy_traces = 0
         self.output_traces = 0
@@ -96,9 +98,7 @@ class JITPipeline:
             graphs_budget=budget.graphs,
             on_overflow="error",
         )
-        padded, info = pad_batch(
-            graph, policy, self.r_max, atomic_number_table=self.elements
-        )
+        padded, info = pad_batch(graph, policy, self.layout)
         self.capacity = budget
         if previous is not None and self.capacity != previous:
             logger.info(

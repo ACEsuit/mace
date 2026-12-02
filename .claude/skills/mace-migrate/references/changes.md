@@ -117,7 +117,7 @@ Contents: [training destinations](#training-destinations) ·
 | `train.embedding_specs` | KEEP | `--embedding_specs` | Use `data.embedding_specs`. The legacy flag is translated at the input boundary. |
 | `train.skip_evaluate_heads` | KEEP | `--skip_evaluate_heads` | Use `data.skip_evaluate_heads`. The legacy flag is translated at the input boundary. |
 | `train.foundation_model` | KEEP | `--foundation_model` | Use `finetune.foundation_model`. The legacy flag is translated at the input boundary. |
-| `train.foundation_model_kwargs` | KEEP | `--foundation_model_kwargs` | Removed: foundation loading uses a native safetensors path; only an empty dictionary is accepted for compatibility. Configure runtime.device, precision.model, model.backend and data.heads.<name>.readout_from explicitly.. Explicit nondefault values fail. |
+| `train.foundation_model_kwargs` | KEEP | `--foundation_model_kwargs` | Removed: foundation loading uses a native safetensors path; only an empty dictionary is accepted for compatibility. Configure runtime.device, precision.model, runtime.backend and data.heads.<name>.readout_from explicitly.. Explicit nondefault values fail. |
 | `train.foundation_model_readout` | KEEP | `--foundation_model_readout` | Use `finetune.transfer_readout`. The legacy flag is translated at the input boundary. |
 | `train.multiheads_finetuning` | KEEP | `--multiheads_finetuning` | Use a foundation plus explicit replay and fine-tuning entries in `data.heads`. The legacy adapter requires `pt_train_file`; no implicit download is promised. |
 | `train.heads` | KEEP | `--heads` | Use `data.heads.<name>`; the training compatibility adapter accepts a literal mapping. Per-head `test_dir` is rejected: use global `test_dir` or explicit per-head `test_file` lists. |
@@ -185,9 +185,9 @@ Contents: [training destinations](#training-destinations) ·
 | `train.keep_checkpoints` | KEEP | `--keep_checkpoints` | Use `runtime.keep_checkpoints`. The legacy flag is translated at the input boundary. |
 | `train.save_all_checkpoints` | KEEP | `--save_all_checkpoints` | Use `runtime.save_all_checkpoints`. The legacy flag is translated at the input boundary. |
 | `train.save_cpu` | DROP | `--save_cpu` | Removed: v1 checkpoints are device-agnostic, so there is nothing to ask. Explicit nondefault values fail. |
-| `train.enable_cueq` | MERGE | `--enable_cueq` | Use `model.backend` (`cueq` or `oeq`); the compatibility flags translate at the boundary and conflicting backends fail. Canonical weights need no conversion. |
-| `train.enable_oeq` | MERGE | `--enable_oeq` | Use `model.backend` (`cueq` or `oeq`); the compatibility flags translate at the boundary and conflicting backends fail. Canonical weights need no conversion. |
-| `train.only_cueq` | MERGE | `--only_cueq` | Use `model.backend` (`cueq` or `oeq`); the compatibility flags translate at the boundary and conflicting backends fail. Canonical weights need no conversion. |
+| `train.enable_cueq` | MERGE | `--enable_cueq` | Use `runtime.backend` (`cueq` or `oeq`); the compatibility flags translate at the boundary and conflicting backends fail. Canonical weights need no conversion. |
+| `train.enable_oeq` | MERGE | `--enable_oeq` | Use `runtime.backend` (`cueq` or `oeq`); the compatibility flags translate at the boundary and conflicting backends fail. Canonical weights need no conversion. |
+| `train.only_cueq` | MERGE | `--only_cueq` | Use `runtime.backend` (`cueq` or `oeq`); the compatibility flags translate at the boundary and conflicting backends fail. Canonical weights need no conversion. |
 | `train.wandb` | KEEP | `--wandb` | Use `runtime.wandb.enabled`. The legacy flag is translated at the input boundary. |
 | `train.wandb_dir` | KEEP | `--wandb_dir` | Use `runtime.wandb.directory`. The legacy flag is translated at the input boundary. |
 | `train.wandb_project` | KEEP | `--wandb_project` | Use `runtime.wandb.project`. The legacy flag is translated at the input boundary. |

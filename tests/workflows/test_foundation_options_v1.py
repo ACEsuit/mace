@@ -101,7 +101,7 @@ def test_nonempty_foundation_options_are_refused_with_native_fields(foundation_t
         done = on_v1(*arguments)
     assert done.returncode != 0
     for field in ('--foundation_model_kwargs', 'runtime.device', 'precision.model',
-                  'model.backend', 'data.heads.<name>.readout_from'):
+                  'runtime.backend', 'data.heads.<name>.readout_from'):
         assert field in done.stderr
     assert 'does not carry yet' not in done.stderr
     assert 'FileNotFoundError' not in done.stderr

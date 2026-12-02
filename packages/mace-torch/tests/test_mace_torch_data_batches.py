@@ -21,6 +21,7 @@ from mace_torch.data import (
     target_specs,
     targets_from_configuration,
 )
+from mace_torch.nn.embedding import ElementEmbedding
 
 
 def field(batch, name) -> torch.Tensor:
@@ -62,13 +63,8 @@ def test_a_structure_becomes_the_fields_the_schema_declares():
         "unit_shifts",
         "cell",
         "pbc",
-        "weight",
         "head",
-        "node_attrs",
-    } <= set(graph)
-    assert "element_index" not in graph
-    assert graph["energy_present"]
-    assert np.all(graph["forces_present"])
+    } == set(graph)
 
 
 def test_the_per_graph_fields_carry_no_leading_axis_before_collation():
@@ -88,7 +84,7 @@ def test_an_element_the_model_was_not_built_for_is_refused_at_the_graph():
         positions=np.zeros((1, 3)),
         properties={"energy": 0.0, "forces": np.zeros((1, 3))},
     )
-    with pytest.raises(ValueError, match="element 6"):
+    with pytest.raises(ValueError, match=r"elements \[6\]"):
         graph_from_configuration(carbon, cutoff=CUTOFF, z_table=Z_TABLE)
 
 
@@ -125,7 +121,7 @@ def test_a_batch_joins_the_labels_the_way_it_joins_the_nodes():
     dataset = GraphDataset(
         [water(0), water(1)], cutoff=CUTOFF, z_table=Z_TABLE, targets=SPECS
     )
-    batch = collate_training([dataset[0], dataset[1]])
+    batch = collate_training([dataset[0], dataset[1]], dataset.layout)
     assert batch.property_weights["energy"].tolist() == [1.0, 1.0]
     assert batch.targets["energy"].shape == (2,)
     assert batch.targets["forces"].shape == (6, 3)
@@ -139,7 +135,7 @@ def test_the_labels_stay_with_their_own_structure():
     dataset = GraphDataset(
         [first, second], cutoff=CUTOFF, z_table=Z_TABLE, targets=SPECS
     )
-    batch = collate_training([dataset[0], dataset[1]])
+    batch = collate_training([dataset[0], dataset[1]], dataset.layout)
     assert batch.targets["energy"][0].item() == pytest.approx(
         first.properties["energy"]
     )
@@ -151,8 +147,9 @@ def test_the_labels_stay_with_their_own_structure():
 
 def test_the_element_index_is_the_position_in_the_model_s_table():
     dataset = GraphDataset([water()], cutoff=CUTOFF, z_table=Z_TABLE, targets=SPECS)
-    batch = collate_training([dataset[0]])
-    assert field(batch, "node_attrs").argmax(-1).tolist() == [1, 0, 0]
+    batch = collate_training([dataset[0]], dataset.layout)
+    embedding = ElementEmbedding(Z_TABLE.zs, num_channels=1)
+    assert embedding(field(batch, "node_atomic_numbers")).index.tolist() == [1, 0, 0]
 
 
 def test_a_head_name_becomes_its_position_in_the_model_s_head_list():
@@ -163,7 +160,7 @@ def test_a_head_name_becomes_its_position_in_the_model_s_head_list():
         targets=SPECS,
         heads=("dft", "ccsd"),
     )
-    batch = collate_training([dataset[0], dataset[1]])
+    batch = collate_training([dataset[0], dataset[1]], dataset.layout)
     assert field(batch, "head").tolist() == [0, 1]
 
 
@@ -172,7 +169,7 @@ def test_the_graph_count_comes_from_ptr_and_is_a_plain_int():
     dataset = GraphDataset(
         [water(0), water(1), water(2)], cutoff=CUTOFF, z_table=Z_TABLE, targets=SPECS
     )
-    batch = collate_training([dataset[i] for i in range(3)])
+    batch = collate_training([dataset[i] for i in range(3)], dataset.layout)
     assert isinstance((batch.graph["ptr"].shape[0] - 1), int)
     assert (batch.graph["ptr"].shape[0] - 1) == 3
 
@@ -198,15 +195,14 @@ def slab(third_row):
     )
 
 
-def test_a_slab_with_no_vacuum_keeps_a_volume():
-    """Its third cell row is all zeros. The neighbour search inflates that row
-    so the volume is not zero, and the graph has to carry the inflated cell:
-    with the zero row, the stress is a division by zero and is masked away,
-    where the frozen tree reports a stress for the same structure."""
+def test_a_slab_with_no_vacuum_keeps_its_parsed_cell():
+    """Its third cell row is all zeros, and stays so: the box a neighbour
+    search bins in never leaves the search, so nothing divides by a volume
+    the structure does not have."""
     graph = graph_from_configuration(
         slab([0.0, 0.0, 0.0]), cutoff=CUTOFF, z_table=Z_TABLE
     )
-    assert abs(float(np.linalg.det(graph["cell"]))) > 0.0
+    assert np.array_equal(graph["cell"], np.diag([4.0, 4.0, 0.0]))
 
 
 def test_a_slab_with_vacuum_keeps_its_physical_cell():

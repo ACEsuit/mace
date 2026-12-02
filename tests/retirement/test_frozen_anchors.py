@@ -56,12 +56,16 @@ def test_artifact_provenance():
         ), name
 
 
-@pytest.mark.parametrize(
-    "anchor", (*ANCHORS, pytest.param("tiny_maceles", marks=pytest.mark.les))
-)
-def test_native_checkpoint_reproduces_existing_golden(anchor):
+#: The one frozen output the graph cell contract disagrees with. The graph
+#: carries the cell as parsed, so a slab whose aperiodic lattice row is zero has
+#: no volume and its stress is masked to zero. The references were recorded by
+#: a tree that divided the virial by the padding box it searched in.
+ZERO_VOLUME_STRESS = ("slab_zero_vacuum", "stress")
+
+
+def _report(anchor):
     loaded = load_deployed(ARTIFACTS / f"{anchor}.json")
-    report = verify_against_reference(
+    return verify_against_reference(
         loaded.engine,
         GOLDEN / "references" / f"{anchor}_e3nn_cpu_fp64.json",
         GOLDEN / "fixtures",
@@ -71,8 +75,37 @@ def test_native_checkpoint_reproduces_existing_golden(anchor):
         atol=FP64_CPU_REFERENCE.atol,
         rtol=FP64_CPU_REFERENCE.rtol,
     )
+
+
+@pytest.mark.parametrize(
+    "anchor", (*ANCHORS, pytest.param("tiny_maceles", marks=pytest.mark.les))
+)
+def test_native_checkpoint_reproduces_existing_golden(anchor):
+    report = _report(anchor)
     assert report.deviations
-    assert report.passed, report.describe()
+    failed = [
+        deviation
+        for deviation in report.deviations
+        if not deviation.passed
+        and (deviation.fixture, deviation.quantity) != ZERO_VOLUME_STRESS
+    ]
+    assert not failed, report.describe()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="the graph carries the parsed cell, so a slab with a zero aperiodic "
+    "lattice row has no volume and its stress is masked to zero; the frozen "
+    "reference divides by the padding box legacy searched in",
+)
+def test_a_zero_volume_slab_reproduces_the_frozen_stress():
+    report = _report("tiny_scaleshift")
+    (deviation,) = [
+        deviation
+        for deviation in report.deviations
+        if (deviation.fixture, deviation.quantity) == ZERO_VOLUME_STRESS
+    ]
+    assert deviation.passed, report.describe()
 
 
 def training_step(anchor):
@@ -89,13 +122,10 @@ def training_step(anchor):
         )
         for atoms in structures
     ]
-    graph = build_batch(
+    graph, _, _ = build_batch(
         configurations,
-        atomic_number_table=loaded.z_table,
-        cutoff=loaded.config.model.r_max,
-        heads=loaded.heads,
+        loaded.graph_layout().model_copy(update={"float_dtype": "float64"}),
         neighbor_backend=resolve_neighbor_backend(),
-        dtype=torch.float64,
     )
     output = loaded.engine(graph, compute=("forces",), training=True)
     energy = torch.tensor(
@@ -119,6 +149,20 @@ def training_step(anchor):
     return loaded, loss, reference
 
 
+#: The maps name the element embedding as it was saved when they were
+#: recorded: a linear ``node_embedding`` whose flat weight has the channels
+#: outermost. It is now ``element_embedding``, ``[n_elements, num_channels]``.
+_RECORDED_NAMES = {
+    "model.backbone.element_embedding.weight": "model.backbone.node_embedding.weight"
+}
+
+
+def _in_recorded_layout(name, gradient):
+    if gradient is None or name not in _RECORDED_NAMES:
+        return gradient
+    return gradient.T.flatten()
+
+
 @pytest.mark.parametrize("anchor", ENERGY_ANCHORS)
 def test_every_parameter_gradient_matches_existing_digest(anchor):
     loaded, loss, reference = training_step(anchor)
@@ -127,11 +171,17 @@ def test_every_parameter_gradient_matches_existing_digest(anchor):
     parameters = dict(loaded.engine.named_parameters())
     assert {entry["source"] for entry in maps} == set(reference["parameters"])
     assert {entry["target"] for entry in maps} == {
-        name for name, value in parameters.items() if value.numel()
+        _RECORDED_NAMES.get(name, name)
+        for name, value in parameters.items()
+        if value.numel()
+    }
+    gradients = {
+        _RECORDED_NAMES.get(name, name): _in_recorded_layout(name, value.grad)
+        for name, value in parameters.items()
     }
     norm_squared = 0.0
     for entry in maps:
-        gradient = parameters[entry["target"]].grad
+        gradient = gradients[entry["target"]]
         assert gradient is not None, entry["target"]
         if entry["kind"] == "permutation":
             gradient = gradient.flatten()[transforms[entry["tensor"]]]

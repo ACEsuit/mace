@@ -1,4 +1,4 @@
-"""The kernel contract: descriptors, capabilities, and finding a backend.
+"""The kernel contract: kernel specifications, capabilities, and finding a backend.
 
 All of it torch-free, which is the point rather than a side effect: this is the
 half of the dispatch layer that both the torch and the jax implementations read,
@@ -46,34 +46,18 @@ from mace_core.kernels import (
 )
 from mace_core.kernels import registry as registry_module
 
-
-def test_new_capabilities_preserve_existing_positional_arguments():
-    capabilities = BackendCapabilities(
-        frozenset({"linear"}),
-        frozenset({"cpu"}),
-        frozenset({"float64"}),
-        2,
-        frozenset({"mul_ir"}),
-        frozenset({"full", "reduced"}),
-        True,
-    )
-    assert capabilities.bases == frozenset({"full", "reduced"})
-    assert capabilities.supports_double_backward
-    assert capabilities.activation_layouts == frozenset({"mul_ir"})
-
-
 #: Every op the contract names, for a capability under test that should be
 #: refused for some other reason than not declaring the op.
 EVERY_OP = DISPATCHED_OPS | REFERENCE_ONLY_OPS
 
 # ---------------------------------------------------------------------------
-# Descriptors
+# Kernel specifications
 # ---------------------------------------------------------------------------
 
 
-def test_a_descriptor_is_hashable_so_it_can_key_a_cache():
-    """Resolution happens once per distinct op, so the kernel_spec has to be
-    usable as a key. A mutable kernel_spec would also mean an op could be built
+def test_a_kernel_spec_is_hashable_so_it_can_key_a_cache():
+    """Resolution happens once per distinct op, so the kernel specification has to be
+    usable as a key. A mutable kernel specification would also mean an op could be built
     against one shape and asked for another."""
     first = LinearSpec(irreps_in="16x0e", irreps_out="8x0e")
     second = LinearSpec(irreps_in="16x0e", irreps_out="8x0e")
@@ -147,7 +131,7 @@ def test_the_layer_norm_radial_mlp_counts_its_biases_and_norms_too():
 
 
 def test_radial_mlp_widths_read_from_a_list_still_key_a_cache():
-    """A configuration file gives a list, and an unhashable kernel_spec cannot
+    """A configuration file gives a list, and an unhashable kernel specification cannot
     be resolved once per distinct op."""
     from_list = RadialMLPSpec(channels=[8, 16, 4])  # ty: ignore[invalid-argument-type]
     assert from_list.channels == (8, 16, 4)
@@ -246,29 +230,11 @@ def test_an_op_the_backend_did_not_declare_is_refused():
 def test_a_layout_the_backend_did_not_declare_is_refused_for_ops_with_irreps():
     """An op with irreps reads and writes the canonical layout. One without
     irreps has no layout, so the field does not apply to it."""
-    capabilities = BackendCapabilities(
-        ops=EVERY_OP, weight_layouts=frozenset({"ir_mul"})
-    )
+    capabilities = BackendCapabilities(ops=EVERY_OP, layouts=frozenset({"ir_mul"}))
     assert not capabilities.supports(LinearSpec())
     assert not capabilities.supports(SymmetricContractionSpec())
     assert capabilities.supports(SegmentReduceSpec())
     assert capabilities.supports(RadialBasisSpec())
-
-
-def test_activation_layouts_are_separate_from_canonical_weights():
-    capabilities = BackendCapabilities(
-        ops=EVERY_OP,
-        activation_layouts=frozenset({"mul_ir", "ir_mul"}),
-        native_activation_layout="ir_mul",
-    )
-    assert capabilities.weight_layouts == frozenset({"mul_ir"})
-    assert capabilities.supports(LinearSpec(activation_layout="ir_mul"))
-    assert not BackendCapabilities(ops=EVERY_OP).supports(
-        LinearSpec(activation_layout="ir_mul")
-    )
-    assert capabilities.supports(SegmentReduceSpec(activation_layout=None))
-    with pytest.raises(ValueError, match="native_activation_layout"):
-        BackendCapabilities(native_activation_layout="ir_mul")
 
 
 def test_an_lmax_beyond_the_declared_one_is_refused():
@@ -554,3 +520,34 @@ def test_the_protocol_is_checkable_without_a_framework():
     """The generic-over-the-tensor-type trick has to work with nothing
     installed, because the same file is read by the jax side."""
     assert importlib.util.find_spec("mace_core.kernels.protocol") is not None
+
+
+def test_new_capabilities_preserve_existing_positional_arguments():
+    capabilities = BackendCapabilities(
+        frozenset({"linear"}),
+        frozenset({"cpu"}),
+        frozenset({"float64"}),
+        2,
+        frozenset({"mul_ir"}),
+        frozenset({"full", "reduced"}),
+        True,
+    )
+    assert capabilities.bases == frozenset({"full", "reduced"})
+    assert capabilities.supports_double_backward
+    assert capabilities.activation_layouts == frozenset({"mul_ir"})
+
+
+def test_activation_layouts_are_separate_from_canonical_weights():
+    capabilities = BackendCapabilities(
+        ops=EVERY_OP,
+        activation_layouts=frozenset({"mul_ir", "ir_mul"}),
+        native_activation_layout="ir_mul",
+    )
+    assert capabilities.layouts == frozenset({"mul_ir"})
+    assert capabilities.supports(LinearSpec(activation_layout="ir_mul"))
+    assert not BackendCapabilities(ops=EVERY_OP).supports(
+        LinearSpec(activation_layout="ir_mul")
+    )
+    assert capabilities.supports(SegmentReduceSpec(activation_layout=None))
+    with pytest.raises(ValueError, match="native_activation_layout"):
+        BackendCapabilities(native_activation_layout="ir_mul")

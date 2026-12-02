@@ -2,11 +2,10 @@
 
 from pathlib import Path
 
-from mace_core.data.backend import DatasetStatistics
 from mace_core.elements import ResolvedE0s
 from mace_core.observables import DEFAULT_CATALOGUE
 from mace_torch.deploy.loader import load_deployed
-from mace_torch.models.build import build_model
+from mace_torch.models.build import ModelStatistics, build_model
 from mace_torch.train import write_model
 
 GOLDEN = Path(__file__).resolve().parents[1] / "golden"
@@ -36,10 +35,10 @@ def model_checkpoint(directory, scale_shift=True, layers=2):
         z_table=loaded.z_table,
         heads=loaded.heads,
         e0s=ResolvedE0s(loaded.e0s),
-        statistics=DatasetStatistics(),
+        statistics=ModelStatistics(),
     )
     # Preserve measured normalizations and all compatible frozen parameters.
-    # A bare DatasetStatistics has zero scales and is not an inference fixture.
+    # A bare ModelStatistics has default scales and is not an inference fixture.
     from mace_torch.serialization import canonical_state, load_canonical_state
 
     state = canonical_state(engine)

@@ -7,14 +7,15 @@ weight transfer and run metadata belong to the calling stage.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, cast
 
 import torch
 from mace_core.config.precision import PrecisionConfig
 from mace_core.config.resolved import ResolvedConfig
-from mace_core.data.backend import DatasetStatistics
 from mace_core.data.normalization import NormalizationValues
+from mace_core.data.statistics import DatasetStatistics, joint_avg_num_neighbors
 from mace_core.elements import AtomicNumberTable, ResolvedE0s
 from mace_core.kernels.precision import widest
 from mace_core.kernels.protocol import KernelBackend
@@ -41,7 +42,13 @@ from mace_torch.physics import DerivativeEngine
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["DEFAULT_HIDDEN_IRREPS", "ModelBuildError", "build_model"]
+__all__ = [
+    "DEFAULT_HIDDEN_IRREPS",
+    "ModelBuildError",
+    "ModelStatistics",
+    "build_model",
+    "model_statistics",
+]
 
 #: What one channel carries when the configuration does not say. The frozen
 #: tree spells the same choice as `--max_L 1`, which it then expands into a
@@ -57,6 +64,58 @@ class ModelBuildError(RuntimeError):
     """The configuration does not describe a model that can be built."""
 
 
+@dataclass(frozen=True)
+class ModelStatistics:
+    """What a model is built with from its training set.
+
+    A model whose weights are restored afterwards takes the defaults, since
+    the restored buffers replace them.
+
+    Attributes:
+        avg_num_neighbors: The neighbour normalisation of every interaction.
+        scale: The energy scale, one per head or one for all of them.
+        shift: The per-atom energy shift, one per head or one for all of them.
+    """
+
+    avg_num_neighbors: float = 0.0
+    scale: float | tuple[float, ...] = 1.0
+    shift: float | tuple[float, ...] = 0.0
+
+
+#: The measured statistic each scaling method normalises by.
+_SCALES = {
+    "std": "energy_std",
+    "rms_forces": "rms_forces",
+    "rms_dipoles": "rms_dipoles",
+}
+
+
+def model_statistics(
+    statistics: Mapping[str, DatasetStatistics],
+    heads: Sequence[str],
+    scaling: str,
+) -> ModelStatistics:
+    """The build inputs measured per head: the joint neighbour count over every
+    head, and each head's own scale and shift.
+
+    A scale that is unmeasured or zero is one, so a constant target keeps its
+    readout trainable; an unmeasured shift is zero.
+
+    Raises:
+        ValueError: as :func:`~mace_core.data.statistics.joint_avg_num_neighbors`
+            does.
+    """
+    field = _SCALES.get(scaling)
+    return ModelStatistics(
+        avg_num_neighbors=joint_avg_num_neighbors([statistics[h] for h in heads]),
+        scale=tuple(
+            float((getattr(statistics[h], field) if field else None) or 1.0)
+            for h in heads
+        ),
+        shift=tuple(float(statistics[h].energy_mean or 0.0) for h in heads),
+    )
+
+
 def build_model(
     config: ResolvedConfig,
     catalogue: ObservableCatalogue,
@@ -64,7 +123,7 @@ def build_model(
     z_table: AtomicNumberTable,
     heads: tuple[str, ...],
     e0s: ResolvedE0s,
-    statistics: DatasetStatistics,
+    statistics: ModelStatistics,
     normalization: Mapping[str, Mapping[str, NormalizationValues]] | None = None,
     supports_float64: bool = True,
     initialize: bool = True,
@@ -263,7 +322,7 @@ def _polar_model(
     backend: KernelBackend,
     z_table: AtomicNumberTable,
     heads: tuple[str, ...],
-    statistics: DatasetStatistics,
+    statistics: ModelStatistics,
     precision: PrecisionConfig,
     supports_float64: bool = True,
 ) -> PolarModel:
@@ -296,7 +355,7 @@ def _response_model(
     *,
     backend: KernelBackend,
     z_table: AtomicNumberTable,
-    statistics: DatasetStatistics,
+    statistics: ModelStatistics,
     precision: PrecisionConfig,
     supports_float64: bool = True,
 ) -> DipoleModel:
@@ -372,7 +431,7 @@ def _backend(
     """The configured backend, building every op at the precision given it."""
     if (report := degradation_report(precision, supports_float64)) is not None:
         logger.warning(report)
-    return resolve_backend(config.model.backend, precision, supports_float64)
+    return resolve_backend(config.runtime.backend, precision, supports_float64)
 
 
 def _unbuilt_graph_features(config: ResolvedConfig) -> list[str]:
@@ -451,15 +510,23 @@ def _check_electrostatics(config: ResolvedConfig) -> None:
 
 
 def _scale_shift(
-    config: ResolvedConfig, statistics: DatasetStatistics, num_heads: int
+    config: ResolvedConfig, statistics: ModelStatistics, num_heads: int
 ) -> ScaleShiftSpec:
-    """Legacy aggregate defaults, before explicit per-head recipes override them."""
+    """The measured defaults, before explicit per-head recipes override them."""
     if config.model.scaling == "none":
         return ScaleShiftSpec("none", (1.0,) * num_heads, (0.0,) * num_heads)
+
+    def per_head(value: float | tuple[float, ...]) -> tuple[float, ...]:
+        values = (value,) * num_heads if isinstance(value, float | int) else value
+        if len(values) != num_heads:
+            raise ModelBuildError(
+                f"the statistics give {len(values)} values for {num_heads} heads."
+            )
+        return tuple(float(v) for v in values)
+
     return ScaleShiftSpec(
         config.model.scaling,
-        # Keep a constant target trainable, as the per-head recipes do. The
-        # measured spread remains zero in the dataset statistics.
-        (statistics.normalization_scale or 1.0,) * num_heads,
-        (statistics.mean,) * num_heads,
+        # A zero spread is one, so a constant target keeps its readout trainable.
+        tuple(v or 1.0 for v in per_head(statistics.scale)),
+        per_head(statistics.shift),
     )

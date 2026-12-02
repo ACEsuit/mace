@@ -1,4 +1,4 @@
-"""Response labels are row-first; engine responses retain component-first layout."""
+"""Response labels and engine responses both put atom or structure rows first."""
 
 import numpy as np
 import pytest
@@ -100,28 +100,24 @@ def test_missing_atomic_scalar_labels_keep_scalar_shape():
 
 
 @pytest.mark.parametrize(
-    "irreps,per_atom,wrt,input_irreps,input_per_atom,shape,atom,axis",
+    "irreps,per_atom,wrt,input_irreps,input_per_atom,shape,atom",
     [
-        ("2e", False, "pos", "1o", True, (5, 3), True, 1),
-        ("2e", False, "strain", "0e+2e", False, (5, 3, 3), False, 1),
-        ("2e", False, "feature", "2x0e", False, (5, 2), False, 1),
-        ("0e", True, "feature", "0e", False, (), True, 0),
-        ("0e+1o", True, "feature", "0e", False, (4,), True, 1),
-        ("0e", False, "feature", "2x0e", True, (2,), True, 0),
+        ("2e", False, "pos", "1o", True, (5, 3), True),
+        ("2e", False, "strain", "0e+2e", False, (5, 3, 3), False),
+        ("2e", False, "feature", "2x0e", False, (5, 2), False),
+        ("0e", True, "feature", "0e", False, (), True),
+        ("0e+1o", True, "feature", "0e", False, (4,), True),
+        ("0e", False, "feature", "2x0e", True, (2,), True),
     ],
 )
 def test_label_shapes_and_rows_come_from_both_sides_of_the_derivative(
-    irreps, per_atom, wrt, input_irreps, input_per_atom, shape, atom, axis
+    irreps, per_atom, wrt, input_irreps, input_per_atom, shape, atom
 ):
     requested, name = requested_for(
         declarations(irreps, per_atom, wrt, input_irreps, input_per_atom)
     )
     layout = {spec.name: spec for spec in target_specs(requested)}[name]
-    assert (layout.value_shape, layout.per_atom, layout.output_row_axis) == (
-        shape,
-        atom,
-        axis,
-    )
+    assert (layout.value_shape, layout.per_atom) == (shape, atom)
 
 
 @pytest.mark.parametrize("name,shape", [("dmu_dr", (3, 3)), ("dalpha_dr", (9, 3))])
@@ -131,7 +127,7 @@ def test_existing_cartesian_dielectric_responses_keep_their_component_counts(
     requested = resolve_requested((name,), DEFAULT_CATALOGUE)
     layout = {spec.name: spec for spec in target_specs(requested)}[name]
     assert layout.value_shape == shape
-    assert layout.per_atom and layout.output_row_axis == 1
+    assert layout.per_atom
 
 
 def labelled_batch(catalogue):
@@ -161,7 +157,7 @@ def labelled_batch(catalogue):
         requested,
         name,
         layout,
-        collate_training([dataset[0], dataset[1]]),
+        collate_training([dataset[0], dataset[1]], dataset.layout),
     )
 
 
@@ -192,13 +188,13 @@ def test_loss_and_metrics_mask_rows_without_reordering_components(
     row_count = 2 if layout.per_atom else 1
     values = reference.clone()
     values[row_count:] = 1000.0
-    response = values.movedim(0, layout.output_row_axis).contiguous().requires_grad_()
+    response = values.contiguous().requires_grad_()
     output = MACEOutput(extras={"q": batch.targets["q"], name: response})
     loss = build_loss(requested, WeightedLoss(weights={"q": 0.0, name: 1.0}))
     # Five components and five atoms: the old reshape silently scrambled them.
     assert loss(output, batch).item() == 0.0
     with torch.no_grad():
-        response.movedim(layout.output_row_axis, 0)[:row_count] += 2.0
+        response[:row_count] += 2.0
     actual = loss(output, batch)
     expected = (
         (0.4 if extensive else 1.6) if layout.per_atom else (0.5 if extensive else 2.0)
@@ -207,7 +203,7 @@ def test_loss_and_metrics_mask_rows_without_reordering_components(
         expected, abs=CLOSED_FORM_FP64.atol, rel=CLOSED_FORM_FP64.rtol
     )
     actual.backward()
-    gradients = response.grad.movedim(layout.output_row_axis, 0)
+    gradients = response.grad
     assert torch.count_nonzero(gradients[:row_count])
     assert not torch.count_nonzero(gradients[row_count:])
     metrics = RunningMetrics(metric_specs(requested), loss)
@@ -234,7 +230,7 @@ def test_non_row_first_labels_are_refused_instead_of_silently_reshaped():
 def test_a_batch_without_response_labels_has_zero_gradient_and_no_response_metric():
     requested, name, _, batch = labelled_batch(declarations())
     batch.property_weights[name].zero_()
-    response = torch.ones_like(batch.targets[name]).movedim(0, 1).requires_grad_()
+    response = torch.ones_like(batch.targets[name]).requires_grad_()
     output = MACEOutput(extras={"q": batch.targets["q"], name: response})
     loss = build_loss(requested, WeightedLoss(weights={"q": 0.0, name: 1.0}))
     value = loss(output, batch)
@@ -251,7 +247,7 @@ def test_loss_refuses_a_reference_with_the_wrong_rows_even_when_numel_matches():
     requested, name, _, batch = labelled_batch(
         declarations(wrt="strain", input_per_atom=False)
     )
-    response = torch.ones_like(batch.targets[name]).movedim(0, 1)
+    response = torch.ones_like(batch.targets[name])
     batch.targets[name] = batch.targets[name].movedim(0, 1)
     output = MACEOutput(extras={"q": batch.targets["q"], name: response})
     with pytest.raises(ValueError, match=r"target.*row-first shape"):
@@ -379,7 +375,7 @@ def test_response_labels_train_evaluate_and_reload(
             batch = batch.to(device)
             output = teacher.engine(batch.graph, compute=(response_name,))
             response = output.get(response_name).detach().cpu()
-            rows = response if observable.is_scalar else response.movedim(0, 1)
+            rows = response
             assert torch.count_nonzero(rows)
             offset = 0
             for graph_index in range(len(batch.graph["ptr"]) - 1):

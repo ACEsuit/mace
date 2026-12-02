@@ -28,6 +28,7 @@ import torch
 import torch.distributed as dist
 from mace_core.config.loss import LOSS_SHARED_FIELDS, LossConfig, RegisteredLoss
 from mace_core.config.training import StageConfig
+from mace_core.graph.layout import STRUCTURE_WEIGHT
 from mace_core.observables import RequestedOutputs
 from mace_core.outputs import CORE_FIELD_NAMES, FIELD_BY_OBSERVABLE, MACEOutput
 from torch import Tensor
@@ -110,8 +111,6 @@ class LossTerm:
         per_atom: Whether its rows are atoms rather than structures.
         extensive: Whether the residual is divided by the atom count before it
             is squared.
-        output_row_axis: The model output's atom/graph axis, moved first before
-            comparison to row-first labels and application of structure weights.
         use_structure_weight: Whether the structure's global weight multiplies
             this term. Property weights and label masks still apply.
     """
@@ -120,7 +119,6 @@ class LossTerm:
     weight: float
     per_atom: bool
     extensive: bool
-    output_row_axis: int = 0
     use_structure_weight: bool = True
 
 
@@ -166,7 +164,6 @@ def terms_for(
                     weight_of(name),
                     layouts[name].per_atom,
                     request.extensive,
-                    layouts[name].output_row_axis,
                     use_structure_weight=config.use_structure_weights.get(name, True),
                 )
             )
@@ -231,7 +228,7 @@ class TermwiseLoss(torch.nn.Module):
         counts = atom_counts(batch)
         total: Tensor | None = None
         for term in self.terms:
-            value = predicted(output, term.name, row_axis=term.output_row_axis)
+            value = predicted(output, term.name)
             reference = reference_for(batch, term.name, value)
             residual = value - reference
             if term.extensive:
@@ -340,8 +337,7 @@ def row_weights(
     The second makes missing labels contribute nothing and is never disabled.
     Metrics use the default policy independently of the loss configuration.
     """
-    graph_weight = batch.graph["weight"]
-    assert isinstance(graph_weight, Tensor)
+    graph_weight = batch.property_weights[STRUCTURE_WEIGHT]
     property_weight = batch.property_weights.get(name)
     combined = (
         graph_weight.to(like.dtype)
@@ -357,8 +353,8 @@ def row_weights(
     return combined.reshape(-1, *([1] * (like.dim() - 1)))
 
 
-def predicted(output: MACEOutput[Tensor], name: str, *, row_axis: int = 0) -> Tensor:
-    """One quantity off the typed output, with the requested row axis first.
+def predicted(output: MACEOutput[Tensor], name: str) -> Tensor:
+    """One quantity off the typed output, its atom or structure rows first.
 
     Through the output's own accessor rather than a table here. A second table
     of which names are core fields is the thing that drifts: it would agree
@@ -373,7 +369,7 @@ def predicted(output: MACEOutput[Tensor], name: str, *, row_axis: int = 0) -> Te
         )
     if not isinstance(value, torch.Tensor):
         raise TypeError(f"{name!r} came back as {type(value)!r} rather than a tensor.")
-    return value.movedim(row_axis, 0) if row_axis else value
+    return value
 
 
 def reference_for(batch: TrainingBatch, name: str, value: Tensor) -> Tensor:
@@ -452,19 +448,25 @@ class UniversalLoss(TermwiseLoss):
             weighted_output: MACEOutput[Tensor] = MACEOutput()
             targets = {}
             for term in self.terms:
-                value = predicted(output, term.name, row_axis=term.output_row_axis)
+                value = predicted(output, term.name)
                 reference = reference_for(batch, term.name, value)
                 weights = row_weights(
                     batch, term.name, term.per_atom, value, use_structure_weight=False
                 )
                 targets[term.name] = weights * reference
-                value = (weights * value).movedim(0, term.output_row_axis)
+                value = weights * value
                 field = FIELD_BY_OBSERVABLE.get(term.name, term.name)
                 if field in CORE_FIELD_NAMES:
                     setattr(weighted_output, field, value)
                 else:
                     weighted_output.extras[term.name] = value
-            batch = replace(batch, targets=targets, property_weights={})
+            batch = replace(
+                batch,
+                targets=targets,
+                property_weights={
+                    STRUCTURE_WEIGHT: batch.property_weights[STRUCTURE_WEIGHT]
+                },
+            )
             output = weighted_output
         # The band is a property of the reference, so it is read here and used
         # by `elementwise`, which only sees the residual.

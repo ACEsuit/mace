@@ -11,13 +11,12 @@ import numpy as np
 from ase.build import bulk
 from mace_core.config.precision import PrecisionConfig
 from mace_core.config.resolved import ResolvedConfig
-from mace_core.data.backend import DatasetStatistics
 from mace_core.data.configuration import Configuration
 from mace_core.elements import AtomicNumberTable, ResolvedE0s
 from mace_core.observables import DEFAULT_CATALOGUE
 from mace_torch.data import collate_training
 from mace_torch.data.batch import GraphDataset
-from mace_torch.models.build import build_model
+from mace_torch.models.build import ModelStatistics, build_model
 
 
 def engine(
@@ -31,11 +30,10 @@ def engine(
 ):
     config = ResolvedConfig.model_validate(
         {
-            "runtime": {"seed": seed},
+            "runtime": {"seed": seed, "backend": backend},
             "precision": precision or PrecisionConfig(),
             "data": {"heads": {name: {"train_file": "x.xyz"} for name in heads}},
             "model": {
-                "backend": backend,
                 "observables": list(observables),
                 **({"readout": readout} if readout else {}),
                 "r_max": 3.0,
@@ -53,7 +51,7 @@ def engine(
         z_table=AtomicNumberTable([6, 14]),
         heads=heads,
         e0s=ResolvedE0s({name: {6: -1.0, 14: -2.0} for name in heads}),
-        statistics=DatasetStatistics(avg_num_neighbors=8.0, normalization_scale=1.0),
+        statistics=ModelStatistics(avg_num_neighbors=8.0, scale=1.0),
     )
     return built.to(device)
 
@@ -70,5 +68,5 @@ def graph(device: str = "cpu"):
     )
     table = AtomicNumberTable([6, 14])
     dataset = GraphDataset([item], cutoff=3.0, z_table=table, targets=())
-    collated = collate_training([dataset[0]], float_dtype="float64")
+    collated = collate_training([dataset[0]], dataset.layout, float_dtype="float64")
     return dict(collated.to(device).graph)

@@ -58,7 +58,6 @@ def reference_lowerings():
 
 
 class _SiteEnergy(nn.Module):
-    attributes: Tensor
     numbers: Tensor
 
     def __init__(self, deployed):
@@ -66,12 +65,6 @@ class _SiteEnergy(nn.Module):
         self.model = deployed.model
         self.head = deployed.heads.index(deployed.select_head())
         self.register_buffer("numbers", torch.tensor(deployed.z_table.zs))
-        self.register_buffer(
-            "attributes",
-            torch.eye(
-                len(deployed.z_table.zs), dtype=next(self.model.parameters()).dtype
-            ),
-        )
         if deployed.manifest.halo_exchange:
             for layer in self.model.backbone.interactions[1:]:
                 layer.register_forward_pre_hook(_exchange_inputs)
@@ -81,7 +74,6 @@ class _SiteEnergy(nn.Module):
             "positions": vectors.new_zeros((len(elements), 3)),
             "shifts": vectors,
             "edge_index": edge_index,
-            "node_attrs": self.attributes.index_select(0, elements),
             "node_atomic_numbers": self.numbers.index_select(0, elements),
             "batch": torch.zeros_like(elements),
             "ptr": elements.new_tensor([0, len(elements)]),

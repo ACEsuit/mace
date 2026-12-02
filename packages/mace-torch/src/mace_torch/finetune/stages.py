@@ -36,7 +36,6 @@ import torch
 from mace_core.config.e0s import E0sEstimated
 from mace_core.config.pseudolabels import PseudolabelConfig
 from mace_core.config.resolved import ResolvedConfig
-from mace_core.data.backends.xyz import SUFFIXES as XYZ_SUFFIXES
 from mace_core.data.configuration import Configuration
 from mace_core.data.xyz import write_configurations
 from mace_core.observables import DEFAULT_CATALOGUE, ObservableCatalogue
@@ -70,6 +69,10 @@ __all__ = [
 ]
 
 
+#: The suffixes of an extended-XYZ file, as the XYZ backend claims them.
+_XYZ_SUFFIXES = (".xyz", ".extxyz")
+
+
 def select_structures(
     config: ResolvedConfig,
     head: str,
@@ -95,7 +98,7 @@ def select_structures(
         DataStageError: If the configuration has no such head, or the head
             cannot be read or selected from.
     """
-    if Path(output).suffix.lower() not in XYZ_SUFFIXES:
+    if Path(output).suffix.lower() not in _XYZ_SUFFIXES:
         raise DataStageError("selection output must end in .xyz or .extxyz")
     torch.device(config.runtime.device)
     settings = _head(config, head)
@@ -267,7 +270,7 @@ def _foundation_energies(
         z_table=foundation.z_table,
         cutoff=foundation.config.model.r_max,
         head_index=foundation.heads.index(source),
-        features=foundation.config.model.feature_storages,
+        features=foundation.config.model.feature_declarations,
         batch_size=config.training.valid_batch_size,
         device=str(next(foundation.engine.parameters()).device),
     )

@@ -18,11 +18,10 @@ import pytest
 import torch
 from mace_core.config.precision import PrecisionConfig
 from mace_core.config.resolved import ResolvedConfig
-from mace_core.data.backend import DatasetStatistics
 from mace_core.elements import AtomicNumberTable, ResolvedE0s
 from mace_core.kernels.precision import Precision
 from mace_core.observables import DEFAULT_CATALOGUE
-from mace_torch.models.build import build_model
+from mace_torch.models.build import ModelStatistics, build_model
 from mace_torch_engine_fixtures import ATOMIC_NUMBERS, build_graph, molecule
 
 #: family -> whether its per-atom energies are widened to the accumulation
@@ -54,7 +53,7 @@ def evaluate(family: str, model: Precision, supports_float64: bool = True):
         z_table=AtomicNumberTable(ATOMIC_NUMBERS),
         heads=("default",),
         e0s=ResolvedE0s({"default": {1: -13.6, 8: -2040.0}}),
-        statistics=DatasetStatistics(avg_num_neighbors=3.0),
+        statistics=ModelStatistics(avg_num_neighbors=3.0),
         supports_float64=supports_float64,
     )
     dtype = _TORCH[model]

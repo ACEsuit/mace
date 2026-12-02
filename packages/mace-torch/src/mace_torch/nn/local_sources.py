@@ -18,6 +18,9 @@ from torch import Tensor, nn
 from mace_torch.backends import layout
 from mace_torch.backends.radial import ChebyshevBasis
 
+#: Atomic numbers 0, a padding atom, through 118.
+_ATOMIC_NUMBERS = 119
+
 
 class OxidationEmbedding(nn.Module):
     """Eight Chebyshev modes of formal charge → [atoms, scalar channels].
@@ -47,15 +50,23 @@ class OxidationEmbedding(nn.Module):
 class OxidationGraphEmbedding(nn.Module):
     """Apply the LSC oxidation mixer after the declared scalar embeddings."""
 
+    formal_charges: Tensor
+
     def __init__(self, backend, config, atomic_numbers, precision, previous=None):
         super().__init__()
         options = config.local_sources
         self.previous = previous
         self.input_name = options.formal_charge_input
+        # Indexed by atomic number, so a padding atom, number 0, has none.
+        table = {int(z) for z in atomic_numbers}
+        charges = options.formal_charges or {}
         self.register_buffer(
             "formal_charges",
             torch.tensor(
-                [(options.formal_charges or {}).get(z, 0.0) for z in atomic_numbers],
+                [
+                    float(charges.get(z, 0.0)) if z in table else 0.0
+                    for z in range(_ATOMIC_NUMBERS)
+                ],
                 dtype=getattr(torch, precision),
             ),
             persistent=False,
@@ -83,7 +94,7 @@ class OxidationGraphEmbedding(nn.Module):
         formal = (
             graph[self.input_name].reshape(-1)
             if self.input_name
-            else graph["node_attrs"] @ self.formal_charges
+            else self.formal_charges[graph["node_atomic_numbers"]]
         ).to(features.dtype)
         embedded = self.oxidation(formal)
         return (

@@ -438,9 +438,6 @@ def test_qeq_compiled_solve_reuses_graph_when_structure_sizes_change():
             ptr=torch.tensor([0, sizes[0], 4]),
             cell=graph["cell"].repeat(2, 1, 1),
             pbc=graph["pbc"].repeat(2, 1),
-            structure_sizes=sizes,
-            structure_periodic=(False, False),
-            structure_padding=(False, False),
             total_charge=torch.tensor([0.6, -0.2]),
         )
         graph[LONG_RANGE_PLAN] = long_range_plan(

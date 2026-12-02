@@ -1,10 +1,9 @@
 """Where a run puts its output, and how it is driven.
 
-Nothing here reaches the model. A field that changes what is computed is not a
-runtime field, however much it looks like one, and two of legacy's live in this
-flag group without belonging to it: ``--default_dtype`` is a precision choice
-and the three acceleration flags are a backend choice, both resolved once at
-model build time and both owned by their own tickets.
+Nothing here changes what the model computes. ``--default_dtype`` is a
+precision choice and lives in the precision section. The kernel backend is
+here, beside the device: both say where the model runs, are resolved once at
+model build time, and leave the canonical weights unchanged.
 
 Training outputs share one root and a fixed layout, replacing ``--log_dir``,
 ``--model_dir``, ``--checkpoints_dir`` and ``--results_dir`` with ``--work_dir``.
@@ -53,6 +52,9 @@ class RuntimeConfig(ConfigSection):
             :data:`WORK_DIR_LAYOUT`.
         device: Where the run executes. A string rather than a framework
             object, since this package imports no framework.
+        backend: The kernel backend the run builds its model on. Chosen by
+            whoever builds the model, as the device is, and not part of the
+            architecture: the weights are canonical in every backend.
         distributed: Whether the run is one process of a multi-process job.
         launcher: How a distributed run was launched, when that has to be
             recorded to reconstruct the environment.
@@ -76,6 +78,7 @@ class RuntimeConfig(ConfigSection):
     seed: int = 123
     work_dir: Path = Path()
     device: str = "cpu"
+    backend: str = "reference"
     distributed: bool = False
     launcher: str | None = None
     log_level: LogLevel = "INFO"

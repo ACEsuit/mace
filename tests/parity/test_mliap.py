@@ -144,7 +144,12 @@ def test_callback_pair_forces_and_halo_adjoint_match_eager(
             nlistatoms=3,
             natomneigh=3,
             npairs=len(j),
-            elems=graph["node_attrs"].argmax(-1).repeat(2).to(device),
+            elems=torch.searchsorted(
+                torch.tensor(reference.models[0].z_table.zs),
+                graph["node_atomic_numbers"],
+            )
+            .repeat(2)
+            .to(device),
             pair_i=i[order].to(device),
             pair_j=(j[order] + 3).to(device),
             rij=vectors[order].to(device=device, dtype=getattr(torch, dtype)),

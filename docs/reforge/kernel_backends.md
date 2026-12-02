@@ -73,7 +73,7 @@ four factories. A backend accelerating a subset declares only that subset in
 `BackendCapabilities.ops`; the composite supplies other operations.
 
 Capabilities also declare `devices`, `dtypes`, `max_lmax` (zero means unbounded),
-`weight_layouts`, `activation_layouts`, `native_activation_layout`, `products`,
+`layouts`, `activation_layouts`, `native_activation_layout`, `products`,
 `bases`, `supports_double_backward`, `wide_accumulation`, `edge_features` and
 `spec_version`. Use `KERNEL_SPEC_VERSION` from `mace_core.kernels.canonical`
 (currently `"1.0"`). Other versions are rejected.
@@ -140,7 +140,7 @@ first-principles construction, independently of optional kernel libraries.
 
 The composite resolves one activation layout for the operator chain. The
 reference accepts both `mul_ir` and `ir_mul`, allowing fallback within the same
-layout. `weight_layouts` describes accepted weight layouts, not private storage.
+layout. `layouts` describes accepted weight layouts, not private storage.
 
 With a `PrecisionConfig`, `resolve_backend` wraps factories in `PrecisionBackend`.
 `precision` names the compute dtype and `accumulate` can impose a wider floor.

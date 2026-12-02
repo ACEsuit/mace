@@ -208,7 +208,7 @@ class MACEBackbone(nnx.Module):
             output = (
                 "0e" if index == config.num_interactions - 1 else config.node_irreps
             )
-            kind = config.interaction_first if index == 0 else config.interaction
+            kind = config.interaction_of(index)
             self.interactions.append(
                 Interaction(
                     backend, config, source, message, output, elements, kind, dtype

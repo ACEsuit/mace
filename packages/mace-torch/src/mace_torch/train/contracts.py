@@ -11,8 +11,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from mace_core.data.backend import DatasetStatistics
 from mace_core.data.e0_resolution import E0Provenance
 from mace_core.data.normalization import NormalizationValues
 from mace_core.elements import AtomicNumberTable, ResolvedE0s
@@ -22,6 +22,9 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from mace_torch.train.loaders import TrainingLoader
+
+if TYPE_CHECKING:
+    from mace_torch.models.build import ModelStatistics
 
 __all__ = [
     "BuiltModel",
@@ -52,7 +55,7 @@ class DataBundle:
     heads: tuple[str, ...]
     e0s: ResolvedE0s
     e0_provenance: Mapping[str, E0Provenance]
-    statistics: DatasetStatistics
+    statistics: ModelStatistics
     train_loader: TrainingLoader
     valid_loaders: Mapping[str, DataLoader]
     train_eval_loaders: Mapping[str, DataLoader] = field(default_factory=dict)
@@ -93,7 +96,7 @@ class BuiltModel:
     metadata: ModelMetadata
 
     @property
-    def statistics(self) -> DatasetStatistics:
+    def statistics(self) -> ModelStatistics:
         """The bundle's, never a second computation."""
         return self.data.statistics
 

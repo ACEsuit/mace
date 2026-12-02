@@ -163,7 +163,7 @@ def test_registry_energy_decomposition_and_checkpoint(kind, degree):
     graph = graph_for()
     graph["external_field"] = torch.tensor([[0.02, -0.01, 0.03]])
     result = model(graph)
-    local = model.outputs(graph, list(model.backbone(graph).layers), None)
+    local = model.outputs(graph, model.backbone(graph), None)
     torch.testing.assert_close(
         result.total_energy,
         local.total_energy

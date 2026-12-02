@@ -8,9 +8,15 @@ from typing import Any, cast
 import numpy as np
 import pytest
 import torch
-from mace_core.data import AtomicNumberTable, Configuration
-from mace_core.edges import EDGE_FEATURES, EdgeRequirementError
-from mace_core.graph import AutoPadding, graph_sample, validate_graph
+from mace_core.data import Configuration
+from mace_core.edges import EDGE_FEATURES, EdgeRequirementError, plan_edges
+from mace_core.elements import AtomicNumberTable
+from mace_core.graph import (
+    AutoPadding,
+    check_batch_invariants,
+    graph_layout,
+    graph_sample,
+)
 from mace_core.neighbors import (
     AllPairsBackend,
     NeighborBackendNotAvailableError,
@@ -21,11 +27,17 @@ from mace_core.neighbors import (
     neighbor_capabilities,
     search_geometry,
 )
-from mace_torch.graph import apply_edge_plan, build_batch, collate, pad_batch
+from mace_torch.graph import (
+    apply_edge_plan,
+    build_batch,
+    collate,
+    pad_batch,
+)
 from mace_torch.neighbors import resolve_neighbor_provider
 from mace_torch_neighbor_fixtures import DeviceProvider, register, require_cuda
 
 TABLE = AtomicNumberTable([1])
+LAYOUT = graph_layout([1], cutoff=2.0)
 POINTS = np.array([[0.0, 0.0, 0.0], [0.7, 0.2, 0.1], [0.3, 0.9, 0.4]])
 TRICLINIC = np.array([[3.1, 0.2, 0.1], [0.9, 2.8, -0.2], [0.4, -0.3, 3.3]])
 CASES = [
@@ -95,7 +107,7 @@ def test_default_cpu_providers_match_the_oracle(providers, case):
                 [torch.tensor(moved, dtype=torch.float64)], cutoff, [geometry]
             )[0]
             assert edge_set(result) == edge_set(expected), entry.name
-            assert torch.equal(result.cell, torch.tensor(expected.cell)), entry.name
+            assert result.cutoff == expected.cutoff, entry.name
             if "sorted_by_sender" in provider.capabilities.features:
                 assert torch.all(result.edge_index[0, 1:] >= result.edge_index[0, :-1])
     assert {"all_pairs", "vesin", "device", "batch", "stateful"} <= tested
@@ -120,11 +132,14 @@ def test_provider_guarantees_are_materialized_after_collation(
         Configuration(atomic_numbers=np.ones(3, dtype=np.int64), positions=POINTS),
         Configuration(atomic_numbers=np.ones(1, dtype=np.int64), positions=POINTS[:1]),
     ]
-    graph = build_batch(
-        configs, atomic_number_table=TABLE, cutoff=2.0, neighbor_backend=provider
+    graph, _, info = build_batch(configs, LAYOUT, neighbor_backend=provider)
+    graph, info = pad_batch(graph, info, AutoPadding(), LAYOUT)
+    check_batch_invariants(graph, info)
+    # What the provider guarantees is materialized on the padded batch: the
+    # runs as fields, the order as it already is.
+    graph = apply_edge_plan(
+        graph, plan_edges(features, features & {"sorted_by_sender"})
     )
-    graph, _ = pad_batch(graph, AutoPadding(), 2.0, atomic_number_table=TABLE)
-    validate_graph(graph)
     for row, side in enumerate(("sender", "receiver")):
         if f"{side}_runs" in features:
             assert torch.equal(
@@ -167,9 +182,7 @@ def test_host_data_plus_device_edges_matches_host_edges(providers, monkeypatch):
     monkeypatch.setattr(provider.backend, "search_batch", record)
     with monkeypatch.context() as patch:
         patch.setattr(torch.Tensor, "cpu", guarded_cpu)
-        actual = build_batch(
-            configs, atomic_number_table=TABLE, cutoff=2.0, neighbor_backend=provider
-        )
+        actual, _, actual_info = build_batch(configs, LAYOUT, neighbor_backend=provider)
     assert provider.backend.batch_calls == 1
     # The same provider's output, explicitly copied to host, is the reference route.
     samples = []
@@ -180,22 +193,17 @@ def test_host_data_plus_device_edges_matches_host_edges(providers, monkeypatch):
         host = dataclasses.replace(
             result,
             **{
-                field.name: getattr(result, field.name).numpy()
-                for field in dataclasses.fields(result)
+                key: getattr(result, key).numpy()
+                for key in ("edge_index", "unit_shifts", "shifts")
             },
         )
-        samples.append(
-            graph_sample(
-                config, atomic_number_table=TABLE, cutoff=2.0, neighborhood=host
-            )
-        )
-    expected = collate(samples)
-    validate_graph(actual)
+        samples.append(graph_sample(config, host, LAYOUT)[0])
+    expected, expected_info = collate(samples, LAYOUT)
+    check_batch_invariants(actual, actual_info)
+    assert actual_info == expected_info
+    assert actual.keys() == expected.keys()
     for key in expected:
-        if isinstance(expected[key], torch.Tensor):
-            assert torch.equal(actual[key], expected[key]), key
-        else:
-            assert actual[key] == expected[key]
+        assert torch.equal(actual[key], expected[key]), key
 
 
 def test_batch_search_matches_single_search_including_order(providers):
@@ -294,18 +302,21 @@ def test_unavailable_cuda_default_is_reported_and_explicit_request_fails(
         )
 
 
-@pytest.mark.parametrize("field", ["edge_index", "unit_shifts", "cell", "shifts"])
+@pytest.mark.parametrize("field", ["edge_index", "unit_shifts", "cutoff", "shifts"])
 def test_bad_provider_results_are_refused(providers, monkeypatch, field):
     provider = resolve_neighbor_provider(NeighborListConfig(kind="device"))
     geometry = search_geometry(POINTS, 2.0)
     result = DeviceProvider().search(torch.tensor(POINTS), 2.0, geometry)
-    value = getattr(result, field).clone()
-    if field == "edge_index":
-        value[0, 0] = len(POINTS)
-    elif field == "unit_shifts":
-        value = value.to(torch.float64)
-    else:
-        value[0, 0] += 1.0
+    value: float | torch.Tensor = 2.5
+    if field != "cutoff":
+        array: torch.Tensor = getattr(result, field).clone()
+        if field == "edge_index":
+            array[0, 0] = len(POINTS)
+        elif field == "unit_shifts":
+            array = array.to(torch.float64)
+        elif field == "shifts":
+            array[0, 0] += 1.0
+        value = array
     result = dataclasses.replace(result, **{field: value})
     monkeypatch.setattr(provider.backend, "search", lambda *args: result)
     with pytest.raises(ValueError, match=field):
@@ -329,10 +340,8 @@ def test_native_provider_and_padding_keep_edges_on_cuda(providers, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(torch.Tensor, "cpu", guarded_cpu)
-        graph = build_batch(
-            [config], atomic_number_table=TABLE, cutoff=2.0, neighbor_backend=provider
-        )
-        padded, _ = pad_batch(graph, AutoPadding(), 2.0, atomic_number_table=TABLE)
+        graph, _, info = build_batch([config], LAYOUT, neighbor_backend=provider)
+        padded, padded_info = pad_batch(graph, info, AutoPadding(), LAYOUT)
         padded = apply_edge_plan(padded, provider.edge_plan)
-    validate_graph(padded)
+    check_batch_invariants(padded, padded_info)
     assert padded["edge_index"].device.type == "cuda"

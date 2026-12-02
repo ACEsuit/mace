@@ -1,7 +1,8 @@
 """Configuration schemas for MACE v1.
 
-The base machinery lives in `base`; the training schema sections (model, data,
-training, ...) arrive with their own tickets and are re-exported from here.
+The base machinery lives in `base` and the command-line override grammar in
+`cli`; the training schema sections (model, data, training, ...) are
+re-exported from here.
 """
 
 from mace_core.config.base import (
@@ -10,7 +11,7 @@ from mace_core.config.base import (
     ConfigSection,
     read_config_file,
 )
-from mace_core.config.cli import apply_overrides
+from mace_core.config.cli import apply_overrides, parse_overrides
 from mace_core.config.data import DataConfig, GraphInputKeys, HeadDataConfig
 from mace_core.config.e0s import (
     E0sAverage,
@@ -95,5 +96,6 @@ __all__ = [
     "apply_overrides",
     "e0_details",
     "from_namespace",
+    "parse_overrides",
     "read_config_file",
 ]

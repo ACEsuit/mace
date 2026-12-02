@@ -32,7 +32,7 @@ from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.models import EnergyReadout, MACEOutputs, ScaleShiftSpec
 from mace_torch.models.readouts import copy_heads, head_columns, per_head_irreps
 from mace_torch.neighbors import resolve_neighbor_backend
-from mace_torch.nn import MACEBackbone
+from mace_torch.nn.backbone import MACEBackbone
 
 ATOMIC_NUMBERS = [1, 8]
 CUTOFF = 5.0
@@ -230,7 +230,7 @@ def gradient_support(head_index: int) -> set[str]:
     model_backbone = backbone()
     model_outputs = outputs()
     g = graph((head_index,))
-    energy = model_outputs(g, list(model_backbone(g).layers)).total_energy.sum()
+    energy = model_outputs(g, model_backbone(g)).total_energy.sum()
     energy.backward()
     touched = set()
     for name, parameter in model_outputs.named_parameters():
@@ -294,10 +294,10 @@ def test_copying_a_head_makes_the_two_heads_agree():
     model_outputs = outputs()
     head = model_outputs.readouts["energy"]
     g = graph((0, 1))
-    before = model_outputs(g, list(model_backbone(g).layers)).total_energy
+    before = model_outputs(g, model_backbone(g)).total_energy
     assert abs(float((before[0] - before[1]).detach())) > 1e-3
     head.load_head_state(1, head.head_state(0))
-    after = model_outputs(g, list(model_backbone(g).layers)).total_energy
+    after = model_outputs(g, model_backbone(g)).total_energy
     assert_close(after[1], after[0].detach().numpy(), "a copied readout")
 
 
@@ -314,8 +314,8 @@ def test_a_single_head_readout_loaded_into_head_one_reproduces_that_model():
     )
     g_single = graph((0, 0))
     g_double = graph((1, 1))
-    expected = single(g_single, list(model_backbone(g_single).layers)).total_energy
-    got = double(g_double, list(model_backbone(g_double).layers)).total_energy
+    expected = single(g_single, model_backbone(g_single)).total_energy
+    got = double(g_double, model_backbone(g_double)).total_energy
     assert_close(got, expected.detach().numpy(), "one head of a two-head model")
 
 
@@ -343,7 +343,7 @@ def test_a_multi_head_dipole_takes_its_own_heads_copy():
     model_backbone = backbone()
     model_outputs = outputs(observables=(DIPOLE,))
     g = graph((0, 1))
-    dipoles = model_outputs(g, list(model_backbone(g).layers)).dipole
+    dipoles = model_outputs(g, model_backbone(g)).dipole
     assert dipoles.shape == (2, 3)
     assert float((dipoles[0] - dipoles[1]).detach().abs().max()) > 1e-3
 

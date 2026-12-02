@@ -19,6 +19,7 @@ import numpy as np
 import torch
 from ase.data import chemical_symbols
 from mace_core.edges import plan_edges
+from mace_core.graph import GraphInfo
 from torch import nn
 from torch.autograd.function import once_differentiable
 
@@ -178,7 +179,10 @@ class MACEMLIAPUnified(MLIAPUnified):
         self.attributes = torch.eye(
             self.num_species, device=self.device, dtype=self.dtype
         )
-        backend = resolve_backend(deployed.config.model.backend)
+        self.layout = deployed.graph_layout().model_copy(
+            update={"float_dtype": self.manifest.dtype}
+        )
+        backend = resolve_backend(deployed.config.runtime.backend)
         self.edge_plan = plan_edges(backend.capabilities().edge_features, ())
         model = cast(MACEModel, deployed.model)
         self.owned = _OwnedEnergy(model)
@@ -250,23 +254,28 @@ class MACEMLIAPUnified(MLIAPUnified):
             )
             # For edge j -> i, V1 uses x_i - x_j and ML-IAP supplies x_j - x_i.
             shifts = -torch.as_tensor(data.rij, device=self.device, dtype=self.dtype)
+        # LAMMPS supplies the edge vectors themselves, so the cell and the
+        # lattice-vector counts are zero: shifts carry the whole displacement.
         graph = {
             "positions": self.attributes.new_zeros((data.ntotal, 3)),
             "shifts": shifts,
+            "unit_shifts": torch.zeros_like(shifts),
             "edge_index": edge_index,
-            "node_attrs": self.attributes[elements],
             "node_atomic_numbers": self.numbers[elements],
+            "cell": self.attributes.new_zeros((1, 3, 3)),
+            "pbc": torch.zeros((1, 3), dtype=torch.bool, device=self.device),
             "batch": torch.zeros_like(elements),
             "ptr": elements.new_tensor([0, data.ntotal]),
             "head": elements.new_tensor([self.head]),
         }
         if self.manifest.pad_spec is not None:
-            graph, _ = pad_batch(
-                graph,
-                self.manifest.pad_spec,
-                self.manifest.r_max,
-                atomic_number_table=self.deployed.z_table,
+            info = GraphInfo(
+                num_graphs=1,
+                num_nodes=data.ntotal,
+                num_edges=int(edge_index.shape[1]),
+                structure_sizes=(data.ntotal,),
             )
+            graph, _ = pad_batch(graph, info, self.manifest.pad_spec, self.layout)
         order = None
         if any(a.name == "sort_by_sender" for a in self.edge_plan.adapters):
             order = torch.argsort(graph["edge_index"][0], stable=True)

@@ -216,7 +216,7 @@ def test_published_foundation_trains_updates_weights_and_reloads(tmp_path, monke
     after = fingerprints(loaded.engine)
     assert before.keys() == after.keys()
     changed = [key for key in before if before[key] != after[key]]
-    for group in ('node_embedding', '.interactions.', '.products.', '.readouts.'):
+    for group in ('element_embedding', '.interactions.', '.products.', '.readouts.'):
         assert any(group in key for key in changed), (group, changed)
     calculator = MACECalculator(models=loaded, device=device, head='target')
     predictions = []

@@ -8,13 +8,12 @@ import numpy as np
 from ase import Atoms
 from mace_core.config.precision import PrecisionConfig
 from mace_core.config.resolved import ResolvedConfig
-from mace_core.data.backend import DatasetStatistics
 from mace_core.elements import AtomicNumberTable, ResolvedE0s
 from mace_core.kernels.precision import Precision
 from mace_core.metadata import ConfigRecord, ModelMetadata, Provenance
 from mace_core.observables import DEFAULT_CATALOGUE
 from mace_torch.deploy.loader import DeployedModel
-from mace_torch.models.build import build_model
+from mace_torch.models.build import ModelStatistics, build_model
 
 NUMBERS = [1, 8]
 E0S = {"default": {1: -13.6, 8: -2040.0}}
@@ -47,7 +46,7 @@ def deployed(
         z_table=AtomicNumberTable(NUMBERS),
         heads=("default",),
         e0s=ResolvedE0s(E0S),
-        statistics=DatasetStatistics(avg_num_neighbors=3.0),
+        statistics=ModelStatistics(avg_num_neighbors=3.0),
     )
     return DeployedModel(
         engine=engine.eval(),

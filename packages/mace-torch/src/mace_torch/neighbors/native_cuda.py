@@ -46,11 +46,13 @@ class NativeCudaBackend:
     def search(self, positions, cutoff, geometry):
         if not all(geometry.pbc):
             raise ValueError("native_cuda neighbours require full periodicity")
-        cell = torch.tensor(geometry.cell, dtype=torch.float64, device=positions.device)
+        # Fully periodic, so the search cell is the lattice itself.
+        lattice = geometry.search_cell
+        cell = torch.tensor(lattice, dtype=torch.float64, device=positions.device)
         if len(positions):
             index, shifts, _ = torch.ops.mace_neighbors.periodic(
                 positions.detach().contiguous(),
-                geometry.cell.ravel().tolist(),
+                lattice.ravel().tolist(),
                 cutoff,
                 0,
                 0,
@@ -58,4 +60,6 @@ class NativeCudaBackend:
         else:
             index = torch.empty((2, 0), dtype=torch.int64, device=positions.device)
             shifts = torch.empty((0, 3), dtype=torch.int64, device=positions.device)
-        return NeighborList(index, shifts, shifts.to(torch.float64) @ cell, cell)
+        return NeighborList(
+            index, shifts, shifts.to(torch.float64) @ cell, float(cutoff)
+        )

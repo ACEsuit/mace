@@ -9,6 +9,7 @@ import pytest
 import torch
 from conftest import assert_close
 from mace_core.clebsch_gordan.irreps import Irreps
+from mace_core.kernels import UnsupportedKernelSpecError
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.kernels import initialize_model_weights
 from mace_torch.nn.edges import EdgeInputs
@@ -75,7 +76,7 @@ def _inputs(num_features: int, irreps_node: str, num_elements: int = 2):
     )
 
 
-def _block(kind, **options):
+def _block(kind, backend=BACKEND, **options):
     common = {
         "irreps_node": "0e+1o",
         "irreps_edge": "0e+1o+2e",
@@ -90,9 +91,43 @@ def _block(kind, **options):
     if kind is NonLinearInteractionBlock:
         common.setdefault("irreps_up", "0e+1o")
         common.setdefault("num_up_features", 2)
-    block = kind(BACKEND, **common)
+    block = kind(backend, **common)
     initialize_model_weights(block, 1)
     return block
+
+
+class _DecliningBackend(ReferenceBackend):
+    """A backend that leaves radial networks to the reference.
+
+    Either every one, or only the one-number density networks, so that each
+    place a block builds a radial network is reached by one case.
+    """
+
+    def __init__(self, density_only: bool) -> None:
+        super().__init__()
+        self.density_only = density_only
+
+    def make_radial_mlp(self, kernel_spec):
+        if self.density_only and kernel_spec.channels[-1] != 1:
+            return super().make_radial_mlp(kernel_spec)
+        return None
+
+
+@pytest.mark.parametrize(
+    ("kind", "options", "density_only"),
+    [
+        (InteractionBlock, {}, False),
+        (InteractionBlock, {"learned_density": True}, True),
+        (ResidualInteractionBlock, {"irreps_skip_out": "0e+1o"}, False),
+        (NonLinearInteractionBlock, {"irreps_skip_out": "0e+1o"}, False),
+        (NonLinearInteractionBlock, {"irreps_skip_out": "0e+1o"}, True),
+    ],
+)
+def test_a_block_refuses_a_radial_network_its_backend_declined(
+    kind, options, density_only
+):
+    with pytest.raises(UnsupportedKernelSpecError, match="declined 'radial_mlp'"):
+        _block(kind, backend=_DecliningBackend(density_only), **options)
 
 
 def test_the_plain_block_applies_its_skip_to_the_message_and_carries_none():
@@ -126,11 +161,8 @@ def test_the_average_normalization_divides_after_the_linear():
 def test_a_learned_density_replaces_the_average():
     block = _block(ResidualInteractionBlock, irreps_skip_out="0e", learned_density=True)
     assert block.body.density_mlp is not None
-    inputs = _inputs(3, "0e+1o")
-    before, _ = block(*inputs)
-    block.body.neighbours.fill_(100.0)
-    after, _ = block(*inputs)
-    assert_close(after, before, "the average is not read")
+    assert block.body.neighbours is None
+    assert not [key for key in block.state_dict() if key.endswith("neighbours")]
 
 
 def test_the_envelope_outside_scales_the_radial_weights():
@@ -182,3 +214,11 @@ def test_the_gate_scales_each_copy_by_its_own_gate():
 def test_an_odd_scalar_cannot_be_gated():
     with pytest.raises(ValueError, match="odd scalar"):
         Gate("2x0o")
+
+
+@pytest.mark.parametrize(
+    "irreps_out", ["2x1o+3x0e", "2x0e+2x2e+2x1o", "2x0e+2x1e+2x1o"]
+)
+def test_an_unsorted_gate_output_is_refused(irreps_out):
+    with pytest.raises(ValueError, match="sorted"):
+        Gate(irreps_out)

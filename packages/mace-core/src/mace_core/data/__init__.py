@@ -5,25 +5,17 @@ consumes them; nothing in between passes a dictionary of tensors around. The
 key mapping that turns a file's own names into the stack's convention names is
 resolved here, at the parse, and goes no further.
 
-:class:`AtomicNumberTable` and :class:`DefaultKeys` are re-exported from
-:mod:`mace_core.elements`, where they live because a model needs the element
-table whether or not it ever reads a file.
+:class:`DefaultKeys` is re-exported from :mod:`mace_core.elements`.
 """
 
-from mace_core.data.backend import (
-    DataBackend,
-    DataBackendError,
-    DatasetManifest,
-    DatasetStatistics,
-)
+from mace_core.data.backend import DataBackend, DataBackendError, StoredNeighbors
 from mace_core.data.backends.memory import InMemoryBackend
-from mace_core.data.backends.xyz import XYZBackend
 from mace_core.data.configuration import (
     DEFAULT_CONFIG_TYPE,
     DEFAULT_HEAD,
     Configuration,
+    structures_fingerprint,
 )
-from mace_core.data.conformance import data_backend_conformance
 from mace_core.data.e0_resolution import (
     E0Provenance,
     E0ResolutionError,
@@ -36,18 +28,20 @@ from mace_core.data.keys import (
     EmbeddingFeatureSpec,
     KeySpecification,
 )
+from mace_core.data.neighbor_lists import structure_neighbors
 from mace_core.data.registry import (
-    ENTRY_POINT_GROUP,
-    AmbiguousFormatError,
+    DataBackendNotAvailableError,
     DuplicateDataBackendError,
-    UnknownBackendError,
-    available_backends,
+    available_data_backends,
     open_dataset,
 )
 from mace_core.data.splitting import group_by_config_type, random_train_valid_split
 from mace_core.data.statistics import (
+    DatasetStatistics,
+    collect_atomic_numbers,
     compute_statistics,
-    count_neighbours,
+    fit_atomic_energies,
+    joint_avg_num_neighbors,
 )
 from mace_core.data.xyz import (
     ISOLATED_ATOM_CONFIG_TYPE,
@@ -55,25 +49,18 @@ from mace_core.data.xyz import (
     configuration_from_atoms,
     read_configurations,
 )
-from mace_core.elements import (
-    AtomicNumberTable,
-    DefaultKeys,
-    atomic_number_table_from_zs,
-)
+from mace_core.elements import DefaultKeys
 
 __all__ = [
     "ATOM_CONVENTION_NAMES",
     "DEFAULT_CONFIG_TYPE",
     "DEFAULT_HEAD",
-    "ENTRY_POINT_GROUP",
     "GRAPH_CONVENTION_NAMES",
     "ISOLATED_ATOM_CONFIG_TYPE",
-    "AmbiguousFormatError",
-    "AtomicNumberTable",
     "Configuration",
     "DataBackend",
     "DataBackendError",
-    "DatasetManifest",
+    "DataBackendNotAvailableError",
     "DatasetStatistics",
     "DefaultKeys",
     "DuplicateDataBackendError",
@@ -84,17 +71,18 @@ __all__ = [
     "InMemoryBackend",
     "KeySpecification",
     "ParsedConfigurations",
-    "UnknownBackendError",
-    "XYZBackend",
-    "atomic_number_table_from_zs",
-    "available_backends",
+    "StoredNeighbors",
+    "available_data_backends",
+    "collect_atomic_numbers",
     "compute_statistics",
     "configuration_from_atoms",
-    "count_neighbours",
-    "data_backend_conformance",
+    "fit_atomic_energies",
     "group_by_config_type",
+    "joint_avg_num_neighbors",
     "open_dataset",
     "random_train_valid_split",
     "read_configurations",
     "resolve_e0s",
+    "structure_neighbors",
+    "structures_fingerprint",
 ]

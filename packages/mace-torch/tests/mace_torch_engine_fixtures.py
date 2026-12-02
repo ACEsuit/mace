@@ -12,13 +12,14 @@ from mace_core.config.model import ModelConfig
 from mace_core.config.precision import PrecisionConfig
 from mace_core.data import Configuration
 from mace_core.elements import AtomicNumberTable, ResolvedE0s
+from mace_core.graph import graph_layout
 from mace_core.neighbors import NeighborListConfig
 from mace_core.observables import InputSpec, ObservableSpec
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.graph import build_batch
 from mace_torch.models import EnergyReadout, MACEOutputs, ScaleShiftSpec
 from mace_torch.neighbors import resolve_neighbor_backend
-from mace_torch.nn import MACEBackbone
+from mace_torch.nn.backbone import MACEBackbone
 from mace_torch.physics import DerivativeEngine
 
 CUTOFF = 5.0
@@ -58,7 +59,7 @@ class FeatureReadoutModel(torch.nn.Module):
         self.outputs = outputs
 
     def forward(self, graph):
-        return self.outputs(graph, list(self.backbone(graph).layers))
+        return self.outputs(graph, self.backbone(graph))
 
     def canonical_components(self):
         return {"backbone": self.backbone, "outputs": self.outputs}
@@ -116,13 +117,12 @@ def build_graph(positions, numbers, cell=None, pbc=(False, False, False)) -> dic
         cell=np.zeros((3, 3)) if cell is None else np.asarray(cell, dtype=float),
         pbc=tuple(pbc),
     )
-    return build_batch(
+    graph, _, _ = build_batch(
         [configuration],
-        atomic_number_table=AtomicNumberTable(ATOMIC_NUMBERS),
-        cutoff=CUTOFF,
+        graph_layout(ATOMIC_NUMBERS, cutoff=CUTOFF),
         neighbor_backend=resolve_neighbor_backend(NeighborListConfig()),
-        dtype=torch.float64,
     )
+    return graph
 
 
 def node_input_values(count: int, seed: int = 7):

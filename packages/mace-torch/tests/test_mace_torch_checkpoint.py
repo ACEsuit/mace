@@ -73,6 +73,18 @@ def weights(model):
     }
 
 
+class SavedLinear(torch.nn.Linear):
+    """A linear map that saves its own tensors, as every model module must."""
+
+    def to_canonical(self):
+        return {"weight": self.weight.detach(), "bias": self.bias.detach()}
+
+    def load_canonical(self, state):
+        with torch.no_grad():
+            self.weight.copy_(state["weight"])
+            self.bias.copy_(state["bias"])
+
+
 def assert_identical(left, right):
     assert left.keys() == right.keys()
     for key, value in left.items():
@@ -277,7 +289,7 @@ def test_truncated_tensors_are_refused(tmp_path):
 
 
 def test_a_function_in_the_state_is_refused_rather_than_pickled(tmp_path):
-    model = torch.nn.Linear(2, 2)
+    model = SavedLinear(2, 2)
     optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda epoch: 0.5**epoch)
 
@@ -303,7 +315,7 @@ def test_a_function_in_the_state_is_refused_rather_than_pickled(tmp_path):
 
 
 def linear_checkpoints(tmp_path, count, improving=()):
-    model = torch.nn.Linear(2, 2)
+    model = SavedLinear(2, 2)
     optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
     for epoch in range(1, count + 1):
         write_run_checkpoint(

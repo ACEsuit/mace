@@ -6,6 +6,9 @@ model built in the dtype the suite is running in.
 """
 
 import inspect
+import re
+from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -13,7 +16,14 @@ import numpy as np
 import pytest
 import torch
 from conftest import assert_close, fp64_only
-from mace_core.config import AgnesiTransformConfig, ModelConfig
+from mace_core.config import (
+    AgnesiTransformConfig,
+    BesselBasisConfig,
+    ChebyshevBasisConfig,
+    GaussianBasisConfig,
+    ModelConfig,
+    SoftTransformConfig,
+)
 from mace_core.kernels import (
     BackendCapabilities,
     ChannelwiseTPConvSpec,
@@ -26,14 +36,18 @@ from mace_core.kernels import (
 )
 from mace_core.observables import InputSpec
 from mace_torch.backends.harmonics import spherical_harmonics
-from mace_torch.backends.reference import ReferenceBackend
-from mace_torch.kernels import initialize_model_weights
+from mace_torch.backends.reference import ReferenceBackend, ReferenceLinear
+from mace_torch.kernels import (
+    canonical_state,
+    initialize_model_weights,
+    load_canonical_state,
+)
+from mace_torch.kernels.ops import equivariant_linear
 from mace_torch.nn import backbone as backbone_module
 from mace_torch.nn.backbone import (
     LocalityInfo,
     MACEBackbone,
     NodeFeatures,
-    aggregate_atomic_descriptors,
 )
 from mace_torch.nn.edges import EdgeInputs
 from mace_torch.nn.interaction import (
@@ -90,12 +104,17 @@ def _precision() -> Precision:
     return names[torch.get_default_dtype()]
 
 
-def _backbone(backend: Any = None, seed: int = 0, **overrides: Any) -> MACEBackbone:
+def _backbone(
+    backend: Any = None,
+    seed: int = 0,
+    avg_num_neighbors: float = 3.0,
+    **overrides: Any,
+) -> MACEBackbone:
     model = MACEBackbone(
         backend or ReferenceBackend(),
         _config(**overrides),
         ELEMENTS,
-        avg_num_neighbors=3.0,
+        avg_num_neighbors=avg_num_neighbors,
         precision=_precision(),
     )
     initialize_model_weights(model, seed)
@@ -123,14 +142,12 @@ def _graph(structures) -> dict[str, torch.Tensor]:
         batch.extend([index] * len(atomic_numbers))
         ptr.append(offset + len(atomic_numbers))
     atomic_numbers = torch.tensor(numbers, dtype=torch.int64)
-    columns = torch.tensor([ELEMENTS.index(z) for z in numbers])
     edge_index = torch.tensor(
         np.stack([np.concatenate(senders), np.concatenate(receivers)]),
         dtype=torch.int64,
     )
     return {
         "positions": torch.tensor(np.concatenate(positions), dtype=dtype),
-        "node_attrs": torch.nn.functional.one_hot(columns, len(ELEMENTS)).to(dtype),
         "node_atomic_numbers": atomic_numbers,
         "edge_index": edge_index,
         "shifts": torch.zeros(edge_index.shape[1], 3, dtype=dtype),
@@ -149,24 +166,21 @@ def _cluster(seed: int = 0, n_atoms: int = 6) -> dict[str, torch.Tensor]:
 def _padded(graph, n_atoms: int, n_edges: int) -> dict[str, torch.Tensor]:
     """``graph`` with inert padding appended, as the backbone's contract has it.
 
-    One padding structure of ``n_atoms`` atoms of the table's first element,
-    and ``n_edges`` self-loops among them whose shift puts them at twice the
+    One padding structure of ``n_atoms`` atoms of atomic number 0, and
+    ``n_edges`` self-loops among them whose shift puts them at twice the
     cutoff, where the envelope is exactly zero.
     """
     dtype = graph["positions"].dtype
     n_real = graph["positions"].shape[0]
     padding_nodes = n_real + torch.arange(n_edges) % n_atoms
-    first = torch.zeros(n_atoms, len(ELEMENTS), dtype=dtype)
-    first[:, 0] = 1.0
     shift = torch.zeros(n_edges, 3, dtype=dtype)
     shift[:, 0] = 2.0 * R_MAX
     return {
         "positions": torch.cat(
             [graph["positions"], torch.zeros(n_atoms, 3, dtype=dtype)]
         ),
-        "node_attrs": torch.cat([graph["node_attrs"], first]),
         "node_atomic_numbers": torch.cat(
-            [graph["node_atomic_numbers"], torch.full((n_atoms,), ELEMENTS[0])]
+            [graph["node_atomic_numbers"], torch.zeros(n_atoms, dtype=torch.int64)]
         ),
         "edge_index": torch.cat(
             [graph["edge_index"], torch.stack([padding_nodes, padding_nodes])], dim=1
@@ -284,11 +298,16 @@ def test_permuted_nodes_give_permuted_features(variant):
     permutation = torch.tensor([3, 0, 5, 1, 4, 2])
     inverse = torch.argsort(permutation)
     permuted = dict(graph)
-    for key in ("positions", "node_attrs", "node_atomic_numbers"):
+    for key in ("positions", "node_atomic_numbers"):
         permuted[key] = graph[key][permutation]
     permuted["edge_index"] = inverse[graph["edge_index"]]
     for ours, theirs in zip(model(permuted).layers, model(graph).layers, strict=True):
         assert_close(ours, theirs[permutation], f"{variant} permutation")
+
+
+# ---------------------------------------------------------------------------
+# The forward reads, resolves nothing, and permutes nothing
+# ---------------------------------------------------------------------------
 
 
 def test_a_declared_node_input_is_read_by_name_and_rotates_with_the_rest():
@@ -337,9 +356,42 @@ def test_a_node_input_that_collides_is_refused(names):
         MACEBackbone(ReferenceBackend(), _config(), ELEMENTS, node_inputs=specs)
 
 
-# ---------------------------------------------------------------------------
-# The forward reads, resolves nothing, and permutes nothing
-# ---------------------------------------------------------------------------
+class _ReadKeys(Mapping):
+    """A graph that records every key read, through any accessor.
+
+    ``get`` and ``in`` go through ``__getitem__``, and anything that walks the
+    keys is recorded as reading all of them.
+    """
+
+    def __init__(self, graph):
+        self._graph = dict(graph)
+        self.read: set[str] = set()
+
+    def __getitem__(self, key):
+        self.read.add(key)
+        return self._graph[key]
+
+    def __iter__(self):
+        self.read.update(self._graph)
+        return iter(self._graph)
+
+    def __len__(self):
+        return len(self._graph)
+
+
+@pytest.mark.parametrize("variant", sorted(VARIANTS))
+def test_the_forward_reads_four_keys_whatever_else_the_graph_carries(variant):
+    """Beside the four, only the derivative engine's flag is looked up."""
+    graph = _ReadKeys(
+        {**_cluster(), "magmom": torch.zeros(6, 3), "total_charge": torch.zeros(1)}
+    )
+    _backbone(**VARIANTS[variant])(graph)
+    assert graph.read - {"differentiated_twice"} == {
+        "positions",
+        "node_atomic_numbers",
+        "edge_index",
+        "shifts",
+    }
 
 
 def test_the_forward_never_writes_into_the_graph():
@@ -356,6 +408,353 @@ def test_the_forward_never_writes_into_the_graph():
     for key, (value, copy) in snapshot.items():
         assert graph[key] is value, key
         assert torch.equal(value, copy), key
+
+
+# ---------------------------------------------------------------------------
+# The element one-hot
+# ---------------------------------------------------------------------------
+
+
+def _table_one_hot(atomic_numbers: torch.Tensor) -> torch.Tensor:
+    columns = torch.tensor([ELEMENTS.index(int(z)) for z in atomic_numbers])
+    return torch.nn.functional.one_hot(columns, len(ELEMENTS)).to(
+        torch.get_default_dtype()
+    )
+
+
+def test_the_one_hot_and_the_index_are_the_element_tables():
+    graph = _cluster()
+    features = _backbone()(graph)
+    assert torch.equal(
+        features.node_attrs, _table_one_hot(graph["node_atomic_numbers"])
+    )
+    assert torch.equal(features.element_index, features.node_attrs.argmax(dim=-1))
+
+
+def test_the_one_hot_is_in_the_models_precision():
+    model = _backbone()
+    assert model(_cluster()).node_attrs.dtype == torch.get_default_dtype()
+
+
+@pytest.mark.parametrize(
+    ("atomic_numbers", "message"),
+    [
+        ((1, 119), r"atomic_numbers: .*holds \[119\]"),
+        (iter((0, 1)), "element table"),
+    ],
+    ids=["outside", "iterator"],
+)
+def test_the_element_table_is_checked_at_build(atomic_numbers, message):
+    """The check itself is the element embedding's, tested there."""
+    with pytest.raises(ValueError, match=message):
+        MACEBackbone(ReferenceBackend(), _config(), atomic_numbers)
+
+
+def test_nothing_the_backbone_keeps_beyond_its_saved_state_depends_on_the_table():
+    """A lookup derived from the table and kept would go stale when a saved
+    state replaces the table."""
+
+    def kept(model):
+        saved = set(model.state_dict())
+        return {
+            name: tensor for name, tensor in model.named_buffers() if name not in saved
+        }
+
+    first = MACEBackbone(ReferenceBackend(), _config(), (1, 6, 8))
+    second = MACEBackbone(ReferenceBackend(), _config(), (3, 29, 79))
+    first_kept, second_kept = kept(first), kept(second)
+    assert first_kept.keys() == second_kept.keys()
+    for name, tensor in first_kept.items():
+        assert torch.equal(tensor, second_kept[name]), name
+
+
+def test_a_backbone_built_at_one_table_computes_at_the_table_it_loads():
+    """Only the table's length is fixed at build: a state for another table
+    of that length gives the backbone built at that table, padding included."""
+    source = _trained("residual")
+    other = (3, 29, 79)
+    state = canonical_state(source)
+    state["element_embedding"] = {
+        **state["element_embedding"],
+        "atomic_numbers": torch.tensor(other),
+    }
+    built_at_other = MACEBackbone(
+        ReferenceBackend(),
+        _config(**VARIANTS["residual"]),
+        other,
+        avg_num_neighbors=3.7,
+        precision=_precision(),
+    )
+    loaded_into_original = _backbone(**VARIANTS["residual"])
+    load_canonical_state(built_at_other, state)
+    load_canonical_state(loaded_into_original, state)
+    graph = _padded(_cluster(), n_atoms=2, n_edges=2)
+    graph["node_atomic_numbers"] = torch.tensor([3, 29, 79, 29, 3, 79, 0, 0])
+    results = []
+    with torch.enable_grad():
+        for model in (loaded_into_original, built_at_other):
+            positions = graph["positions"].clone().requires_grad_(True)
+            layers = model({**graph, "positions": positions}).layers
+            (gradient,) = torch.autograd.grad(layers[-1].sum(), positions)
+            results.append((layers, gradient))
+    (ours, our_gradient), (theirs, their_gradient) = results
+    for our_layer, their_layer in zip(ours, theirs, strict=True):
+        assert torch.equal(our_layer, their_layer)
+    assert torch.equal(our_gradient, their_gradient)
+
+
+def test_a_backbone_built_from_a_saved_table_loads_its_state():
+    """What a checkpoint loader does: the table is read from the state before
+    the model is built."""
+    source = _trained("residual")
+    state = canonical_state(source)
+    target = MACEBackbone(
+        ReferenceBackend(),
+        _config(**VARIANTS["residual"]),
+        state["element_embedding"]["atomic_numbers"],
+        precision=_precision(),
+    )
+    load_canonical_state(target, state)
+    graph = _cluster()
+    for ours, theirs in zip(target(graph).layers, source(graph).layers, strict=True):
+        assert torch.equal(ours, theirs)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {},
+        {
+            "radial_basis": GaussianBasisConfig(),
+            "distance_transform": SoftTransformConfig(),
+        },
+        {"distance_transform": AgnesiTransformConfig()},
+        {"radial_basis": ChebyshevBasisConfig()},
+        {"interaction_first": "nonlinear", "interaction": "density"},
+    ],
+    ids=["bessel", "gaussian_soft", "agnesi", "chebyshev", "nonlinear_density"],
+)
+def test_the_checkpoint_holds_only_learned_weights_and_fitted_statistics(overrides):
+    """What the configuration fixes is rebuilt from it and never saved.
+
+    A saved constant would be overwritten by the checkpoint's value while the
+    configuration, and so the neighbour list, kept its own: a checkpoint for
+    another `r_max` would load without error and compute with two cutoffs.
+    """
+    model = _backbone(**overrides)
+    parameters = {name for name, _ in model.named_parameters()}
+    saved = set(model.state_dict()) - parameters
+    assert "element_embedding.atomic_numbers" in saved
+    assert {key.rsplit(".", 1)[-1] for key in saved} <= {
+        "atomic_numbers",
+        "neighbours",
+    }, saved
+
+
+#: Every option that changes which tensors the backbone saves.
+SAVED_STATE_VARIANTS: dict[str, dict[str, Any]] = {
+    **VARIANTS,
+    "bessel_trainable": {"radial_basis": BesselBasisConfig(trainable=True)},
+    "gaussian_trainable": {"radial_basis": GaussianBasisConfig(trainable=True)},
+    "chebyshev": {"radial_basis": ChebyshevBasisConfig()},
+    "agnesi_trainable": {"distance_transform": AgnesiTransformConfig(trainable=True)},
+    "soft_trainable": {"distance_transform": SoftTransformConfig(trainable=True)},
+    "agnostic_product": {"use_agnostic_product": True},
+    "envelope_outside": {"apply_cutoff": False},
+}
+
+
+def _trained(variant: str) -> MACEBackbone:
+    """A backbone whose every saved number differs from a freshly built one's,
+    trainable constants and the neighbour count included."""
+    model = _backbone(seed=1, avg_num_neighbors=3.7, **SAVED_STATE_VARIANTS[variant])
+    generator = torch.Generator().manual_seed(5)
+    for parameter in model.parameters():
+        noise = torch.randn(parameter.shape, generator=generator)
+        parameter.add_(0.01 * noise.to(parameter.dtype))
+    return model
+
+
+@pytest.mark.parametrize("variant", sorted(SAVED_STATE_VARIANTS))
+def test_a_saved_state_rebuilds_the_backbone_bit_for_bit(variant):
+    """The second backbone starts from other weights and another neighbour
+    count, so a tensor the state leaves out is one the two disagree on."""
+    source = _trained(variant)
+    target = _backbone(seed=2, avg_num_neighbors=1.0, **SAVED_STATE_VARIANTS[variant])
+    load_canonical_state(target, canonical_state(source))
+    source_state, target_state = source.state_dict(), target.state_dict()
+    assert source_state.keys() == target_state.keys()
+    for key, tensor in source_state.items():
+        assert torch.equal(tensor, target_state[key]), key
+    graph = _cluster()
+    for ours, theirs in zip(source(graph).layers, target(graph).layers, strict=True):
+        assert torch.equal(ours, theirs)
+
+
+@pytest.mark.parametrize("variant", sorted(SAVED_STATE_VARIANTS))
+def test_the_saved_state_holds_the_element_table_once(variant):
+    state = canonical_state(_backbone(**SAVED_STATE_VARIANTS[variant]))
+    assert [
+        (path, name)
+        for path, tensors in state.items()
+        for name in tensors
+        if name == "atomic_numbers"
+    ] == [("element_embedding", "atomic_numbers")]
+    assert state["element_embedding"]["atomic_numbers"].tolist() == list(ELEMENTS)
+    assert state["element_embedding"]["weight"].shape == (len(ELEMENTS), 4)
+
+
+class _ReversedLinear(ReferenceLinear):
+    """The reference linear holding its weight reversed, as a backend with
+    its own layout would, and converting at the canonical boundary."""
+
+    def forward(self, features):
+        return equivariant_linear(
+            features,
+            self.weight.flip(0) * self.path_normalization,
+            self.row,
+            self.column,
+            self.source,
+            self.bias,
+            self.bias_row,
+            self.dim_out,
+        )
+
+    def to_canonical(self):
+        return {"weight": self.weight.detach().flip(0), "bias": self.bias.detach()}
+
+    def load_canonical(self, state):
+        super().load_canonical({**state, "weight": state["weight"].flip(0)})
+
+
+class _DerivedBackend(ReferenceBackend):
+    name = "derived"
+
+    def make_linear(self, kernel_spec):
+        return _ReversedLinear(kernel_spec)
+
+
+@fp64_only
+def test_one_saved_state_builds_with_any_backend():
+    """The backend is chosen by whoever builds the model: it is not part of
+    the config, and what is saved is the canonical layout, not the layout a
+    backend holds."""
+    source = _trained("residual")
+    target = MACEBackbone(
+        _DerivedBackend(),
+        _config(**VARIANTS["residual"]),
+        ELEMENTS,
+        precision=_precision(),
+    )
+    load_canonical_state(target, canonical_state(source))
+    assert any(isinstance(module, _ReversedLinear) for module in target.modules())
+    graph = _cluster()
+    for ours, theirs in zip(target(graph).layers, source(graph).layers, strict=True):
+        assert_close(ours, theirs, "derived backend")
+
+
+def test_the_element_embedding_draws_its_weights_with_the_ops():
+    model = MACEBackbone(ReferenceBackend(), _config(), ELEMENTS)
+    assert "element_embedding" in initialize_model_weights(model, 0)
+    assert float(model.element_embedding.weight.abs().max()) > 0.0
+
+
+def test_the_neighbour_count_is_saved_where_it_is_read():
+    """A block that normalizes by a learned density has no neighbour count."""
+    plain = canonical_state(_backbone(avg_num_neighbors=3.7))
+    density = canonical_state(_backbone(**VARIANTS["density"]))
+    assert float(plain["interactions.1.body"]["neighbours"]) == pytest.approx(3.7)
+    assert not [path for path in density if path.endswith(".body")]
+
+
+def test_untrained_constants_are_not_saved():
+    """A basis or transform built without ``trainable`` is rebuilt from the config."""
+    state = canonical_state(_backbone(distance_transform=AgnesiTransformConfig()))
+    assert not [path for path in state if path.startswith("radial_embedding")]
+
+
+def test_a_table_its_module_refuses_is_reported_under_the_modules_path():
+    """The table is checked by the module that loads it, so the error names
+    the module's path and the table."""
+    target = _backbone(seed=2, avg_num_neighbors=1.0)
+    state = canonical_state(_trained("residual"))
+    state["element_embedding"] = {
+        **state["element_embedding"],
+        "atomic_numbers": torch.tensor([8, 6, 1]),
+    }
+    with pytest.raises(
+        ValueError, match=r"^element_embedding: atomic_numbers: .*not strictly"
+    ):
+        load_canonical_state(target, state)
+
+
+def _state_without(state, path, name):
+    changed = {key: dict(value) for key, value in state.items()}
+    del changed[path][name]
+    return changed
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (
+            lambda state: _state_without(state, "interactions.0.body", "neighbours"),
+            "interactions.0.body: missing 'neighbours'",
+        ),
+        (
+            lambda state: {**state, "extra": {"weight": torch.zeros(1)}},
+            "extra: no module here saves state",
+        ),
+        (
+            lambda state: {**state, "radial_embedding": {}},
+            "radial_embedding: no module here saves state",
+        ),
+        (
+            lambda state: {**state, "": {}},
+            "<root>: no module here saves state",
+        ),
+        (
+            lambda state: {
+                **state,
+                "interactions.0.body": {
+                    **state["interactions.0.body"],
+                    "extra": torch.zeros(1),
+                },
+            },
+            "interactions.0.body: unexpected 'extra'",
+        ),
+        (
+            lambda state: {
+                **state,
+                "element_embedding": {
+                    **state["element_embedding"],
+                    "weight": torch.zeros(5),
+                },
+            },
+            "'weight' has shape (5,)",
+        ),
+    ],
+)
+def test_a_state_that_does_not_fit_is_refused_and_nothing_is_loaded(change, message):
+    target = _backbone(seed=2, avg_num_neighbors=1.0)
+    before = {key: tensor.clone() for key, tensor in target.state_dict().items()}
+    with pytest.raises(ValueError, match=re.escape(message)):
+        load_canonical_state(target, change(canonical_state(_trained("residual"))))
+    for key, tensor in target.state_dict().items():
+        assert torch.equal(tensor, before[key]), key
+
+
+# ---------------------------------------------------------------------------
+# Ops the backend declines
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("op", ["spherical_harmonics", "radial_basis"])
+def test_an_edge_op_the_backend_declined_is_refused_at_build(op):
+    backend = ReferenceBackend()
+    setattr(backend, f"make_{op}", lambda kernel_spec: None)
+    with pytest.raises(UnsupportedKernelSpecError, match=f"declined '{op}'"):
+        _backbone(backend)
 
 
 class _Recording:
@@ -376,15 +775,14 @@ class _Recording:
             devices=declared.devices,
             dtypes=declared.dtypes,
             max_lmax=declared.max_lmax,
-            weight_layouts=declared.weight_layouts,
+            layouts=declared.layouts,
             bases=self._bases,
             supports_double_backward=declared.supports_double_backward,
-            spec_version=declared.spec_version,
         )
 
-    def make_interaction_layer(self, descriptors):
+    def make_interaction_layer(self, kernel_specs):
         self.calls.append("make_interaction_layer")
-        self.spans.append(descriptors)
+        self.spans.append(kernel_specs)
         return self._span
 
     def __getattr__(self, name):
@@ -475,15 +873,13 @@ def test_an_edge_quantity_nobody_reads_is_never_computed():
     edges = EdgeInputs(
         vectors, graph["node_atomic_numbers"], graph["edge_index"], harmonics, radial
     )
-    assert edges.built() == frozenset()
+    assert (harmonics.count, radial.count) == (0, 0)
     _ = edges.attributes
     _ = edges.attributes
-    assert edges.built() == {"attributes"}
     assert (harmonics.count, radial.count) == (1, 0)
     _ = edges.radial
     _ = edges.envelope
-    assert radial.count == 1
-    assert edges.built() == {"attributes", "radial", "lengths"}
+    assert (harmonics.count, radial.count) == (1, 1)
 
 
 # ---------------------------------------------------------------------------
@@ -509,12 +905,41 @@ def test_every_block_asks_for_its_span_once_naming_every_member():
             assert required in kinds, required.__name__
 
 
-def test_a_convolution_with_an_undescribed_piece_does_not_ask():
-    """With the envelope after the radial networks, no kernel_spec states the
-    radial embedding, so the block builds op by op without asking."""
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"apply_cutoff": False},
+        {"radial_basis": ChebyshevBasisConfig(num_basis=8, include_constant=True)},
+        {"radial_basis": BesselBasisConfig(num_basis=8, trainable=True)},
+    ],
+    ids=["envelope-after-the-networks", "chebyshev-constant", "trainable-bessel"],
+)
+def test_the_span_request_states_every_option_of_the_radial_basis(options):
+    """The radial basis a span is asked about is the one the model built: an
+    option of the basis section that changed what it computes reaches the
+    specification, so a backend that does not handle it can decline."""
     backend = _Recording()
-    _backbone(backend, apply_cutoff=False)
-    assert "make_interaction_layer" not in backend.calls
+    model = _backbone(backend, **options)
+    asked = {
+        replace(member, activation_layout=None)
+        for members in backend.spans
+        for member in members
+        if isinstance(member, RadialBasisSpec)
+    }
+    assert asked == {model.radial_embedding.kernel_spec}
+    (spec,) = asked
+    assert spec.apply_cutoff == options.get("apply_cutoff", True)
+    basis = options.get("radial_basis")
+    assert spec.include_constant == getattr(basis, "include_constant", False)
+    assert spec.trainable == getattr(basis, "trainable", False)
+
+
+def test_the_radial_embedding_is_the_backends_op():
+    backend = _Recording()
+    model = _backbone(backend)
+    assert "make_radial_basis" in backend.calls
+    assert "make_spherical_harmonics" in backend.calls
+    assert model.radial_embedding.kernel_spec.cutoff == model.config.r_max
 
 
 def test_a_span_without_declared_capabilities_is_refused():
@@ -597,7 +1022,7 @@ def test_a_domain_with_ghosts_reproduces_its_local_atoms(variant):
         ELEMENTS,
         avg_num_neighbors=3.0,
         precision=_precision(),
-        between_layers=hook,
+        ghost_exchange=hook,
     )
     domain.load_state_dict(whole.state_dict())
     # The domain holds every edge into its own atoms, from local and ghost
@@ -606,8 +1031,10 @@ def test_a_domain_with_ghosts_reproduces_its_local_atoms(variant):
     keep = graph["edge_index"][1] < 3
     local["edge_index"] = graph["edge_index"][:, keep]
     local["shifts"] = graph["shifts"][keep]
-    layers = domain(local, LocalityInfo(n_local=3, n_ghost=3)).layers
+    features = domain(local, LocalityInfo(n_local=3, n_ghost=3))
+    layers = features.layers
     assert calls == [0]
+    assert features.node_attrs.shape[0] == 3
     for ours, theirs in zip(layers, full_layers, strict=True):
         assert ours.shape[0] == 3
         assert_close(ours, theirs[:3], f"{variant} local atoms")
@@ -622,7 +1049,7 @@ def test_the_hook_is_inert_without_a_locality():
         ELEMENTS,
         avg_num_neighbors=3.0,
         precision=_precision(),
-        between_layers=lambda features, locality: features * 0.0,
+        ghost_exchange=lambda features, locality: features * 0.0,
     )
     hooked.load_state_dict(plain.state_dict())
     for ours, theirs in zip(hooked(graph).layers, plain(graph).layers, strict=True):
@@ -636,7 +1063,7 @@ def test_a_locality_with_impossible_counts_is_refused(n_local, n_ghost):
 
 
 def test_ghosts_without_an_exchange_are_refused_past_one_layer():
-    with pytest.raises(ValueError, match="between_layers"):
+    with pytest.raises(ValueError, match="ghost_exchange"):
         _backbone()(_cluster(), LocalityInfo(n_local=3, n_ghost=3))
 
 
@@ -682,28 +1109,6 @@ def test_a_layer_count_out_of_range_is_refused():
         model.atomic_descriptors(features, num_layers=3)
 
 
-def test_the_descriptors_aggregate_per_structure():
-    descriptors = torch.arange(10.0).reshape(5, 2)
-    batch = torch.tensor([0, 0, 1, 1, 1])
-    element = torch.tensor([0, 1, 1, 1, 2])
-    means = aggregate_atomic_descriptors(descriptors, batch, 2, "mean")
-    assert_close(means, [[1.0, 2.0], [6.0, 7.0]], "mean")
-    per_element = aggregate_atomic_descriptors(
-        descriptors,
-        batch,
-        2,
-        "per_element_mean",
-        element=element,
-        atomic_numbers=ELEMENTS,
-    )
-    assert sorted(per_element[0]) == [1, 6]
-    assert sorted(per_element[1]) == [6, 8]
-    assert_close(per_element[1][6], [5.0, 6.0], "per element")
-    assert aggregate_atomic_descriptors(descriptors, batch, 2, None) is descriptors
-    with pytest.raises(ValueError, match="aggregation"):
-        aggregate_atomic_descriptors(descriptors, batch, 2, cast(Any, "median"))
-
-
 # ---------------------------------------------------------------------------
 # Compile
 # ---------------------------------------------------------------------------
@@ -722,6 +1127,9 @@ def test_the_backbone_compiles_whole(variant):
     compiled = torch.compile(model, backend=counter, fullgraph=True)
     result = compiled(graph)
     assert isinstance(result, NodeFeatures)
-    for ours, theirs in zip(result.layers, model(graph).layers, strict=True):
+    eager = model(graph)
+    for ours, theirs in zip(result.layers, eager.layers, strict=True):
         assert_close(ours, theirs, f"{variant} compiled")
+    assert torch.equal(result.node_attrs, eager.node_attrs)
+    assert torch.equal(result.element_index, eager.element_index)
     assert counter.frame_count == 1

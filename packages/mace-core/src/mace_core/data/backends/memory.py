@@ -1,59 +1,84 @@
-"""Structures already in hand, presented as a backend.
+"""A dataset read once and kept in memory.
 
-The statistics are taken over the *training split*, after the isolated-atom
-structures have been read and possibly removed, after the validation set has
-been taken out and after several heads' files have been joined. That set exists
-only in memory and corresponds to no file, so without this the one statistics
-implementation could not be pointed at the thing it is supposed to measure.
+A run may hold a dataset in memory instead of reading its backend on every
+access. :meth:`InMemoryBackend.load` reads every structure once and returns a
+backend that stands in for the one it read: same length, same order, same
+isolated-atom energies, so whatever indexes the dataset does not tell the two
+apart.
 
-It is deliberately not a format. It claims no source and refuses to be opened
-from one: a list of configurations is what another backend produced, and a
-second way to read a file is exactly what the registry exists to prevent.
+It is not a format. It has no entry point, ``format="auto"`` never matches it,
+and :meth:`InMemoryBackend.open` refuses: a file is opened by its own backend,
+and a second way to read one is what the registry exists to prevent.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
-from pathlib import Path
+from collections.abc import Iterator, Mapping, Sequence
 
-from mace_core.data.backend import DataBackendError, DatasetManifest, DatasetStatistics
-from mace_core.data.configuration import Configuration
+from mace_core.data.backend import DataBackend, DataBackendError
+from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
 
 __all__ = ["InMemoryBackend"]
 
 
 class InMemoryBackend:
-    """A sequence of configurations, behind the backend Protocol."""
+    """Configurations already parsed, behind the backend contract.
 
-    name = "memory"
+    Args:
+        configurations: The structures, in order. The list is copied; the
+            configurations are not.
+        source: What errors name.
+        isolated_atom_energies: ``{atomic number: eV}`` to report, as the
+            backend these configurations came from reported them, stored as
+            ``int`` and ``float``.
+    """
 
     def __init__(
-        self, configurations: Sequence[Configuration], source: str = "<memory>"
+        self,
+        configurations: Sequence[Configuration],
+        *,
+        source: str = "<memory>",
+        isolated_atom_energies: Mapping[int, float] | None = None,
     ) -> None:
         self.source = source
         self._configurations = list(configurations)
+        self._isolated_atom_energies = {
+            int(z): float(energy)
+            for z, energy in (isolated_atom_energies or {}).items()
+        }
+
+    @classmethod
+    def load(cls, backend: DataBackend) -> InMemoryBackend:
+        """Every structure of ``backend``, read once through ``iter_range``."""
+        return cls(
+            list(backend.iter_range()),
+            source=backend.source,
+            isolated_atom_energies=backend.isolated_atom_energies(),
+        )
 
     @classmethod
     def sniff(cls, source: str) -> bool:
-        """Never. There is no file this reads."""
+        """Never: there is no file this reads."""
         return False
 
     @classmethod
     def open(
         cls,
-        source: str | Path,
+        source: str,
         *,
         key_spec: KeySpecification,
-        head: str = "Default",
+        head: str = DEFAULT_HEAD,
+        config_type_weights: Mapping[str, float] | None = None,
         keep_isolated_atoms: bool = False,
+        require_labels: bool = True,
     ) -> InMemoryBackend:
+        """Refused. Open the file with its own backend and pass it to :meth:`load`."""
         raise DataBackendError(
             str(source),
             reason=(
-                "the in-memory backend holds configurations another backend "
-                "already parsed; it does not read files. Open the file with "
-                "its own backend and pass the configurations here."
+                "the in-memory backend reads no files. Open the source with its "
+                "own backend and pass that backend to InMemoryBackend.load."
             ),
         )
 
@@ -61,32 +86,28 @@ class InMemoryBackend:
         return len(self._configurations)
 
     def __getitem__(self, index: int) -> Configuration:
-        try:
-            return self._configurations[index]
-        except IndexError as failure:
+        if not 0 <= index < len(self._configurations):
             raise DataBackendError(
                 self.source,
                 index,
-                f"the dataset holds {len(self._configurations)} configurations",
-            ) from failure
+                f"out of range; the dataset holds {len(self._configurations)} "
+                f"structures",
+            )
+        return self._configurations[index]
+
+    def __iter__(self) -> Iterator[Configuration]:
+        return self.iter_range()
 
     def iter_range(
         self, start: int = 0, stop: int | None = None, step: int = 1
     ) -> Iterator[Configuration]:
-        end = len(self._configurations) if stop is None else stop
-        for index in range(start, end, step):
+        if step < 1:
+            raise DataBackendError(
+                self.source, reason=f"iter_range takes a positive step, not {step}"
+            )
+        stop = len(self._configurations) if stop is None else stop
+        for index in range(start, stop, step):
             yield self[index]
 
-    def statistics(self) -> DatasetStatistics | None:
-        """None. Nothing precomputed them, which is why they are being asked
-        for."""
-        return None
-
-    def metadata(self) -> DatasetManifest | None:
-        return None
-
-    def __getstate__(self) -> dict:
-        return self.__dict__
-
-    def __setstate__(self, state: dict) -> None:
-        self.__dict__.update(state)
+    def isolated_atom_energies(self) -> dict[int, float]:
+        return dict(self._isolated_atom_energies)

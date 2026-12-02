@@ -36,13 +36,10 @@ class QEqConfig(ConfigSection):
 
     @model_validator(mode="after")
     def _valid_inputs(self):
-        from mace_core.data.configuration import RESERVED_PROPERTY_NAMES
-        from mace_core.graph.collate import feature_levels
+        from mace_core.config.local_sources import check_atomic_input_name
 
         if len(set(self.atomic_inputs)) != len(self.atomic_inputs):
             raise ValueError("QEq electronegativity and hardness need different inputs")
         for name in self.atomic_inputs:
-            if not name or "." in name or name in RESERVED_PROPERTY_NAMES:
-                raise ValueError("QEq atomic inputs need nonempty custom field names")
-            feature_levels({name: "atom"})
+            check_atomic_input_name(name)
         return self

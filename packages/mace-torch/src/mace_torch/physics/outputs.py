@@ -330,7 +330,7 @@ class DerivativeEngine(nn.Module):
             neither appears as a literal in it.
         responses: Observables other than the energy whose declared derivative
             can be asked for by its declared name. Tensor responses have shape
-            ``[components, rows, *input_shape]``; scalars omit the component
+            ``[rows, components, *input_shape]``; scalars omit the component
             axis. Rows belong to atoms if either the observable or its input
             is per atom, and otherwise to structures. Atom-to-atom Jacobians
             are outside the catalogue contract.
@@ -709,9 +709,11 @@ class DerivativeEngine(nn.Module):
         training: bool,
         retain_graph: bool,
     ) -> Tensor:
-        """Signed response, ``[components, rows, *input_shape]``.
+        """Signed response, ``[rows, components, *input_shape]``.
 
-        A scalar observable omits the leading component axis. Strain responses
+        Rows lead, as for every per-atom or per-structure output, so padding
+        is trimmed along the first axis. A scalar observable omits the
+        component axis. Strain responses
         are raw derivatives, with no volume division or periodicity masking.
         Their units are the observable's units divided by the input's units.
 
@@ -756,7 +758,7 @@ class DerivativeEngine(nn.Module):
                     gradient = target * 0 if training else torch.zeros_like(target)
                 derivatives.append(gradient[batch[row]] if spec.per_atom else gradient)
             rows.append(torch.stack(derivatives) if spec.per_atom else derivatives[0])
-        derivative = rows[0] if spec.is_scalar else torch.stack(rows)
+        derivative = rows[0] if spec.is_scalar else torch.stack(rows, dim=1)
         return spec.derivative_sign(wrt) * derivative
 
     def canonical_components(self) -> dict[str, nn.Module | None]:

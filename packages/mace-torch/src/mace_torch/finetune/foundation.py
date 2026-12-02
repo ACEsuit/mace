@@ -140,10 +140,11 @@ class Foundation:
         frozen tree fills it, which puts two structures with different
         elements far apart.
         """
-        from mace_torch.data import GraphDataset, collate_training
+        from mace_torch.data import GraphDataset, collate_training, float_dtype_name
+        from mace_torch.descriptors import aggregate_atomic_descriptors
         from mace_torch.finetune.subselect import ABSENT
-        from mace_torch.nn import MACEBackbone
-        from mace_torch.nn.backbone import aggregate_atomic_descriptors
+        from mace_torch.models.registry import model_inputs
+        from mace_torch.nn.backbone import MACEBackbone
 
         backbone = self.model.get_submodule("backbone")
         assert isinstance(backbone, MACEBackbone)
@@ -152,27 +153,28 @@ class Foundation:
             cutoff=self.config.model.r_max,
             z_table=self.z_table,
             targets=(),
-            heads=self.heads,
-            features=self.config.model.feature_storages,
+            # The structures' own heads: the backbone reads no head, and the
+            # structures being selected need not belong to a foundation head.
+            features=self.config.model.feature_declarations,
+            inputs=model_inputs(self.config.model),
         )
         parameter = next(backbone.parameters())
-        dtype = str(parameter.dtype).removeprefix("torch.")
+        dtype = float_dtype_name(parameter.dtype)
         rows = []
         with torch.no_grad():
             for index in range(len(dataset)):
                 batch = collate_training(
-                    [dataset[index]],
-                    float_dtype=dtype,
-                    features=dataset.features,
+                    [dataset[index]], dataset.layout, float_dtype=dtype
                 ).to(parameter.device)
-                atomic_descriptors = backbone.atomic_descriptors(backbone(batch.graph))
+                features = backbone(batch.graph)
+                atomic_descriptors = backbone.atomic_descriptors(features)
                 means = aggregate_atomic_descriptors(
                     atomic_descriptors,
                     batch.graph["batch"],
                     batch.graph["ptr"].shape[0] - 1,
                     "per_element_mean",
-                    element=batch.graph["node_attrs"].argmax(-1),
-                    atomic_numbers=self.z_table.zs,
+                    element=features.element_index,
+                    atomic_numbers=backbone.element_embedding.atomic_numbers.tolist(),
                 )
                 assert isinstance(means, list)
                 block = atomic_descriptors.new_full(

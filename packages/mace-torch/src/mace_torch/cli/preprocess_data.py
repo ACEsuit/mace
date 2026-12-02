@@ -104,6 +104,8 @@ def run(args: argparse.Namespace) -> int:
     from mace_core.data_spec.shard_format import write_shards
     from mace_core.elements import AtomicNumberTable
 
+    from mace_torch.neighbors import resolve_neighbor_backend
+
     if args.train_file is None or args.output is None:
         raise ValueError("mace data prepare requires --train_file and --output")
     if args.heads:
@@ -218,12 +220,13 @@ def run(args: argparse.Namespace) -> int:
         np.random.default_rng(args.seed).shuffle(train)
     statistics = None
     if args.compute_statistics:
+        # Measured whatever the scaling: which statistic a model normalises by
+        # is its configuration's choice.
         statistics = compute_statistics(
-            InMemoryBackend(train),
-            numbers,
-            args.r_max,
-            e0s,
-            scaling=scaling,
+            InMemoryBackend(train, source=str(head.train_file)),
+            cutoff=args.r_max,
+            atomic_energies=e0s,
+            neighbor_backend=resolve_neighbor_backend(),
         )
     splits = {"train": [*references, *train], "valid": valid}
     if test:
@@ -236,12 +239,14 @@ def run(args: argparse.Namespace) -> int:
             key_spec=keys,
             statistics=statistics,
             atomic_numbers=numbers,
-            r_max=args.r_max,
+            cutoff=args.r_max,
             e0_provenance=str(provenance),
             processes=args.num_process,
         )
     if statistics is not None:
-        (destination / "statistics.json").write_text(statistics.to_json())
+        (destination / "statistics.json").write_text(
+            statistics.model_dump_json(indent=2)
+        )
     import json
 
     (destination / "e0s.json").write_text(json.dumps(e0s, indent=2) + "\n")

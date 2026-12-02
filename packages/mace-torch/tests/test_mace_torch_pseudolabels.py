@@ -163,7 +163,7 @@ def test_the_labels_are_the_foundation_model_s_own(loaded):
     dataset = GraphDataset(
         items, cutoff=loaded.config.model.r_max, z_table=loaded.z_table, targets=()
     )
-    batch = collate_training([dataset[i] for i in range(len(items))])
+    batch = collate_training([dataset[i] for i in range(len(items))], dataset.layout)
     direct = loaded.engine(dict(batch.graph), compute=("forces",))
     energies = np.array([item.properties["energy"] for item in labelled])
     forces = np.concatenate([item.properties["forces"] for item in labelled])
@@ -210,7 +210,7 @@ def test_the_weights_are_constants_while_labelling(loaded):
     dataset = GraphDataset(
         items, cutoff=loaded.config.model.r_max, z_table=loaded.z_table, targets=()
     )
-    graph = dict(collate_training([dataset[0]]).graph)
+    graph = dict(collate_training([dataset[0]], dataset.layout).graph)
 
     def direct():
         loaded.engine(dict(graph), compute=("forces",), training=False)
@@ -351,8 +351,18 @@ def test_the_artifact_reads_back_exactly(loaded, tmp_path):
         assert written.head == again.head
         assert written.pbc == again.pbc
         assert (written.cell is None) == (again.cell is None)
-        assert written.property_weights == again.property_weights
-        assert set(written.properties) == set(again.properties)
+        # A stored label without a weight of its own weighs 1, as a parse
+        # gives it one, and a missing one weighs 0.
+        assert set(written.property_weights) <= set(again.property_weights)
+        for name, weight in again.property_weights.items():
+            stored = written.properties.get(name) is not None
+            assert weight == written.property_weights.get(name, float(stored)), name
+        # One dataset declares one set of properties: a name another
+        # structure carries reads back as missing here.
+        declared = {name for item in labelled for name in item.properties}
+        assert set(again.properties) == declared
+        for name in declared - set(written.properties):
+            assert again.properties[name] is None, name
         for name, value in written.properties.items():
             other = again.properties[name]
             if value is None or isinstance(value, str):

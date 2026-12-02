@@ -1,8 +1,22 @@
-"""Map file keys to convention names at the parsing boundary.
+"""Which file key each convention name is read from.
 
-``graph`` keys hold one value per structure; ``atom`` keys hold one per atom.
-The names match embedding feature declarations. ASE's ``info`` and ``arrays``
-stores are handled by ``data.xyz``. Downstream code uses convention names.
+Two dictionaries, because a structure file stores two kinds of thing and they
+are looked up in different places: one value per structure (an energy, a
+stress, a total charge) and one per atom (forces, charges, magnetic moments).
+The split is not cosmetic. Asking for ``forces`` among the per-structure values
+finds nothing and reports it as a missing label, which is indistinguishable
+from a file that genuinely has no forces.
+
+**The two halves are called ``graph`` and ``atom`` throughout**, which is the
+same pair of words a user writes in an embedding feature's ``per:``, so a
+declared feature and a default key name the same distinction the same way and
+nothing translates between them. ``info`` and ``arrays`` are ase's words for
+ase's two stores, and they appear only in :mod:`mace_core.data.xyz`, where ase
+is actually touched.
+
+This object is the only place a file key appears. Everything downstream of
+parsing is keyed by convention name -- see
+:mod:`mace_core.data.configuration`.
 """
 
 from __future__ import annotations
@@ -112,16 +126,18 @@ class KeySpecification:
     Args:
         graph_keys: Per-structure properties.
         atom_keys: Per-atom properties.
+        label_names: The labels a declarative training task reads, each a
+            declared property. ``None`` keeps the energy, forces or dipole
+            presence check of the default data contract; an empty tuple asks
+            for structures and inputs only, for selection or labelling.
 
     Raises:
-        ValueError: if either half breaks one of the rules above.
+        ValueError: if either half breaks one of the rules above, or a label
+            name is not a declared property.
     """
 
     graph_keys: dict[str, str] = field(default_factory=dict)
     atom_keys: dict[str, str] = field(default_factory=dict)
-    #: Explicit label names for a declarative training task. None retains the
-    #: energy/forces/dipole presence gate of the default data contract. An empty
-    #: tuple requests structures/inputs only, for selection or label generation.
     label_names: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
@@ -132,8 +148,8 @@ class KeySpecification:
             )
             if missing:
                 raise ValueError(
-                    "label_names must name declared property keys; "
-                    f"missing: {sorted(missing)}"
+                    f"label_names {sorted(missing)} are not declared properties; "
+                    f"each label name is a key of graph_keys or atom_keys."
                 )
 
     @classmethod

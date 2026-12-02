@@ -62,12 +62,11 @@ class DeviceProvider:
         keep = (sender != receiver) | shifts.ne(0).any(1)
         sender, receiver, shifts = sender[keep], receiver[keep], shifts[keep]
         order = torch.argsort(sender, stable=True)
-        cell = torch.tensor(geometry.cell, dtype=torch.float64, device=positions.device)
         return NeighborList(
             torch.stack((sender[order], receiver[order])),
             shifts[order],
-            shifts[order].to(torch.float64) @ cell,
-            cell,
+            shifts[order].to(torch.float64) @ box,
+            float(cutoff),
         )
 
 
@@ -100,7 +99,7 @@ class StatefulProvider(DeviceProvider):
         changed = self.reference is None or self.reference.shape != positions.shape
         changed = changed or cutoff != getattr(self, "cutoff", None)
         changed = changed or not np.array_equal(
-            geometry.cell, getattr(self, "cell", np.empty((0, 3)))
+            geometry.search_cell, getattr(self, "cell", np.empty((0, 3)))
         )
         changed = changed or geometry.pbc != getattr(self, "pbc", None)
         if changed or (
@@ -111,7 +110,7 @@ class StatefulProvider(DeviceProvider):
             self.reference = positions.clone()
             self.cutoff, self.cell, self.pbc = (
                 cutoff,
-                geometry.cell.copy(),
+                geometry.search_cell.copy(),
                 geometry.pbc,
             )
             self.candidates = super().search(positions, cutoff + 0.2, geometry)
@@ -124,7 +123,7 @@ class StatefulProvider(DeviceProvider):
             candidate.edge_index[:, keep],
             candidate.unit_shifts[keep],
             candidate.shifts[keep],
-            candidate.cell,
+            float(cutoff),
         )
 
 

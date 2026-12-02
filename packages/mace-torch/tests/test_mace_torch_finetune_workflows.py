@@ -190,7 +190,7 @@ def test_labelled_training_still_rejects_an_unlabelled_source(foundation, tmp_pa
 
     config = fine_tune(tmp_path, foundation, pseudolabels={})
     unlabelled(tmp_path / "replay.xyz")
-    with pytest.raises(DataStageError, match="none of"):
+    with pytest.raises(DataStageError, match="no structure carries any of"):
         build(config)
 
 

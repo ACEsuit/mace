@@ -1,8 +1,26 @@
-"""Framework-independent kernel specifications, capabilities, protocol and registry.
+"""The kernel backend contract: kernel specifications, capabilities, protocol, registry.
 
-Backends must support the recorded basis or reject the build. Dispatch resolves
-once at construction. Canonical weights are raw; ``layout`` specifies the
-per-path normalization applied in forward and the scale used for fresh draws.
+Imports no framework. Everything here is the statement of what an operation is
+and what a backend can do, expressed over strings and numbers, so that the same
+contract serves the torch and the jax implementations and can be written into a
+checkpoint.
+
+Three rules this package exists to enforce, each replacing something the frozen
+tree does the other way round:
+
+* **A backend declares, it never chooses.** On the frozen tree a host without
+  ``cuequivariance`` silently switches the Clebsch-Gordan basis and trains a
+  different network. Here the basis is a recorded field and a backend that
+  cannot serve it fails the build loudly.
+* **Dispatch resolves once, at build time.** The frozen tree branches inside
+  the interaction blocks on whether an attribute is set, and monkeypatches
+  ``forward`` in three places. Here a kernel specification goes in, an op comes out, and
+  the op is frozen into the module tree.
+* **One canonical weight layout.** The frozen tree has five conversion command
+  line tools because each backend stores weights its own way. The layout
+  holds the raw weights and states the per-path normalization every backend
+  applies in the forward, and the scale a fresh draw uses, so both are part of
+  the format.
 """
 
 from mace_core.kernels.canonical import (
@@ -30,6 +48,7 @@ from mace_core.kernels.protocol import (
     DISPATCHED_OPS,
     INTERNAL_WEIGHT_OPS,
     REFERENCE_ONLY_OPS,
+    CanonicalState,
     InternalWeights,
     KernelBackend,
 )
@@ -74,6 +93,7 @@ __all__ = [
     "SILU_SECOND_MOMENT_SCALE",
     "BackendCapabilities",
     "BackendNotAvailableError",
+    "CanonicalState",
     "ChannelwiseTPConvSpec",
     "ConvolutionPath",
     "DiscoveredBackend",

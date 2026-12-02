@@ -115,7 +115,7 @@ def test_output_flag_trains_and_reloads_the_same_model_as_native_config(
 @pytest.mark.parametrize("flag", ["enable_cueq", "enable_oeq"])
 def test_calculator_backend_flags_cannot_be_silently_ignored(flag):
     options: dict[str, Any] = {flag: True}
-    with pytest.raises(TypeError, match=flag + ".*model.backend"):
+    with pytest.raises(TypeError, match=flag + ".*backend argument"):
         MACECalculator(model_paths="missing.json", **options)
 
 

@@ -46,16 +46,14 @@ def outputs(model, graph):
     result = elec3.outputs(model, graph)
     if model.settings.polarizability:
         result["polarizability"] = model(graph).extras["polarizability"]
-    op = model.backbone.node_embedding
-    parameter = op.operation.weight if hasattr(op, "operation") else op.weight
+    parameter = model.backbone.element_embedding.weight
     gradient = torch.autograd.grad(response_loss(result), parameter, retain_graph=True)[
         0
-    ].reshape(-1)
-    if hasattr(op, "order"):
-        canonical = torch.empty_like(gradient)
-        canonical[op.order] = gradient / op.scale
-        gradient = canonical
-    result["response_gradient"] = gradient
+    ]
+    # The frozen reference holds the gradient of the element embedding as a
+    # flat [channels * elements] vector with the channels outermost, the
+    # transpose of the [elements, channels] weight read here.
+    result["response_gradient"] = gradient.T.reshape(-1)
     return result
 
 

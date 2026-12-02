@@ -20,14 +20,13 @@ from ase import Atoms
 from ase.calculators.calculator import PropertyNotImplementedError
 from conftest import fp64_only
 from mace_core.config.resolved import ResolvedConfig
-from mace_core.data.backend import DatasetStatistics
 from mace_core.elements import AtomicNumberTable, ResolvedE0s
 from mace_core.graph import FixedPadding
 from mace_core.metadata import ConfigRecord, ModelMetadata, Provenance
 from mace_core.observables import DEFAULT_CATALOGUE
 from mace_torch.calculators import MACECalculator
 from mace_torch.deploy.loader import DeployedModel
-from mace_torch.models.build import build_model
+from mace_torch.models.build import ModelStatistics, build_model
 
 NUMBERS = [1, 6, 8]
 METHANOL = Atoms(
@@ -65,7 +64,7 @@ def deployed(family: str, seed: int = 0) -> DeployedModel:
         z_table=AtomicNumberTable(NUMBERS),
         heads=("default",),
         e0s=ResolvedE0s({"default": dict.fromkeys(NUMBERS, 0.0)}),
-        statistics=DatasetStatistics(avg_num_neighbors=3.0),
+        statistics=ModelStatistics(avg_num_neighbors=3.0),
     )
     return DeployedModel(
         engine=engine.eval(),

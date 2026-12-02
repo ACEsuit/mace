@@ -5,13 +5,12 @@ from __future__ import annotations
 import numpy as np
 from ase.build import bulk
 from mace_core.config.resolved import ResolvedConfig
-from mace_core.data.backend import DatasetStatistics
 from mace_core.data.configuration import Configuration
 from mace_core.elements import AtomicNumberTable, ResolvedE0s
 from mace_core.observables import DEFAULT_CATALOGUE
 from mace_torch.data import collate_training
 from mace_torch.data.batch import GraphDataset
-from mace_torch.models.build import build_model
+from mace_torch.models.build import ModelStatistics, build_model
 
 NUMBERS = [6, 14]
 
@@ -20,9 +19,8 @@ def engine(backend: str, seed: int = 3, device: str = "cpu"):
     """A two-layer, correlation-three model on ``backend``."""
     config = ResolvedConfig.model_validate(
         {
-            "runtime": {"seed": seed},
+            "runtime": {"seed": seed, "backend": backend},
             "model": {
-                "backend": backend,
                 "observables": ["energy", "forces", "stress"],
                 "r_max": 3.0,
                 "num_channels": 4,
@@ -39,7 +37,7 @@ def engine(backend: str, seed: int = 3, device: str = "cpu"):
         z_table=AtomicNumberTable(NUMBERS),
         heads=("default",),
         e0s=ResolvedE0s({"default": {6: -1.0, 14: -2.0}}),
-        statistics=DatasetStatistics(avg_num_neighbors=8.0, normalization_scale=1.0),
+        statistics=ModelStatistics(avg_num_neighbors=8.0, scale=1.0),
     )
     return built.to(device)
 
@@ -56,5 +54,5 @@ def graph(device: str = "cpu") -> dict:
     )
     table = AtomicNumberTable(NUMBERS)
     dataset = GraphDataset([item], cutoff=3.0, z_table=table, targets=())
-    collated = collate_training([dataset[0]], float_dtype="float64")
+    collated = collate_training([dataset[0]], dataset.layout, float_dtype="float64")
     return dict(collated.to(device).graph)

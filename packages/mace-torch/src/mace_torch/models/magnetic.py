@@ -186,7 +186,7 @@ class MagneticModel(nn.Module):
         if self.one_body is not None:
             element = self.backbone.element_index(graph["node_atomic_numbers"])
             squashed = self.backbone.moments.squashed_length(
-                graph["magmom"].to(features[0].dtype), element
+                graph["magmom"].to(features.layers[0].dtype), element
             )
             head = graph["head"][graph["batch"]] if self.outputs.num_heads > 1 else None
             term = self.one_body(squashed, element, head)

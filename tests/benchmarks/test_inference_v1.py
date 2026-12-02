@@ -11,7 +11,6 @@ JSON containing a frozen baseline and a compatible native run.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import numpy as np
@@ -50,12 +49,8 @@ def _v1_anchor(directory: Path, backend: str, dtype: str, device: str):
     checkpoint = directory / "tiny_scaleshift.json"
     for extension in (".json", ".safetensors"):
         shutil.copy(ARTIFACTS / f"tiny_scaleshift{extension}", checkpoint.with_suffix(extension))
-    sidecar = checkpoint.with_suffix(".json")
-    document = json.loads(sidecar.read_text())
-    document["config"]["config"]["resolved"]["model"]["backend"] = backend
-    sidecar.write_text(json.dumps(document))
     return load_deployed(
-        checkpoint, device=device, precision=PrecisionConfig(model=dtype)
+        checkpoint, device=device, precision=PrecisionConfig(model=dtype), backend=backend
     )
 
 

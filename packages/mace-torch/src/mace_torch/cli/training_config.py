@@ -160,9 +160,9 @@ def legacy_document(given: Mapping[str, Any]) -> dict[str, Any]:
         raise LegacyFlagError(
             "choose one backend: --enable_cueq/--only_cueq or --enable_oeq"
         )
-    if backends:
-        document.setdefault("model", {})["backend"] = backends[0]
     runtime = document.setdefault("runtime", {})
+    if backends:
+        runtime["backend"] = backends[0]
     directories = {
         str(given[name])
         for name in (

@@ -39,6 +39,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from functools import cached_property
 
 import torch
+from mace_core.graph import FloatDtype
 from torch.utils.data import ConcatDataset, DataLoader, Dataset
 
 from mace_torch.data import GraphDataset, Item, TrainingBatch, make_collate
@@ -105,7 +106,7 @@ class TrainingLoader:
         *,
         batch_size: int,
         seed: int = 0,
-        float_dtype: str = "float64",
+        float_dtype: FloatDtype = "float64",
         num_workers: int = 0,
         pin_memory: bool = False,
         shard: IndexSharder | None = None,
@@ -126,12 +127,13 @@ class TrainingLoader:
         self.batch_size = batch_size
         self.seed = seed
         self.shard: IndexSharder = shard if shard is not None else list
-        features = next(iter(datasets.values())).features
-        if any(dataset.features != features for dataset in datasets.values()):
+        layout = next(iter(datasets.values())).layout
+        if any(dataset.layout != layout for dataset in datasets.values()):
             raise ValueError(
-                "all training heads must declare the same input feature storage"
+                "all training heads must batch with the same graph layout: the "
+                "same element table, cutoff, heads, inputs and features"
             )
-        self._collate = make_collate(float_dtype, features=features)
+        self._collate = make_collate(layout, float_dtype)
         self._num_workers = num_workers
         self._pin_memory = pin_memory
 
@@ -256,7 +258,7 @@ def build_training_loader(
     mode: str,
     batch_size: int,
     seed: int = 0,
-    float_dtype: str = "float64",
+    float_dtype: FloatDtype = "float64",
     num_workers: int = 0,
     pin_memory: bool = False,
     shard: IndexSharder | None = None,

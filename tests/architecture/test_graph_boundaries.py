@@ -3,13 +3,13 @@
 Three rules of the flat graph contract that only a whole-tree scan can hold:
 
 * ``torch_geometric`` is imported nowhere under ``packages/``, vendored or not;
-* ``validate_graph`` runs at boundaries. No module that defines
-  a ``forward`` names it, and the modules that do name it are listed
-  here, so a new caller is a reviewed edit;
-* the host tuples ``structure_sizes``, ``structure_periodic`` and
-  ``structure_padding`` are read outside compiled regions only. Modules with
-  a ``forward`` may name it only in the explicit preparation boundaries
-  below. A compiled frame would guard on their values and recompile per batch.
+* the batch checks, ``check_layout`` and ``check_batch_invariants``, run at
+  boundaries. No module that defines a ``forward`` names one, and the modules
+  that do name them are listed here, so a new caller is a reviewed edit;
+* the host values of a batch live in ``GraphInfo``, read outside compiled
+  regions only, so no module that defines a ``forward`` names ``GraphInfo``,
+  ``PaddingInfo`` or ``structure_sizes``. A compiled frame would guard on
+  their values and recompile per batch.
 
 The scan is over syntax trees, so docstrings do not count.
 """
@@ -22,26 +22,32 @@ from tests.architecture.test_no_legacy_leak import names_used
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKAGES = REPO_ROOT / "packages"
 
-BOUNDARY_ONLY = frozenset({"validate_graph"})
-HOST_KEYS = frozenset({"structure_sizes", "structure_periodic", "structure_padding"})
+BOUNDARY_ONLY = frozenset({"check_layout", "check_batch_invariants"})
+HOST_VALUES = frozenset({"GraphInfo", "PaddingInfo", "structure_sizes"})
 
-# Called before the compiled model by DerivativeEngine; the prepared plan is
-# tested with a whole-model compile counter and CUDA graph replay.
-PREPARATION_BOUNDARIES = {
-    "packages/mace-torch/src/mace_torch/electrostatics/solver.py": {"long_range_plan"},
-    "packages/mace-torch/src/mace_torch/models/electrostatics.py": {
-        "prepare_model_inputs"
-    },
-}
-
-#: The modules allowed to name the validator: the graph contract itself and the
-#: collation that produces a graph.
-VALIDATING_MODULES = frozenset(
+#: The modules allowed to name a batch check: the graph contract itself, and
+#: the collation and padding that produce a batch.
+CHECKING_MODULES = frozenset(
     {
         "packages/mace-core/src/mace_core/graph/__init__.py",
         "packages/mace-core/src/mace_core/graph/collate.py",
         "packages/mace-core/src/mace_core/graph/validation.py",
         "packages/mace-torch/src/mace_torch/graph/collate.py",
+        "packages/mace-torch/src/mace_torch/graph/padding.py",
+    }
+)
+
+
+#: Modules that define another function of a batch check's name: the
+#: serialization's check of a weight layout.
+NAMESAKES = frozenset({"packages/mace-torch/src/mace_torch/serialization.py"})
+
+#: Runtime wrappers whose ``forward`` builds and pads the batch eagerly and
+#: then calls the model, which is the part that is compiled.
+EAGER_RUNTIMES = frozenset(
+    {
+        "packages/mace-torch/src/mace_torch/deploy/mliap.py",
+        "packages/mace-torch/src/mace_torch/deploy/torchsim.py",
     }
 )
 
@@ -88,43 +94,41 @@ def test_torch_geometric_is_imported_nowhere_in_packages():
     assert not offenders, f"torch_geometric is named in {offenders}"
 
 
-def test_no_forward_reaches_the_graph_validator():
+def test_no_forward_reaches_a_batch_check():
     offenders = []
     for path in _sources():
         source = path.read_text(encoding="utf-8")
         if _defines_forward(ast.parse(source)) and names_used(source) & BOUNDARY_ONLY:
             offenders.append(str(path.relative_to(REPO_ROOT)))
     assert not offenders, (
-        f"{offenders} define a forward and name validate_graph. "
-        f"Validation runs at boundaries, never inside a model call."
+        f"{offenders} define a forward and name a batch check. Checks run at "
+        f"boundaries, never inside a model call."
     )
 
 
-def test_only_the_listed_boundaries_name_the_validator():
+def test_only_the_listed_boundaries_name_a_batch_check():
     naming = {
         str(path.relative_to(REPO_ROOT))
         for path in _sources()
-        if names_used(path.read_text(encoding="utf-8")) & {"validate_graph"}
-    }
-    assert naming == VALIDATING_MODULES, (
-        f"validate_graph is named by {sorted(naming - VALIDATING_MODULES)} as "
-        f"well. If that module is a boundary, add it to VALIDATING_MODULES."
+        if names_used(path.read_text(encoding="utf-8"))
+        & {"check_layout", "check_batch_invariants"}
+    } - NAMESAKES
+    assert naming == CHECKING_MODULES, (
+        f"a batch check is named by {sorted(naming - CHECKING_MODULES)} as "
+        f"well. If that module is a boundary, add it to CHECKING_MODULES."
     )
 
 
-def test_no_forward_reads_the_host_keys():
+def test_no_forward_reads_a_host_value():
     offenders = []
     for path in _sources():
         source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        allowed = PREPARATION_BOUNDARIES.get(str(path.relative_to(REPO_ROOT)), set())
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and node.name in allowed:
-                node.body = [ast.Pass()]
-        hits = names_used(ast.unparse(tree)) & HOST_KEYS
+        hits = names_used(source) & HOST_VALUES
+        if str(path.relative_to(REPO_ROOT)) in EAGER_RUNTIMES:
+            continue
         if _defines_forward(ast.parse(source)) and hits:
             offenders.append(f"{path.relative_to(REPO_ROOT)}: {sorted(hits)}")
     assert not offenders, (
-        f"{offenders}: a forward reads a host tuple. Branch on it outside the "
-        f"compiled region."
+        f"{offenders}: a forward reads a host value. Branch on GraphInfo outside "
+        f"the compiled region."
     )

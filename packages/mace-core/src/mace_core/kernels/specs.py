@@ -1,11 +1,11 @@
 """What an op is, before any backend has agreed to build it.
 
-A kernel specification is the complete statement of one operation's shape: enough for a
-backend to answer whether it can build it, and enough to build it. It carries no
-weights and no tensors, only the numbers and the irreps strings, so it is
-hashable and can be compared, cached and written into a checkpoint.
+A kernel specification is the complete statement of one operation's shape:
+enough for a backend to answer whether it can build it, and enough to build it.
+It carries no weights and no tensors, only the numbers and the irreps strings,
+so it is hashable and can be compared, cached and written into a checkpoint.
 
-Kernel specifications are frozen. A backend receives one at model build time,
+Kernel specifications are frozen. A backend is handed one at model build time,
 returns an op, and the specification is never consulted again: nothing resolves
 in ``forward``.
 """
@@ -69,20 +69,27 @@ def _highest_degree(*declarations: str) -> int:
 
 @dataclass(frozen=True)
 class KernelSpec:
-    """What every operation specification carries.
+    """What every op kernel specification carries.
 
     Attributes:
         precision: The dtype the op computes in, by name.
-        op: The factory this kernel_spec is for, as
+        op: The factory this kernel specification is for, as
             :attr:`~mace_core.kernels.capabilities.BackendCapabilities.ops`
             lists it. A class constant, not a field.
-        activation_layout: The feature ordering read and written by this op. Weights
-            always use canonical mul_ir. Scalar ops may leave this as None.
+        layout: The layout of the weights the op holds and, unless
+            ``activation_layout`` says otherwise, of the features it reads and
+            writes, or ``None`` for an op with no irreps semantics. A class
+            constant, not a field: every op with irreps works in the canonical
+            ``mul_ir``, since that is what a checkpoint holds.
+        activation_layout: The feature ordering read and written by this op
+            inside a model chain that negotiated one. Weights always use the
+            canonical ``layout``. Scalar ops may leave this as None.
         product: Matrix-product arithmetic for float32 linear maps and fully
             connected tensor products, resolved when the model is built.
     """
 
     op: ClassVar[str] = ""
+    layout: ClassVar[str | None] = None
     activation_layout: ActivationLayout | None = field(default=None, kw_only=True)
     product: Product = field(default="ieee", kw_only=True)
 
@@ -147,6 +154,7 @@ class LinearSpec(KernelSpec):
     """
 
     op: ClassVar[str] = "linear"
+    layout: ClassVar[str | None] = CANONICAL_LAYOUT
     activation_layout: ActivationLayout | None = field(
         default=CANONICAL_LAYOUT, kw_only=True
     )
@@ -218,6 +226,7 @@ class ChannelwiseTPConvSpec(KernelSpec):
     """
 
     op: ClassVar[str] = "channelwise_tp_conv"
+    layout: ClassVar[str | None] = CANONICAL_LAYOUT
     activation_layout: ActivationLayout | None = field(
         default=CANONICAL_LAYOUT, kw_only=True
     )
@@ -243,6 +252,32 @@ class ChannelwiseTPConvSpec(KernelSpec):
                     f"num_features, so write each irrep once and set "
                     f"num_features for the width."
                 )
+        for name, declaration in (
+            ("irreps_edge", self.irreps_edge),
+            ("irreps_out", self.irreps_out),
+        ):
+            for multiplicity, irrep in Irreps.parse(declaration):
+                if multiplicity != 1:
+                    raise ValueError(
+                        f"{name}={declaration!r} gives {irrep} a multiplicity "
+                        f"of {multiplicity}, which the convolution would "
+                        f"ignore: it reads one copy of each edge irrep and "
+                        f"writes one term per path. Write each irrep once."
+                    )
+        targets = [irrep for _, irrep in Irreps.parse(self.irreps_out)]
+        if len(set(targets)) != len(targets):
+            raise ValueError(
+                f"irreps_out={self.irreps_out!r} names an irrep more than "
+                f"once. It is the set of irreps the convolution keeps, so name "
+                f"each once."
+            )
+        if not self.paths:
+            raise ValueError(
+                f"irreps_node={self.irreps_node!r} and "
+                f"irreps_edge={self.irreps_edge!r} couple to nothing in "
+                f"irreps_out={self.irreps_out!r}, so the convolution carries "
+                f"no message. Widen irreps_out or the edge attributes."
+            )
 
     @property
     def highest_degree(self) -> int:
@@ -288,6 +323,7 @@ class SymmetricContractionSpec(KernelSpec):
     """
 
     op: ClassVar[str] = "symmetric_contraction"
+    layout: ClassVar[str | None] = CANONICAL_LAYOUT
     activation_layout: ActivationLayout | None = field(
         default=CANONICAL_LAYOUT, kw_only=True
     )
@@ -355,6 +391,7 @@ class FullyConnectedTPSpec(KernelSpec):
     """
 
     op: ClassVar[str] = "fully_connected_tp"
+    layout: ClassVar[str | None] = CANONICAL_LAYOUT
     activation_layout: ActivationLayout | None = field(
         default=CANONICAL_LAYOUT, kw_only=True
     )
@@ -456,9 +493,11 @@ class RadialBasisSpec(KernelSpec):
             default is the envelope's own module default, not a model's: the
             legacy command line defaults ``--num_cutoff_basis`` to 5, so a
             model always passes the order it was configured with.
-        trainable: Optimize the Bessel frequencies or Gaussian centres.
-        include_constant: Include order zero in a Chebyshev basis.
-        apply_cutoff: Multiply the basis by the polynomial envelope.
+        trainable: Train the Bessel frequencies or the Gaussian centres.
+        include_constant: Start a Chebyshev basis at the constant ``T_0``.
+        apply_cutoff: Multiply the basis by the envelope. Without it the
+            envelope multiplies the radial networks' output instead, which is
+            the interaction's business, and the op returns the bare basis.
     """
 
     op: ClassVar[str] = "radial_basis"
@@ -552,8 +591,8 @@ class RadialMLPSpec(KernelSpec):
             raise ValueError("element conditioning needs both a table size and width.")
         if not isfinite(self.layer_norm_epsilon) or self.layer_norm_epsilon <= 0:
             raise ValueError("layer_norm_epsilon must be finite and positive.")
-        # A list from a configuration file would make the kernel_spec
-        # unhashable, and a kernel_spec is a cache key.
+        # A list from a configuration file would make the kernel specification
+        # unhashable, and a kernel specification is a cache key.
         object.__setattr__(self, "channels", tuple(self.channels))
         if len(self.channels) < 2:
             raise ValueError(

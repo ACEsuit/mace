@@ -108,7 +108,6 @@ compilation and CUDA replay. No accelerated span ships with this contract.
 | `mace_core/clebsch_gordan/coefficients.py` | Complex Clebsch-Gordan and Wigner 3j coefficients from the Racah formula. |
 | `mace_core/clebsch_gordan/conversion.py` | Converting weights between the full and reduced bases, and between layouts. |
 | `mace_core/_entry_points.py` | Shared entry-point collision checks and import diagnostics. |
-| `mace_core/_irreps.py` | Shared irreps syntax; callers retain their spelling and error contracts. |
 | `mace_core/edges.py` | Edge-order vocabulary, provider capabilities and minimal-cost adapter plans. |
 | `mace_core/clebsch_gordan/irreps.py` | O(3) irreps: parsing, ordering, dimensions, selection rules. |
 | `mace_core/clebsch_gordan/real_basis.py` | The Wigner 3j table in the real spherical-harmonic basis the models use. |
@@ -141,6 +140,7 @@ compilation and CUDA replay. No accelerated span ships with this contract.
 | `mace_core/data/backends/hdf5.py` | Prepared datasets of V1 shards, read lazily. |
 | `mace_core/data/backends/hdf5_legacy.py` | The frozen tree's HDF5 files and statistics, read-only. |
 | `mace_core/data/backends/lmdb.py` | Fairchem-style ASE LMDB databases, read-only. |
+| `mace_core/data/backends/parts.py` | A dataset read in parts, and locating an index by running totals. |
 | `mace_core/data/backends/memory.py` | Structures already in memory, presented as a backend. |
 | `mace_core/data/backends/xyz.py` | The XYZ backend over anything ase can read. |
 | `mace_core/data/configuration.py` | `Configuration`: one parsed, labelled structure. |
@@ -150,6 +150,7 @@ compilation and CUDA replay. No accelerated span ships with this contract.
 | `mace_core/data/registry.py` | Finding a data backend by name, with no fallback. |
 | `mace_core/data/splitting.py` | Train and validation splits, and grouping for reports. |
 | `mace_core/data/statistics.py` | Average neighbours, energy shift and scale, over any backend. |
+| `mace_core/data/neighbor_lists.py` | One structure's neighbour list, searched or read from where it is stored. |
 | `mace_core/data/normalization.py` | Per-observable, per-head scales and invariant shifts from training labels. |
 | `mace_core/data/xyz.py` | Reading labelled structure files into configurations. |
 | `mace_core/data_spec/__init__.py` | The on-disk dataset formats, re-exported. |
@@ -195,7 +196,9 @@ compilation and CUDA replay. No accelerated span ships with this contract.
 | `mace_core/config/cli.py` | One override operation for parsed configuration documents. |
 | `mace_core/graph/__init__.py` | Public graph schema, construction, collation and padding API. |
 | `mace_core/graph/build.py` | Build graph samples from configurations and a resolved neighbour backend. |
-| `mace_core/graph/collate.py` | Batch numpy graph samples and preserve host metadata. |
+| `mace_core/graph/collate.py` | Batch numpy graph samples into the flat graph dict and its `GraphInfo`. |
+| `mace_core/graph/info.py` | `GraphInfo`: what a batch knows about itself, kept on the host beside the graph. |
+| `mace_core/graph/layout.py` | `GraphLayout`: the inputs, features and targets a run batches, declared once. |
 | `mace_core/graph/padding.py` | Padding policies, budgets and padding metadata. |
 | `mace_core/graph/schema.py` | Graph field shapes, storage levels, dtypes and padding values. |
 | `mace_core/graph/validation.py` | Validate graph samples and batches at their boundaries. |
@@ -211,6 +214,7 @@ compilation and CUDA replay. No accelerated span ships with this contract.
 | File | What is in it |
 |---|---|
 | `mace_torch/__init__.py` | The package version. |
+| `mace_torch/descriptors.py` | Atomic descriptors reduced per structure. |
 | `mace_torch/backends/__init__.py` | The shipped kernel backends. |
 | `mace_torch/backends/composite.py` | A chosen backend with the reference behind it, op by op, and how a name resolves to one. |
 | `mace_torch/backends/conformance.py` | The checks every kernel backend passes against the reference. |
@@ -288,6 +292,7 @@ compilation and CUDA replay. No accelerated span ships with this contract.
 | `mace_torch/finetune/stages.py` | A fine-tune as separate steps: select, relabel, extend, build, train. |
 | `mace_torch/finetune/transfer.py` | Copying a foundation model's weights into a fine-tune. |
 | `mace_torch/kernels/__init__.py` | The torch side of the kernel contract, re-exported. |
+| `mace_torch/kernels/canonical.py` | Collecting what a model saves from its modules, and putting it back. |
 | `mace_torch/kernels/initialization.py` | Seeded per-op weight initialization. |
 | `mace_torch/kernels/ops.py` | The dispatched ops as torch custom operators. |
 | `mace_torch/legacy-extractor/extract_legacy.py` | Run by the pinned legacy venv to extract a pickle into the neutral format. |
@@ -326,7 +331,6 @@ compilation and CUDA replay. No accelerated span ships with this contract.
 | `mace_torch/physics/fixed_point.py` | Relaxing a declared input to a fixed point around the engine. |
 | `mace_torch/physics/outputs.py` | `DerivativeEngine`: strain, forces, stress, virials, Hessian. |
 | `mace_torch/serialization.py` | Checkpoints as canonical tensors and a JSON sidecar, no pickle. |
-| `mace_torch/canonical.py` | Stable logical component identities for canonical checkpoint state. |
 | `mace_torch/train/__init__.py` | The stages and the loop, re-exported. |
 | `mace_torch/train/checkpoint.py` | Run checkpoints for resuming, with optimizer and schedule state. |
 | `mace_torch/train/contracts.py` | Concrete Torch data, model and training results passed between stages. |

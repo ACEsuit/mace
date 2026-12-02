@@ -2,53 +2,85 @@
 
 The golden below is what the legacy vendored ``Batch.from_data_list`` produced
 for three structures in one batch at a 2.9 Å cutoff: a water molecule (fully
-aperiodic, so it reaches the extended search cell), a two-atom triclinic
-crystal, and a slab whose vacuum row is all zero (so that row is patched). The
-legacy package cannot be imported from here; the live comparison over the
-committed fixtures is ``tests/parity/test_graph_parity.py``.
+aperiodic), a two-atom triclinic crystal, and a slab whose vacuum row is all
+zero. The legacy package cannot be imported from here; the live comparison over
+the committed fixtures is ``tests/parity/test_collate_parity.py``.
 
 ``ptr``, ``batch`` and ``shifts`` are compared bit for bit. Most shifts are a
 single lattice vector, copied exactly; ``1.6400000000000001`` and
-``2.7800000000000002`` are the rounded sums of two, so those rows also pin
-that the shift is computed against the returned cell in float64.
+``2.7800000000000002`` are the rounded sums of two, so those rows also pin that
+the shift is computed in float64. The shifts do not change with the cell the
+graph carries: unit shifts are zero along every aperiodic axis, so the rows
+legacy extends or patches never enter one.
+
+``cell`` is the parsed cell. Legacy carried the extended search box for the
+molecule and patched the slab's zero row; both are recorded differences.
 """
 
 import numpy as np
 import pytest
 import torch
-from conftest import fp64_only
-from mace_core.data import AtomicNumberTable, Configuration
+from mace_core.data import Configuration
 from mace_core.graph import (
-    GRAPH_SCHEMA,
+    GraphInfo,
+    GraphLayout,
+    GraphValidationError,
+    SampleError,
+    check_batch_invariants,
+    check_layout,
+    graph_layout,
     graph_sample,
-    validate_graph,
 )
-from mace_core.graph import (
-    collate as reference_collate,
-)
-from mace_core.neighbors import get_neighbor_backend
-from mace_torch.graph import build_batch, collate, dtype_name
+from mace_core.graph import collate as reference_collate
+from mace_core.graph import collate_targets as reference_collate_targets
+from mace_core.neighbors import get_neighbor_backend, get_neighborhood
+from mace_core.observables import InputSpec, ObservableSpec
+from mace_torch.graph import build_batch, collate, collate_targets
 
 CUTOFF = 2.9
-TABLE = AtomicNumberTable([1, 6, 8, 14])
+ELEMENTS = [1, 6, 8, 14]
+INPUTS = [InputSpec(name="magmom", irreps="1e", per_atom=True, units="μB")]
+TARGETS = [
+    ObservableSpec(name="energy", irreps="0e", per_atom=False, units="eV"),
+    ObservableSpec(name="forces", irreps="1o", per_atom=True, units="eV/Å"),
+    ObservableSpec(name="stress", irreps="0e+2e", per_atom=False, units="eV/Å^3"),
+    ObservableSpec(name="dipole", irreps="1o", per_atom=False, units="e·Å"),
+]
+LAYOUT = graph_layout(ELEMENTS, cutoff=CUTOFF, inputs=INPUTS, targets=TARGETS)
 MATSCIPY = get_neighbor_backend("matscipy")
+
+
+def _unlabelled(**given):
+    """Every name the layout declares, absent unless given."""
+    declared = (*LAYOUT.inputs, *LAYOUT.features, *LAYOUT.targets)
+    return {**{name: None for name in declared}, **given}
+
+
+def _layout(dtype, layout=LAYOUT):
+    """``layout`` at the floating dtype of the test, validated anew."""
+    record = {**layout.model_dump(), "float_dtype": str(dtype).removeprefix("torch.")}
+    return GraphLayout.model_validate(record)
+
 
 STRUCTURES = [
     Configuration(
         atomic_numbers=np.array([8, 1, 1]),
         positions=np.array([[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]]),
+        properties=_unlabelled(),
     ),
     Configuration(
         atomic_numbers=np.array([14, 14]),
         positions=np.array([[0.0, 0.0, 0.0], [0.91, 0.73, 0.62]]),
         cell=np.array([[2.47, 0.0, 0.0], [0.83, 2.39, 0.0], [0.31, 0.57, 2.61]]),
         pbc=(True, True, True),
+        properties=_unlabelled(),
     ),
     Configuration(
         atomic_numbers=np.array([6, 8]),
         positions=np.array([[0.0, 0.0, 0.0], [1.43, 0.81, 1.17]]),
         cell=np.array([[2.83, 0.0, 0.0], [1.41, 2.44, 0.0], [0.0, 0.0, 0.0]]),
         pbc=(True, True, False),
+        properties=_unlabelled(),
     ),
 ]
 
@@ -112,31 +144,34 @@ SHIFTS = [
     (1.41, 2.44, 0.0),
     (1.41, 2.44, 0.0),
 ]
-#: The legacy collated cell, ``[3 * n_graphs, 3]``: the extended search cell of
-#: the molecule, the physical triclinic cell, and the slab with its zero row
-#: patched from the search cell.
-LEGACY_CELL = [
-    [8.0, 0.0, 0.0],
-    [0.0, 7.7299999999999995, 0.0],
-    [0.0, 0.0, 6.8],
-    [2.47, 0.0, 0.0],
-    [0.83, 2.39, 0.0],
-    [0.31, 0.57, 2.61],
-    [2.83, 0.0, 0.0],
-    [1.41, 2.44, 0.0],
-    [0.0, 0.0, 7.97],
+#: The parsed cells the graph carries.
+PARSED_CELL = [
+    np.zeros((3, 3)),
+    np.array(STRUCTURES[1].cell),
+    np.array(STRUCTURES[2].cell),
 ]
+
+
+def _search(structure):
+    return get_neighborhood(
+        structure.positions,
+        CUTOFF,
+        pbc=structure.pbc,
+        cell=structure.cell,
+        backend=MATSCIPY,
+    )
+
+
+def _samples(structures=STRUCTURES, layout=LAYOUT):
+    return [
+        graph_sample(structure, _search(structure), layout) for structure in structures
+    ]
 
 
 @pytest.fixture(name="batch")
 def fixture_batch(dtype):
-    return build_batch(
-        STRUCTURES,
-        atomic_number_table=TABLE,
-        cutoff=CUTOFF,
-        dtype=dtype,
-        neighbor_backend=MATSCIPY,
-    )
+    graph, _, _ = build_batch(STRUCTURES, _layout(dtype), neighbor_backend=MATSCIPY)
+    return graph
 
 
 def test_ptr_and_batch_are_the_legacy_collaters_bit_for_bit(batch):
@@ -154,199 +189,190 @@ def test_edge_index_is_offset_by_the_nodes_before_each_structure(batch):
     assert torch.equal(batch["edge_index"], torch.tensor(EDGE_INDEX))
 
 
-def test_the_cell_is_the_legacy_one_stacked_rather_than_concatenated(batch, dtype):
-    legacy = torch.tensor(LEGACY_CELL, dtype=torch.float64).to(dtype)
+def test_the_cell_is_the_parsed_one_stacked_per_structure(batch, dtype):
+    """The crystal's cell is the legacy one; the molecule's extended box and the
+    slab's patched row are the recorded differences, checked live against
+    legacy by the parity suite."""
+    expected = torch.tensor(np.stack(PARSED_CELL), dtype=torch.float64).to(dtype)
     assert batch["cell"].shape == (3, 3, 3)
-    assert torch.equal(batch["cell"], legacy.view(-1, 3, 3))
+    assert torch.equal(batch["cell"], expected)
 
 
-def test_rcell_and_volume_follow_from_the_returned_cell(batch, dtype):
-    cell = torch.tensor(LEGACY_CELL, dtype=torch.float64).to(dtype).view(-1, 3, 3)
-    for graph in range(3):
-        volume = torch.linalg.det(cell[graph])
-        assert torch.equal(batch["volume"][graph], volume)
-        expected = 2 * torch.pi * torch.linalg.inv(cell[graph].mT)
-        assert torch.equal(batch["rcell"][graph], expected)
+def test_every_value_of_the_dict_is_a_tensor(batch):
+    assert all(isinstance(value, torch.Tensor) for value in batch.values())
 
 
-def test_rcell_is_exactly_zero_for_a_cell_of_zero_volume(dtype):
-    sample = graph_sample(
-        STRUCTURES[1],
-        atomic_number_table=TABLE,
-        cutoff=CUTOFF,
-        neighbor_backend=MATSCIPY,
+def test_the_info_holds_the_sizes_beside_the_dict(dtype):
+    _, _, info = build_batch(STRUCTURES, _layout(dtype), neighbor_backend=MATSCIPY)
+    assert info == GraphInfo(
+        num_graphs=3, num_nodes=7, num_edges=50, structure_sizes=(3, 2, 2)
     )
-    sample["cell"] = np.zeros((3, 3))
-    batch = collate([sample], dtype=dtype)
-    assert torch.equal(batch["volume"], torch.zeros(1, dtype=dtype))
-    assert torch.equal(batch["rcell"], torch.zeros(1, 3, 3, dtype=dtype))
 
 
-@fp64_only
 def test_the_torch_collation_is_the_numpy_reference(dtype):
-    samples = [
-        graph_sample(
-            structure,
-            atomic_number_table=TABLE,
-            cutoff=CUTOFF,
-            neighbor_backend=MATSCIPY,
-        )
-        for structure in STRUCTURES
-    ]
-    batch = collate(samples, dtype=dtype)
-    reference = reference_collate(samples)
-    assert set(batch) == set(reference)
+    pairs = _samples()
+    layout = _layout(dtype)
+    batch, info = collate([graph for graph, _ in pairs], layout)
+    reference, reference_info = reference_collate([graph for graph, _ in pairs], layout)
+    targets = collate_targets([labels for _, labels in pairs], layout)
+    reference_targets = reference_collate_targets(
+        [labels for _, labels in pairs], layout
+    )
+    assert info == reference_info
+    for torch_side, numpy_side in ((batch, reference), (targets, reference_targets)):
+        assert set(torch_side) == set(numpy_side)
+        for key, value in numpy_side.items():
+            assert torch_side[key].numpy().dtype == value.dtype, key
+            assert np.array_equal(torch_side[key].numpy(), value), key
+
+
+def test_a_hand_built_sample_is_cast_by_its_declaration_like_the_reference(dtype):
+    """A Python float is read as float64 whatever the process default, integer
+    unit shifts become floating and int32 indices int64, as numpy casts them."""
+    sample = {
+        "positions": [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0]],
+        "node_atomic_numbers": np.array([8, 1]),
+        "cell": np.zeros((3, 3)),
+        "pbc": np.zeros(3, dtype=bool),
+        "head": 0,
+        "edge_index": np.array([[0, 1], [1, 0]], dtype=np.int32),
+        "shifts": np.zeros((2, 3)),
+        "unit_shifts": np.zeros((2, 3), dtype=np.int64),
+        "magmom": np.zeros((2, 3)),
+    }
+    batch, _ = collate([sample], LAYOUT)
+    reference, _ = reference_collate([sample], LAYOUT)
+    assert batch["edge_index"].dtype == torch.int64
+    assert batch["unit_shifts"].dtype == torch.float64
     for key, value in reference.items():
-        if isinstance(value, tuple):
-            assert batch[key] == value, key
-        elif key in ("rcell", "volume"):
-            # One LAPACK call in numpy, another in torch: equal to round-off.
-            np.testing.assert_allclose(batch[key].numpy(), value, rtol=0, atol=1e-12)
-        else:
-            assert np.array_equal(batch[key].numpy(), value), key
+        assert np.array_equal(batch[key].numpy(), value), key
+    labels = {
+        "weight": 1.0,
+        "energy": -76.123456789,
+        "energy_present": True,
+        "energy_weight": 1.0,
+        **{
+            key: np.zeros(
+                spec.sample_shape(2), dtype=bool if spec.dtype == "bool" else float
+            )
+            for key, spec in LAYOUT.target_fields().items()
+            if key not in ("weight", "energy", "energy_present", "energy_weight")
+        },
+    }
+    assert collate_targets([labels], LAYOUT)["energy"].tolist() == [-76.123456789]
 
 
-def test_the_output_validates_at_the_bound_dtype(batch, dtype):
-    info = validate_graph(batch, float_dtype=dtype_name(dtype))
-    assert (info.num_graphs, info.num_nodes, info.num_edges) == (3, 7, 50)
-    for key, spec in GRAPH_SCHEMA.items():
+def test_the_output_passes_the_layout_check_at_the_bound_dtype(dtype):
+    batch, targets, info = build_batch(
+        STRUCTURES, _layout(dtype), neighbor_backend=MATSCIPY
+    )
+    check_layout(batch, _layout(dtype), info)
+    check_batch_invariants(batch, info)
+    for key, spec in LAYOUT.graph_fields().items():
         if spec.dtype == "float" and key in batch:
             assert batch[key].dtype == dtype, key
+    assert targets["energy"].dtype == dtype
 
 
-def test_the_host_tuples_agree_with_ptr_and_pbc(batch):
-    assert batch["structure_sizes"] == (3, 2, 2)
-    assert batch["structure_periodic"] == (False, True, True)
-    assert batch["structure_padding"] == (False, False, False)
+def test_the_targets_come_beside_the_graph_and_never_in_it(dtype):
+    labelled = [
+        Configuration(
+            atomic_numbers=structure.atomic_numbers,
+            positions=structure.positions,
+            cell=structure.cell,
+            pbc=structure.pbc,
+            properties=_unlabelled(
+                energy=-float(index), forces=np.ones((len(structure), 3))
+            ),
+        )
+        for index, structure in enumerate(STRUCTURES)
+    ]
+    graph, targets, _ = build_batch(labelled, _layout(dtype), neighbor_backend=MATSCIPY)
+    assert not set(LAYOUT.target_fields()) & set(graph)
+    assert targets["energy"].tolist() == [0.0, -1.0, -2.0]
+    assert targets["forces"].shape == (7, 3)
+    assert targets["energy_present"].tolist() == [True, True, True]
+    assert targets["stress_present"].tolist() == [False, False, False]
+    assert targets["stress_weight"].tolist() == [0.0, 0.0, 0.0]
 
 
 def test_collation_does_not_modify_its_samples():
-    samples = [
-        graph_sample(
-            structure,
-            atomic_number_table=TABLE,
-            cutoff=CUTOFF,
-            neighbor_backend=MATSCIPY,
-        )
-        for structure in STRUCTURES
+    graphs = [graph for graph, _ in _samples()]
+    before = [
+        {key: np.array(value, copy=True) for key, value in sample.items()}
+        for sample in graphs
     ]
-    before = [{k: np.array(v, copy=True) for k, v in s.items()} for s in samples]
-    collate(samples)
-    for sample, copy in zip(samples, before, strict=True):
+    collate(graphs, LAYOUT)
+    for sample, copy in zip(graphs, before, strict=True):
         for key, value in copy.items():
             assert np.array_equal(sample[key], value), key
 
 
 def test_collation_refuses_samples_with_different_keys():
-    first = graph_sample(
-        STRUCTURES[0],
-        atomic_number_table=TABLE,
-        cutoff=CUTOFF,
-        neighbor_backend=MATSCIPY,
-    )
-    second = graph_sample(
-        STRUCTURES[1],
-        atomic_number_table=TABLE,
-        cutoff=CUTOFF,
-        neighbor_backend=MATSCIPY,
-    )
-    second["density_coefficients"] = np.zeros((2, 4))
+    first, second = (graph for graph, _ in _samples(STRUCTURES[:2]))
+    del second["magmom"]
     with pytest.raises(ValueError, match="carry different keys"):
-        collate([first, second])
+        collate([first, second], LAYOUT)
 
 
-def test_an_undeclared_property_is_carried_and_never_promoted():
-    structures = [
-        Configuration(
-            atomic_numbers=s.atomic_numbers,
-            positions=s.positions,
-            cell=s.cell,
-            pbc=s.pbc,
-            properties={"tags": np.arange(len(s), dtype=float)},
-        )
-        for s in STRUCTURES
-    ]
-    batch = build_batch(
-        structures, atomic_number_table=TABLE, cutoff=CUTOFF, neighbor_backend=MATSCIPY
-    )
-    assert isinstance(batch["tags"], tuple)
-    assert len(batch["tags"]) == 3
-    for value, structure in zip(batch["tags"], STRUCTURES, strict=True):
-        assert np.shape(value) == (len(structure),)
+def test_collation_refuses_a_key_the_layout_does_not_declare():
+    graphs = [graph for graph, _ in _samples(STRUCTURES[:1])]
+    graphs[0]["tags"] = np.arange(3.0)
+    with pytest.raises(ValueError, match="does not declare"):
+        collate(graphs, LAYOUT)
 
 
 def test_a_declared_atom_feature_is_concatenated_as_given(dtype):
     structures = [
         Configuration(
-            atomic_numbers=s.atomic_numbers,
-            positions=s.positions,
-            cell=s.cell,
-            pbc=s.pbc,
-            properties={"tags": np.arange(len(s), dtype=float)},
-        )
-        for s in STRUCTURES
-    ]
-    batch = build_batch(
-        structures,
-        atomic_number_table=TABLE,
-        cutoff=CUTOFF,
-        features={"tags": "atom"},
-        dtype=dtype,
-        neighbor_backend=MATSCIPY,
-    )
-    assert batch["tags"].shape == (7,)
-    assert batch["tags"].dtype == dtype
-    assert batch["tags"].tolist() == [0.0, 1.0, 2.0, 0.0, 1.0, 0.0, 1.0]
-
-
-def test_the_all_pairs_backend_builds_the_same_edges():
-    def edge_set(batch):
-        rows = torch.cat((batch["edge_index"].T, batch["unit_shifts"].long()), dim=1)
-        return sorted(map(tuple, rows.tolist()))
-
-    matscipy = build_batch(
-        STRUCTURES, atomic_number_table=TABLE, cutoff=CUTOFF, neighbor_backend=MATSCIPY
-    )
-    all_pairs = build_batch(
-        STRUCTURES,
-        atomic_number_table=TABLE,
-        cutoff=CUTOFF,
-        neighbor_backend=get_neighbor_backend("all_pairs"),
-    )
-    assert edge_set(matscipy) == edge_set(all_pairs)
-    assert torch.equal(matscipy["cell"], all_pairs["cell"])
-
-
-def test_the_float_dtype_is_the_callers_and_not_the_process_default(dtype):
-    """The suite runs under both default dtypes; the batch follows the argument."""
-    batch = build_batch(
-        STRUCTURES, atomic_number_table=TABLE, cutoff=CUTOFF, neighbor_backend=MATSCIPY
-    )
-    assert batch["positions"].dtype == torch.float64
-    validate_graph(batch)
-
-
-def test_samples_given_as_tensors_collate_like_numpy_ones(dtype):
-    samples = [
-        graph_sample(
-            structure,
-            atomic_number_table=TABLE,
-            cutoff=CUTOFF,
-            neighbor_backend=MATSCIPY,
+            atomic_numbers=structure.atomic_numbers,
+            positions=structure.positions,
+            cell=structure.cell,
+            pbc=structure.pbc,
+            properties=_unlabelled(tags=np.arange(len(structure), dtype=float)),
         )
         for structure in STRUCTURES
     ]
+    layout = graph_layout(
+        ELEMENTS,
+        cutoff=CUTOFF,
+        features={"tags": ("atom", ())},
+        inputs=INPUTS,
+        targets=TARGETS,
+    )
+    graph, _, _ = build_batch(
+        structures, _layout(dtype, layout), neighbor_backend=MATSCIPY
+    )
+    assert graph["tags"].shape == (7,)
+    assert graph["tags"].dtype == dtype
+    assert graph["tags"].tolist() == [0.0, 1.0, 2.0, 0.0, 1.0, 0.0, 1.0]
+
+
+def test_samples_without_edges_collate_into_a_batch_a_device_search_completes(dtype):
+    graphs = [graph_sample(structure, None, LAYOUT)[0] for structure in STRUCTURES]
+    batch, info = collate(graphs, _layout(dtype))
+    assert not {"edge_index", "shifts", "unit_shifts"} & set(batch)
+    assert info.num_edges == 0
+    assert torch.equal(batch["ptr"], torch.tensor(PTR))
+
+
+def test_the_float_dtype_is_the_layouts_and_not_the_process_default(dtype):
+    """The suite runs under both default dtypes; the batch follows the layout."""
+    batch, _, info = build_batch(STRUCTURES, LAYOUT, neighbor_backend=MATSCIPY)
+    assert batch["positions"].dtype == torch.float64
+    check_layout(batch, LAYOUT, info)
+
+
+def test_samples_given_as_tensors_collate_like_numpy_ones(dtype):
+    graphs = [graph for graph, _ in _samples()]
     as_tensors = [
         {key: torch.as_tensor(value) for key, value in sample.items()}
-        for sample in samples
+        for sample in graphs
     ]
-    from_numpy = collate(samples, dtype=dtype)
-    from_tensors = collate(as_tensors, dtype=dtype)
+    from_numpy, _ = collate(graphs, _layout(dtype))
+    from_tensors, _ = collate(as_tensors, _layout(dtype))
     for key, value in from_numpy.items():
-        if isinstance(value, tuple):
-            assert from_tensors[key] == value, key
-        else:
-            assert torch.equal(from_tensors[key], value), key
+        assert torch.equal(from_tensors[key], value), key
 
 
 def test_a_process_default_device_does_not_move_the_batch(dtype):
@@ -355,17 +381,84 @@ def test_a_process_default_device_does_not_move_the_batch(dtype):
     previous = torch.get_default_device()
     torch.set_default_device("meta")
     try:
-        batch = build_batch(
-            STRUCTURES,
-            atomic_number_table=TABLE,
-            cutoff=CUTOFF,
-            dtype=dtype,
-            neighbor_backend=MATSCIPY,
+        batch, targets, _ = build_batch(
+            STRUCTURES, _layout(dtype), neighbor_backend=MATSCIPY
         )
     finally:
         torch.set_default_device(previous)
-    devices = {
-        value.device.type for value in batch.values() if isinstance(value, torch.Tensor)
-    }
+    devices = {value.device.type for value in [*batch.values(), *targets.values()]}
     assert devices == {"cpu"}
     assert torch.equal(batch["ptr"], torch.tensor(PTR))
+
+
+def test_validate_runs_the_batch_invariants():
+    water, crystal = (graph for graph, _ in _samples(STRUCTURES[:2]))
+    water["edge_index"] = water["edge_index"].copy()
+    water["edge_index"][1, 0] = 3
+    collate([water, crystal], LAYOUT)
+    with pytest.raises(GraphValidationError, match="between two structures"):
+        collate([water, crystal], LAYOUT, validate=True)
+
+
+def test_a_sample_carrying_a_requirement_field_is_refused():
+    layout = GraphLayout.model_validate(
+        {
+            **LAYOUT.model_dump(),
+            "requirement_fields": {
+                "node_mark": {"shape": ["n_nodes"], "dtype": "float"}
+            },
+        }
+    )
+    graphs = [graph for graph, _ in _samples(STRUCTURES[:1], layout)]
+    graphs[0]["node_mark"] = np.zeros(3)
+    with pytest.raises(ValueError, match="'node_mark', a batch-requirement field"):
+        collate(graphs, layout)
+
+
+def test_a_feature_of_another_width_than_declared_is_named():
+    layout = graph_layout(
+        ELEMENTS,
+        cutoff=CUTOFF,
+        features={"spin": ("atom", (4,))},
+        inputs=INPUTS,
+        targets=TARGETS,
+    )
+    graphs = [graph for graph, _ in _samples(STRUCTURES[:2])]
+    graphs[0]["spin"] = np.zeros((3, 2))
+    graphs[1]["spin"] = np.zeros((2, 2))
+    with pytest.raises(GraphValidationError, match="'spin' has shape"):
+        collate(graphs, layout)
+
+
+def test_check_false_leaves_the_layout_check_to_the_caller():
+    graphs = [graph for graph, _ in _samples(STRUCTURES[:1])]
+    graphs[0]["magmom"] = np.zeros((3, 2))
+    batch, info = collate(graphs, LAYOUT, check=False)
+    with pytest.raises(GraphValidationError, match="'magmom' has shape"):
+        check_layout(batch, LAYOUT, info)
+
+
+def test_device_moves_the_checked_batch_and_its_targets():
+    pairs = _samples()
+    batch, _ = collate([graph for graph, _ in pairs], LAYOUT, device="meta")
+    targets = collate_targets([labels for _, labels in pairs], LAYOUT, device="meta")
+    assert {value.device.type for value in [*batch.values(), *targets.values()]} == {
+        "meta"
+    }
+
+
+def test_build_batch_names_the_structure_it_refuses():
+    periodic_without_cell = Configuration(
+        atomic_numbers=np.array([1]),
+        positions=np.zeros((1, 3)),
+        pbc=(True, False, False),
+        properties=_unlabelled(),
+    )
+    unknown_element = Configuration(
+        atomic_numbers=np.array([26]),
+        positions=np.zeros((1, 3)),
+        properties=_unlabelled(),
+    )
+    for structure in (periodic_without_cell, unknown_element):
+        with pytest.raises(SampleError, match="the structure from batch position 1"):
+            build_batch([STRUCTURES[0], structure], LAYOUT, neighbor_backend=MATSCIPY)

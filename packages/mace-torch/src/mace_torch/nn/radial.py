@@ -18,12 +18,13 @@ Conventions shared by every class:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import ase.data
 import torch
-from torch import Tensor
 
 from mace_torch.backends.radial import polynomial_envelope
-from mace_torch.canonical import require_member_state
+from mace_torch.kernels.canonical import TrainableConstants, require_member_state
 
 __all__ = [
     "AgnesiTransform",
@@ -51,7 +52,7 @@ def _edge_atomic_numbers(
 # ---------------------------------------------------------------------------
 
 
-class ZBLBasis(torch.nn.Module):
+class ZBLBasis(TrainableConstants):
     """The Ziegler-Biersack-Littmark screened Coulomb repulsion, per receiving node.
 
     For a directed edge between atomic numbers ``Z_u`` (sender) and ``Z_v``
@@ -86,30 +87,28 @@ class ZBLBasis(torch.nn.Module):
             torch.tensor(
                 [0.1818, 0.5099, 0.2802, 0.02817], dtype=torch.get_default_dtype()
             ),
+            persistent=False,
         )
         self.register_buffer(
             "screening_exponents",
             torch.tensor(
                 [3.2, 0.9423, 0.4028, 0.2016], dtype=torch.get_default_dtype()
             ),
+            persistent=False,
         )
-        self.register_buffer("covalent_radii", _covalent_radii_buffer())
+        self.register_buffer(
+            "covalent_radii", _covalent_radii_buffer(), persistent=False
+        )
         screening_length_exponent = torch.tensor(0.300, dtype=torch.get_default_dtype())
         screening_length_prefactor = torch.tensor(
             0.4543, dtype=torch.get_default_dtype()
         )
-        if trainable:
-            self.screening_length_exponent = torch.nn.Parameter(
-                screening_length_exponent
-            )
-            self.screening_length_prefactor = torch.nn.Parameter(
-                screening_length_prefactor
-            )
-        else:
-            self.register_buffer("screening_length_exponent", screening_length_exponent)
-            self.register_buffer(
-                "screening_length_prefactor", screening_length_prefactor
-            )
+        self.register_constant(
+            "screening_length_exponent", screening_length_exponent, trainable
+        )
+        self.register_constant(
+            "screening_length_prefactor", screening_length_prefactor, trainable
+        )
 
     def forward(
         self,
@@ -161,36 +160,13 @@ class ZBLBasis(torch.nn.Module):
             f"trainable={self.screening_length_exponent.requires_grad}"
         )
 
-    def to_canonical(self) -> dict[str, Tensor]:
-        """The screening constants and the covalent radii, which a checkpoint
-        has to carry for the reason :meth:`AgnesiTransform.to_canonical`
-        gives: a trained model holds the radii of the ASE it was built with.
-        The screening exponents are the potential's definition and are not
-        carried."""
-        return {
-            "screening_coefficients": self.screening_coefficients.detach(),
-            "covalent_radii": self.covalent_radii.detach(),
-            "screening_length_exponent": self.screening_length_exponent.detach(),
-            "screening_length_prefactor": self.screening_length_prefactor.detach(),
-        }
-
-    def load_canonical(self, state: dict[str, Tensor]) -> None:
-        with torch.no_grad():
-            for name in (
-                "screening_coefficients",
-                "covalent_radii",
-                "screening_length_exponent",
-                "screening_length_prefactor",
-            ):
-                getattr(self, name).copy_(state[name])
-
 
 # ---------------------------------------------------------------------------
 # Distance transforms
 # ---------------------------------------------------------------------------
 
 
-class AgnesiTransform(torch.nn.Module):
+class AgnesiTransform(TrainableConstants):
     """The Agnesi distance transform of ACEpotentials.jl (JCP 2023, 10.1063/5.0158783).
 
     With ``r_0`` half the covalent radii sum of the pair and ``y = r / r_0``::
@@ -222,11 +198,10 @@ class AgnesiTransform(torch.nn.Module):
             "amplitude": torch.tensor(amplitude, dtype=dtype),
         }
         for name, value in parameters.items():
-            if trainable:
-                setattr(self, name, torch.nn.Parameter(value))
-            else:
-                self.register_buffer(name, value)
-        self.register_buffer("covalent_radii", _covalent_radii_buffer())
+            self.register_constant(name, value, trainable)
+        self.register_buffer(
+            "covalent_radii", _covalent_radii_buffer(), persistent=False
+        )
 
     def forward(
         self,
@@ -257,38 +232,22 @@ class AgnesiTransform(torch.nn.Module):
             f"exponent_p={self.exponent_p.item():.4f}"
         )
 
-    def to_canonical(self) -> dict[str, Tensor]:
-        """The three parameters and the covalent radii, which a checkpoint
-        has to carry.
-
-        They are constants of the trained model rather than of the code. The
-        radii are copied from ASE when the model is built, and ASE's table has
-        changed under the published models: the ones checked hold 0.2 for
-        elements 97 onward, where ASE 3.29 has 2.0.
-        """
-        return {
-            "amplitude": self.amplitude.detach(),
-            "exponent_q": self.exponent_q.detach(),
-            "exponent_p": self.exponent_p.detach(),
-            "covalent_radii": self.covalent_radii.detach(),
-        }
-
-    def load_canonical(self, state: dict[str, Tensor]) -> None:
+    def load_canonical(self, state: Mapping[str, torch.Tensor]) -> None:
+        """Put trained constants back, refusing another transform's."""
         require_member_state(
             state, self.to_canonical(), "model.distance_transform.kind"
         )
-        with torch.no_grad():
-            for name in ("amplitude", "exponent_q", "exponent_p", "covalent_radii"):
-                getattr(self, name).copy_(state[name])
+        super().load_canonical(state)
 
-    def span_weights(self) -> tuple[Tensor, ...]:
+    def span_weights(self) -> tuple[torch.Tensor, ...]:
+        """The tensors a fused edge span reads, in its call order."""
         return self.amplitude, self.exponent_q, self.exponent_p, self.covalent_radii
 
     def canonical_metadata(self) -> dict[str, str]:
         return {"model.distance_transform.kind": "agnesi"}
 
 
-class SoftTransform(torch.nn.Module):
+class SoftTransform(TrainableConstants):
     """A tanh clamp: short distances flatten onto ``p_0``, long ones pass unchanged.
 
     With ``r_0`` the covalent radii sum of the pair, ``p_0 = 3/4 r_0``,
@@ -307,11 +266,10 @@ class SoftTransform(torch.nn.Module):
     def __init__(self, steepness: float = 4.0, trainable: bool = False):
         super().__init__()
         steepness_tensor = torch.tensor(steepness, dtype=torch.get_default_dtype())
-        if trainable:
-            self.steepness = torch.nn.Parameter(steepness_tensor)
-        else:
-            self.register_buffer("steepness", steepness_tensor)
-        self.register_buffer("covalent_radii", _covalent_radii_buffer())
+        self.register_constant("steepness", steepness_tensor, trainable)
+        self.register_buffer(
+            "covalent_radii", _covalent_radii_buffer(), persistent=False
+        )
 
     def forward(
         self,
@@ -337,23 +295,15 @@ class SoftTransform(torch.nn.Module):
     def extra_repr(self) -> str:
         return f"steepness={self.steepness.item():.4f}"
 
-    def to_canonical(self) -> dict[str, Tensor]:
-        """The steepness and the covalent radii, constants of the trained
-        model for the reason :meth:`AgnesiTransform.to_canonical` gives."""
-        return {
-            "steepness": self.steepness.detach(),
-            "covalent_radii": self.covalent_radii.detach(),
-        }
-
-    def load_canonical(self, state: dict[str, Tensor]) -> None:
+    def load_canonical(self, state: Mapping[str, torch.Tensor]) -> None:
+        """Put trained constants back, refusing another transform's."""
         require_member_state(
             state, self.to_canonical(), "model.distance_transform.kind"
         )
-        with torch.no_grad():
-            self.steepness.copy_(state["steepness"])
-            self.covalent_radii.copy_(state["covalent_radii"])
+        super().load_canonical(state)
 
-    def span_weights(self) -> tuple[Tensor, ...]:
+    def span_weights(self) -> tuple[torch.Tensor, ...]:
+        """The tensors a fused edge span reads, in its call order."""
         return self.steepness, self.covalent_radii
 
     def canonical_metadata(self) -> dict[str, str]:

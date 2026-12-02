@@ -20,7 +20,7 @@ from tests.golden.harness import FP64_CPU_REFERENCE
 
 ROOT = Path(__file__).resolve().parents[3]
 TINY = ROOT / "packages/mace-jax/tests/fixtures/tiny.json"
-INPUTS = ("positions", "shifts", "edge_index", "node_attrs", "node_atomic_numbers")
+INPUTS = ("positions", "shifts", "edge_index", "node_atomic_numbers")
 
 
 class Energy(nn.Module):
@@ -28,12 +28,11 @@ class Energy(nn.Module):
         super().__init__()
         self.model = model
 
-    def forward(self, positions, shifts, edge_index, node_attrs, numbers):
+    def forward(self, positions, shifts, edge_index, numbers):
         graph = dict(
             positions=positions,
             shifts=shifts,
             edge_index=edge_index,
-            node_attrs=node_attrs,
             node_atomic_numbers=numbers,
             batch=torch.zeros_like(numbers),
             ptr=numbers.new_tensor([0, len(numbers)]),
@@ -48,8 +47,8 @@ class EnergyForces(nn.Module):
         self.energy = Energy(model)
         self.route = route
 
-    def forward(self, positions, shifts, edge_index, node_attrs, numbers):
-        args = (positions, shifts, edge_index, node_attrs, numbers)
+    def forward(self, positions, shifts, edge_index, numbers):
+        args = (positions, shifts, edge_index, numbers)
         if self.route == "func":
             grads, energy = torch.func.grad_and_value(self.energy, argnums=(0, 1))(
                 *args
@@ -96,7 +95,7 @@ def cases(tmp_path_factory):
             value, frozen[key]["value"], atol=FP64_CPU_REFERENCE.atol, rtol=0
         )
     assert np.max(np.abs(samples[0][2] - samples[1][2])) > 1e-4
-    assert not torch.equal(samples[0][0][4], samples[2][0][4])
+    assert not torch.equal(samples[0][0][3], samples[2][0][3])
     return calc.models[0].model.eval().requires_grad_(False), samples
 
 
@@ -204,7 +203,7 @@ def test_precomputed_gradient_runs_in_native_cpp(cases, tmp_path, device):
     with geometries.open("wb") as stream:
         for args, energy, forces in samples:
             np.array(
-                [len(args[0]), len(args[1]), args[3].shape[1]], dtype=np.int64
+                [len(args[0]), len(args[1])], dtype=np.int64
             ).tofile(stream)
             for tensor in args:
                 tensor.detach().cpu().numpy().tofile(stream)

@@ -23,6 +23,7 @@ import torch
 from mace_core.config.precision import PrecisionConfig
 from mace_core.config.resolved import ResolvedConfig
 from mace_core.elements import AtomicNumberTable
+from mace_core.graph import GraphLayout
 from mace_core.metadata import ElectrostaticsRecord, ModelMetadata
 from mace_core.observables import (
     DEFAULT_CATALOGUE,
@@ -107,6 +108,21 @@ class DeployedModel:
         """The cutoff, in Angstrom."""
         return float(self.config.model.r_max)
 
+    def graph_layout(self) -> GraphLayout:
+        """What its graphs carry: its element table, cutoff and heads, the
+        inputs it reads and its embedding features, at its dtype."""
+        from mace_torch.data.graphs import layout_for
+        from mace_torch.models.registry import model_inputs
+
+        return layout_for(
+            self.z_table,
+            cutoff=self.r_max,
+            heads=self.heads,
+            float_dtype=self.config.precision.model,
+            inputs=model_inputs(self.config.model),
+            features=self.config.model.feature_declarations,
+        )
+
     @property
     def model(self) -> MACEModel | MagneticModel:
         """The model inside the engine, where the canonical state lives."""
@@ -144,10 +160,9 @@ class DeployedModel:
         Operator policies are fixed at construction; casting tensors alone
         would leave their compute and accumulation policies unchanged.
         """
-        from mace_core.data.backend import DatasetStatistics
         from mace_core.elements import ResolvedE0s
 
-        from mace_torch.models.build import build_model
+        from mace_torch.models.build import ModelStatistics, build_model
         from mace_torch.serialization import canonical_state, load_canonical_state
 
         config = self.config.model_copy(update={"precision": precision})
@@ -157,7 +172,7 @@ class DeployedModel:
             z_table=self.z_table,
             heads=self.heads,
             e0s=ResolvedE0s(self.e0s),
-            statistics=DatasetStatistics(),
+            statistics=ModelStatistics(),
             initialize=False,
         )
         load_canonical_state(engine, canonical_state(self.derivative_engine))
@@ -242,11 +257,10 @@ def load_deployed(
             model's numbers.
     """
     from ase.data import atomic_numbers as numbers_of
-    from mace_core.data.backend import DatasetStatistics
     from mace_core.elements import ResolvedE0s
     from mace_core.weights.checkpoint import read_checkpoint_manifest
 
-    from mace_torch.models.build import build_model
+    from mace_torch.models.build import ModelStatistics, build_model
     from mace_torch.serialization import load_checkpoint
 
     source = Path(path)
@@ -262,10 +276,13 @@ def load_deployed(
     document = read_checkpoint_manifest(source)
     metadata = ModelMetadata.from_dict(document.config)
     config = ResolvedConfig.model_validate(metadata.config.resolved)
-    if backend is not None:
-        config = config.model_copy(
-            update={"model": config.model.model_copy(update={"backend": backend})}
-        )
+    config = config.model_copy(
+        update={
+            "runtime": config.runtime.model_copy(
+                update={"backend": backend or "reference"}
+            )
+        }
+    )
     if manifest is not None and precision is None:
         precision = config.precision.model_copy(update={"model": manifest.dtype})
     if precision is not None:
@@ -310,7 +327,7 @@ def load_deployed(
         z_table=z_table,
         heads=heads,
         e0s=ResolvedE0s(e0s),
-        statistics=DatasetStatistics(),
+        statistics=ModelStatistics(),
         initialize=False,
     )
     load_checkpoint(source, engine, manifest=document, tensors_path=tensors_path)

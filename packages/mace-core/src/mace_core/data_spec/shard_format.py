@@ -1,11 +1,11 @@
-"""The V1 shard format: HDF5 files of configurations and a JSON manifest.
+"""The v2 shard format: HDF5 files of configurations and a JSON manifest.
 
-This module is the format, written down once. It says where each field of a
+This module is the format, written down once: where each field of a
 :class:`~mace_core.data.configuration.Configuration` lives inside a shard, how
 a missing value and a piece of text are told apart from an array, and what the
-manifest beside the shards holds. The backend in
-:mod:`mace_core.data.backends.hdf5` reads it and :func:`write_shards` writes
-it, and neither makes any of these decisions itself.
+manifest beside the shards holds. :func:`write_shards` writes it and
+:mod:`mace_core.data.backends.hdf5` reads it through the functions here, so
+neither decides any of it.
 
 A dataset is a directory::
 
@@ -17,316 +17,762 @@ A dataset is a directory::
 and one shard is::
 
     /                       attrs: format, schema_version
-    configs/{i}             one group per configuration, i counting from 0
-                            within the shard
+    configs/{i}             one group per structure, i counting from 0 within
+                            the shard; attrs: weight, config_type, absent
         atomic_numbers      int64 [n_atoms]
         positions           float64 [n_atoms, 3], Angstrom
-        cell                float64 [3, 3], Angstrom; absent if there is none
-        pbc                 bool [3]; absent if there is none
+        cell                float64 [3, 3], Angstrom; listed in absent if none
+        pbc                 bool [3]; listed in absent if none
         properties/{name}   one dataset per labelled property, keyed by
-                            convention name, never by file key
+                            convention name; attrs: kind. The group's absent
+                            attr lists the declared properties without a value
         property_weights    group whose attrs hold one float per property
-        attrs: weight, config_type
+        neighbors/          only in a shard written with a neighbour cutoff
+            edge_index      int32 [2, n_edges]
+            unit_shifts     the narrowest signed integer type [n_edges, 3]
 
-Three things about the encoding are deliberate.
-
-**Absence is recorded, not spelled.** A declared property with no value is
-listed in the ``absent`` attribute of ``properties`` and has no dataset. The
-frozen tree writes the string ``"None"`` in its place and turns any stored
-value whose text is ``None`` back into ``None`` on the way in
-(``mace/data/utils.py:613`` against ``mace/data/hdf5_dataset.py:95``), so a
-``config_type`` of ``"None"`` reads back as a missing one.
+**Absence is recorded, not spelled.** A value that is missing is named in an
+``absent`` attribute and has no dataset, so no string stands for it and a
+``config_type`` of ``"None"`` stays a string.
 
 **Every property dataset says what it holds.** Its ``kind`` attribute is
 ``array``, ``scalar`` or ``text``, so an energy comes back a float, a stress
-comes back an array, and a text label comes back a string, whatever HDF5 would
-otherwise have handed back.
+an array and a label a string, whatever HDF5 would hand back otherwise.
 
-**The head is not stored.** Which head a dataset trains is decided when it is
-opened, the same as for an XYZ file, so one set of shards can serve any head.
+**The head is not stored.** Which head a dataset trains is chosen when it is
+opened, as for an XYZ file, so one set of shards serves any head.
 
-The length of a dataset is the sum of the manifest's per-shard counts. The
-frozen tree multiplies the number of groups by the size of the first one
-(``mace/data/hdf5_dataset.py:19-21``), which counts phantom structures whenever
-the last group is short.
+**The length is the manifest's.** It is the sum of the per-shard counts, so it
+is exact without opening a shard, and a shard missing from the directory is an
+error when the dataset is opened.
+
+**Neighbour lists are stored only on request.** They are tens of times larger
+than the structures, and a list searched at one cutoff serves no model of
+another, so the manifest records per shard the cutoff it was searched at and
+the backend that searched, or ``null``. ``shifts`` are not stored: they are
+``unit_shifts @ cell`` of the parsed cell.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+import numbers
+import os
+from collections import deque
+from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Final
 
 import h5py
 import numpy as np
+from pydantic import (
+    Field,
+    FiniteFloat,
+    NonNegativeInt,
+    PositiveInt,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
-from mace_core.data.backend import DATASET_SCHEMA_VERSION as SCHEMA_VERSION
-from mace_core.data.backend import DataBackendError, DatasetManifest, DatasetStatistics
+from mace_core.config.base import ConfigSection
+from mace_core.data.backend import DataBackend, DataBackendError
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
+from mace_core.data.statistics import DatasetStatistics
+from mace_core.metadata import is_readable_schema_version
+from mace_core.neighbors import (
+    DEFAULT_NEIGHBOR_BACKEND,
+    STORED_NEIGHBOR_LIST,
+    NeighborList,
+    NeighborListConfig,
+    get_neighborhood,
+    graph_cell,
+    resolve_neighbor_backend,
+)
+from mace_core.neighbors.neighborhood import checked_edges
 
 __all__ = [
     "MANIFEST_NAME",
     "SCHEMA_VERSION",
     "SHARD_FORMAT",
+    "DatasetManifest",
+    "ReadOptions",
+    "ShardEntry",
+    "ShardNeighbors",
+    "open_shard",
+    "pbc_flags",
     "read_configuration",
     "read_manifest",
-    "write_configuration",
+    "read_neighbors",
     "write_shards",
 ]
 
 #: The manifest's file name, inside the dataset directory.
-MANIFEST_NAME = "dataset.json"
+MANIFEST_NAME: Final = "dataset.json"
 
-#: What a shard's root ``format`` attribute says, so a shard is recognisable
-#: without its manifest.
-SHARD_FORMAT = "mace-v1-shard"
+#: The version of the manifest and the shard layout, ``"<major>.<minor>"``. A
+#: minor bump only adds manifest fields, each with a default; anything else
+#: that changes either shape is a major bump. A reader takes its own major at
+#: its own minor or an older one, and refuses the rest with a message to
+#: prepare the dataset again.
+SCHEMA_VERSION: Final = "1.0"
 
-_KINDS = ("array", "scalar", "text")
+#: A shard's root ``format`` attribute, so a shard is recognisable without its
+#: manifest.
+SHARD_FORMAT: Final = "mace-v2-shard"
 
+_KINDS: Final = ("array", "scalar", "text")
 
-def write_configuration(group: h5py.Group, configuration: Configuration) -> None:
-    """Write one configuration into an empty group, in the layout above."""
-    group["atomic_numbers"] = np.asarray(configuration.atomic_numbers, dtype=np.int64)
-    group["positions"] = np.asarray(configuration.positions, dtype=np.float64)
-    if configuration.cell is not None:
-        group["cell"] = np.asarray(configuration.cell, dtype=np.float64)
-    if configuration.pbc is not None:
-        group["pbc"] = np.asarray(configuration.pbc, dtype=bool)
-    group.attrs["weight"] = float(configuration.weight)
-    group.attrs["config_type"] = str(configuration.config_type)
-
-    properties = group.create_group("properties")
-    absent: list[str] = []
-    for name, value in configuration.properties.items():
-        if value is None:
-            absent.append(name)
-            continue
-        if isinstance(value, str):
-            dataset = properties.create_dataset(name, data=value)
-            dataset.attrs["kind"] = "text"
-        elif np.ndim(value) == 0 and not isinstance(value, np.ndarray):
-            dataset = properties.create_dataset(name, data=value)
-            dataset.attrs["kind"] = "scalar"
-        else:
-            dataset = properties.create_dataset(name, data=np.asarray(value))
-            dataset.attrs["kind"] = "array"
-    properties.attrs["absent"] = absent
-
-    weights = group.create_group("property_weights")
-    for name, weight in configuration.property_weights.items():
-        weights.attrs[name] = float(weight)
+#: A length in Angstrom: positive and finite.
+_Length = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 
 
-def _flags(values: Any) -> tuple[bool, bool, bool]:
-    x, y, z = (bool(flag) for flag in values)
-    return x, y, z
-
-
-def read_configuration(group: h5py.Group, *, head: str = DEFAULT_HEAD) -> Configuration:
-    """Read one configuration back out of its group.
-
-    Raises:
-        KeyError: A required dataset or attribute is missing.
-        ValueError: A property says it holds a kind this version does not know.
-    """
-    properties: dict[str, Any] = {}
-    for name, dataset in group["properties"].items():
-        kind = dataset.attrs["kind"]
-        if kind == "text":
-            properties[name] = dataset.asstr()[()]
-        elif kind == "scalar":
-            properties[name] = dataset[()].item()
-        elif kind == "array":
-            properties[name] = dataset[()]
-        else:
-            raise ValueError(
-                f"property {name!r} is stored as {kind!r}; this reader knows "
-                f"{list(_KINDS)}"
-            )
-    for name in group["properties"].attrs["absent"]:
-        properties[str(name)] = None
-
-    return Configuration(
-        atomic_numbers=group["atomic_numbers"][()],
-        positions=group["positions"][()],
-        properties=properties,
-        property_weights={
-            name: float(value)
-            for name, value in group["property_weights"].attrs.items()
-        },
-        cell=group["cell"][()] if "cell" in group else None,
-        pbc=_flags(group["pbc"][()]) if "pbc" in group else None,
-        weight=float(group.attrs["weight"]),
-        config_type=str(group.attrs["config_type"]),
-        head=head,
+def _version_problem(version: object) -> str | None:
+    """Why this code does not read a record of ``version``, or ``None``."""
+    if is_readable_schema_version(version, SCHEMA_VERSION):
+        return None
+    return (
+        f"schema_version {version!r} is not one this code reads: it reads "
+        f"{SCHEMA_VERSION} and the older minors of its major. Prepare the "
+        f"dataset again with this mace-core."
     )
 
 
-def _write_shard(path: Path, configurations: Sequence[Configuration]) -> int:
-    with h5py.File(path, "w") as shard:
-        shard.attrs["format"] = SHARD_FORMAT
-        shard.attrs["schema_version"] = SCHEMA_VERSION
-        configs = shard.create_group("configs")
-        for index, configuration in enumerate(configurations):
-            write_configuration(configs.create_group(str(index)), configuration)
-    return len(configurations)
+class ReadOptions(ConfigSection):
+    """The parsing options the configurations were read with.
 
-
-def write_shards(
-    configurations: Sequence[Configuration],
-    out_dir: str | Path,
-    *,
-    shard_size: int,
-    key_spec: KeySpecification,
-    prefix: str = "shard",
-    statistics: DatasetStatistics | None = None,
-    atomic_numbers: Sequence[int] | None = None,
-    r_max: float | None = None,
-    e0_provenance: str = "",
-    processes: int = 1,
-) -> DatasetManifest:
-    """Write configurations as V1 shards and the manifest that describes them.
+    Applied when the source was parsed, before the shards were written, so a
+    reader of the shards takes them as they are and refuses to apply them
+    again.
 
     Args:
-        configurations: The structures, in the order they will be read back.
-        out_dir: The dataset directory. Created if missing; a directory that
-            already holds a manifest is refused rather than overwritten.
-        shard_size: At most this many configurations per shard. The last shard
-            holds the remainder, and the manifest records every shard's count.
-        key_spec: The key specification the configurations were parsed with,
-            recorded in the manifest.
-        prefix: Shard files are named ``<prefix>_<index>.h5``.
-        statistics: Embedded in the manifest, so a reader gets them back
-            without recomputing. Their element table and cutoff are the
-            manifest's unless given explicitly.
-        atomic_numbers: The element table. Defaults to the statistics' table,
-            else to the elements present.
-        r_max: The cutoff in Angstrom. Defaults to the statistics' cutoff.
-        e0_provenance: Where the isolated-atom energies came from, in words.
-        processes: How many processes write shards at once. Each shard is
-            written by exactly one of them.
-
-    Returns:
-        The manifest, as written.
-
-    Raises:
-        ValueError: ``shard_size`` or ``processes`` is not positive, or there
-            is nothing to write.
-        FileExistsError: ``out_dir`` already holds a manifest.
+        config_type_weights: Per-config-type multiplier on the structure
+            weight.
+        keep_isolated_atoms: Whether the isolated-atom references were kept
+            among the structures.
     """
-    if shard_size < 1:
-        raise ValueError(f"shard_size must be at least 1, got {shard_size}")
-    if processes < 1:
-        raise ValueError(f"processes must be at least 1, got {processes}")
-    if not configurations:
-        raise ValueError("there are no configurations to write")
-    directory = Path(out_dir)
-    if (directory / MANIFEST_NAME).exists():
-        raise FileExistsError(
-            f"{directory / MANIFEST_NAME} already exists. Write to an empty "
-            f"directory; a dataset is not appended to in place."
+
+    config_type_weights: dict[str, FiniteFloat] = Field(default_factory=dict)
+    keep_isolated_atoms: bool = False
+
+
+class ShardNeighbors(ConfigSection):
+    """How the neighbour lists one shard stores were searched.
+
+    Args:
+        cutoff: The strict distance bound, in Angstrom.
+        backend: The registered name of the backend that searched.
+    """
+
+    cutoff: _Length
+    backend: Annotated[str, Field(min_length=1)]
+
+
+class ShardEntry(ConfigSection):
+    """One shard file of the dataset.
+
+    Args:
+        name: The file name, inside the dataset directory.
+        n_structures: How many structures it holds.
+        neighbors: How its neighbour lists were searched, ``None`` when it
+            stores none.
+    """
+
+    name: Annotated[str, Field(min_length=1)]
+    n_structures: PositiveInt
+    neighbors: ShardNeighbors | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _a_file_in_the_directory(cls, name: str) -> str:
+        if Path(name).name != name or name in (".", ".."):
+            raise ValueError(
+                f"shard name {name!r} is not a file name; a shard lives in the "
+                f"dataset directory itself."
+            )
+        return name
+
+
+class DatasetManifest(ConfigSection):
+    """What a v2 dataset holds, read without opening a shard.
+
+    Args:
+        schema_version: The version of this record and of the shard layout.
+            Always :data:`SCHEMA_VERSION` once read.
+        shards: The shard files, in reading order. Listed rather than globbed,
+            so a missing one is an error.
+        key_spec: The key specification the configurations were parsed with.
+        atomic_numbers: Every element of the dataset's table, sorted.
+        cutoff: The cutoff the dataset was prepared for, in Angstrom, or
+            ``None`` when it was prepared for none.
+        e0_provenance: Where the isolated-atom energies of ``statistics``
+            came from, in words, such as ``"average"`` or a file name.
+        statistics: The training statistics, measured when the dataset was
+            prepared and never recomputed when it is read.
+        label_counts: Per property of ``key_spec``, how many structures carry
+            a value for it.
+        isolated_atom_energies: ``{atomic number: eV}`` from the isolated-atom
+            references of the source.
+        read_options: The parsing options the configurations were read with.
+    """
+
+    schema_version: str = SCHEMA_VERSION
+    shards: Annotated[list[ShardEntry], Field(min_length=1)]
+    key_spec: KeySpecification
+    atomic_numbers: list[PositiveInt]
+    cutoff: _Length | None = None
+    e0_provenance: str | None = None
+    statistics: DatasetStatistics | None = None
+    label_counts: dict[str, NonNegativeInt]
+    isolated_atom_energies: dict[PositiveInt, FiniteFloat] = Field(default_factory=dict)
+    read_options: ReadOptions = Field(default_factory=ReadOptions)
+
+    @field_validator("schema_version")
+    @classmethod
+    def _a_version_this_code_reads(cls, version: str) -> str:
+        problem = _version_problem(version)
+        if problem is not None:
+            raise ValueError(problem)
+        return SCHEMA_VERSION
+
+    @field_validator("atomic_numbers")
+    @classmethod
+    def _sorted_and_unique(cls, atomic_numbers: list[int]) -> list[int]:
+        if atomic_numbers != sorted(set(atomic_numbers)):
+            raise ValueError(
+                f"atomic_numbers {atomic_numbers} are not sorted and unique."
+            )
+        return atomic_numbers
+
+    @model_validator(mode="after")
+    def _consistent(self) -> DatasetManifest:
+        names = [shard.name for shard in self.shards]
+        repeated = sorted({name for name in names if names.count(name) > 1})
+        if repeated:
+            raise ValueError(f"shards {repeated} are listed more than once.")
+        if self.statistics is not None and self.statistics.cutoff != self.cutoff:
+            raise ValueError(
+                f"the statistics were measured at cutoff {self.statistics.cutoff} "
+                f"A and the dataset records cutoff {self.cutoff} A."
+            )
+        declared = set(self.key_spec.property_names())
+        if set(self.label_counts) != declared:
+            raise ValueError(
+                f"label_counts names {sorted(self.label_counts)} where the key "
+                f"specification declares {sorted(declared)}."
+            )
+        over = sorted(
+            name
+            for name, count in self.label_counts.items()
+            if count > self.n_structures
         )
-    directory.mkdir(parents=True, exist_ok=True)
+        if over:
+            raise ValueError(
+                f"label_counts of {over} exceed the {self.n_structures} structures "
+                f"the shards hold."
+            )
+        return self
 
-    runs = [
-        list(configurations[start : start + shard_size])
-        for start in range(0, len(configurations), shard_size)
-    ]
-    names = [f"{prefix}_{index}.h5" for index in range(len(runs))]
-    paths = [directory / name for name in names]
-    if processes == 1:
-        counts = [
-            _write_shard(path, run) for path, run in zip(paths, runs, strict=True)
-        ]
-    else:
-        with ProcessPoolExecutor(max_workers=processes) as pool:
-            counts = list(pool.map(_write_shard, paths, runs))
-
-    if atomic_numbers is not None:
-        table = sorted(int(z) for z in atomic_numbers)
-    elif statistics is not None and statistics.atomic_numbers:
-        table = list(statistics.atomic_numbers)
-    else:
-        table = sorted({int(z) for item in configurations for z in item.atomic_numbers})
-    if r_max is None:
-        r_max = statistics.r_max if statistics is not None else 0.0
-
-    manifest = DatasetManifest(
-        schema_version=SCHEMA_VERSION,
-        shards=names,
-        shard_counts=counts,
-        key_specification=asdict(key_spec),
-        atomic_numbers=table,
-        r_max=float(r_max),
-        e0_provenance=e0_provenance,
-        statistics=statistics,
-    )
-    (directory / MANIFEST_NAME).write_text(manifest.to_json() + "\n")
-    return manifest
+    @property
+    def n_structures(self) -> int:
+        """The exact number of structures in the dataset."""
+        return sum(shard.n_structures for shard in self.shards)
 
 
-_MANIFEST_FIELDS = {
-    "schema_version",
-    "shards",
-    "shard_counts",
-    "key_specification",
-    "atomic_numbers",
-    "r_max",
-    "e0_provenance",
-    "statistics",
-}
+def read_manifest(directory: str | os.PathLike[str]) -> DatasetManifest:
+    """Read and check the manifest of the dataset in ``directory``.
 
-
-def read_manifest(directory: str | Path) -> DatasetManifest:
-    """Read and check a dataset's manifest.
+    The version is checked before any field, so a manifest written by a newer
+    mace-core is refused for its version and not for a field this code does
+    not know.
 
     Raises:
-        DataBackendError: No manifest, a schema version this reader does not
-            know, a field missing or unknown, or shard lists that disagree.
-            Each names the file and what is wrong with it.
+        DataBackendError: naming the manifest, if it is missing, is not JSON,
+            carries no ``schema_version`` or one this code does not read, or
+            breaks the schema.
     """
     path = Path(directory) / MANIFEST_NAME
     source = str(path)
     try:
-        payload = json.loads(path.read_text())
+        payload = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         raise DataBackendError(source, reason="no manifest") from None
     except (OSError, ValueError) as failure:
         raise DataBackendError(source, reason=f"unreadable: {failure}") from failure
     if not isinstance(payload, dict):
         raise DataBackendError(source, reason="the manifest is not a JSON object")
+    if "schema_version" not in payload:
+        raise DataBackendError(
+            source,
+            reason=(
+                "the manifest has no schema_version, so it was not written by "
+                "write_shards. Prepare the dataset again."
+            ),
+        )
+    problem = _version_problem(payload["schema_version"])
+    if problem is not None:
+        raise DataBackendError(source, reason=problem)
+    try:
+        return DatasetManifest.model_validate(payload)
+    except ValidationError as failure:
+        raise DataBackendError(source, reason=str(failure)) from failure
 
-    version = payload.get("schema_version")
-    if version != SCHEMA_VERSION:
-        raise DataBackendError(
-            source,
-            reason=(
-                f"schema_version {version!r}; this reader knows version "
-                f"{SCHEMA_VERSION}. Re-prepare the dataset with this version, "
-                f"or read it with the version that wrote it."
-            ),
+
+def _property_kind(name: str, value: Any) -> str:
+    if isinstance(value, str):
+        return "text"
+    if isinstance(value, numbers.Number | np.generic):
+        return "scalar"
+    if np.asarray(value).dtype.kind not in "biufc":
+        raise ValueError(
+            f"property {name!r} holds {type(value).__name__} values of dtype "
+            f"{np.asarray(value).dtype}; a shard stores numbers, arrays of "
+            f"numbers and text."
         )
-    missing = sorted(_MANIFEST_FIELDS - set(payload))
-    unknown = sorted(set(payload) - _MANIFEST_FIELDS)
-    if missing or unknown:
-        raise DataBackendError(
-            source,
-            reason=(
-                f"fields missing {missing} and unknown {unknown} "
-                f"for version {SCHEMA_VERSION}"
-            ),
+    return "array"
+
+
+def _string_list(values: Sequence[str]) -> np.ndarray:
+    return np.array(list(values), dtype=h5py.string_dtype())
+
+
+def _write_configuration(
+    group: h5py.Group, configuration: Configuration, property_names: Sequence[str]
+) -> None:
+    group["atomic_numbers"] = np.asarray(configuration.atomic_numbers, dtype=np.int64)
+    group["positions"] = np.asarray(configuration.positions, dtype=np.float64)
+    absent = []
+    if configuration.cell is None:
+        absent.append("cell")
+    else:
+        group["cell"] = np.asarray(configuration.cell, dtype=np.float64)
+    if configuration.pbc is None:
+        absent.append("pbc")
+    else:
+        group["pbc"] = np.asarray(configuration.pbc, dtype=bool)
+    group.attrs["absent"] = _string_list(absent)
+    group.attrs["weight"] = float(configuration.weight)
+    group.attrs["config_type"] = str(configuration.config_type)
+
+    properties = group.create_group("properties")
+    weights = group.create_group("property_weights")
+    absent_properties = []
+    for name in property_names:
+        value = configuration.properties[name]
+        if value is None:
+            absent_properties.append(name)
+            continue
+        kind = _property_kind(name, value)
+        data = np.asarray(value) if kind == "array" else value
+        properties.create_dataset(name, data=data).attrs["kind"] = kind
+        # A label without a weight in the structure weighs 1, as a parse
+        # gives it one when the file names none.
+        weights.attrs[name] = float(configuration.property_weights.get(name, 1.0))
+    properties.attrs["absent"] = _string_list(absent_properties)
+
+
+def _narrowest_signed(values: np.ndarray) -> type[np.signedinteger]:
+    """The smallest signed integer type that holds every value."""
+    if values.size == 0:
+        return np.int8
+    low, high = int(values.min()), int(values.max())
+    for candidate in (np.int8, np.int16, np.int32):
+        limits = np.iinfo(candidate)
+        if limits.min <= low and high <= limits.max:
+            return candidate
+    return np.int64
+
+
+def _write_neighbors(group: h5py.Group, neighbors: NeighborList) -> None:
+    stored = group.create_group("neighbors")
+    stored["edge_index"] = neighbors.edge_index.astype(np.int32)
+    stored["unit_shifts"] = neighbors.unit_shifts.astype(
+        _narrowest_signed(neighbors.unit_shifts)
+    )
+
+
+def open_shard(path: str | os.PathLike[str], *, n_structures: int) -> h5py.File:
+    """A shard opened read-only, checked against what the manifest says of it.
+
+    Args:
+        path: The shard file.
+        n_structures: How many structures the manifest says it holds.
+
+    Raises:
+        OSError: if it is not a readable HDF5 file.
+        ValueError: if it carries no v2 shard marker, a schema version this
+            code does not read, no ``configs`` group, or another number of
+            structures than the manifest's.
+    """
+    handle = h5py.File(path, "r")
+    try:
+        marker = handle.attrs.get("format")
+        if marker != SHARD_FORMAT or "configs" not in handle:
+            raise ValueError(
+                f"not a v2 shard: its format attribute is {marker!r}, not "
+                f"{SHARD_FORMAT!r}, or it has no configs group"
+            )
+        problem = _version_problem(handle.attrs.get("schema_version"))
+        if problem is not None:
+            raise ValueError(f"the shard's {problem}")
+        held = len(handle["configs"])
+        if held != n_structures:
+            raise ValueError(
+                f"it holds {held} structures and the manifest says {n_structures}"
+            )
+    except BaseException:
+        handle.close()
+        raise
+    return handle
+
+
+def pbc_flags(values: Any) -> tuple[bool, bool, bool]:
+    """Three periodicity flags as Python bools."""
+    x, y, z = (bool(flag) for flag in values)
+    return x, y, z
+
+
+def _read_property(name: str, dataset: h5py.Dataset) -> Any:
+    kind = dataset.attrs.get("kind")
+    if kind == "text":
+        return dataset.asstr()[()]
+    if kind == "scalar":
+        return dataset[()].item()
+    if kind == "array":
+        return np.asarray(dataset[()])
+    raise ValueError(
+        f"property {name!r} is stored as {kind!r}; this reader knows {list(_KINDS)}."
+    )
+
+
+def read_configuration(
+    group: h5py.Group,
+    *,
+    property_names: Sequence[str],
+    recorded_names: frozenset[str],
+    head: str = DEFAULT_HEAD,
+) -> Configuration:
+    """One structure back out of its group, resolved against the declared names.
+
+    Args:
+        group: The structure's ``configs/{i}`` group.
+        property_names: The convention names the reader declares. A name the
+            dataset was not written with is ``None`` with weight ``0.0``, as
+            for a key missing from a file; a name it holds and the reader does
+            not declare is left out.
+        recorded_names: The names the dataset was written with, the
+            manifest's key specification. Each is stored or listed absent.
+        head: The head the structure trains.
+
+    Raises:
+        KeyError: if a dataset or attribute the layout requires is missing.
+        ValueError: if a recorded name is neither stored nor listed absent, a
+            property names a kind this version does not know, or a value
+            breaks a rule of :class:`Configuration`.
+    """
+    stored = group["properties"]
+    listed_absent = set(stored.attrs["absent"])
+    weights = group["property_weights"].attrs
+    properties: dict[str, Any] = {}
+    property_weights: dict[str, float] = {}
+    for name in property_names:
+        if name in stored:
+            properties[name] = _read_property(name, stored[name])
+            property_weights[name] = float(weights[name])
+            continue
+        if name in recorded_names and name not in listed_absent:
+            raise ValueError(
+                f"property {name!r} is neither stored nor listed as absent"
+            )
+        properties[name] = None
+        property_weights[name] = 0.0
+    absent = set(group.attrs["absent"])
+    return Configuration(
+        atomic_numbers=np.asarray(group["atomic_numbers"][()]),
+        positions=np.asarray(group["positions"][()]),
+        properties=properties,
+        property_weights=property_weights,
+        cell=None if "cell" in absent else np.asarray(group["cell"][()]),
+        pbc=None if "pbc" in absent else pbc_flags(group["pbc"][()]),
+        weight=float(group.attrs["weight"]),
+        config_type=str(group.attrs["config_type"]),
+        head=head,
+    )
+
+
+def read_neighbors(group: h5py.Group, cutoff: float) -> NeighborList:
+    """The neighbour list stored in a structure's group, as a search returns it.
+
+    The stored arrays are checked as a searched list is (shapes, integer
+    dtypes, indices inside the structure, no image along an aperiodic axis)
+    before they are widened to int64, and ``shifts`` are computed as
+    ``unit_shifts @ cell`` in float64 from the structure's parsed cell.
+
+    Args:
+        group: The structure's ``configs/{i}`` group.
+        cutoff: The cutoff the manifest records for the shard, in Angstrom.
+
+    Raises:
+        KeyError: if the group stores no list.
+        ValueError: if the stored list fails a check.
+    """
+    stored = group["neighbors"]
+    absent = set(group.attrs["absent"])
+    pbc = (False, False, False) if "pbc" in absent else pbc_flags(group["pbc"][()])
+    cell = None if "cell" in absent else np.asarray(group["cell"][()])
+    edge_index, unit_shifts = checked_edges(
+        stored["edge_index"][()],
+        stored["unit_shifts"][()],
+        group["atomic_numbers"].shape[0],
+        pbc,
+        origin="the stored neighbour list",
+    )
+    shifts = np.dot(unit_shifts, graph_cell(pbc, cell))
+    for array in (edge_index, unit_shifts, shifts):
+        array.setflags(write=False)
+    return NeighborList(
+        edge_index=edge_index, unit_shifts=unit_shifts, shifts=shifts, cutoff=cutoff
+    )
+
+
+@dataclass(frozen=True)
+class _ShardTask:
+    path: Path
+    start: int
+    configurations: list[Configuration]
+    property_names: tuple[str, ...]
+    neighbor_cutoff: float | None
+    neighbor_list: NeighborListConfig | None
+
+
+@dataclass(frozen=True)
+class _ShardResult:
+    label_counts: dict[str, int]
+    atomic_numbers: frozenset[int]
+
+
+def _write_shard(task: _ShardTask) -> _ShardResult:
+    """Write one shard. Runs in a writer process when there are several."""
+    search = (
+        None
+        if task.neighbor_cutoff is None
+        else resolve_neighbor_backend(task.neighbor_list)
+    )
+    counts = dict.fromkeys(task.property_names, 0)
+    elements: set[int] = set()
+    with h5py.File(task.path, "w") as shard:
+        shard.attrs["format"] = SHARD_FORMAT
+        shard.attrs["schema_version"] = SCHEMA_VERSION
+        configs = shard.create_group("configs")
+        for local, configuration in enumerate(task.configurations):
+            where = f"structure {task.start + local}"
+            try:
+                for name in task.property_names:
+                    counts[name] += configuration.is_labelled(name)
+                group = configs.create_group(str(local))
+                _write_configuration(group, configuration, task.property_names)
+                if search is not None and task.neighbor_cutoff is not None:
+                    neighbors = get_neighborhood(
+                        configuration.positions,
+                        task.neighbor_cutoff,
+                        pbc=configuration.pbc,
+                        cell=configuration.cell,
+                        backend=search,
+                    )
+                    _write_neighbors(group, neighbors)
+            except ValueError as error:
+                raise ValueError(f"{where}: {error}") from None
+            elements.update(int(z) for z in configuration.atomic_numbers)
+    return _ShardResult(label_counts=counts, atomic_numbers=frozenset(elements))
+
+
+def write_shards(
+    configs: Sequence[Configuration] | DataBackend,
+    out_dir: str | os.PathLike[str],
+    *,
+    shard_size: int,
+    key_spec: KeySpecification,
+    prefix: str = "shard",
+    statistics: DatasetStatistics | None = None,
+    atomic_numbers: Sequence[int] | None = None,
+    cutoff: float | None = None,
+    e0_provenance: str | None = None,
+    isolated_atom_energies: Mapping[int, float] | None = None,
+    read_options: ReadOptions | None = None,
+    processes: int = 1,
+    neighbor_cutoff: float | None = None,
+    neighbor_list: NeighborListConfig | None = None,
+) -> DatasetManifest:
+    """Write ``configs`` as v2 shards and the manifest that describes them.
+
+    The manifest is written last, so a directory holds a dataset only once
+    every shard is complete.
+
+    Args:
+        configs: The structures, in the order they are read back: a list, or
+            any sized and indexable source such as an opened backend. Every
+            one declares every property of ``key_spec``. Their heads are not
+            stored.
+        out_dir: The dataset directory, created if missing. One that already
+            holds a manifest is refused rather than overwritten.
+        shard_size: At most this many structures per shard; the last holds
+            the remainder.
+        key_spec: The key specification the structures were parsed with. The
+            labelled structures are counted per property it declares.
+        prefix: The shards are named ``<prefix>_<i>.h5``.
+        statistics: The training statistics, embedded so a reader gets them
+            without recomputing.
+        atomic_numbers: The element table; it must cover every element of
+            ``configs``. Defaults to the elements present.
+        cutoff: The cutoff the dataset is prepared for, in Angstrom. Defaults
+            to the statistics' cutoff, and must equal it when both are given.
+        e0_provenance: Where the statistics' isolated-atom energies came from.
+        isolated_atom_energies: ``{atomic number: eV}`` from the source's
+            isolated-atom references.
+        read_options: The parsing options ``configs`` were read with.
+        processes: How many processes write shards at once; each shard is
+            written by one of them.
+        neighbor_cutoff: Store every structure's neighbour list, searched at
+            this cutoff in Angstrom. ``None`` stores none.
+        neighbor_list: Which backend searches, resolved by name in each writer
+            process. Defaults to the framework-free default.
+
+    Returns:
+        The manifest, as written.
+
+    Raises:
+        ValueError: for a non-positive ``shard_size``, ``processes`` or
+            ``neighbor_cutoff``; a ``prefix`` that is not a file-name stem;
+            nothing to write; ``neighbor_list`` without ``neighbor_cutoff``,
+            or naming ``"stored"``; a cutoff that disagrees with the
+            statistics'; an element outside ``atomic_numbers``; or, naming the
+            structure, a property it does not declare or a value a shard
+            cannot store.
+        FileExistsError: if ``out_dir`` already holds a manifest.
+    """
+    if shard_size < 1:
+        raise ValueError(f"shard_size must be at least 1, not {shard_size}.")
+    if processes < 1:
+        raise ValueError(f"processes must be at least 1, not {processes}.")
+    if not prefix or Path(prefix).name != prefix:
+        raise ValueError(
+            f"prefix {prefix!r} is not a file-name stem; the shards are written "
+            f"into out_dir itself."
         )
-    manifest = DatasetManifest.from_json(json.dumps(payload))
-    if len(manifest.shards) != len(manifest.shard_counts):
-        raise DataBackendError(
-            source,
-            reason=(
-                f"{len(manifest.shards)} shards are listed with "
-                f"{len(manifest.shard_counts)} counts"
-            ),
+    if not len(configs):
+        raise ValueError("there are no structures to write.")
+    if neighbor_cutoff is None and neighbor_list is not None:
+        raise ValueError(
+            "neighbor_list is given without neighbor_cutoff, so no list would be "
+            "stored. Give the cutoff to search at, or leave both out."
         )
+    if neighbor_cutoff is not None and not (
+        np.isfinite(neighbor_cutoff) and neighbor_cutoff > 0
+    ):
+        raise ValueError(f"neighbor_cutoff must be positive, not {neighbor_cutoff}.")
+    if neighbor_list is not None and neighbor_list.kind == STORED_NEIGHBOR_LIST:
+        raise ValueError(
+            f"neighbor_list.kind {STORED_NEIGHBOR_LIST!r} reads stored lists and "
+            f"searches nothing, so there is nothing to store. Name a search "
+            f"backend."
+        )
+    if statistics is not None:
+        if cutoff is None:
+            cutoff = statistics.cutoff
+        elif cutoff != statistics.cutoff:
+            raise ValueError(
+                f"cutoff {cutoff} A disagrees with the {statistics.cutoff} A the "
+                f"statistics were measured at."
+            )
+
+    directory = Path(out_dir)
+    if (directory / MANIFEST_NAME).exists():
+        raise FileExistsError(
+            f"{directory / MANIFEST_NAME} already exists. Write to a new "
+            f"directory; a dataset is not appended to in place."
+        )
+    property_names = key_spec.property_names()
+    starts = range(0, len(configs), shard_size)
+    searched = (
+        None
+        if neighbor_cutoff is None
+        else ShardNeighbors(
+            cutoff=neighbor_cutoff,
+            backend=(neighbor_list.kind if neighbor_list else None)
+            or DEFAULT_NEIGHBOR_BACKEND,
+        )
+    )
+    # Everything but the counts and the element table is known before a shard
+    # is written, so a value the manifest refuses is refused before any file.
+    draft: dict[str, Any] = {
+        "shards": [
+            ShardEntry(
+                name=f"{prefix}_{number}.h5",
+                n_structures=min(shard_size, len(configs) - start),
+                neighbors=searched,
+            )
+            for number, start in enumerate(starts)
+        ],
+        "key_spec": key_spec,
+        "atomic_numbers": sorted({int(z) for z in atomic_numbers or ()}),
+        "cutoff": cutoff,
+        "e0_provenance": e0_provenance,
+        "statistics": statistics,
+        "label_counts": dict.fromkeys(property_names, 0),
+        "isolated_atom_energies": dict(isolated_atom_energies or {}),
+        "read_options": read_options or ReadOptions(),
+    }
+    DatasetManifest.model_validate(draft)
+
+    def tasks() -> Iterator[_ShardTask]:
+        # One shard's structures are read when its task is made, so the source
+        # is never held in memory whole.
+        for shard, start in zip(draft["shards"], starts, strict=True):
+            yield _ShardTask(
+                path=directory / shard.name,
+                start=start,
+                configurations=[
+                    configs[index] for index in range(start, start + shard.n_structures)
+                ],
+                property_names=property_names,
+                neighbor_cutoff=neighbor_cutoff,
+                neighbor_list=neighbor_list,
+            )
+
+    directory.mkdir(parents=True, exist_ok=True)
+    if processes == 1 or len(starts) == 1:
+        results = [_write_shard(task) for task in tasks()]
+    else:
+        results = []
+        with ProcessPoolExecutor(max_workers=min(processes, len(starts))) as pool:
+            pending: deque = deque()
+            for task in tasks():
+                pending.append(pool.submit(_write_shard, task))
+                if len(pending) > processes:
+                    results.append(pending.popleft().result())
+            results.extend(future.result() for future in pending)
+
+    present = sorted(set().union(*(result.atomic_numbers for result in results)))
+    outside = sorted(set(present) - set(draft["atomic_numbers"]))
+    if atomic_numbers is not None and outside:
+        raise ValueError(
+            f"the structures hold elements {outside} outside the table "
+            f"{draft['atomic_numbers']}."
+        )
+    manifest = DatasetManifest.model_validate(
+        draft
+        | {
+            "atomic_numbers": draft["atomic_numbers"] if atomic_numbers else present,
+            "label_counts": {
+                name: sum(result.label_counts[name] for result in results)
+                for name in property_names
+            },
+        }
+    )
+    staging = directory / f"{MANIFEST_NAME}.partial"
+    staging.write_text(manifest.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    os.replace(staging, directory / MANIFEST_NAME)
     return manifest

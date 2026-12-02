@@ -184,18 +184,19 @@ def test_an_isolated_atom_with_no_energy_is_refused():
         resolve_e0s(E0sIsolatedAtoms(), Z_TABLE, data)
 
 
-def test_a_singular_fit_is_refused_rather_than_zeroed():
-    """Legacy logs an error and zeroes every element (`:381-387`).
-
-    Both structures here have one hydrogen per oxygen, so the composition
-    cannot separate the two energies and the system has rank 1.
-    """
+def test_a_singular_fit_is_the_minimum_norm_one_with_a_warning(caplog):
+    """Both structures here have one hydrogen per oxygen, so the composition
+    cannot separate the two energies and the system has rank 1. The fit is
+    the minimum-norm one, which gets the composition's energy right."""
     data = [
         configuration([1, 8], HYDROGEN + OXYGEN),
         configuration([1, 1, 8, 8], 2 * (HYDROGEN + OXYGEN)),
     ]
-    with pytest.raises(E0ResolutionError, match="singular"):
-        resolve_e0s(E0sAverage(), Z_TABLE, data)
+    with caplog.at_level("WARNING"):
+        values, provenance = resolve_e0s(E0sAverage(), Z_TABLE, data)
+    assert "minimum-norm" in caplog.text
+    assert provenance.rank == 1
+    assert values[1] + values[8] == pytest.approx(HYDROGEN + OXYGEN)
 
 
 def test_an_element_the_foundation_model_does_not_cover_is_refused():

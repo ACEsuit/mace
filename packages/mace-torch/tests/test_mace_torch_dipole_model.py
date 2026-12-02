@@ -180,7 +180,7 @@ def test_a_response_derivative_is_the_derivative_of_what_is_reported(dtype, name
     result = evaluate(model, graph_of(positions, numbers), compute=(name,))
     derivative = result.extras[name].detach().numpy()
     components = 3 if of == "dipole" else 9
-    assert derivative.shape == (components, len(numbers), 3)
+    assert derivative.shape == (len(numbers), components, 3)
 
     step = 1e-5
     for atom, axis in [(0, 0), (1, 2), (3, 1)]:
@@ -191,7 +191,7 @@ def test_a_response_derivative_is_the_derivative_of_what_is_reported(dtype, name
             value = evaluate(model, graph_of(moved, numbers)).get(of)
             shifted.append(value.detach().numpy().reshape(-1))
         numeric = (shifted[0] - shifted[1]) / (2 * step)
-        np.testing.assert_allclose(derivative[:, atom, axis], numeric, atol=1e-8)
+        np.testing.assert_allclose(derivative[atom, :, axis], numeric, atol=1e-8)
 
 
 def test_a_model_with_no_energy_is_refused_an_energy_derivative():
@@ -258,19 +258,27 @@ def test_the_heads_are_implementation_and_not_catalogue_names():
 @fp64_only
 @pytest.mark.parametrize("settings", [FIXED, PREDICTED])
 def test_declared_outputs_unpad_every_response(settings):
-    from mace_core.elements import AtomicNumberTable
-    from mace_core.graph import FixedPadding, unpad_outputs
+    from mace_core.graph import FixedPadding, GraphInfo, graph_layout, unpad_outputs
     from mace_torch.graph import pad_batch
+    from mace_torch.models.inputs import CHARGES, TOTAL_CHARGE
 
     model = build_model(settings)
     graph = graph_of(*molecule())
+    layout = graph_layout([1, 8], cutoff=5.0, inputs=(CHARGES, TOTAL_CHARGE))
+    graph["charges"] = graph["charges"].to(graph["positions"].dtype)
+    graph["total_charge"] = graph["total_charge"].to(graph["positions"].dtype)
+    nodes = len(graph["positions"])
+    info = GraphInfo(
+        num_graphs=1,
+        num_nodes=nodes,
+        num_edges=int(graph["edge_index"].shape[1]),
+        structure_sizes=(nodes,),
+    )
     padded, info = pad_batch(
         graph,
-        FixedPadding(
-            nodes_budget=len(graph["positions"]) + 1, edges_budget=64, graphs_budget=2
-        ),
-        5.0,
-        atomic_number_table=AtomicNumberTable([1, 8]),
+        info,
+        FixedPadding(nodes_budget=nodes + 1, edges_budget=64, graphs_budget=2),
+        layout,
     )
     expected = evaluate(model, graph)
     actual = unpad_outputs(

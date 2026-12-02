@@ -1,8 +1,21 @@
-"""Discover kernel backends in one entry-point group per framework.
+"""Finding backends, and the difference between discovery and resolution.
 
-Listings retain import failures; resolving an unavailable backend raises.
-Identical registrations coalesce, while conflicting names raise before imports.
-No backend is substituted.
+Backends register through entry points, one group per framework, so a backend
+can live in its own distribution and be found without anything in this package
+naming it.
+
+**Discovery records failures; resolution raises.** A backend whose import fails
+because a CUDA library is missing is an ordinary fact about this machine, not a
+reason to stop: it is recorded and listed. Asking for that backend by name is a
+different matter and raises, with the recorded reason, because the caller named
+something that cannot be delivered and a fallback would silently change the
+numbers.
+
+**A name is registered once.** Two entry points under one name would otherwise
+resolve by install order, so a third-party distribution could shadow
+``reference`` and change the numbers with nothing said. Two declarations that
+name the same object are the same registration and are accepted; two that name
+different objects raise wherever discovery runs.
 """
 
 from __future__ import annotations
@@ -82,10 +95,17 @@ def _discover(framework: str) -> list[DiscoveredBackend]:
 
 
 def available_backends(framework: str = "torch") -> list[DiscoveredBackend]:
-    """List every registered backend, including import failures.
+    """Every registered backend for a framework, loaded or not.
+
+    Nothing here raises for a backend that failed to import. A machine without
+    a CUDA runtime is expected to carry entry points it cannot load, and a
+    listing that refused to run on such a machine would be useless exactly
+    where it is most wanted.
 
     Raises:
-        DuplicateBackendError: Different objects register under the same name.
+        DuplicateBackendError: If two entry points register different objects
+            under one name. That is not a fact about this machine but an
+            ambiguity no listing can resolve.
     """
     return _discover(framework)
 

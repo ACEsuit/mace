@@ -26,7 +26,7 @@ from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.kernels import segment_sum
 from mace_torch.models import EnergyReadout, MACEOutputs, ScaleShiftSpec
 from mace_torch.neighbors import resolve_neighbor_backend
-from mace_torch.nn import MACEBackbone
+from mace_torch.nn.backbone import MACEBackbone
 
 ATOMIC_NUMBERS = [1, 8]
 CUTOFF = 5.0
@@ -169,7 +169,7 @@ def run(positions=None, numbers=None, **kwargs):
         positions, numbers = water()
     backbone, outputs = make_stack(**kwargs)
     graph = make_graph(positions, numbers)
-    return outputs(graph, list(backbone(graph).layers))
+    return outputs(graph, backbone(graph))
 
 
 # ---------------------------------------------------------------------------
@@ -414,7 +414,7 @@ def test_the_two_energies_have_the_same_derivative_against_positions():
     backbone, outputs = make_stack(observables=(ENERGY,))
     graph = make_graph(positions, numbers)
     graph["positions"] = graph["positions"].requires_grad_(True)
-    result = outputs(graph, list(backbone(graph).layers))
+    result = outputs(graph, backbone(graph))
 
     from_total = torch.autograd.grad(
         result.total_energy.sum(), graph["positions"], retain_graph=True
@@ -516,7 +516,7 @@ def test_graph_features_reach_the_scalars_and_leave_the_rest_alone():
     """Adding to a higher irrep would break equivariance: the added value does
     not rotate, and the thing it is added to does."""
     from mace_core.config.model import GraphFeatureConfig
-    from mace_torch.nn import GraphFeatureEmbedding
+    from mace_torch.nn.graph_features import GraphFeatureEmbedding
 
     embedding = randomize(
         GraphFeatureEmbedding(
@@ -542,7 +542,7 @@ def test_graph_features_reach_the_scalars_and_leave_the_rest_alone():
 @fp64_only
 def test_a_per_structure_feature_reaches_every_atom_of_that_structure():
     from mace_core.config.model import GraphFeatureConfig
-    from mace_torch.nn import GraphFeatureEmbedding
+    from mace_torch.nn.graph_features import GraphFeatureEmbedding
 
     embedding = randomize(
         GraphFeatureEmbedding(
@@ -575,7 +575,7 @@ def test_a_per_structure_feature_reaches_every_atom_of_that_structure():
 @fp64_only
 def test_a_declared_feature_with_no_key_is_an_error_naming_it():
     from mace_core.config.model import GraphFeatureConfig
-    from mace_torch.nn import GraphFeatureEmbedding
+    from mace_torch.nn.graph_features import GraphFeatureEmbedding
 
     embedding = GraphFeatureEmbedding(
         [GraphFeatureConfig(name="elec_temp", kind="continuous", embedding_dim=4)],
@@ -596,7 +596,7 @@ def test_a_categorical_feature_without_classes_is_refused():
 
 @fp64_only
 def test_an_embedding_with_nothing_declared_is_refused():
-    from mace_torch.nn import GraphFeatureEmbedding
+    from mace_torch.nn.graph_features import GraphFeatureEmbedding
 
     with pytest.raises(ValueError, match="no features"):
         GraphFeatureEmbedding([], num_features=2, num_scalars=1)

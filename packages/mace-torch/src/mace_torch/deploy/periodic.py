@@ -27,7 +27,6 @@ class PeriodicEnergy(nn.Module):
     Charge, spin and field are fixed by the export structure.
     """
 
-    attributes: Tensor
     numbers: Tensor
     total_charge: Tensor
     total_spin: Tensor
@@ -40,9 +39,6 @@ class PeriodicEnergy(nn.Module):
         self.model.prepare_model_inputs(graph)
         self.plan = graph[LONG_RANGE_PLAN]
         self.register_buffer("numbers", torch.tensor(deployed.z_table.zs))
-        self.register_buffer(
-            "attributes", torch.eye(len(deployed.z_table.zs), dtype=deployed.dtype)
-        )
         for name in ("total_charge", "total_spin", "external_field"):
             self.register_buffer(name, graph[name])
 
@@ -56,7 +52,6 @@ class PeriodicEnergy(nn.Module):
             "shifts": unit_shifts @ cell,
             "unit_shifts": unit_shifts,
             "edge_index": edge_index,
-            "node_attrs": self.attributes.index_select(0, elements),
             "node_atomic_numbers": self.numbers.index_select(0, elements),
             "batch": torch.zeros_like(elements),
             "ptr": elements.new_tensor([0, len(elements)]),
@@ -102,26 +97,26 @@ def periodic_export_inputs(
         raise DeployError(
             "native Polar requires a periodic bulk electrostatics profile"
         )
+    layout = deployed.graph_layout()
     configuration = Configuration(
         atomic_numbers=atoms.numbers,
         positions=atoms.positions,
         cell=np.asarray(atoms.cell),
         pbc=tuple(atoms.pbc),
         properties={
-            name: atoms.info[name]
-            for name in ("total_charge", "total_spin", "external_field")
-            if name in atoms.info
+            **dict.fromkeys(layout.inputs),
+            **{
+                name: atoms.info[name]
+                for name in ("total_charge", "total_spin", "external_field")
+                if name in atoms.info
+            },
         },
         head=deployed.select_head(),
     )
-    graph = build_batch(
+    graph, _, _ = build_batch(
         [configuration],
-        atomic_number_table=deployed.z_table,
-        cutoff=deployed.r_max,
-        heads=deployed.heads,
+        layout,
         neighbor_backend=resolve_neighbor_provider(None, device=torch.device(device)),
-        features=deployed.config.model.feature_storages,
-        dtype=deployed.dtype,
         device=device,
     )
     for name in ("total_charge", "total_spin", "external_field"):
@@ -141,7 +136,10 @@ def periodic_export_inputs(
         int(np.ceil(2 * deployed.r_max / np.linalg.norm(atoms.cell[0]))) + 1
     )
     unit_shifts[:live] = graph["unit_shifts"]
-    elements = graph["node_attrs"].argmax(-1)
+    elements = torch.searchsorted(
+        torch.tensor(deployed.z_table.zs, device=positions.device),
+        graph["node_atomic_numbers"],
+    )
     model = (
         PeriodicEnergy(deployed, graph).to(device=device).eval().requires_grad_(False)
     )

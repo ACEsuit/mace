@@ -24,7 +24,7 @@ from mace_core.kernels.precision import Precision
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.models import EnergyReadout, ScaleShiftSpec
 from mace_torch.neighbors import resolve_neighbor_backend
-from mace_torch.nn import MACEBackbone
+from mace_torch.nn.backbone import MACEBackbone
 from mace_torch.serialization import (
     FORMAT,
     VERSION,
@@ -213,7 +213,9 @@ def test_manifest_corruption_is_refused_before_weights_are_loaded(tmp_path, faul
     if fault == "shape":
         document["tensors"][0]["shape"] = [999]
     elif fault == "dtype":
-        document["tensors"][0]["dtype"] = "int64"
+        # The element table is int64 already, so a floating tensor is changed.
+        entry = next(e for e in document["tensors"] if e["dtype"] != "int64")
+        entry["dtype"] = "int64"
     elif fault == "duplicate":
         document["tensors"].append(document["tensors"][0])
     elif fault == "layout":

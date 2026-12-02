@@ -26,7 +26,7 @@ def test_reused_fixed_capacity_keeps_a_padding_atom(overflow):
     pipeline.prepare(surface.graph(Atoms("H", positions=[[0, 0, 0]])))
     graph = surface.graph(Atoms("HH", positions=[[0, 0, 0], [20, 0, 0]]))
     if overflow == "error":
-        with pytest.raises(PaddingOverflowError, match="does not fit"):
+        with pytest.raises(PaddingOverflowError, match="over its fixed budget"):
             pipeline.prepare(graph)
         assert pipeline.capacity is not None
         assert pipeline.capacity.nodes == 2
@@ -35,7 +35,7 @@ def test_reused_fixed_capacity_keeps_a_padding_atom(overflow):
         assert pipeline.capacity is not None
         assert pipeline.capacity.nodes == 3
         assert padded["positions"].shape == (3, 3)
-        assert info.n_real_nodes == 2
+        assert info.padding.n_real_nodes == 2
 
 
 def test_fixed_bucket_energy_rebuilds_and_depends_on_explicit_positions_and_cell():
@@ -60,7 +60,7 @@ def test_fixed_bucket_energy_rebuilds_and_depends_on_explicit_positions_and_cell
         total = pipeline.energy(padded["positions"], padded["cell"], padded)
         result = pipeline(graph)
         np.testing.assert_allclose(
-            total[: info.n_real_graphs], result.total_energy, atol=1e-12
+            total[: info.padding.n_real_graphs], result.total_energy, atol=1e-12
         )
     assert pipeline.energy_traces == pipeline.output_traces == 1
 
@@ -108,7 +108,7 @@ def test_auto_bucket_overflow_is_one_retrace_or_a_loud_error(overflow):
     first = pipeline.capacity
     assert first is not None
     if overflow == "error":
-        with pytest.raises(PaddingOverflowError, match="does not fit"):
+        with pytest.raises(PaddingOverflowError, match="over its fixed budget"):
             pipeline(graphs["water_cluster"])
         assert pipeline.capacity == first
     else:

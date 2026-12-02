@@ -33,10 +33,10 @@ class RadialIntegralDirect(torch.nn.Module):
         sigmas_t = torch.as_tensor(sigmas, dtype=torch.get_default_dtype())
         pref_const = (4 * pi) * np.sqrt(pi / 2.0)
 
-        self.register_buffer("sigma2", sigmas_t * sigmas_t)
-        self.register_buffer("pref0", pref_const * sigmas_t**3)
+        self.register_buffer("sigma2", sigmas_t * sigmas_t, persistent=False)
+        self.register_buffer("pref0", pref_const * sigmas_t**3, persistent=False)
         if max_l == 1:
-            self.register_buffer("pref1", pref_const * sigmas_t**5)
+            self.register_buffer("pref1", pref_const * sigmas_t**5, persistent=False)
 
     def forward(self, k_mods: torch.Tensor) -> torch.Tensor:
         k2 = k_mods * k_mods
@@ -112,7 +112,7 @@ class GTOBasis(torch.nn.Module):
         if name in self._buffers:
             setattr(self, name, tensor)
         else:
-            self.register_buffer(name, tensor)
+            self.register_buffer(name, tensor, persistent=False)
 
     def _initialize_basis_state(self) -> None:
         if self.use_spline:
@@ -292,7 +292,8 @@ class GTOSelfInteractionBlock(torch.nn.Module):
         )
         self.register_buffer(
             "overlap_constants",
-            overlap_constants,  # [n_sigma_receive * (l_receive+1)^2]
+            overlap_constants,
+            persistent=False,  # [n_sigma_receive * (l_receive+1)^2]
         )
 
         indices = []
@@ -301,7 +302,9 @@ class GTOSelfInteractionBlock(torch.nn.Module):
                 for m in range(2 * ll + 1):
                     indices.append((ll**2) + m)
 
-        self.register_buffer("select_indices", torch.tensor(indices, dtype=torch.int64))
+        self.register_buffer(
+            "select_indices", torch.tensor(indices, dtype=torch.int64), persistent=False
+        )
         self.non_zero_terms = len(sigmas_receive) * (min(l_source, l_receive) + 1) ** 2
 
     def forward(
@@ -378,6 +381,7 @@ class DisplacedGTOExternalFieldBlock(torch.nn.Module):
         self.register_buffer(
             "matrix",
             _field_projection_matrix(l_receive, sigmas_receive, normalize_receive),
+            persistent=False,
         )
 
     def forward(
@@ -412,6 +416,7 @@ class GTOInternalFieldtoFeaturesBlock(torch.nn.Module):
         self.register_buffer(
             "matrix",
             _field_projection_matrix(l_receive, sigmas_receive, normalize_receive),
+            persistent=False,
         )
 
     def forward(

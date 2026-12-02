@@ -101,9 +101,7 @@ def graph(positions, moments, numbers=(8, 26, 26, 26)):
         "edge_index": torch.tensor(neighborhood.edge_index),
         "shifts": torch.tensor(neighborhood.shifts),
         "unit_shifts": torch.tensor(neighborhood.unit_shifts),
-        "cell": torch.tensor(np.asarray(neighborhood.cell, dtype=float)).reshape(
-            1, 3, 3
-        ),
+        "cell": torch.zeros((1, 3, 3), dtype=torch.float64),
         "batch": torch.zeros(len(numbers), dtype=torch.long),
         "ptr": torch.cat(
             (
@@ -495,9 +493,7 @@ def iron_graph(numbers_table):
         "edge_index": torch.tensor(neighborhood.edge_index),
         "shifts": torch.tensor(neighborhood.shifts),
         "unit_shifts": torch.tensor(neighborhood.unit_shifts),
-        "cell": torch.tensor(np.asarray(neighborhood.cell, dtype=float)).reshape(
-            1, 3, 3
-        ),
+        "cell": torch.zeros((1, 3, 3), dtype=torch.float64),
         "batch": torch.zeros(3, dtype=torch.long),
         "ptr": torch.cat(
             (

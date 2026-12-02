@@ -21,7 +21,7 @@ def test_inference_can_build_and_serialize_without_importing_training(tmp_path):
 
         import torch
         from mace_core.config.resolved import ResolvedConfig
-        from mace_core.data.backend import DatasetStatistics
+        from mace_torch.models.build import ModelStatistics
         from mace_core.elements import AtomicNumberTable, ResolvedE0s
         from mace_core.metadata import (
             ConfigRecord, E0Details, HeadSummary, ModelMetadata, Provenance,
@@ -44,7 +44,7 @@ def test_inference_can_build_and_serialize_without_importing_training(tmp_path):
         engine, _ = build_model(
             config, DEFAULT_CATALOGUE, z_table=AtomicNumberTable([1]),
             heads=("default",), e0s=ResolvedE0s({"default": {1: 0.0}}),
-            statistics=DatasetStatistics(avg_num_neighbors=2.0),
+            statistics=ModelStatistics(avg_num_neighbors=2.0),
         )
         metadata = ModelMetadata(
             config=ConfigRecord(resolved=config.model_dump(mode="json")),

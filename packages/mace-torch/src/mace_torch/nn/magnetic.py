@@ -40,6 +40,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import torch
+from mace_core.clebsch_gordan.irreps import Irreps
 from mace_core.kernels.paths import channelwise_paths
 from mace_core.kernels.precision import Precision
 from mace_core.kernels.specs import (
@@ -53,12 +54,10 @@ from mace_core.kernels.specs import (
 )
 from torch import Tensor, nn
 
-from mace_torch.backends.layout import (
-    expanded_irreps,
-)
 from mace_torch.backends.radial import ChebyshevBasis
 from mace_torch.backends.reference import ReferenceNormalizedSiluMLP
 from mace_torch.kernels import segment_sum
+from mace_torch.nn.backbone import NodeFeatures
 
 __all__ = [
     "MagneticBackbone",
@@ -234,8 +233,8 @@ class MagneticInteractionBlock(nn.Module):
         precision: Precision = "float64",
     ) -> None:
         super().__init__()
-        node_flat = expanded_irreps(irreps_node, num_features)
-        target_flat = expanded_irreps(irreps_edge, num_features)
+        node_flat = str(Irreps.parse(irreps_node).with_channels(num_features))
+        target_flat = str(Irreps.parse(irreps_edge).with_channels(num_features))
         self.num_features = num_features
         self.irreps_out = target_flat
 
@@ -290,7 +289,7 @@ class MagneticInteractionBlock(nn.Module):
                 irreps_in1=node_flat if self.residual else target_flat,
                 irreps_in2=f"{num_elements}x0e",
                 irreps_out=(
-                    expanded_irreps(irreps_skip_out, num_features)
+                    str(Irreps.parse(irreps_skip_out).with_channels(num_features))
                     if irreps_skip_out is not None
                     else target_flat
                 ),
@@ -386,7 +385,7 @@ class MagneticProductBlock(nn.Module):
     ) -> None:
         super().__init__()
         self.num_features = num_features
-        out_flat = expanded_irreps(irreps_out, num_features)
+        out_flat = str(Irreps.parse(irreps_out).with_channels(num_features))
         self.contraction = backend.make_symmetric_contraction(
             SymmetricContractionSpec(
                 irreps_in=irreps_in,
@@ -645,8 +644,8 @@ class MagneticBackbone(nn.Module):
             (atomic_numbers[:, None] == table[None, :]).to(torch.int64).argmax(dim=-1)
         )
 
-    def forward(self, graph: Mapping[str, Any]) -> list[Tensor]:
-        """Every layer's node features, in order.
+    def forward(self, graph: Mapping[str, Any]) -> NodeFeatures:
+        """Every layer's node features, in order, with the elements it read.
 
         Args:
             graph: The flat dict, read and never written to. It carries the
@@ -692,7 +691,9 @@ class MagneticBackbone(nn.Module):
                 message, element, moment_basis, moment_harmonics, carried
             )
             outputs.append(features)
-        return outputs
+        return NodeFeatures(
+            layers=tuple(outputs), node_attrs=one_hot, element_index=element
+        )
 
     def canonical_components(self) -> dict[str, nn.Module | None]:
         """Stable checkpoint roles, independent of implementation attributes."""

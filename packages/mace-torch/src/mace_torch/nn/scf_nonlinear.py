@@ -18,10 +18,10 @@ from mace_core.kernels.specs import (
 )
 from torch import Tensor, nn
 
-from mace_torch.backends import layout
+from mace_torch.backends import layout, require_built
 from mace_torch.nn.field import InvariantProducts, ScalarModulation
 from mace_torch.nn.fixed_point_scf import ScalarBilinear
-from mace_torch.nn.interaction import ResidualInteractionBlock, _radial_network
+from mace_torch.nn.interaction import ResidualInteractionBlock
 from mace_torch.nn.product_basis import EquivariantProductBasisBlock
 
 
@@ -42,7 +42,7 @@ class InvariantActivation(nn.Module):
         self.mlp = (
             None
             if kind == "none"
-            else _radial_network(
+            else require_built(
                 backend,
                 RadialMLPSpec(
                     channels=(channels, channels)
@@ -324,11 +324,15 @@ class ManyBodyResponse(nn.Module):
             else None
         )
         self.mixer = FeatureMixer(
-            backend, layout.expanded_irreps(target, channels), nodes, mixer, precision
+            backend,
+            str(Irreps.parse(target).with_channels(channels)),
+            nodes,
+            mixer,
+            precision,
         )
         self.node_mixer = FeatureMixer(
             backend,
-            layout.expanded_irreps(target, channels),
+            str(Irreps.parse(target).with_channels(channels)),
             nodes,
             node_mixer,
             precision,
@@ -505,7 +509,7 @@ class NonlinearElectronEnergy(nn.Module):
             self.field = linear(backend, potential, nodes, precision, True)
             self.charge_products = InvariantProducts(nodes, feature_layout=self.layout)
             self.field_products = InvariantProducts(nodes, feature_layout=self.layout)
-            self.mlp = _radial_network(
+            self.mlp = require_built(
                 backend,
                 RadialMLPSpec(
                     channels=(channels, 128, 128, 128, 1),

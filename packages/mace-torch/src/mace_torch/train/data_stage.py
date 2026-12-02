@@ -27,7 +27,6 @@ from mace_core.config.precision import DEFAULT_PRECISION, PrecisionConfig
 from mace_core.config.resolved import ResolvedConfig
 from mace_core.data import (
     Configuration,
-    DatasetStatistics,
     InMemoryBackend,
     KeySpecification,
     compute_statistics,
@@ -35,7 +34,6 @@ from mace_core.data import (
     random_train_valid_split,
     resolve_e0s,
 )
-from mace_core.data.backends.xyz import SUFFIXES as XYZ_SUFFIXES
 from mace_core.data.e0_resolution import E0Provenance, EnergyPredictor
 from mace_core.data.normalization import compute_normalization
 from mace_core.data.xyz import ISOLATED_ATOM_CONFIG_TYPE
@@ -60,6 +58,9 @@ from mace_torch.finetune.subselect import (
     select,
     split_by_filter,
 )
+from mace_torch.models.build import ModelStatistics, model_statistics
+from mace_torch.models.registry import model_inputs
+from mace_torch.neighbors import resolve_neighbor_backend
 from mace_torch.train.contracts import DataBundle
 from mace_torch.train.loaders import build_training_loader
 
@@ -76,6 +77,10 @@ logger = logging.getLogger(__name__)
 
 class DataStageError(RuntimeError):
     """The data cannot be turned into a bundle a model could be built from."""
+
+
+#: The suffixes of an extended-XYZ file, as the XYZ backend claims them.
+_XYZ_SUFFIXES = (".xyz", ".extxyz")
 
 
 def run_data_stage(
@@ -218,66 +223,38 @@ def run_data_stage(
     resolved = ResolvedE0s(
         {name: dict(values) for name, values in e0s.items()},
     )
-    # `none` is a decision about the model, not about the dataset: the spread
-    # is still measured, and the model stage is what ignores it and uses one.
-    # Measuring nothing instead would leave a checkpoint unable to say what the
-    # data looked like.
-    measured = "std" if config.model.scaling == "none" else config.model.scaling
-    if not reads_energy:
-        # The one spread a model without an energy has data for.
-        measured = "rms_dipoles" if "dipole" in config.model.observables else "none"
-    elif set(config.model.normalization.get("energy", {})) == set(heads):
-        # Every energy head has its own recipe; the aggregate is used only
-        # for neighbour counts and must not require unrequested forces.
-        measured = "none"
-    energies = _average_e0s(e0s, z_table) if reads_energy else {}
+    # Measured per head, against each head's own E0s, whatever the model then
+    # normalises by: a checkpoint records what the data looked like. The
+    # neighbour normalisation is the joint count over every head.
     if config.data.statistics_file is None:
-        statistics = compute_statistics(
-            InMemoryBackend(train),
-            list(z_table.zs),
-            config.model.r_max,
-            energies,
-            scaling=measured,
-        )
-    else:
-        from mace_core.data.backends.hdf5_legacy import read_legacy_statistics
-
-        path = config.data.statistics_file
-        try:
-            text = Path(path).read_text()
-            statistics = (
-                DatasetStatistics.from_json(text)
-                if "normalization_scale" in json.loads(text)
-                else read_legacy_statistics(path)
+        backend = InMemoryBackend(train, source="the training split")
+        neighbor_backend = resolve_neighbor_backend()
+        measured = {
+            name: compute_statistics(
+                backend,
+                [index for index, item in enumerate(train) if item.head == name],
+                cutoff=config.model.r_max,
+                # A model without an energy normalises by no energy statistic,
+                # and its heads carry no E0s to measure one against.
+                atomic_energies=(
+                    e0s[name] if reads_energy else dict.fromkeys(z_table.zs, 0.0)
+                ),
+                neighbor_backend=neighbor_backend,
             )
-        except Exception as failure:
-            raise DataStageError(f"data.statistics_file {path}: {failure}") from failure
-        expected: dict[str, object] = dict(
-            r_max=config.model.r_max,
-            atomic_numbers=list(z_table.zs),
-            atomic_energies=energies,
+            for name in heads
+        }
+        try:
+            statistics = model_statistics(measured, tuple(heads), config.model.scaling)
+        except ValueError as failure:
+            raise DataStageError(str(failure)) from failure
+    else:
+        statistics = _read_statistics(
+            Path(config.data.statistics_file),
+            config,
+            heads=tuple(heads),
+            atomic_energies=(e0s if reads_energy else {name: {} for name in heads}),
+            z_table=z_table,
         )
-        # Legacy statistics do not record their method. An unused scale does
-        # not constrain the run, but a known scale must match how it is used.
-        if (
-            measured != "none"
-            and config.model.scaling != "none"
-            and statistics.normalization_method is not None
-        ):
-            expected["normalization_method"] = measured
-        for name, value in expected.items():
-            if getattr(statistics, name) != value:
-                raise DataStageError(
-                    f"data.statistics_file {path}: {name} disagrees with the "
-                    "resolved data/model; regenerate statistics using these inputs"
-                )
-        for name in ("mean", "normalization_scale", "avg_num_neighbors"):
-            value = getattr(statistics, name)
-            if not math.isfinite(value) or (name != "mean" and value < 0):
-                raise DataStageError(
-                    f"data.statistics_file {path}: {name} must be finite"
-                    + (" and nonnegative" if name != "mean" else "")
-                )
 
     specs = target_specs(requested)
     head_names = tuple(heads)
@@ -293,7 +270,8 @@ def run_data_stage(
             z_table=z_table,
             targets=specs,
             heads=head_names,
-            features=config.model.feature_storages,
+            features=config.model.feature_declarations,
+            inputs=model_inputs(config.model),
             augmentations=augmentations if augment else (),
         )
 
@@ -580,7 +558,7 @@ def _reads_in_memory(head: HeadDataConfig) -> bool:
     if source is None:
         return False
     paths = source if isinstance(source, tuple) else (source,)
-    return all(path.suffix.lower() in XYZ_SUFFIXES for path in paths)
+    return all(path.suffix.lower() in _XYZ_SUFFIXES for path in paths)
 
 
 def _guard_ratio(
@@ -636,7 +614,12 @@ def _read(
     for path in source if isinstance(source, tuple) else (source,):
         try:
             dataset = open_dataset(
-                path, key_spec=key_spec, head=head, keep_isolated_atoms=True
+                path,
+                key_spec=key_spec,
+                head=head,
+                # A prepared dataset holds parsed structures, references
+                # included, and refuses a parsing option.
+                keep_isolated_atoms=not _holds_parsed_structures(str(path)),
             )
             if not len(dataset):
                 raise ValueError("the dataset holds no structures")
@@ -646,6 +629,15 @@ def _read(
                 f"head {head!r} could not read {path}: {failure}"
             ) from failure
     return items
+
+
+def _holds_parsed_structures(path: str) -> bool:
+    """Whether ``path`` is a prepared dataset, of shards or of the frozen
+    preparation's files, whose structures were parsed when it was written."""
+    from mace_core.data.backends.hdf5 import HDF5Backend
+    from mace_core.data.backends.hdf5_legacy import LegacyHDF5Backend
+
+    return HDF5Backend.sniff(path) or LegacyHDF5Backend.sniff(path)
 
 
 def _type_weighted(
@@ -702,6 +694,83 @@ def _test_sets(
                     f"data.test_dir {directory}: {failure}"
                 ) from failure
     return sets
+
+
+def _read_statistics(
+    path: Path,
+    config: ResolvedConfig,
+    *,
+    heads: tuple[str, ...],
+    atomic_energies: Mapping[str, Mapping[int, float]],
+    z_table: AtomicNumberTable,
+) -> ModelStatistics:
+    """The statistics a prepared dataset recorded, checked against the run.
+
+    Either the measured :class:`~mace_core.data.DatasetStatistics` that
+    ``mace data prepare`` writes, for a run of one head, or the frozen
+    preparation's ``statistics.json``.
+
+    Raises:
+        DataStageError: naming the file and the first field that disagrees
+            with the resolved run, or that is not finite.
+    """
+    from mace_core.data import DatasetStatistics
+    from mace_core.data.backends.hdf5_legacy import read_legacy_statistics
+
+    def disagree(name: str) -> DataStageError:
+        return DataStageError(
+            f"data.statistics_file {path}: {name} disagrees with the resolved "
+            "data/model; regenerate statistics using these inputs"
+        )
+
+    try:
+        payload = json.loads(path.read_text())
+    except Exception as failure:
+        raise DataStageError(f"data.statistics_file {path}: {failure}") from failure
+    if "n_edges" in payload:
+        if len(heads) != 1:
+            raise DataStageError(
+                f"data.statistics_file {path} measures one head; the run has "
+                f"{list(heads)}. Measure each head, or leave the file out."
+            )
+        try:
+            measured = DatasetStatistics.model_validate(payload)
+        except ValueError as failure:
+            raise DataStageError(f"data.statistics_file {path}: {failure}") from failure
+        if measured.cutoff != config.model.r_max:
+            raise disagree("cutoff")
+        if measured.atomic_energies != dict(atomic_energies[heads[0]]):
+            raise disagree("atomic_energies")
+        try:
+            return model_statistics({heads[0]: measured}, heads, config.model.scaling)
+        except ValueError as failure:
+            raise DataStageError(f"data.statistics_file {path}: {failure}") from failure
+    try:
+        legacy = read_legacy_statistics(path)
+    except Exception as failure:
+        raise DataStageError(f"data.statistics_file {path}: {failure}") from failure
+    expected: dict[str, object] = dict(
+        cutoff=config.model.r_max,
+        atomic_numbers=list(z_table.zs),
+        atomic_energies=_average_e0s(
+            {name: dict(values) for name, values in atomic_energies.items()}, z_table
+        )
+        if all(atomic_energies.values())
+        else {},
+    )
+    for name, value in expected.items():
+        if getattr(legacy, name) != value:
+            raise disagree(name)
+    for name in ("mean", "std", "avg_num_neighbors"):
+        value = getattr(legacy, name)
+        if not math.isfinite(value) or (name != "mean" and value < 0):
+            raise DataStageError(
+                f"data.statistics_file {path}: {name} must be finite"
+                + (" and nonnegative" if name != "mean" else "")
+            )
+    return ModelStatistics(
+        avg_num_neighbors=legacy.avg_num_neighbors, scale=legacy.std, shift=legacy.mean
+    )
 
 
 def _average_e0s(

@@ -16,12 +16,11 @@ import pytest
 import torch
 from conftest import fp64_only
 from mace_core.config.resolved import ResolvedConfig
-from mace_core.data.backend import DatasetStatistics
 from mace_core.elements import AtomicNumberTable, ResolvedE0s
 from mace_core.observables import DEFAULT_CATALOGUE
 from mace_torch.finetune.freeze import FREEZE_LEVELS, freeze, frozen_groups
 from mace_torch.finetune.lora import inject_lora, merge_lora
-from mace_torch.models.build import build_model
+from mace_torch.models.build import ModelStatistics, build_model
 from mace_torch.serialization import canonical_state
 from mace_torch.train.optimizers import parameter_groups
 
@@ -78,7 +77,7 @@ def model(seed=0, embedding_readout=False):
         z_table=AtomicNumberTable([1, 8]),
         heads=("a",),
         e0s=ResolvedE0s({"a": {1: -13.6, 8: -2040.0}}),
-        statistics=DatasetStatistics(avg_num_neighbors=2.0, normalization_scale=1.0),
+        statistics=ModelStatistics(avg_num_neighbors=2.0, scale=1.0),
     )
     return engine, config
 
@@ -87,7 +86,9 @@ def graph(rotation=None):
     positions = WATER if rotation is None else WATER @ rotation.T
     from mace_torch_engine_fixtures import build_graph
 
-    return build_graph(positions, [8, 1, 1])
+    # The total charge is the graph feature the embedding-readout model
+    # declares; the other models ignore it.
+    return {**build_graph(positions, [8, 1, 1]), "total_charge": torch.zeros(1)}
 
 
 def energy(engine, rotation=None):
@@ -151,7 +152,7 @@ def test_only_the_adapters_receive_gradients():
 def test_every_linear_map_and_radial_network_is_adapted():
     engine, _ = model()
     adapted = inject_lora(engine)
-    assert any(path.endswith("node_embedding.weight") for path in adapted)
+    assert any(path.endswith("element_embedding.weight") for path in adapted)
     assert any(".radial_mlp.weights." in path for path in adapted)
     assert any(".readouts." in path for path in adapted)
 

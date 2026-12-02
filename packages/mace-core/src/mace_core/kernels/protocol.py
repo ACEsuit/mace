@@ -1,13 +1,35 @@
-"""Framework-independent kernel factories, resolved once at model build time.
+"""The contract a kernel backend implements.
 
-Each factory takes a kernel specification and returns an op bound into the model tree;
-forward calls perform no backend lookup. The op set is closed. Spherical
-harmonics, radial bases and radial MLPs may use reference implementations;
-fused convolution is negotiated through the span factory.
+Generic over the tensor type, so the same contract serves torch and jax and
+this module imports neither. The pattern is the one
+:class:`~mace_core.outputs.MACEOutput` uses, and it has to work with no
+framework installed at all.
 
-Weight-owning ops implement ``InternalWeights``: canonical checkpoint I/O and
-a fresh draw for training from scratch. Zero-only initialization can prevent
-learning and does not satisfy that contract.
+**Factories, not calls.** Every method takes a kernel specification and returns an op.
+The resolution happens once, at model build time, and the op is frozen into the
+module tree. Nothing in this file is reachable from ``forward``: no dtype
+check, no device check, no ``isinstance``, no lookup. That is the difference
+between this and the frozen tree's dispatch, which branches inside the
+interaction blocks on whether an attribute happens to be set.
+
+**The op set is closed.** It is exactly the operations that differ between
+backends, and it does not grow to accommodate one. Three of them are
+reference-only: a backend *may* override them and is not required to, and
+declining is a normal answer rather than a failure. Spherical harmonics and the
+radial basis are cheap closed forms. The radial MLP is a few dense matrix
+products that the framework already runs well on its own; what a backend gains
+from it is fusing it into the convolution, which is a span and is negotiated
+through the span factory, handed both kernel specifications.
+
+**Four of the ops hold their own weights**, and those four have a contract of
+their own: they read and write the canonical layout, and they can draw a fresh
+set. The radial basis reads and writes its tensors too when its specification
+makes it trainable, and draws nothing: it starts where the specification puts
+it. The draw is not an optimization. An op that allocates zeros
+and waits to be loaded is correct for every use that loads a checkpoint, and it
+builds a model that cannot be trained from scratch: the product of zero-valued
+tensors is zero, so is its gradient, and the run finishes and reports a model
+that never moved.
 """
 
 from __future__ import annotations
@@ -30,6 +52,7 @@ __all__ = [
     "DISPATCHED_OPS",
     "INTERNAL_WEIGHT_OPS",
     "REFERENCE_ONLY_OPS",
+    "CanonicalState",
     "InternalWeights",
     "KernelBackend",
     "TensorT",
@@ -66,21 +89,39 @@ INTERNAL_WEIGHT_OPS: frozenset[str] = frozenset(
 
 
 @runtime_checkable
-class InternalWeights(Protocol):
-    """What an op that owns its weights provides beyond computing.
+class CanonicalState(Protocol):
+    """What a module that holds tensors a model saves provides.
 
-    The canonical pair is called only at the checkpoint boundary, never in
-    ``forward``. The draw is called once, when a model is built to be trained
-    rather than loaded.
+    Every tensor a model saves is returned by the ``to_canonical`` of exactly
+    one module, the module that uses it: a learned value, or a fitted one,
+    computed from the data or inherited from a foundation model, such as the
+    average neighbour count. What the config fixes is rebuilt from it when the
+    module is built, and is not saved. A module of the model itself implements
+    this as an op does; a module whose tensors are all rebuilt does not.
+
+    The pair is called only at the checkpoint boundary, never in ``forward``.
     """
 
     def to_canonical(self) -> Any:
-        """This op's weights in the canonical layout, as a mapping of names."""
+        """This module's saved tensors in the canonical layout, by name.
+
+        Empty when the module saves nothing in this configuration, such as a
+        radial basis that is not trainable.
+        """
         ...
 
     def load_canonical(self, state: Any) -> None:
-        """Put canonical weights back. The inverse of :meth:`to_canonical`."""
+        """Put saved tensors back. The inverse of :meth:`to_canonical`."""
         ...
+
+
+@runtime_checkable
+class InternalWeights(CanonicalState, Protocol):
+    """What an op that owns its weights provides beyond its saved state.
+
+    The draw is called once, when a model is built to be trained rather than
+    loaded.
+    """
 
     def initialize_weights(self, seed: int) -> None:
         """Draw a fresh set, in the canonical layout and at the canonical scale.
@@ -117,7 +158,7 @@ class KernelBackend(Protocol):
         ...
 
     def make_linear(self, kernel_spec: LinearSpec) -> Any:
-        """An equivariant linear map, with the specified bias."""
+        """An equivariant linear map, with a bias if the specification has one."""
         ...
 
     def make_channelwise_tp_conv(self, kernel_spec: ChannelwiseTPConvSpec) -> Any:
@@ -130,7 +171,7 @@ class KernelBackend(Protocol):
         ...
 
     def make_symmetric_contraction(self, kernel_spec: SymmetricContractionSpec) -> Any:
-        """The many-body contraction over the specified basis."""
+        """The many-body contraction, over the basis the specification records."""
         ...
 
     def make_fully_connected_tp(self, kernel_spec: FullyConnectedTPSpec) -> Any:
@@ -173,7 +214,11 @@ class KernelBackend(Protocol):
         ...
 
     def make_interaction_layer(self, kernel_specs: tuple[Any, ...]) -> Any | None:
-        """A stateless fused span for the supplied specifications, or ``None``.
+        """A whole interaction layer in one kernel, or ``None``.
+
+        The optional span factory. A backend that can fuse further than one op
+        at a time says so here; ``None`` means the layer is built op by op, and
+        that is the normal answer.
 
         ``EdgeConvolutionSpan`` describes the standard radial/harmonic/convolution
         tuple. Unsupported tuples, including the empty tuple, return ``None``

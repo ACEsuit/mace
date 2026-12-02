@@ -32,11 +32,11 @@ def test_gated_dielectric_training_and_backend_reload(tmp_path, fitting_configs,
         prepared.append(atoms)
     write(source, prepared)
     document = {
-        'runtime': {'name': 'fit', 'seed': 5, 'device': 'cuda'},
+        'runtime': {'name': 'fit', 'seed': 5, 'device': 'cuda', 'backend': train_backend},
         'precision': {'model': 'float64'},
         'data': {'heads': {'target': {'train_file': str(source)}},
                  'valid_fraction': 0.1, 'pin_memory': False},
-        'model': {'model': 'dielectric', 'backend': train_backend,
+        'model': {'model': 'dielectric',
                   'observables': ['dipole', 'polarizability'], 'r_max': 3.5,
                   'num_interactions': 2, 'num_channels': 8,
                   'hidden_irreps': '0e+1o+2e', 'max_ell': 2, 'correlation': 3,
@@ -52,7 +52,7 @@ def test_gated_dielectric_training_and_backend_reload(tmp_path, fitting_configs,
     assert all(np.isfinite(row['loss']) for row in records if 'loss' in row)
     checkpoint = tmp_path / 'trained/fit.safetensors'
     metadata = json.loads(checkpoint.with_suffix('.json').read_text())
-    assert metadata['config']['config']['resolved']['model']['backend'] == train_backend
+    assert metadata['config']['config']['resolved']['runtime']['backend'] == train_backend
     rotation, _ = np.linalg.qr(np.random.default_rng(19).normal(size=(3, 3)))
     assert np.linalg.det(rotation) > 0
     baseline = None
@@ -63,12 +63,13 @@ def test_gated_dielectric_training_and_backend_reload(tmp_path, fitting_configs,
                                    rtol=FP64_ACCELERATED_BACKEND.rtol)
 
     for device, backend in [('cpu', 'reference'), ('cuda', 'reference'), ('cuda', 'cueq')]:
-        # Backend choice is build-time metadata; the weight file is identical.
+        # The backend is chosen when the model is built; the weight file is identical.
         target = tmp_path / f'{device}-{backend}.safetensors'
         shutil.copyfile(checkpoint, target)
-        metadata['config']['config']['resolved']['model']['backend'] = backend
         target.with_suffix('.json').write_text(json.dumps(metadata))
-        calculator = MACECalculator(model_paths=target, device=device, head='target')
+        calculator = MACECalculator(
+            model_paths=target, device=device, head='target', backend=backend
+        )
         called = set()
         ops = {name: module for name, module in calculator.models[0].engine.named_modules()
                if type(module).__name__.startswith('CuEq')}

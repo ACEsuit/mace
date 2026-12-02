@@ -170,11 +170,10 @@ def test_every_old_row_is_carried_with_the_new_raw_weight_normalization(
             carried = new[path][name]
             if carried.shape == value.shape:
                 assert torch.equal(carried, value), f"{path}:{name}"
-            elif path.endswith("node_embedding"):
-                assert torch.equal(
-                    carried.reshape(-1, 3)[:, rows],
-                    value.reshape(-1, 2) * (3 / 2) ** 0.5,
-                )
+            elif path.endswith("element_embedding") and name == "atomic_numbers":
+                assert carried.tolist() == [1, 6, 8]
+            elif path.endswith("element_embedding"):
+                assert torch.equal(carried[rows], value * (3 / 2) ** 0.5)
             elif path.endswith("energy_readout"):
                 assert torch.equal(carried[:, rows], value), f"{path}:{name}"
             elif path.endswith(".skip"):
@@ -195,11 +194,10 @@ def carbon_rows(path):
     rows = {}
     for op, tensors in state.items():
         for name, value in tensors.items():
-            if op.endswith("node_embedding") and name == "weight":
-                rows[f"{op}:{name}"] = value.reshape(-1, 3)[:, 1]
-            elif (
-                op.endswith(".skip") or op.endswith(".contraction")
-            ) and name == "weight":
+            if (op.endswith("element_embedding") and name == "weight") or (
+                (op.endswith(".skip") or op.endswith(".contraction"))
+                and name == "weight"
+            ):
                 rows[f"{op}:{name}"] = value[1]
     return rows
 
@@ -224,10 +222,11 @@ def test_a_copied_element_starts_as_its_donor(foundation, tmp_path):
         if "weight" not in tensors:
             continue
         value = tensors["weight"]
-        if op.endswith("node_embedding"):
-            grid = value.reshape(-1, 3)
-            assert torch.equal(grid[:, 1], grid[:, 2])
-        elif op.endswith(".skip") or op.endswith(".contraction"):
+        if (
+            op.endswith("element_embedding")
+            or op.endswith(".skip")
+            or op.endswith(".contraction")
+        ):
             assert torch.equal(value[1], value[2])
     assert load_deployed(path).e0s["pbe"][6] == CARBON
 

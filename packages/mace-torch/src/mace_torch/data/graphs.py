@@ -6,16 +6,16 @@ against. They are built together here, in one pass over the structure, because
 they have to agree: a graph whose nodes were reordered against its forces is a
 run that trains on noise and reports nothing.
 
-**The two are kept apart.** The graph is exactly the schema in
-:mod:`mace_core.graph`, which is the model's input and nothing else; the
-reference values live beside it. The frozen tree puts both in one object and
-then has to remember which keys the model may read, which is how a label
-reaches a forward pass.
+**The two are kept apart.** The graph is exactly what its
+:class:`~mace_core.graph.GraphLayout` declares, the model's input and nothing
+else; the reference values live beside it. The frozen tree puts both in one
+object and then has to remember which keys the model may read, which is how a
+label reaches a forward pass.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from math import prod
 
@@ -23,19 +23,26 @@ import numpy as np
 from mace_core.data.configuration import Configuration
 from mace_core.elements import AtomicNumberTable
 from mace_core.elements.default_keys import DefaultKeys, Storage
-from mace_core.graph import GRAPH_SCHEMA, graph_sample
-from mace_core.neighbors import NeighborListBackend
-from mace_core.observables import RequestedOutputs, irreps_dimension
+from mace_core.graph import GRAPH_CORE, GraphLayout, graph_layout, graph_sample
+from mace_core.graph.layout import ENGINE_INPUTS, FloatDtype
+from mace_core.neighbors import NeighborListBackend, get_neighborhood
+from mace_core.observables import InputSpec, RequestedOutputs, irreps_dimension
 
 from mace_torch.neighbors import resolve_neighbor_backend
 
 __all__ = [
+    "FeatureDeclaration",
     "MissingTargetError",
     "TargetSpec",
     "graph_from_configuration",
+    "layout_for",
     "target_specs",
     "targets_from_configuration",
 ]
+
+#: An embedding feature as a caller declares it: where it is stored, alone for
+#: one number per atom or structure, or with the shape of one value.
+FeatureDeclaration = Storage | tuple[Storage, Sequence[int]]
 
 
 class MissingTargetError(KeyError):
@@ -54,14 +61,12 @@ class TargetSpec:
             right dtype and the wrong length.
         value_shape: Shape of one atom's or structure's value. Missing labels
             use the same shape with zero weight. A scalar has shape ``()``.
-        output_row_axis: The model output's atom/graph axis. Training labels
-            always put rows first; tensor responses from the engine put them second.
+            Labels and model outputs both put the atom or structure rows first.
     """
 
     name: str
     per_atom: bool
     value_shape: tuple[int, ...]
-    output_row_axis: int = 0
 
 
 def target_specs(requested: RequestedOutputs) -> tuple[TargetSpec, ...]:
@@ -101,7 +106,6 @@ def target_specs(requested: RequestedOutputs) -> tuple[TargetSpec, ...]:
                         name,
                         requested.per_atom_derivative(request.wrt, observable),
                         shape,
-                        0 if observable.is_scalar else 1,
                     )
                 )
     return tuple(specs)
@@ -110,10 +114,11 @@ def target_specs(requested: RequestedOutputs) -> tuple[TargetSpec, ...]:
 def _input_shape(requested: RequestedOutputs, name: str) -> tuple[int, ...]:
     """A gradient's trailing axes, including Cartesian strain and matrix inputs."""
     graph_key = {"pos": "positions", "strain": "displacement"}.get(name, name)
-    if graph_key in GRAPH_SCHEMA:
-        shape = GRAPH_SCHEMA[graph_key].shape[1:]
-        if all(isinstance(size, int) for size in shape):
-            return tuple(int(size) for size in shape)
+    if graph_key in GRAPH_CORE:
+        return tuple(int(size) for size in GRAPH_CORE[graph_key].shape[1:])
+    conventions = {key.convention_name: key.value_shape for key in DefaultKeys}
+    if name in conventions:
+        return conventions[name]
     for spec in requested.inputs:
         if spec.name == name:
             dimension = irreps_dimension(spec.irreps, observable=name)
@@ -124,43 +129,86 @@ def _input_shape(requested: RequestedOutputs, name: str) -> tuple[int, ...]:
     )
 
 
+def layout_for(
+    z_table: AtomicNumberTable,
+    *,
+    cutoff: float,
+    heads: Sequence[str],
+    float_dtype: FloatDtype = "float64",
+    inputs: Iterable[InputSpec] = (),
+    features: Mapping[str, FeatureDeclaration] | None = None,
+) -> GraphLayout:
+    """The graph layout of a run: the model's element table, cutoff and heads,
+    the inputs it reads and its embedding features. Labels are not in it; the
+    targets are built beside the graph by :func:`targets_from_configuration`.
+
+    An input the derivative engine creates (``pos``, ``strain``) is left out,
+    and so is an input also declared as a feature, which the feature carries.
+    """
+    declared = {
+        name: (value, ()) if isinstance(value, str) else (value[0], tuple(value[1]))
+        for name, value in (features or {}).items()
+    }
+    return graph_layout(
+        z_table.zs,
+        cutoff=cutoff,
+        heads=tuple(heads),
+        float_dtype=float_dtype,
+        inputs=[
+            spec
+            for spec in inputs
+            if spec.name not in ENGINE_INPUTS and spec.name not in declared
+        ],
+        features=declared,
+    )
+
+
 def graph_from_configuration(
     configuration: Configuration,
     *,
     cutoff: float,
     z_table: AtomicNumberTable,
     head: int = 0,
-    weight: float = 1.0,
-    features: Mapping[str, Storage] | None = None,
+    features: Mapping[str, FeatureDeclaration] | None = None,
+    inputs: Iterable[InputSpec] = (),
     neighbor_backend: NeighborListBackend | None = None,
+    layout: GraphLayout | None = None,
 ) -> dict[str, np.ndarray]:
-    """One structure's contribution to a batch, as the schema declares it.
+    """One structure's graph, as its layout declares it.
 
     Args:
         configuration: The parsed structure.
         cutoff: The neighbour radius, in Angstrom.
         z_table: The element table. Present so that an element the model was
-            not built for is refused here rather than indexing out of the
-            one-hot at the first forward.
+            not built for is refused here rather than at the first forward.
         head: Which head this structure belongs to, as a position in the
             model's head list.
-        weight: Its weight in the loss.
-        features: Custom input storage. A declared input missing from the
-            structure is refused; it has no schema default.
+        features: The embedding features, by name. A declared feature missing
+            from the structure is refused; it has no default.
+        inputs: The inputs the model reads. A structure without a value for
+            one carries its absent value.
+        neighbor_backend: The resolved neighbour-list backend.
+        layout: The run's layout, used instead of one built from the
+            arguments above.
 
     Raises:
-        ValueError: If the structure holds an element the table does not.
+        SampleError: if the structure cannot become a sample, naming it.
     """
-    from dataclasses import replace
-
-    sample = graph_sample(
-        replace(configuration, weight=weight),
-        atomic_number_table=z_table,
+    layout = layout or layout_for(
+        z_table,
         cutoff=cutoff,
         heads=(configuration.head,),
+        inputs=inputs,
         features=features,
-        neighbor_backend=neighbor_backend or resolve_neighbor_backend(),
     )
+    neighbors = get_neighborhood(
+        configuration.positions,
+        layout.cutoff,
+        pbc=configuration.pbc,
+        cell=configuration.cell,
+        backend=neighbor_backend or resolve_neighbor_backend(),
+    )
+    sample, _ = graph_sample(configuration, neighbors, layout)
     sample["head"] = np.int64(head)
     return sample
 

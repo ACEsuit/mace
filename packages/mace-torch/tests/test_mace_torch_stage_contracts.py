@@ -12,11 +12,11 @@ import dataclasses
 from unittest.mock import Mock
 
 import pytest
-from mace_core.data.backend import DatasetStatistics
 from mace_core.data.e0_resolution import E0Provenance
 from mace_core.elements import AtomicNumberTable, ResolvedE0s
 from mace_core.metadata import ConfigRecord, ModelMetadata, Provenance
 from mace_core.observables import RequestedOutputs
+from mace_torch.models.build import ModelStatistics
 from mace_torch.train.contracts import BuiltModel, DataBundle, EpochRecord, TrainedModel
 from mace_torch.train.loaders import TrainingLoader
 from torch import nn
@@ -24,13 +24,10 @@ from torch.utils.data import DataLoader, Dataset
 
 Z_TABLE = AtomicNumberTable([1, 8])
 
-STATISTICS = DatasetStatistics(
-    atomic_energies={1: -13.6, 8: -2040.0},
+STATISTICS = ModelStatistics(
     avg_num_neighbors=6.0,
-    mean=-0.5,
-    normalization_scale=0.25,
-    atomic_numbers=[1, 8],
-    r_max=5.0,
+    shift=-0.5,
+    scale=0.25,
 )
 
 

@@ -42,7 +42,7 @@ from mace_core.kernels.canonical import linear_weight_table
 from mace_core.kernels.specs import FullyConnectedTPSpec, LinearSpec
 from torch import Tensor, nn
 
-from mace_torch.canonical import canonical_modules
+from mace_torch.kernels.canonical import canonical_modules
 from mace_torch.models import ObservableReadout
 from mace_torch.serialization import (
     canonical_metadata,
@@ -257,6 +257,15 @@ def transfer_foundation(
                 "bias": found["bias"][sources].clone()
                 if found["bias"].numel()
                 else found["bias"].clone(),
+            }
+        elif path.endswith("element_embedding"):
+            # The rows are the elements; the forward divides by the square
+            # root of their count, so the kept rows are rescaled to compute
+            # what they did.
+            state[path] = {
+                "atomic_numbers": tensors["atomic_numbers"].clone(),
+                "weight": found["weight"][rows].clone()
+                * (len(rows) / len(foundation_elements)) ** 0.5,
             }
         elif path.endswith(
             ("node_embedding", "sender_embedding", "receiver_embedding")

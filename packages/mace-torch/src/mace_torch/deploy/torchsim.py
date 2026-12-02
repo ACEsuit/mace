@@ -15,13 +15,14 @@ import numpy as np
 import torch
 from mace_core.config.precision import PrecisionConfig
 from mace_core.data.configuration import Configuration
-from mace_core.graph import GRAPH_SCHEMA, FixedPadding, NoPadding, PaddingInfo
+from mace_core.graph import FixedPadding, GraphInfo, NoPadding, unpad_outputs
 from mace_core.neighbors import NeighborListConfig
 from mace_core.observables import DEFAULT_CATALOGUE
 from torch_sim.models.interface import ModelInterface  # ty: ignore[unresolved-import]
 
+from mace_torch.data.graphs import layout_for
 from mace_torch.deploy.loader import DeployError, load_deployed
-from mace_torch.graph import build_batch, pad_batch, unpad_outputs
+from mace_torch.graph import build_batch, pad_batch
 from mace_torch.neighbors import resolve_neighbor_provider
 
 
@@ -88,7 +89,7 @@ class MaceTorchSimModel(ModelInterface):
                 mode=compile_mode, backend=compile_backend
             )
 
-    def _graph(self, state) -> tuple[dict[str, Any], PaddingInfo]:
+    def _graph(self, state) -> tuple[dict[str, Any], GraphInfo]:
         if state.device != self.device:
             raise ValueError(
                 f"state device {state.device} differs from model device {self.device}"
@@ -127,34 +128,32 @@ class MaceTorchSimModel(ModelInterface):
                     pbc=tuple(pbc[index]),
                     head=self.head,
                     properties={
-                        spec.name: properties[spec.name][start:end]
-                        if spec.per_atom
-                        else properties[spec.name][index]
+                        spec.name: (
+                            None
+                            if spec.name not in properties
+                            else properties[spec.name][start:end]
+                            if spec.per_atom
+                            else properties[spec.name][index]
+                        )
                         for spec in self.input_specs
-                        if spec.name in properties
                     },
                 )
             )
             start = end
-        features = dict(self.deployed.config.model.feature_storages)
-        # Custom differentiable inputs need the same declared row as embedded
-        # features, even when no embedding consumes them.
-        features.update(
-            {
-                spec.name: "atom" if spec.per_atom else "graph"
-                for spec in self.input_specs
-                if spec.name not in GRAPH_SCHEMA and spec.name in properties
-            }
-        )
-        graph = build_batch(
-            configurations,
-            atomic_number_table=self.deployed.z_table,
+        layout = layout_for(
+            self.deployed.z_table,
             cutoff=self.deployed.r_max,
-            neighbor_backend=self.neighbors,
             heads=self.deployed.heads,
-            features=features,
-            dtype=self.dtype,
+            float_dtype=self.deployed.config.precision.model,
+            inputs=self.input_specs,
+            features=self.deployed.config.model.feature_declarations,
+        )
+        graph, _, info = build_batch(
+            configurations,
+            layout,
+            neighbor_backend=self.neighbors,
             device=self.device,
+            check=False,
         )
         displacement = getattr(state, "displacement", None)
         if displacement is not None:
@@ -172,18 +171,12 @@ class MaceTorchSimModel(ModelInterface):
 
                 policy = FixedPadding(
                     nodes_budget=bucket(len(numbers) + 1),
-                    edges_budget=bucket(graph["edge_index"].shape[1]),
+                    edges_budget=bucket(info.num_edges),
                     graphs_budget=bucket(len(counts) + 1),
                 )
             else:
                 policy = NoPadding()
-        return pad_batch(
-            graph,
-            policy,
-            self.deployed.r_max,
-            atomic_number_table=self.deployed.z_table,
-            features=features,
-        )
+        return pad_batch(graph, info, policy, layout)
 
     @torch.inference_mode(False)
     def forward(self, state, **kwargs) -> dict[str, torch.Tensor]:

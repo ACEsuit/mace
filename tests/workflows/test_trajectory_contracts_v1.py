@@ -42,11 +42,11 @@ def test_recipe_training_and_resume(tmp_path, fitting_configs, request, recipe, 
     observables = ["dipole", "polarizability"] if recipe == "dielectric" else (
         ["dipole"] if recipe == "dipole" else ["energy", "forces", "stress"])
     document = {
-        "runtime": {"name": "fit", "seed": 5, "device": device},
+        "runtime": {"name": "fit", "seed": 5, "device": device, "backend": backend},
         "precision": {"model": "float64"},
         "data": {"heads": {}, "valid_fraction": 0.2, "pin_memory": False},
         "model": {"model": recipe if recipe in ("dipole", "dielectric") else "scale_shift",
-                  "backend": backend, "observables": observables, "r_max": 3.5,
+                  "observables": observables, "r_max": 3.5,
                   "num_channels": 4, "hidden_irreps": "0e+1o+2e", "max_ell": 2,
                   "correlation": 3, "readout": {"mlp_irreps": "4x0e+4x1o+4x2e"}},
         "training": {"max_num_epochs": 2, "batch_size": 5, "valid_batch_size": 5,
@@ -74,7 +74,7 @@ def test_recipe_training_and_resume(tmp_path, fitting_configs, request, recipe, 
         parent = load_deployed(path)
         source_head, = parent.heads
         document["finetune"] = {"foundation_model": str(path), "element_table": "data"}
-        document["model"] = {"backend": backend, "observables": observables}
+        document["model"] = {"observables": observables}
         for head in document["data"]["heads"].values():
             head.update(readout_from=source_head, e0s={"kind": "foundation", "head": source_head})
         del parent
@@ -96,7 +96,7 @@ def test_recipe_training_and_resume(tmp_path, fitting_configs, request, recipe, 
         run_flags = list(flags)
         if backend_flag and directory == "split":
             # Compare native CuEq training with the legacy flag plus resume.
-            settings["model"]["backend"] = "reference"
+            settings["runtime"]["backend"] = "reference"
             run_flags += [f"--{backend_flag}", "True"]
         config = tmp_path / f"{directory}.json"
         config.write_text(json.dumps(settings))
@@ -125,10 +125,10 @@ def test_recipe_training_and_resume(tmp_path, fitting_configs, request, recipe, 
     assert {row["epoch"] for row in records if row["mode"] == "opt"} == {0, 1}
     assert all(np.isfinite(row["loss"]) for row in records)
     assert {row["head"] for row in records if row["mode"] == "valid"} == set(names)
-    loaded = load_deployed(split / "fit.safetensors", device=device)
+    loaded = load_deployed(split / "fit.safetensors", device=device, backend=backend)
     assert set(loaded.heads) == set(names)
     assert loaded.config.model.clebsch_gordan_basis == "reduced"
-    assert loaded.config.model.backend == backend
+    assert loaded.config.runtime.backend == backend
     assert dict(loaded.config.loss.use_structure_weights) == document["loss"].get(
         "use_structure_weights", {}
     )

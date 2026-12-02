@@ -32,7 +32,7 @@ from mace_torch.backends.precision import constructed_in
 from mace_torch.models.energy import EnergyReadout
 from mace_torch.models.inputs import CHARGES, with_embedded_inputs
 from mace_torch.models.outputs import ENERGY_EXTRA_OBSERVABLES, MACEOutputs
-from mace_torch.nn.backbone import MACEBackbone
+from mace_torch.nn.backbone import MACEBackbone, NodeFeatures
 from mace_torch.nn.radial import ZBLBasis
 
 __all__ = ["MACEModel"]
@@ -154,7 +154,7 @@ class MACEModel(nn.Module):
 
     def forward(self, graph: Mapping[str, Any]) -> MACEOutput[Tensor]:
         """The declared observables. The graph is read and never written to."""
-        features = list(self.backbone(graph).layers)
+        features = self.backbone(graph)
         repulsion: Tensor | None = None
         if self.repulsion is not None:
             positions = graph["positions"]
@@ -174,9 +174,16 @@ class MACEModel(nn.Module):
         return self.transform_outputs(graph, features, output)
 
     def transform_outputs(
-        self, graph: Mapping[str, Any], layers: list[Tensor], output: MACEOutput[Tensor]
+        self,
+        graph: Mapping[str, Any],
+        features: NodeFeatures,
+        output: MACEOutput[Tensor],
     ) -> MACEOutput[Tensor]:
-        """Apply a model-specific physical coupling before energy derivatives."""
+        """Apply a model-specific physical coupling before energy derivatives.
+
+        ``features`` is what the backbone returned, its layers and the
+        elements it read.
+        """
         return output
 
     def canonical_components(self) -> dict[str, nn.Module | None]:

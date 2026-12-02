@@ -1,8 +1,9 @@
 """Training batches bind graph samples with the agreed torch collater.
 
-The graph follows ``mace_core.graph``: tensors carry numerical fields and host
-metadata records structure sizes, periodicity and padding. Element columns
-come from ``node_attrs`` and the graph count from ``ptr.shape[0] - 1``.
+The graph follows its :class:`~mace_core.graph.GraphLayout` and holds arrays
+only; the sizes travel beside it in a :class:`~mace_core.graph.GraphInfo`.
+The references, their per-property weights and each structure's own weight
+are the targets, kept apart from the graph.
 """
 
 from __future__ import annotations
@@ -14,15 +15,19 @@ from typing import Any
 
 import numpy as np
 import torch
-from mace_core.data.configuration import Configuration
+from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.elements import AtomicNumberTable
-from mace_core.elements.default_keys import Storage
+from mace_core.graph import GraphInfo, GraphLayout
+from mace_core.graph.layout import STRUCTURE_WEIGHT, FloatDtype
+from mace_core.observables import InputSpec
 from torch import Tensor
 from torch.utils.data import DataLoader, Dataset
 
 from mace_torch.data.graphs import (
+    FeatureDeclaration,
     TargetSpec,
     graph_from_configuration,
+    layout_for,
     targets_from_configuration,
 )
 from mace_torch.graph import collate
@@ -33,9 +38,33 @@ __all__ = [
     "Item",
     "TrainingBatch",
     "collate_training",
+    "float_dtype_name",
     "make_collate",
     "make_loader",
 ]
+
+
+_FLOAT_DTYPE_NAMES: dict[torch.dtype, FloatDtype] = {
+    torch.float16: "float16",
+    torch.bfloat16: "bfloat16",
+    torch.float32: "float32",
+    torch.float64: "float64",
+}
+
+
+def float_dtype_name(dtype: torch.dtype) -> FloatDtype:
+    """The layout's name for a torch floating point dtype.
+
+    Raises:
+        ValueError: for a dtype a graph layout cannot hold.
+    """
+    try:
+        return _FLOAT_DTYPE_NAMES[dtype]
+    except KeyError:
+        raise ValueError(
+            f"{dtype} is not a floating point dtype a graph is built at; "
+            f"expected one of {sorted(_FLOAT_DTYPE_NAMES.values())}"
+        ) from None
 
 
 @dataclass(frozen=True)
@@ -43,18 +72,20 @@ class TrainingBatch:
     """What one optimizer step reads.
 
     Attributes:
-        graph: The model's input, with schema fields and host metadata. The
-            graph count is derived from the pointer shape without a host read.
+        graph: The model's input, exactly the fields its layout declares.
         targets: Reference values by name, joined along the first axis.
         property_weights: How much each structure's value of each property
             counts, ``[n_graphs]`` per name. Zero where a structure carries no
             such value, which is what makes a partially labelled dataset train
-            without a mask anyone has to remember.
+            without a mask anyone has to remember. ``weight`` is the
+            structure's own weight, which every property's term carries.
+        info: The batch's sizes, on the host.
     """
 
     graph: dict[str, Any]
     targets: dict[str, Tensor]
     property_weights: dict[str, Tensor] = field(default_factory=dict)
+    info: GraphInfo | None = None
 
     def to(self, device: str | torch.device) -> TrainingBatch:
         """The same batch on another device."""
@@ -67,6 +98,7 @@ class TrainingBatch:
             property_weights={
                 name: value.to(device) for name, value in self.property_weights.items()
             },
+            info=self.info,
         )
 
     def pin_memory(self) -> TrainingBatch:
@@ -81,6 +113,7 @@ class TrainingBatch:
                 name: value.pin_memory()
                 for name, value in self.property_weights.items()
             },
+            info=self.info,
         )
 
 
@@ -92,40 +125,44 @@ Item = tuple[Mapping[str, np.ndarray], Mapping[str, np.ndarray], Mapping[str, fl
 
 def collate_training(
     items: Iterable[Item],
+    layout: GraphLayout,
     *,
-    float_dtype: str = "float64",
-    features: Mapping[str, Storage] | None = None,
+    float_dtype: FloatDtype | None = None,
 ) -> TrainingBatch:
     """Join structures into one batch.
 
     Args:
         items: Triples of graph, targets and per-property weights, as
-            :mod:`mace_torch.data.graphs` builds them.
-        float_dtype: What the floating fields are bound at.
-        features: Custom input names and their declared atom/graph storage.
+            :class:`GraphDataset` builds them. The weights carry the
+            structure's own weight under ``weight``, one when they do not.
+        layout: The layout the graphs were built with.
+        float_dtype: What the floating fields are bound at; the layout's when
+            ``None``.
     """
     items = list(items)
-    graph = collate(
-        [item[0] for item in items],
-        dtype=getattr(torch, float_dtype),
-        features=features,
-    )
+    if float_dtype is not None and float_dtype != layout.float_dtype:
+        layout = layout.model_copy(update={"float_dtype": float_dtype})
+    dtype = getattr(torch, layout.float_dtype)
+    graph, info = collate([item[0] for item in items], layout)
 
     names = list(items[0][1]) if items else []
     targets = {
         name: torch.as_tensor(
             np.concatenate([np.asarray(item[1][name]) for item in items], axis=0),
-            dtype=getattr(torch, float_dtype),
+            dtype=dtype,
         )
         for name in names
     }
     weights = {
-        name: torch.as_tensor(
-            [float(item[2][name]) for item in items], dtype=getattr(torch, float_dtype)
-        )
+        name: torch.as_tensor([float(item[2][name]) for item in items], dtype=dtype)
         for name in names
     }
-    return TrainingBatch(graph=graph, targets=targets, property_weights=weights)
+    weights[STRUCTURE_WEIGHT] = torch.as_tensor(
+        [float(item[2].get(STRUCTURE_WEIGHT, 1.0)) for item in items], dtype=dtype
+    )
+    return TrainingBatch(
+        graph=graph, targets=targets, property_weights=weights, info=info
+    )
 
 
 class GraphDataset(Dataset):
@@ -144,8 +181,9 @@ class GraphDataset(Dataset):
         cutoff: float,
         z_table: AtomicNumberTable,
         targets: Sequence[TargetSpec],
-        heads: Sequence[str] = ("default",),
-        features: Mapping[str, Storage] | None = None,
+        heads: Sequence[str] | None = None,
+        features: Mapping[str, FeatureDeclaration] | None = None,
+        inputs: Sequence[InputSpec] = (),
         augmentations: Sequence[Callable[[Configuration], Configuration]] = (),
     ) -> None:
         self.configurations = list(configurations)
@@ -157,7 +195,14 @@ class GraphDataset(Dataset):
         self.cutoff = cutoff
         self.z_table = z_table
         self.targets = tuple(targets)
-        self.head_index = {name: position for position, name in enumerate(heads)}
+        if heads is None:
+            # The structures' own heads, in the order they first appear.
+            heads = tuple(dict.fromkeys(c.head for c in self.configurations)) or (
+                DEFAULT_HEAD,
+            )
+        self.layout = layout_for(
+            z_table, cutoff=cutoff, heads=heads, inputs=inputs, features=features
+        )
 
     def __len__(self) -> int:
         return len(self.configurations)
@@ -166,31 +211,31 @@ class GraphDataset(Dataset):
         configuration = self.configurations[index]
         for augment in self.augmentations:
             configuration = augment(configuration)
-        head = self.head_index.get(configuration.head, 0)
         graph = graph_from_configuration(
             configuration,
             cutoff=self.cutoff,
             z_table=self.z_table,
-            head=head,
-            weight=float(configuration.weight),
-            features=self.features,
+            head=self.layout.heads.index(configuration.head),
             neighbor_backend=self.neighbor_backend,
+            layout=self.layout,
         )
         targets, weights = targets_from_configuration(
             configuration, self.targets, len(configuration.atomic_numbers)
         )
-        return graph, targets, weights
+        return (
+            graph,
+            targets,
+            {**weights, STRUCTURE_WEIGHT: float(configuration.weight)},
+        )
 
 
 def make_collate(
-    float_dtype: str = "float64",
-    *,
-    features: Mapping[str, Storage] | None = None,
+    layout: GraphLayout, float_dtype: FloatDtype | None = None
 ) -> Callable[[Iterable[Item]], TrainingBatch]:
-    """Bind dtype and feature storage for single- or multi-head loaders."""
+    """Bind the layout and the floating dtype for single- or multi-head loaders."""
 
     # A module-level callable survives spawn/forkserver worker serialization.
-    return partial(collate_training, float_dtype=float_dtype, features=features)
+    return partial(collate_training, layout=layout, float_dtype=float_dtype)
 
 
 def make_loader(
@@ -198,7 +243,7 @@ def make_loader(
     *,
     batch_size: int,
     shuffle: bool,
-    float_dtype: str = "float64",
+    float_dtype: FloatDtype = "float64",
     num_workers: int = 0,
     pin_memory: bool = False,
     drop_last: bool = False,
@@ -214,7 +259,7 @@ def make_loader(
         # frozen tree seeds its training loader the same way
         # (`mace/cli/run_train.py:778`).
         generator=torch.Generator().manual_seed(seed) if seed is not None else None,
-        collate_fn=make_collate(float_dtype, features=dataset.features),
+        collate_fn=make_collate(dataset.layout, float_dtype),
         num_workers=num_workers,
         pin_memory=pin_memory,
         drop_last=drop_last,

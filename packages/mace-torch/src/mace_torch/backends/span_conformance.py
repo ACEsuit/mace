@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import torch
+from mace_core.clebsch_gordan.irreps import Irreps
 from mace_core.config import (
     AgnesiTransformConfig,
     NoDistanceTransformConfig,
@@ -36,7 +37,7 @@ from mace_torch.backends.conformance import (
     _close,
     _rotation,
 )
-from mace_torch.backends.layout import Layout, expanded_irreps
+from mace_torch.backends.layout import Layout
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.backends.spans import validate_span
 from mace_torch.graph import EdgeRuns, apply_edge_plan
@@ -272,8 +273,12 @@ def _check_span(
     weights = tuple(value.detach().clone() for value in oracle.member_weights())
     shape = oracle.shape
     plan = plan_edges(features, frozenset())
-    input_terms = layout.terms(expanded_irreps(shape.convolution.irreps_node, 2))
-    output_terms = layout.terms(expanded_irreps(shape.convolution.irreps_paths, 2))
+    input_terms = layout.terms(
+        str(Irreps.parse(shape.convolution.irreps_node).with_channels(2))
+    )
+    output_terms = layout.terms(
+        str(Irreps.parse(shape.convolution.irreps_paths).with_channels(2))
+    )
     elements = torch.tensor([0, 1, 2, 0, 0], device=device)
 
     def runner(indices, shifts, candidate):
@@ -370,12 +375,16 @@ def _check_span(
     # wigner_d_real returns the matrix acting on feature rows, without a transpose.
     matrix = torch.tensor(rotation, dtype=dtype, device=device)
     node_rotation = torch.tensor(
-        _block_rotation(expanded_irreps(shape.convolution.irreps_node, 2), rotation),
+        _block_rotation(
+            str(Irreps.parse(shape.convolution.irreps_node).with_channels(2)), rotation
+        ),
         dtype=dtype,
         device=device,
     )
     output_rotation = torch.tensor(
-        _block_rotation(expanded_irreps(shape.convolution.irreps_paths, 2), rotation),
+        _block_rotation(
+            str(Irreps.parse(shape.convolution.irreps_paths).with_channels(2)), rotation
+        ),
         dtype=dtype,
         device=device,
     )
@@ -388,13 +397,12 @@ def _check_span(
         "rotation",
     )
     parity_in = torch.tensor([1, 1, -1, -1, -1, -1, -1, -1], dtype=dtype, device=device)
-    from mace_core.clebsch_gordan.irreps import Irreps
 
     parity_out = nodes.new_tensor(
         [
             ir.parity
             for mul, ir in Irreps.parse(
-                expanded_irreps(shape.convolution.irreps_paths, 2)
+                str(Irreps.parse(shape.convolution.irreps_paths).with_channels(2))
             )
             for _ in range(mul * ir.dimension)
         ]

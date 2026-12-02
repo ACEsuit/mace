@@ -37,6 +37,8 @@ from mace_core.kernels.specs import LinearSpec, RadialMLPSpec
 from torch import Tensor, nn
 from torch.nn.utils import parametrize
 
+from mace_torch.nn.embedding import ElementEmbedding
+
 __all__ = ["DenseLowRank", "EquivariantLowRank", "inject_lora", "merge_lora"]
 
 #: The spread of the adapters' first factor at the start. Small, and it does
@@ -155,6 +157,14 @@ def inject_lora(model: nn.Module, rank: int = 4, alpha: float = 1.0) -> list[str
                 EquivariantLowRank(
                     kernel_spec.irreps_in, kernel_spec.irreps_out, rank, alpha, weight
                 ),
+            )
+            adapted.append(f"{path}.weight")
+        elif isinstance(module, ElementEmbedding) and not parametrize.is_parametrized(
+            module, "weight"
+        ):
+            # Scalars in and out, so the whole matrix is one irrep's block.
+            parametrize.register_parametrization(
+                module, "weight", DenseLowRank(module.weight, rank, alpha)
             )
             adapted.append(f"{path}.weight")
         elif isinstance(kernel_spec, RadialMLPSpec):

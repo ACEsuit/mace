@@ -33,10 +33,10 @@ the channel count.
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any, cast
+from typing import cast
 
 import torch
-from mace_core.clebsch_gordan.irreps import Irreps
+from mace_core.clebsch_gordan.irreps import Irrep, Irreps
 from mace_core.kernels.precision import Precision
 from mace_core.kernels.spans import EdgeConvolutionSpan
 from mace_core.kernels.specs import (
@@ -50,8 +50,9 @@ from mace_core.kernels.specs import (
 )
 from torch import Tensor, nn
 
-from mace_torch.backends.layout import expanded_irreps, layout_of
-from mace_torch.backends.reference import TORCH_DTYPES, ReferenceBackend
+from mace_torch.backends import require_built
+from mace_torch.backends.layout import layout_of
+from mace_torch.backends.reference import TORCH_DTYPES
 from mace_torch.backends.spans import InteractionSpan, validate_span
 from mace_torch.nn.edges import EdgeInputs
 from mace_torch.nn.gate import Gate, gate_input_irreps
@@ -76,18 +77,6 @@ _INITIAL_ALPHA = 20.0
 #: The spread of the nonlinear block's element embeddings at the start, so that
 #: the radial networks begin nearly blind to the elements.
 _ELEMENT_EMBEDDING_BOUND = 1e-3
-
-
-def _radial_network(backend, kernel_spec: RadialMLPSpec) -> Any:
-    """The backend's radial MLP, or the reference's when it declines.
-
-    A reference-only op: declining is a normal answer, and the weights are
-    canonical whoever builds them.
-    """
-    built = backend.make_radial_mlp(kernel_spec)
-    if built is None:
-        built = ReferenceBackend().make_radial_mlp(kernel_spec)
-    return built
 
 
 def _ask_for_span(
@@ -125,7 +114,9 @@ class _Convolution(nn.Module):
     skip goes, is visible as the one thing it is.
     """
 
-    neighbours: Tensor
+    #: The dataset's average neighbour count, ``None`` in a block that
+    #: normalizes by a learned density instead.
+    neighbours: Tensor | None
 
     def __init__(
         self,
@@ -143,7 +134,7 @@ class _Convolution(nn.Module):
         edge_members: tuple[KernelSpec, ...] | None,
     ) -> None:
         super().__init__()
-        node_flat = expanded_irreps(irreps_node, num_features)
+        node_flat = str(Irreps.parse(irreps_node).with_channels(num_features))
         convolution = ChannelwiseTPConvSpec(
             irreps_node=irreps_node,
             irreps_edge=irreps_edge,
@@ -154,7 +145,7 @@ class _Convolution(nn.Module):
         self.num_features = num_features
         self.num_paths = len(convolution.paths)
         self.envelope_outside = envelope_outside
-        self.irreps_out = expanded_irreps(irreps_target, num_features)
+        self.irreps_out = str(Irreps.parse(irreps_target).with_channels(num_features))
 
         self.linear_up = backend.make_linear(
             LinearSpec(irreps_in=node_flat, irreps_out=node_flat, precision=precision)
@@ -165,17 +156,21 @@ class _Convolution(nn.Module):
             kind="normalized_silu",
             precision=precision,
         )
-        self.radial_mlp = _radial_network(backend, weights)
+        self.radial_mlp = require_built(backend, weights)
         self.linear = backend.make_linear(
             LinearSpec(
-                irreps_in=expanded_irreps(convolution.irreps_paths, num_features),
+                irreps_in=str(
+                    Irreps.parse(convolution.irreps_paths).with_channels(num_features)
+                ),
                 irreps_out=self.irreps_out,
                 precision=precision,
             )
         )
         self.register_buffer(
             "neighbours",
-            torch.tensor(float(avg_num_neighbors), dtype=TORCH_DTYPES[precision]),
+            None
+            if learned_density
+            else torch.tensor(float(avg_num_neighbors), dtype=TORCH_DTYPES[precision]),
         )
         # One linear map of the radial embedding to one number per edge.
         density = (
@@ -185,9 +180,7 @@ class _Convolution(nn.Module):
             if learned_density
             else None
         )
-        self.density_mlp = (
-            None if density is None else _radial_network(backend, density)
-        )
+        self.density_mlp = None if density is None else require_built(backend, density)
         self.reduce = backend.make_segment_reduce(
             SegmentReduceSpec(reduction="sum", num_features=1, precision=precision)
         )
@@ -262,26 +255,21 @@ class _Convolution(nn.Module):
                 if self.envelope_outside:
                     edge_density = edge_density * edges.envelope
                 density = self.reduce(edge_density, receiver, num_nodes)
-        if self.density_mlp is None:
+        if self.neighbours is not None:
             return self.linear(message) / self.neighbours
         return self.linear(message) / (density + 1.0)
 
     def to_canonical(self) -> dict[str, Tensor]:
-        """The neighbour normalization, which the checkpoint has to carry.
-
-        It is a constant of the trained model rather than a weight: the
-        messages are divided by it, and a model rebuilt with another value
-        loads without complaint and computes a different function. Measured
-        on a water molecule, a model trained at six and reloaded at the
-        default of one is off by 0.49 eV. So it travels with the weights, like
-        the isolated-atom energies do, and a rebuild can start from any value.
-        """
+        """The average neighbour count, which comes from the data and not
+        from the config, so it is saved with the weights."""
+        if self.neighbours is None:
+            return {}
         return {"neighbours": self.neighbours.detach()}
 
     def load_canonical(self, state: dict[str, Tensor]) -> None:
-        """Put the normalization back, in the model's own dtype and place."""
-        with torch.no_grad():
-            self.neighbours.copy_(state["neighbours"])
+        if self.neighbours is not None:
+            with torch.no_grad():
+                self.neighbours.copy_(state["neighbours"])
 
     def canonical_components(self) -> dict[str, nn.Module | None]:
         """Stable checkpoint roles, independent of implementation attributes."""
@@ -422,9 +410,11 @@ class ResidualInteractionBlock(nn.Module):
         )
         self.skip = backend.make_fully_connected_tp(
             FullyConnectedTPSpec(
-                irreps_in1=expanded_irreps(irreps_node, num_features),
+                irreps_in1=str(Irreps.parse(irreps_node).with_channels(num_features)),
                 irreps_in2=f"{num_elements}x0e",
-                irreps_out=expanded_irreps(irreps_skip_out, num_features),
+                irreps_out=str(
+                    Irreps.parse(irreps_skip_out).with_channels(num_features)
+                ),
                 precision=precision,
             )
         )
@@ -449,14 +439,6 @@ class ResidualInteractionBlock(nn.Module):
             "body": self.body,
             "skip": self.skip,
         }
-
-
-def _even_scalars(irreps: str) -> int:
-    return sum(
-        mul
-        for mul, ir in Irreps.parse(irreps).terms
-        if ir.degree == 0 and ir.parity == 1
-    )
 
 
 class NonLinearInteractionBlock(nn.Module):
@@ -518,11 +500,11 @@ class NonLinearInteractionBlock(nn.Module):
         edge_members: tuple[KernelSpec, ...] | None = None,
     ) -> None:
         super().__init__()
-        node_flat = expanded_irreps(irreps_node, num_features)
-        up_flat = expanded_irreps(irreps_up, num_up_features)
-        target_flat = expanded_irreps(irreps_target, num_features)
+        node_flat = str(Irreps.parse(irreps_node).with_channels(num_features))
+        up_flat = str(Irreps.parse(irreps_up).with_channels(num_up_features))
+        target_flat = str(Irreps.parse(irreps_target).with_channels(num_features))
         nonlinear_flat = gate_input_irreps(target_flat)
-        element_scalars = _even_scalars(node_flat)
+        element_scalars = Irreps.parse(node_flat).multiplicity(Irrep(0, 1))
         convolution = ChannelwiseTPConvSpec(
             irreps_node=irreps_up,
             irreps_edge=irreps_edge,
@@ -542,7 +524,10 @@ class NonLinearInteractionBlock(nn.Module):
 
         embedding = linear(f"{num_elements}x0e", f"{element_scalars}x0e")
         self.skip = backend.make_linear(
-            linear(node_flat, expanded_irreps(irreps_skip_out, num_features))
+            linear(
+                node_flat,
+                str(Irreps.parse(irreps_skip_out).with_channels(num_features)),
+            )
         )
         self.linear_up = backend.make_linear(linear(node_flat, up_flat))
         self.linear_residual = backend.make_linear(linear(up_flat, nonlinear_flat))
@@ -570,14 +555,18 @@ class NonLinearInteractionBlock(nn.Module):
             num_elements=num_elements,
             element_embedding_width=element_scalars,
         )
-        self.radial_mlp = _radial_network(backend, weights)
-        self.density_mlp = _radial_network(backend, density)
+        self.radial_mlp = require_built(backend, weights)
+        self.density_mlp = require_built(backend, density)
         self.reduce = backend.make_segment_reduce(
             SegmentReduceSpec(reduction="sum", num_features=1, precision=precision)
         )
         self.linear_mix = backend.make_linear(
             linear(
-                expanded_irreps(convolution.irreps_paths, num_up_features),
+                str(
+                    Irreps.parse(convolution.irreps_paths).with_channels(
+                        num_up_features
+                    )
+                ),
                 nonlinear_flat,
             )
         )

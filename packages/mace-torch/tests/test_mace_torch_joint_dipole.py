@@ -6,13 +6,13 @@ import torch
 from conftest import fp64_only
 from mace_core.config.resolved import ResolvedConfig
 from mace_core.data import Configuration
-from mace_core.data.backend import DatasetStatistics
 from mace_core.data.normalization import NormalizationValues
 from mace_core.elements import AtomicNumberTable, ResolvedE0s
 from mace_core.observables import DEFAULT_CATALOGUE
-from mace_torch.data.graphs import graph_from_configuration
+from mace_torch.data.graphs import graph_from_configuration, layout_for
 from mace_torch.graph import collate
-from mace_torch.models.build import build_model
+from mace_torch.models.build import ModelStatistics, build_model
+from mace_torch.models.inputs import CHARGES
 from mace_torch.models.normalization import ObservableNormalization
 from mace_torch.models.outputs import E_ANGSTROM_PER_DEBYE, fixed_charge_dipole
 
@@ -45,7 +45,7 @@ def build(heads=("default",)):
         z_table=AtomicNumberTable([1]),
         heads=heads,
         e0s=ResolvedE0s({name: {1: 0.0} for name in heads}),
-        statistics=DatasetStatistics(avg_num_neighbors=1.0, normalization_scale=1.0),
+        statistics=ModelStatistics(avg_num_neighbors=1.0, scale=1.0),
     )
     return engine, config
 
@@ -56,14 +56,16 @@ def batch():
         positions=np.array([[0.2, 0.3, -0.1], [0.9, -0.1, 0.2]]),
         properties={"charges": np.array([-0.3, 0.7])},
     )
-    return collate(
-        [
-            graph_from_configuration(
-                configuration, cutoff=5.0, z_table=AtomicNumberTable([1])
-            )
-        ],
-        dtype=torch.float64,
+    layout = layout_for(
+        AtomicNumberTable([1]),
+        cutoff=5.0,
+        heads=(configuration.head,),
+        inputs=[CHARGES],
     )
+    graph = graph_from_configuration(
+        configuration, cutoff=5.0, z_table=AtomicNumberTable([1]), layout=layout
+    )
+    return collate([graph], layout)[0]
 
 
 @fp64_only

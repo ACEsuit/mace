@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import numpy as np
 import torch
@@ -40,9 +40,12 @@ CUDA_NEIGHBOR_BACKEND = "nvalchemiops"
 class TorchNeighborListBackend(Protocol):
     """Device search at a strict float64 squared-distance cutoff, in Angstrom.
 
-    ``cell`` is geometry.cell and ``shifts`` is unit_shifts @ cell. No zero
-    shift self-pairs are returned. All four arrays stay on positions.device;
-    indices/shifts are int64, Cartesian shifts/cell are float64.
+    ``shifts`` is ``unit_shifts @ geometry.search_cell``, which equals
+    ``unit_shifts @ graph_cell`` because images exist only along periodic axes
+    and the search cell keeps the lattice rows of those. No zero-shift self
+    pairs are returned. The three arrays stay on positions.device; indices and
+    unit shifts are int64, Cartesian shifts float64. ``cutoff`` is the one
+    searched with.
     """
 
     def capabilities(self) -> NeighborListCapabilities: ...
@@ -119,15 +122,25 @@ class ResolvedNeighborProvider:
         neighborhoods = []
         for result, points, geometry in zip(results, inputs, geometries, strict=True):
             if self.framework != "torch":
-                host = _neighborhood(result[0], result[1], len(points), geometry)
+                host = _neighborhood(
+                    result[0],
+                    result[1],
+                    cast(np.ndarray, points),
+                    cutoff,
+                    geometry.search_cell,
+                    geometry,
+                )
                 result = NeighborList(
                     **{
                         key: torch.tensor(getattr(host, key), device=self.device)
-                        for key in ("edge_index", "unit_shifts", "shifts", "cell")
-                    }
+                        for key in ("edge_index", "unit_shifts", "shifts")
+                    },
+                    cutoff=host.cutoff,
                 )
             else:
-                _check_result(result, len(points), geometry, self.device, self.name)
+                _check_result(
+                    result, len(points), cutoff, geometry, self.device, self.name
+                )
             neighborhoods.append(result)
         return neighborhoods
 
@@ -135,6 +148,7 @@ class ResolvedNeighborProvider:
 def _check_result(
     result: NeighborList[torch.Tensor],
     n_nodes: int,
+    cutoff: float,
     geometry: SearchGeometry,
     device: torch.device,
     name: str,
@@ -142,8 +156,7 @@ def _check_result(
     if not isinstance(result, NeighborList):
         raise ValueError(f"provider {name!r} must return NeighborList tensors.")
     arrays = {
-        key: getattr(result, key)
-        for key in ("edge_index", "unit_shifts", "shifts", "cell")
+        key: getattr(result, key) for key in ("edge_index", "unit_shifts", "shifts")
     }
     for key, value in arrays.items():
         if not isinstance(value, torch.Tensor) or value.device != device:
@@ -163,11 +176,15 @@ def _check_result(
         )
     if torch.any(edges < 0) or torch.any(edges >= n_nodes):
         raise ValueError(f"provider {name!r}: edge_index is outside [0, {n_nodes}).")
-    cell = torch.tensor(geometry.cell, dtype=torch.float64, device=device)
-    if not torch.equal(result.cell, cell):
-        raise ValueError(f"provider {name!r}: cell must be SearchGeometry.cell.")
+    if float(result.cutoff) != float(cutoff):
+        raise ValueError(
+            f"provider {name!r}: searched at cutoff {result.cutoff}, asked {cutoff}."
+        )
+    cell = torch.tensor(geometry.search_cell, dtype=torch.float64, device=device)
     if not torch.equal(result.shifts, result.unit_shifts.to(torch.float64) @ cell):
-        raise ValueError(f"provider {name!r}: shifts must be unit_shifts @ cell.")
+        raise ValueError(
+            f"provider {name!r}: shifts must be unit_shifts @ search_cell."
+        )
     if torch.any((edges[0] == edges[1]) & (result.unit_shifts == 0).all(dim=1)):
         raise ValueError(f"provider {name!r}: zero-shift self pairs must be removed.")
 

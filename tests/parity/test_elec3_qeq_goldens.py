@@ -87,6 +87,9 @@ def test_qeq_projected_matrix_is_energy_hessian_on_fixed_charge_subspace(profile
 
     model = load_model("fixed", profile)
     graph = graph_for(profile)
+    # The model plans the solve, including the box a structure without a
+    # volume of its own is solved in.
+    model.prepare_model_inputs(graph)
     geometry = long_range_geometry(graph, model.solver_spec)
     count = graph["positions"].shape[0]
     matrix = model.charge_solve.potential_matrix(graph, geometry)
@@ -95,7 +98,7 @@ def test_qeq_projected_matrix_is_energy_hessian_on_fixed_charge_subspace(profile
         torch.zeros(count, dtype=torch.float64),
     )
     start = 0
-    for index, size in enumerate(graph["structure_sizes"]):
+    for index, size in enumerate(torch.bincount(graph["batch"]).tolist()):
         end = start + size
         block, reference = matrix[start:end, start:end], hessian[start:end, start:end]
         # In a molecule-in-box the two potentials have a uniform gauge shift.

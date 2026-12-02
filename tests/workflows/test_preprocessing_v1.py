@@ -47,8 +47,9 @@ def prepared_runs(tmp_path_factory):
                     '--num_process', str(processes), '--shuffle', str(shuffle))
             keys = KeySpecification.from_defaults()
             records[shuffle, processes] = {
-                split: list(open_dataset(tmp / name / split, key_spec=keys,
-                                        keep_isolated_atoms=True).iter_range())
+                # Shards hold structures parsed when they were written, so
+                # parsing options are not given again on reading.
+                split: list(open_dataset(tmp / name / split, key_spec=keys).iter_range())
                 for split in ('train', 'valid', 'test')}
     head = document['data']['heads']['default']
     head.update(valid_file=str(tmp / 'valid.xyz'), test_file=str(tmp / 'valid.xyz'))

@@ -16,18 +16,21 @@ for the dipole cases alone.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
+from mace_core.clebsch_gordan.irreps import Irreps
 from mace_core.kernels.precision import Precision
 from mace_core.kernels.specs import LinearSpec
 from mace_core.observables import ObservableSpec
 from mace_core.outputs import CORE_FIELD_NAMES, FIELD_BY_OBSERVABLE, MACEOutput
 from torch import Tensor, nn
 
-from mace_torch.backends.layout import expanded_irreps
 from mace_torch.kernels import segment_sum
 from mace_torch.models.energy import EnergyReadout
 from mace_torch.models.readouts import ObservableReadout, per_head_irreps
+
+if TYPE_CHECKING:
+    from mace_torch.nn.backbone import NodeFeatures
 
 __all__ = [
     "ENERGY_EXTRA_OBSERVABLES",
@@ -180,7 +183,9 @@ class MACEOutputs(nn.Module):
         self.embedding_readout = (
             backend.make_linear(
                 LinearSpec(
-                    irreps_in=expanded_irreps(embedding_irreps, num_features),
+                    irreps_in=str(
+                        Irreps.parse(embedding_irreps).with_channels(num_features)
+                    ),
                     irreps_out=per_head_irreps("0e", num_heads),
                     precision=precision,
                 )
@@ -232,7 +237,7 @@ class MACEOutputs(nn.Module):
     def forward(
         self,
         graph: Mapping[str, Any],
-        features: list[Tensor],
+        node_features: NodeFeatures,
         zbl_node_energy: Tensor | None = None,
         embedding: Tensor | None = None,
     ) -> MACEOutput[Tensor]:
@@ -240,13 +245,15 @@ class MACEOutputs(nn.Module):
 
         Args:
             graph: The flat dict. Read and never written to.
-            features: One ``[n_atoms, channels * width]`` tensor per layer,
-                grouped by irrep in canonical mul_ir layout.
+            node_features: What the backbone returned: one
+                ``[n_atoms, channels * width]`` tensor per layer, and each
+                node's column of the element table.
             zbl_node_energy: The short-range pair repulsion per atom, if the
                 model has one.
             embedding: The node features before the first interaction, when
                 the energy has a readout of them.
         """
+        features = list(node_features.layers)
         batch = graph["batch"]
         num_graphs = int(graph["ptr"].shape[0] - 1)
         # Gathered once, since every observable's readout reads it.
@@ -264,7 +271,7 @@ class MACEOutputs(nn.Module):
                         for value in readout.per_layer(features, node_head)
                     ],
                     zbl_node_energy,
-                    graph["node_attrs"].argmax(dim=-1),
+                    node_features.element_index,
                     graph["head"],
                     batch,
                     num_graphs,

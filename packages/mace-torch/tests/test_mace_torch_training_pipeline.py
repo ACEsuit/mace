@@ -131,8 +131,19 @@ def test_the_reference_structures_leave_the_training_set(pipeline):
 
 @fp64_only
 def test_the_statistics_are_taken_against_those_energies(pipeline):
-    _, data, _ = pipeline
-    assert data.statistics.atomic_energies == {1: HYDROGEN, 8: OXYGEN}
+    from mace_core.data.backends.memory import InMemoryBackend
+    from mace_core.data.statistics import compute_statistics
+    from mace_core.neighbors import resolve_neighbor_backend
+
+    config, data, _ = pipeline
+    kept = data.train_loader.datasets["default"].configurations
+    measured = compute_statistics(
+        InMemoryBackend(kept, source="the training split"),
+        cutoff=config.model.r_max,
+        atomic_energies={1: HYDROGEN, 8: OXYGEN},
+        neighbor_backend=resolve_neighbor_backend(),
+    )
+    assert data.statistics.shift == pytest.approx((measured.energy_mean,))
     assert data.statistics.avg_num_neighbors == pytest.approx(2.0)
 
 
@@ -802,6 +813,7 @@ def test_edge_irreps_set_the_width_a_nonlinear_block_convolves_at(
         {"interaction_first": NONLINEAR, "edge_irreps": "4x0e+4x1o"},
         {
             "interaction": NONLINEAR,
+            "interaction_first": "residual",
             "edge_irreps": "4x0e",
             "use_edge_irreps_first": True,
         },

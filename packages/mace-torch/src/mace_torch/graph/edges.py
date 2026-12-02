@@ -1,4 +1,9 @@
-"""Complete edge-order requirements on device, once after collation/padding."""
+"""Complete edge-order requirements on device, once after collation and padding.
+
+The edge runs are batch-requirement fields: a layout that uses them declares
+:func:`edge_run_fields` among its ``requirement_fields``, and they are built on
+the padded batch, never carried by a sample.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +13,34 @@ from typing import Any, Literal
 
 import torch
 from mace_core.edges import EdgePlan
-from mace_core.graph.schema import DERIVED_KEYS, EDGE_LEVEL, GRAPH_SCHEMA, level_of
+from mace_core.graph import GraphValidationError
+from mace_core.graph.schema import EDGE_KEYS, EDGE_LEVEL, NODE_LEVEL, FieldSpec
+
+__all__ = [
+    "EDGE_RUN_KEYS",
+    "EdgeRuns",
+    "apply_edge_plan",
+    "check_edge_runs",
+    "edge_run_fields",
+]
+
+#: The fields the edge runs add to a batch, per side.
+EDGE_RUN_KEYS: frozenset[str] = frozenset(
+    f"{side}_{part}" for side in ("sender", "receiver") for part in ("order", "counts")
+)
+
+
+def edge_run_fields() -> dict[str, FieldSpec]:
+    """The batch-requirement fields of the edge runs: a stable edge
+    permutation by sender or receiver, ``[n_edges]``, and the number of edges
+    of each sender or receiver, ``[n_nodes]``, zero-degree nodes included."""
+    return {
+        key: FieldSpec(
+            shape=(EDGE_LEVEL if key.endswith("_order") else NODE_LEVEL,),
+            dtype="int64",
+        )
+        for key in sorted(EDGE_RUN_KEYS)
+    }
 
 
 @dataclass(frozen=True)
@@ -50,9 +82,9 @@ def _runs(graph: dict[str, Any], side: str, *, ordered: bool = False) -> None:
 def apply_edge_plan(graph: Mapping[str, Any], plan: EdgePlan) -> dict[str, Any]:
     """Return a new dict satisfying ``plan``; never modify input tensors.
 
-    Sorting applies the same permutation to every schema edge field. Existing
-    runs are rebuilt against the new edge indices, so they remain valid even
-    if a later adapter sorts. Unknown extra keys are carried unchanged.
+    Sorting applies the same permutation to the edge keys of the graph core.
+    Existing runs are rebuilt against the new edge indices, so they remain
+    valid even if a later adapter sorts. Every other key is carried unchanged.
     """
     result = dict(graph)
     runs_to_build: set[str] = set()
@@ -61,17 +93,10 @@ def apply_edge_plan(graph: Mapping[str, Any], plan: EdgePlan) -> dict[str, Any]:
         if adapter.name == "sort_by_sender":
             sender_sorted = True
             order = torch.argsort(result["edge_index"][0], stable=True)
-            for key, spec in GRAPH_SCHEMA.items():
-                if (
-                    key in result
-                    and key not in DERIVED_KEYS
-                    and level_of(spec) == EDGE_LEVEL
-                ):
-                    result[key] = (
-                        result[key][:, order]
-                        if key == "edge_index"
-                        else result[key][order]
-                    )
+            for key in EDGE_KEYS & result.keys():
+                result[key] = (
+                    result[key][:, order] if key == "edge_index" else result[key][order]
+                )
             for side in ("sender", "receiver"):
                 if f"{side}_order" in result or f"{side}_counts" in result:
                     runs_to_build.add(side)
@@ -82,3 +107,49 @@ def apply_edge_plan(graph: Mapping[str, Any], plan: EdgePlan) -> dict[str, Any]:
     for side in sorted(runs_to_build):
         _runs(result, side, ordered=side == "sender" and sender_sorted)
     return result
+
+
+def check_edge_runs(graph: Mapping[str, Any]) -> None:
+    """Check the edge runs a batch carries against its ``edge_index``. Reads
+    the arrays, so it belongs beside :func:`~mace_core.graph.check_batch_invariants`
+    in test suites and conformance, not in the training loop.
+
+    Raises:
+        GraphValidationError: if one of a side's two fields comes without the
+            other, an order is not a permutation of the edges or does not
+            stably group them by that side's node, or the counts do not count
+            them.
+    """
+    edge_index = graph["edge_index"].detach().cpu()
+    n_edges, n_nodes = int(edge_index.shape[1]), int(graph["positions"].shape[0])
+    for side, row in (("sender", 0), ("receiver", 1)):
+        order_key, counts_key = f"{side}_order", f"{side}_counts"
+        if order_key not in graph and counts_key not in graph:
+            continue
+        if order_key not in graph or counts_key not in graph:
+            raise GraphValidationError(
+                f"{order_key!r} and {counts_key!r} must travel together."
+            )
+        order = graph[order_key].detach().cpu()
+        counts = graph[counts_key].detach().cpu()
+        if (
+            order.shape != (n_edges,)
+            or bool(torch.any(order < 0))
+            or bool(torch.any(order >= n_edges))
+            or not bool(torch.all(torch.bincount(order, minlength=n_edges) == 1))
+        ):
+            raise GraphValidationError(
+                f"{order_key!r} must be a permutation of [0, {n_edges})."
+            )
+        nodes = edge_index[row]
+        if not torch.equal(counts, torch.bincount(nodes, minlength=n_nodes)):
+            raise GraphValidationError(
+                f"{counts_key!r} does not count edge_index[{row}]."
+            )
+        grouped = nodes[order]
+        if bool(torch.any(grouped[1:] < grouped[:-1])) or bool(
+            torch.any((grouped[1:] == grouped[:-1]) & (order[1:] < order[:-1]))
+        ):
+            raise GraphValidationError(
+                f"{order_key!r} must stably group edge_index[{row}]."
+            )

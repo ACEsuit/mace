@@ -47,11 +47,9 @@ def output_rows(
 
     Read off the declarations: the core fields from the output type, each
     declared observable and derivative from its spec, the extras the model
-    declares as it adds them, and the derivative engine's.
-
-    The derivatives of a quantity that is not a scalar, a dipole's ``dmu_dr``,
-    have no row: their leading axis is the quantity's components, not atoms,
-    and they are taken on a batch with no padding, as the Hessian is.
+    declares as it adds them, and the derivative engine's. The derivatives
+    of a quantity that is not a scalar, a dipole's ``dmu_dr``, lead with their
+    rows as well, so they are trimmed the same way.
     """
     rows: dict[str, Row] = dict(CORE_FIELD_ROWS)
     for spec in (*requested.observables, *extra_observables):
@@ -59,7 +57,7 @@ def output_rows(
             FIELD_BY_OBSERVABLE.get(spec.name, spec.name),
             "atom" if spec.per_atom else "graph",
         )
-        for request in spec.derivatives if spec.is_scalar else ():
+        for request in spec.derivatives:
             rows.setdefault(
                 spec.derivative_name(request.wrt),
                 "atom" if requested.per_atom_derivative(request.wrt, spec) else "graph",

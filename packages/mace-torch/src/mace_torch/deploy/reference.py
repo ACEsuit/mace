@@ -23,12 +23,14 @@ import numpy as np
 import torch
 from ase import Atoms
 from ase.io import read
+from mace_core.config import ModelConfig
 from mace_core.data.configuration import Configuration
 from mace_core.elements import AtomicNumberTable
+from mace_core.graph import FloatDtype
 
-from mace_torch.backends.reference import TORCH_DTYPES as DTYPES
-from mace_torch.data.batch import collate_training
-from mace_torch.data.graphs import graph_from_configuration
+from mace_torch.data.batch import collate_training, float_dtype_name
+from mace_torch.data.graphs import graph_from_configuration, layout_for
+from mace_torch.models.registry import model_inputs
 
 __all__ = [
     "REFERENCE_ATOL",
@@ -46,6 +48,11 @@ __all__ = [
 #: equal, so there is one bound however the check is reached.
 REFERENCE_ATOL = 1e-6
 REFERENCE_RTOL = 0.0
+
+#: Position derivatives of a tensor observable. The engine gives them atoms
+#: first, ``[n_atoms, components, 3]``; a reference stores them components
+#: first, ``[components, n_atoms, 3]``.
+COMPONENTS_FIRST = ("dmu_dr", "dalpha_dr")
 
 #: The outputs compared, as the reference names them.
 QUANTITIES = (
@@ -196,29 +203,31 @@ def _evaluate(
 ) -> dict[str, np.ndarray]:
     cell = np.asarray(atoms.get_cell().array, dtype=np.float64)
     periodic = atoms.get_pbc()
+    model = engine.get_submodule("model")
+    config = getattr(model, "config", None)
+    inputs = model_inputs(config) if isinstance(config, ModelConfig) else ()
+    names = {*graph_inputs, *(spec.name for spec in inputs)}
     configuration = Configuration(
         atomic_numbers=np.asarray(atoms.get_atomic_numbers()),
         positions=np.asarray(atoms.get_positions(), dtype=np.float64),
         cell=cell,
         pbc=(bool(periodic[0]), bool(periodic[1]), bool(periodic[2])),
         properties={
-            name: value
-            for name in graph_inputs
-            if (
-                value := atoms.arrays.get(
-                    f"REF_{name}", atoms.arrays.get(name, atoms.info.get(name))
-                )
+            name: atoms.arrays.get(
+                f"REF_{name}", atoms.arrays.get(name, atoms.info.get(name))
             )
-            is not None
+            for name in sorted(names)
         },
     )
-    graph = graph_from_configuration(
-        configuration,
-        cutoff=cutoff,
-        z_table=z_table,
-        head=head,
+    layout = layout_for(
+        z_table, cutoff=cutoff, heads=(configuration.head,), inputs=inputs
     )
-    batch = collate_training([(graph, {}, {})], float_dtype=_float_dtype_of(engine))
+    graph = graph_from_configuration(
+        configuration, cutoff=cutoff, z_table=z_table, head=head, layout=layout
+    )
+    batch = collate_training(
+        [(graph, {}, {})], layout, float_dtype=_float_dtype_of(engine)
+    )
     flat = {
         key: value.to(device) if isinstance(value, torch.Tensor) else value
         for key, value in batch.graph.items()
@@ -241,6 +250,9 @@ def _evaluate(
     }
     if "converged_magmom" in values:
         values["equilibrated_magmom"] = values["converged_magmom"]
+    for name in COMPONENTS_FIRST:
+        if values.get(name) is not None:
+            values[name] = values[name].transpose(0, 1)
     return {
         name: value.detach().to(torch.float64).cpu().numpy()
         for name, value in values.items()
@@ -248,10 +260,9 @@ def _evaluate(
     }
 
 
-def _float_dtype_of(engine: torch.nn.Module) -> str:
+def _float_dtype_of(engine: torch.nn.Module) -> FloatDtype:
     """The name of the dtype the model computes in, which the batch is built at."""
-    names = {dtype: name for name, dtype in DTYPES.items()}
-    return names[next(engine.parameters()).dtype]
+    return float_dtype_name(next(engine.parameters()).dtype)
 
 
 def verify_against_reference(

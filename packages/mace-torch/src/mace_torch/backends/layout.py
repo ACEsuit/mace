@@ -1,11 +1,23 @@
-"""Activation views in the layout selected once for the complete model chain.
+"""The two arrangements of channelled node features, and the moves between them.
 
-Within each irrep, mul_ir stores [multiplicity, components] and ir_mul stores
-[components, multiplicity]. Checkpoint weights and public feature outputs use
-mul_ir. Operators consume and produce the chain's negotiated activation layout.
+Between ops the node features are **grouped**: the canonical ``mul_ir`` over the
+declaration expanded to ``num_features`` channels, one contiguous block per
+term. That is the layout a checkpoint holds and a user is handed, and the one
+every op of the model reads and writes.
+
+The reference kernels compute **channel by channel**, ``[n, num_features,
+dim]`` with one channel's whole declaration along the last axis. They move
+between the two here, at the backend boundary, which is the only place a
+layout move is allowed: the model never permutes its features.
+
+Within one term of multiplicity ``m``, copy ``k`` of channel ``c`` is copy
+``c * m + k`` of the grouped term.
+
+A model chain may also negotiate an activation layout once, when it is built.
+Within each irrep, ``mul_ir`` stores ``[multiplicity, components]`` and
+``ir_mul`` stores ``[components, multiplicity]``. :class:`Layout` gives the
+term views of either; weights and public feature outputs stay ``mul_ir``.
 """
-
-# Layout views and negotiation follow reforge/perf-integration (8dee319d).
 
 from __future__ import annotations
 
@@ -23,7 +35,6 @@ __all__ = [
     "CANONICAL",
     "Layout",
     "Terms",
-    "expanded_irreps",
     "grouped",
     "layout_of",
     "per_channel",
@@ -55,9 +66,10 @@ def grouped(features: Tensor, widths: tuple[int, ...]) -> Tensor:
     """``[n, num_features, sum(widths)]`` to grouped
     ``[n, num_features * sum(widths)]``, the inverse of :func:`per_channel`."""
     blocks = features.split(list(widths), dim=-1)
+    num_nodes, num_features = features.shape[0], features.shape[1]
     return _join(
         [
-            block.reshape(features.shape[0], features.shape[1] * width)
+            block.reshape(num_nodes, num_features * width)
             for block, width in zip(blocks, widths, strict=True)
         ]
     )
@@ -68,17 +80,6 @@ def _join(blocks: list[Tensor]) -> Tensor:
     if len(blocks) == 1:
         return blocks[0]
     return torch.cat(blocks, dim=-1)
-
-
-def expanded_irreps(irreps: str, num_features: int) -> str:
-    """The grouped declaration of ``num_features`` channels of ``irreps``.
-
-    One term per term of ``irreps``, its multiplicity times the channel count,
-    in the same order. ``"0e+1o"`` at 8 channels is ``"8x0e+8x1o"``.
-    """
-    return "+".join(
-        f"{num_features * mul}x{ir}" for mul, ir in Irreps.parse(irreps).terms
-    )
 
 
 Terms = tuple[tuple[int, int], ...]

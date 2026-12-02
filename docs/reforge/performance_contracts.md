@@ -12,7 +12,7 @@ and individual-op conformance.
 `BackendCapabilities.activation_layouts` declares accepted activation layouts;
 `native_activation_layout` names the preferred one. `KernelSpec.activation_layout`
 specifies the ordering of an operation's input and output features.
-`BackendCapabilities.weight_layouts` describes accepted weight layouts; every backend
+`BackendCapabilities.layouts` describes accepted weight layouts; every backend
 accepts canonical `mul_ir` weights. The composite resolves one activation layout
 for the chain at construction. The reference implements both `mul_ir` and `ir_mul`,
 so fallback operations follow cuEq's native `ir_mul` layout. Descriptors record

@@ -21,10 +21,6 @@ caller that only wants a unit constant should not pay for a file parser:
     unit constants, and the single statement of each physics sign convention.
 
 Heavier ones still (the Clebsch-Gordan basis, neighbours) follow the same rule.
-The typed output object, the observable declarations, the configuration base,
-and the model metadata are re-exported below,
-because they are the contracts every model and every consumer is written
-against and they cost only pydantic to import.
 """
 
 from importlib.metadata import PackageNotFoundError, version
