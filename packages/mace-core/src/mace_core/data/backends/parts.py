@@ -1,20 +1,117 @@
-"""Indexing shared by the backends: a dataset read in parts, and a run by index.
+"""What the file backends share: a dataset read in parts, and its open files.
 
 A shard directory, a directory of legacy files and a list of databases are
 each one dataset made of parts read in order; an index is located by the
-running totals of their lengths.
+running totals of their lengths, and only the most recently read parts stay
+open.
 """
 
 from __future__ import annotations
 
 import bisect
-from collections.abc import Iterator, Mapping, Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from mace_core.data.backend import REQUIRED_LABELS, DataBackend, DataBackendError
 from mace_core.data.configuration import Configuration
 
-__all__ = ["iterate_by_index", "locate_in_parts", "require_each_part_labelled"]
+__all__ = [
+    "OpenFiles",
+    "files_with_suffix",
+    "iterate_by_index",
+    "locate_in_parts",
+    "refuse_parsing_options",
+    "require_each_part_labelled",
+]
+
+
+def files_with_suffix(directory: Path, suffixes: Sequence[str]) -> list[Path]:
+    """The visible files of ``directory`` with one of ``suffixes``, sorted.
+
+    A name starting with a dot is skipped, as ``glob`` skips it: copying onto
+    some volumes leaves sidecars such as ``._train_0.h5`` that are not data.
+    """
+    return sorted(
+        child
+        for child in directory.iterdir()
+        if child.is_file()
+        and not child.name.startswith(".")
+        and child.suffix.lower() in suffixes
+    )
+
+
+def refuse_parsing_options(
+    source: str,
+    config_type_weights: Mapping[str, float] | None,
+    keep_isolated_atoms: bool,
+) -> None:
+    """Refuse a parsing option on a format that stores parsed structures.
+
+    Its structures were parsed, and the options applied, when it was written;
+    applying them again would compound them. An empty ``config_type_weights``
+    applies nothing and passes.
+
+    Raises:
+        DataBackendError: naming every option given.
+    """
+    refused = []
+    if config_type_weights:
+        refused.append("config_type_weights")
+    if keep_isolated_atoms:
+        refused.append("keep_isolated_atoms")
+    if refused:
+        raise DataBackendError(
+            source,
+            reason=(
+                f"{refused} act where structures are parsed, and this dataset "
+                f"holds structures parsed when it was written. Prepare it again "
+                f"with the options instead."
+            ),
+        )
+
+
+class OpenFiles:
+    """The most recently read parts of a dataset, kept open.
+
+    A run reads its parts in sequence and opens each once; a shuffled run
+    reopens a part that was closed. Either way at most ``capacity`` files are
+    open, so a dataset of many shards, read by several loader workers, stays
+    within the process's limit on open files.
+
+    Open files cannot be pickled, so a pickled copy starts with none.
+
+    Args:
+        capacity: How many files stay open.
+    """
+
+    def __init__(self, capacity: int = 16) -> None:
+        self._capacity = capacity
+        self._open: OrderedDict[int, Any] = OrderedDict()
+
+    def get(self, part: int, opener: Callable[[], Any]) -> Any:
+        """The open file of ``part``, opened with ``opener`` if it is not.
+
+        The least recently read file is closed when one more would exceed the
+        capacity.
+        """
+        handle = self._open.get(part)
+        if handle is not None:
+            self._open.move_to_end(part)
+            return handle
+        handle = opener()
+        self._open[part] = handle
+        while len(self._open) > self._capacity:
+            _, oldest = self._open.popitem(last=False)
+            oldest.close()
+        return handle
+
+    def __len__(self) -> int:
+        return len(self._open)
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {"_capacity": self._capacity, "_open": OrderedDict()}
 
 
 def locate_in_parts(ends: Sequence[int], index: int, source: str) -> tuple[int, int]:

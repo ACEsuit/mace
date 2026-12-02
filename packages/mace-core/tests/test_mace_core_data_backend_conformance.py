@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 from mace_core.data import Configuration, DataBackendError, open_dataset
 from mace_core.data.backends.lmdb import ASEDBBackend
-from mace_core.data.conformance import check_data_backend
+from mace_core.data.conformance import _same, check_data_backend
 from mace_core_shard_fixtures import (
     KEY_SPEC,
     configuration,
@@ -347,27 +347,22 @@ def test_an_unlabelled_lmdb_database_is_refused_on_its_first_row(tmp_path):
 
 
 def test_the_v2_round_trip_reproduces_every_field(tmp_path):
+    """Every field and label as written, each label of the type it had."""
     backend = _open(str(write_prepared(tmp_path)), "hdf5")
     for written, read in zip(configurations(), backend.iter_range(), strict=True):
-        assert np.array_equal(read.atomic_numbers, written.atomic_numbers)
-        assert np.array_equal(read.positions, written.positions)
-        assert read.weight == written.weight
-        assert read.config_type == written.config_type
-        assert read.property_weights == written.property_weights
+        assert _same(read, written)
         for name, value in written.properties.items():
-            if value is None:
-                assert read.properties[name] is None
-            else:
-                assert np.array_equal(read.properties[name], value), name
-                assert type(read.properties[name]) is type(value) or isinstance(
-                    value, np.ndarray
-                ), name
-        for field in ("cell", "pbc"):
-            expected = getattr(written, field)
-            if expected is None:
-                assert getattr(read, field) is None
-            else:
-                assert np.array_equal(getattr(read, field), expected)
+            if value is not None and not isinstance(value, np.ndarray):
+                assert type(read.properties[name]) is type(value), name
+
+
+def test_lmdb_labels_are_arrays_as_the_calculator_holds_them(tmp_path):
+    path = tmp_path / "data.aselmdb"
+    write_lmdb(path, [lmdb_row(atoms) for atoms in lmdb_atoms(2, 1)])
+    structure = _open(str(path), "lmdb")[0]
+    assert isinstance(structure.properties["forces"], np.ndarray)
+    assert structure.properties["forces"].dtype == np.float64
+    assert structure.properties["stress"].shape == (3, 3)
 
 
 def test_an_empty_part_in_an_lmdb_source_is_refused(tmp_path, monkeypatch):

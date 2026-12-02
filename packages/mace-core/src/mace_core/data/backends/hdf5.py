@@ -11,15 +11,20 @@ single shard file is part of a dataset and not one, so nothing claims it.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from itertools import accumulate
 from pathlib import Path
-from typing import Any
+from typing import TypeVar
 
 import h5py
 
 from mace_core.data.backend import REQUIRED_LABELS, DataBackendError
-from mace_core.data.backends.parts import iterate_by_index, locate_in_parts
+from mace_core.data.backends.parts import (
+    OpenFiles,
+    iterate_by_index,
+    locate_in_parts,
+    refuse_parsing_options,
+)
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
 from mace_core.data.statistics import DatasetStatistics
@@ -33,42 +38,14 @@ from mace_core.data_spec.shard_format import (
 )
 from mace_core.neighbors import NeighborList
 
-__all__ = ["HDF5Backend", "refuse_parsing_options"]
+__all__ = ["HDF5Backend"]
+
+_Read = TypeVar("_Read")
 
 
 def _dataset_directory(source: str) -> Path:
     path = Path(source)
     return path.parent if path.name == MANIFEST_NAME else path
-
-
-def refuse_parsing_options(
-    source: str,
-    config_type_weights: Mapping[str, float] | None,
-    keep_isolated_atoms: bool,
-) -> None:
-    """Refuse a parsing option on a format that stores parsed structures.
-
-    Its structures were parsed, and the options applied, when it was written;
-    applying them again would compound them. An empty ``config_type_weights``
-    applies nothing and passes.
-
-    Raises:
-        DataBackendError: naming every option given.
-    """
-    refused = []
-    if config_type_weights:
-        refused.append("config_type_weights")
-    if keep_isolated_atoms:
-        refused.append("keep_isolated_atoms")
-    if refused:
-        raise DataBackendError(
-            source,
-            reason=(
-                f"{refused} act where structures are parsed, and this dataset "
-                f"holds structures parsed when it was written. Prepare it again "
-                f"with the options instead."
-            ),
-        )
 
 
 class HDF5Backend:
@@ -93,7 +70,7 @@ class HDF5Backend:
         self._recorded_names = frozenset(manifest.key_spec.property_names())
         self._head = head
         self._ends = list(accumulate(shard.n_structures for shard in manifest.shards))
-        self._handles: dict[int, h5py.File] = {}
+        self._files = OpenFiles()
 
     @classmethod
     def sniff(cls, source: str) -> bool:
@@ -152,47 +129,43 @@ class HDF5Backend:
     def __len__(self) -> int:
         return self._manifest.n_structures
 
-    def _shard_path(self, shard: int) -> Path:
-        return self._directory / self._manifest.shards[shard].name
+    def _read(
+        self, index: int, what: str, read: Callable[[h5py.Group], _Read]
+    ) -> _Read:
+        """``read`` applied to the group of structure ``index``.
 
-    def _configs(self, shard: int) -> h5py.Group:
-        handle = self._handles.get(shard)
-        if handle is None:
-            handle = open_shard(
-                self._shard_path(shard),
-                n_structures=self._manifest.shards[shard].n_structures,
-            )
-            self._handles[shard] = handle
-        return handle["configs"]
-
-    def _group(self, index: int) -> tuple[h5py.Group, int, int]:
+        Raises:
+            DataBackendError: with the dataset and the index, naming the shard
+                and the structure within it, if the shard or the group cannot
+                be read.
+        """
         shard, local = locate_in_parts(self._ends, index, self.source)
+        entry = self._manifest.shards[shard]
+        path = self._directory / entry.name
         try:
-            return self._configs(shard)[str(local)], shard, local
-        except (KeyError, OSError, ValueError) as failure:
-            raise DataBackendError(
-                self.source,
-                index,
-                f"structure {local} of {str(self._shard_path(shard))!r} cannot be "
-                f"read: {failure!r}",
-            ) from failure
-
-    def __getitem__(self, index: int) -> Configuration:
-        group, shard, local = self._group(index)
-        try:
-            return read_configuration(
-                group,
-                property_names=self._property_names,
-                recorded_names=self._recorded_names,
-                head=self._head,
+            handle = self._files.get(
+                shard, lambda: open_shard(path, n_structures=entry.n_structures)
             )
+            return read(handle["configs"][str(local)])
         except (KeyError, OSError, ValueError, TypeError) as failure:
             raise DataBackendError(
                 self.source,
                 index,
-                f"structure {local} of {str(self._shard_path(shard))!r} cannot be "
-                f"read: {failure!r}",
+                f"{what} of structure {local} of {str(path)!r} cannot be read: "
+                f"{failure!r}",
             ) from failure
+
+    def __getitem__(self, index: int) -> Configuration:
+        return self._read(
+            index,
+            "the configuration",
+            lambda group: read_configuration(
+                group,
+                property_names=self._property_names,
+                recorded_names=self._recorded_names,
+                head=self._head,
+            ),
+        )
 
     def __iter__(self) -> Iterator[Configuration]:
         return self.iter_range()
@@ -202,8 +175,8 @@ class HDF5Backend:
     ) -> Iterator[Configuration]:
         """The structures at ``range(start, stop, step)``.
 
-        A shard stays open once read, so a contiguous slice reads its shards
-        in sequence, each opened once.
+        The most recently read shards stay open, so a contiguous slice reads
+        its shards in sequence, each opened once.
         """
         return iterate_by_index(self, start, stop, step)
 
@@ -213,19 +186,14 @@ class HDF5Backend:
         See :class:`~mace_core.data.backend.StoredNeighbors`.
         """
         shard, _ = locate_in_parts(self._ends, index, self.source)
-        searched = self._manifest.shards[shard].neighbors
-        if searched is None:
+        stored = self._manifest.shards[shard].neighbors
+        if stored is None:
             return None
-        group, shard, local = self._group(index)
-        try:
-            return read_neighbors(group, searched.cutoff)
-        except (KeyError, OSError, ValueError, TypeError) as failure:
-            raise DataBackendError(
-                self.source,
-                index,
-                f"the neighbour list of structure {local} of "
-                f"{str(self._shard_path(shard))!r} cannot be read: {failure!r}",
-            ) from failure
+        return self._read(
+            index,
+            "the neighbour list",
+            lambda group: read_neighbors(group, stored.cutoff),
+        )
 
     def isolated_atom_energies(self) -> dict[int, float]:
         """The isolated-atom energies the manifest records."""
@@ -239,9 +207,3 @@ class HDF5Backend:
     def metadata(self) -> DatasetManifest:
         """The manifest."""
         return self._manifest
-
-    def __getstate__(self) -> dict[str, Any]:
-        """Open files cannot be pickled, so they are dropped and reopened."""
-        state = dict(self.__dict__)
-        state["_handles"] = {}
-        return state

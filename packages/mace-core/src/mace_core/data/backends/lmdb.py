@@ -40,14 +40,14 @@ from ase.io.jsonio import decode
 
 from mace_core.data.backend import DataBackendError
 from mace_core.data.backends.parts import (
+    files_with_suffix,
     iterate_by_index,
     locate_in_parts,
     require_each_part_labelled,
 )
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
-from mace_core.data.xyz import configuration_from_atoms
-from mace_core.elements import DefaultKeys
+from mace_core.data.xyz import RESERVED_CALCULATOR_KEYS, configuration_from_atoms
 
 __all__ = ["ASEDBBackend"]
 
@@ -57,13 +57,6 @@ _SUFFIXES = (".aselmdb", ".lmdb")
 
 #: The quantities ase stores at the top level of a row, as calculator results.
 _CALCULATOR_RESULTS = ("energy", "forces", "stress", "free_energy")
-
-#: The calculator results copied to a default file key before parsing.
-_PROMOTED = {
-    "energy": ("info", DefaultKeys.ENERGY.value),
-    "forces": ("arrays", DefaultKeys.FORCES.value),
-    "stress": ("info", DefaultKeys.STRESS.value),
-}
 
 #: One environment per database, owned by the process that opened them. LMDB
 #: refuses to open one file twice in a process, which a backend and its
@@ -139,9 +132,12 @@ def _atoms_from_row(row: Mapping[str, Any], row_id: int) -> Atoms:
         atoms.new_array(name, np.asarray(value))
     atoms.info.update(extra_info)
 
-    for name, (store, key) in _PROMOTED.items():
-        if name in results:
-            (atoms.info if store == "info" else atoms.arrays)[key] = results[name]
+    # Copied from the calculator, which holds them as arrays, onto the keys the
+    # XYZ parser rewrites ase's reserved spellings to.
+    calculated = atoms.calc.results if results else {}
+    for name, reserved in RESERVED_CALCULATOR_KEYS.items():
+        if name in calculated:
+            getattr(atoms, reserved.stored_in)[reserved.rewritten] = calculated[name]
     return atoms
 
 
@@ -154,11 +150,7 @@ def _databases(source: str) -> list[Path]:
             )
         path = Path(part).resolve()
         if path.is_dir():
-            found = sorted(
-                child
-                for child in path.iterdir()
-                if child.is_file() and child.suffix.lower() in _SUFFIXES
-            )
+            found = files_with_suffix(path, _SUFFIXES)
             if not found:
                 raise DataBackendError(
                     part, reason=f"the directory holds no {' or '.join(_SUFFIXES)} file"
@@ -214,9 +206,7 @@ class ASEDBBackend:
                 if path.suffix.lower() not in _SUFFIXES:
                     return False
             elif path.is_dir():
-                if not any(
-                    child.suffix.lower() in _SUFFIXES for child in path.iterdir()
-                ):
+                if not files_with_suffix(path, _SUFFIXES):
                     return False
             else:
                 return False

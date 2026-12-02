@@ -25,7 +25,12 @@ from mace_core.neighbors.backends import (
     resolve_neighbor_backend,
     resolve_neighbor_search,
 )
-from mace_core.neighbors.geometry import SearchGeometry, graph_cell, search_geometry
+from mace_core.neighbors.geometry import (
+    SearchGeometry,
+    graph_cell,
+    periodicity,
+    search_geometry,
+)
 from mace_core.neighbors.neighborhood import NeighborList, get_neighborhood
 
 __all__ = [
@@ -44,6 +49,7 @@ __all__ = [
     "get_neighbor_backend",
     "get_neighborhood",
     "graph_cell",
+    "periodicity",
     "resolve_neighbor_backend",
     "resolve_neighbor_search",
     "search_geometry",
