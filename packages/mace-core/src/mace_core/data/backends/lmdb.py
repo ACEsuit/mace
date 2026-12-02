@@ -42,10 +42,11 @@ from mace_core.data.backend import DataBackendError
 from mace_core.data.backends.parts import (
     files_with_suffix,
     iterate_by_index,
+    legacy_matrix,
     locate_in_parts,
     require_each_part_labelled,
 )
-from mace_core.data.configuration import DEFAULT_HEAD, Configuration
+from mace_core.data.configuration import DEFAULT_HEAD, MATRIX_PROPERTIES, Configuration
 from mace_core.data.keys import KeySpecification
 from mace_core.data.xyz import RESERVED_CALCULATOR_KEYS, configuration_from_atoms
 
@@ -275,8 +276,13 @@ class ASEDBBackend:
                 row = _stored(transaction, str(row_id))
             if row is None:
                 raise KeyError(f"row {row_id} is missing")
+            atoms = _atoms_from_row(row, row_id)
+            for name in MATRIX_PROPERTIES & set(self._key_spec.graph_keys):
+                key = self._key_spec.graph_keys[name]
+                if key in atoms.info:
+                    atoms.info[key] = legacy_matrix(name, atoms.info[key])
             return configuration_from_atoms(
-                _atoms_from_row(row, row_id),
+                atoms,
                 self._key_spec,
                 config_type_weights=self._config_type_weights,
                 head_name=self._head,

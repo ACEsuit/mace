@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import json
+import pickle
 import warnings
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from mace_core.data.backends.hdf5_legacy import (
     LegacyStatistics,
     read_legacy_statistics,
 )
+from mace_core.data.backends.parts import OpenFiles
 from mace_core.data_spec import (
     MANIFEST_NAME,
     SCHEMA_VERSION,
@@ -214,7 +216,7 @@ def test_an_opened_backend_is_a_source_for_the_writer(tmp_path):
         ({"prefix": "sub/train"}, "prefix"),
         ({"cutoff": 4.0, "statistics": STATISTICS}, "statistics were measured"),
         ({"neighbor_cutoff": 3.0, "statistics": STATISTICS}, "lists were searched"),
-        ({"neighbor_cutoff": True}, "cutoff"),
+        ({"neighbor_cutoff": True}, "neighbor_cutoff is True"),
         ({"atomic_numbers": [8]}, r"elements \[1\]"),
     ],
 )
@@ -420,6 +422,9 @@ def test_the_data_layer_neither_imports_ast_nor_evaluates(tmp_path):
                 assert node.func.id not in ("eval", "exec"), module
 
 
+# The v2 writer and reader: refusals, cleanup, open files, and directories.
+
+
 def test_the_writer_refuses_a_bad_manifest_value_before_writing_a_shard(tmp_path):
     directory = tmp_path / "out"
     with pytest.raises(ValueError, match="isolated_atom_energies"):
@@ -619,14 +624,30 @@ def test_without_statistics_the_cutoff_is_the_neighbour_cutoff(tmp_path):
     assert manifest.cutoff == 3.0
 
 
-def test_many_shards_stay_within_a_bounded_number_of_open_files(tmp_path):
-    many = [c for _ in range(10) for c in configurations()]
+def test_the_least_recently_read_file_is_closed_first():
+    closed = []
+
+    class Handle:
+        def __init__(self, part):
+            self.part = part
+
+        def close(self):
+            closed.append(self.part)
+
+    files = OpenFiles(capacity=2)
+    for part in (0, 1, 0, 2, 1):
+        files.get(part, lambda part=part: Handle(part))
+    assert closed == [1, 0]
+    assert pickle.loads(pickle.dumps(files)).get(5, lambda: Handle(5)).part == 5
+
+
+def test_more_shards_than_stay_open_are_read_and_reread(tmp_path):
+    many = [c for _ in range(14) for c in configurations()]
     write_shards(many, tmp_path / "many", shard_size=1, key_spec=KEY_SPEC)
     backend = HDF5Backend.open(str(tmp_path / "many"), key_spec=KEY_SPEC)
-    for index in range(len(many)):
-        backend[index]
-    assert len(backend._files) == 16
-    assert backend[0].properties["energy"] == -10.0
+    order = list(range(len(many))) + list(reversed(range(len(many))))
+    energies = [backend[index].properties["energy"] for index in order]
+    assert energies == [many[index].properties["energy"] for index in order]
 
 
 def test_a_legacy_nine_component_stress_is_the_matrix_row_by_row(tmp_path):
