@@ -96,8 +96,9 @@ def resolve_neighbor_provider(
     Args:
         config: The ``neighbor_list`` section.
         backend_capabilities: The configured kernel backend's.
-        requirements: The model's batch requirements; with a device provider,
-            each one reading the edges needs a torch builder.
+        requirements: The model's batch requirements; with a torch provider
+            and a batch that is not on the CPU, each one reading the edges
+            needs a torch builder.
         device: Where the batch goes. A torch provider must declare its kind.
 
     Raises:
@@ -129,7 +130,7 @@ def resolve_neighbor_provider(
     edge_order = edge_order_for(
         backend_capabilities.edge_features, capabilities, named=config.kind is not None
     )
-    if on_device:
+    if on_device and kind != "cpu":
         check_device_edge_requirements(
             [*requirements, *([edge_order] if edge_order else [])]
         )

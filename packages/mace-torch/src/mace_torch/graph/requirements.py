@@ -9,9 +9,11 @@ the core keys.
 A kind runs where its inputs are. One that reads the edges runs through its
 torch builder when the edges are on a device, as a device search leaves them;
 every other case runs the host builder on a :class:`~mace_core.batch.BatchHostView`
-and copies the result over. So the training loader builds the host kinds in
-its workers, before transfer, and the edge kinds after the device edges are
-joined.
+and copies the result over. A kind that reads device edges and has no torch
+builder is refused when the provider is resolved
+(:func:`check_device_edge_requirements`), not here. So the training loader
+builds the host kinds in its workers, before transfer, and the edge kinds
+after the device edges are joined.
 """
 
 from __future__ import annotations
@@ -24,10 +26,12 @@ from mace_core.batch import (
     BatchRequirementError,
     batch_host_view,
     build_order,
+    check_reads,
     check_requirement_fields,
     checked_build,
     get_framework_builder,
     get_requirement_builder,
+    permute_edges,
     requirement_budgets,
 )
 from mace_core.graph import AutoPadding, FixedPadding, GraphInfo, NoPadding
@@ -65,8 +69,7 @@ def apply_batch_requirements(
 
     Raises:
         BatchRequirementError: for a requirement reading a key the batch does
-            not carry, one reading device edges whose kind has no torch
-            builder, a builder breaking its declaration, or, with
+            not carry yet, a builder breaking its declaration, or, with
             ``validate``, values a kind's ``check_fields`` refuses.
         PaddingOverflowError: for an own dimension over its fixed budget under
             ``on_overflow="error"``.
@@ -75,25 +78,12 @@ def apply_batch_requirements(
     for requirement in build_order(requirements):
         fields, permutation = _build(requirement, result, info, policy)
         if permutation is not None:
-            permutation = torch.as_tensor(
-                permutation, device=result["edge_index"].device
-            )
-            for key in EDGE_KEYS & set(result):
-                result[key] = (
-                    result[key][:, permutation]
-                    if key == "edge_index"
-                    else result[key][permutation]
-                )
+            device = result["edge_index"].device
+            result = permute_edges(result, torch.as_tensor(permutation, device=device))
         result.update(fields)
     if validate:
         check_requirement_fields(result, info, requirements)
     return result
-
-
-def _on_device_edges(requirement: BatchRequirement, graph: Mapping) -> bool:
-    return bool(requirement.reads() & EDGE_KEYS) and (
-        graph["edge_index"].device.type != "cpu"
-    )
 
 
 def _build(
@@ -102,24 +92,11 @@ def _build(
     info: GraphInfo,
     policy: NoPadding | FixedPadding | AutoPadding,
 ) -> tuple[dict[str, torch.Tensor], object]:
-    missing = sorted(requirement.reads() - set(graph))
-    if missing:
-        raise BatchRequirementError(
-            f"{requirement!r} reads {missing}, which the batch does not carry yet. "
-            f"Build it once they are there: the edges, for instance, after the "
-            f"device search joined them."
-        )
+    check_reads(requirement, graph)
     builder = get_requirement_builder(requirement.kind)
     device_builder = None
-    if _on_device_edges(requirement, graph):
+    if requirement.reads() & EDGE_KEYS and graph["edge_index"].device.type != "cpu":
         device_builder = get_framework_builder(requirement.kind, "torch")
-        if device_builder is None:
-            raise BatchRequirementError(
-                f"{requirement!r} reads the edges, which are on "
-                f"{graph['edge_index'].device}, and the kind {requirement.kind!r} "
-                f"registers no builder in 'mace.batch_requirements.torch'. Search "
-                f"the neighbours on the host instead."
-            )
     view = None
     measured: Mapping[str, int] = {}
     if requirement.own_dims() or device_builder is None:

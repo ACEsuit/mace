@@ -1,17 +1,22 @@
-"""The protocols of ``mace.neighbor_backends.torch`` providers.
+"""The protocols of ``mace.neighbor_backends.torch`` providers, and the check
+of what they return.
 
 Every provider implements :class:`TorchNeighborListBackend`. The other two are
 optional: :class:`BatchedTorchNeighborListBackend` for a provider that searches
 several structures in one call (a stateful provider, which holds one system,
 offers none), and :class:`BudgetedNeighborListBackend` for one declaring
 ``edge_budget``. Callers test for them with ``isinstance``.
+
+:func:`check_neighbor_tensors` checks a provider's list the way the device join
+and the conformance harness both need: shapes, dtypes, device and the recorded
+cutoff, none of which reads a value.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 import torch
 from mace_core.neighbors import NeighborList, SearchGeometry
@@ -21,6 +26,8 @@ __all__ = [
     "BudgetedNeighborList",
     "BudgetedNeighborListBackend",
     "TorchNeighborListBackend",
+    "check_neighbor_tensors",
+    "check_tensors",
 ]
 
 
@@ -42,7 +49,8 @@ class TorchNeighborListBackend(Protocol):
 
         Returns:
             Its edges, without the zero-shift self pair, in an order of the
-            provider's own unless it declares one.
+            provider's own unless it declares one: ``edge_index`` and
+            ``unit_shifts`` int64, ``shifts`` float64, and the cutoff.
         """
         ...
 
@@ -64,13 +72,12 @@ class BatchedTorchNeighborListBackend(Protocol):
 
 @dataclass(frozen=True)
 class BudgetedNeighborList:
-    """A batch's edges written into a buffer of ``edges_budget`` rows.
+    """A batch's real edges written into the first rows of a buffer of
+    ``edges_budget`` rows. The rows past them are the join's to fill.
 
     Attributes:
-        edge_index: ``[2, edges_budget]`` int64, global node indices; the
-            rows past the real edges are padding edges.
+        edge_index: ``[2, edges_budget]`` int64, global node indices.
         unit_shifts: ``[edges_budget, 3]`` int64.
-        shifts: ``[edges_budget, 3]`` float64.
         n_edges: Scalar int64 on the device: the real edges found, which is
             more than the budget on overflow.
         overflow: Scalar bool on the device: whether they did not fit.
@@ -78,7 +85,6 @@ class BudgetedNeighborList:
 
     edge_index: torch.Tensor
     unit_shifts: torch.Tensor
-    shifts: torch.Tensor
     n_edges: torch.Tensor
     overflow: torch.Tensor
 
@@ -94,8 +100,6 @@ class BudgetedNeighborListBackend(Protocol):
         geometries: Sequence[SearchGeometry],
         structure_offsets: Sequence[int],
         edges_budget: int,
-        padding_node: int,
-        padding_length: float,
     ) -> BudgetedNeighborList:
         """Search the real structures of a padded batch into a buffer.
 
@@ -109,8 +113,65 @@ class BudgetedNeighborListBackend(Protocol):
             structure_offsets: The first node of each real structure, and the
                 end of the last one, ``len(geometries) + 1`` entries.
             edges_budget: The rows to write.
-            padding_node: The node the padding edges loop on.
-            padding_length: The x shift of a padding edge, Angstrom; its unit
-                shift is ``(1, 0, 0)``.
         """
         ...
+
+
+def check_tensors(
+    values: Any,
+    contract: Sequence[tuple[str, torch.dtype, tuple[int, ...]]],
+    device: torch.device,
+    where: str,
+) -> None:
+    """Check each ``(attribute, dtype, shape)`` of ``values`` on ``device``.
+
+    Raises:
+        ValueError: naming ``where`` and the first attribute that differs.
+    """
+    for key, dtype, shape in contract:
+        value = getattr(values, key)
+        if (
+            not isinstance(value, torch.Tensor)
+            or value.device != device
+            or value.dtype != dtype
+            or tuple(value.shape) != shape
+        ):
+            raise ValueError(
+                f"{where} returned {key} as {getattr(value, 'dtype', type(value))} "
+                f"of shape {tuple(getattr(value, 'shape', ()))} on "
+                f"{getattr(value, 'device', None)}; a torch provider returns "
+                f"{dtype} of shape {list(shape)} on {device}."
+            )
+
+
+def check_neighbor_tensors(
+    neighbors: Any, cutoff: float, device: torch.device, where: str
+) -> None:
+    """Check a provider's list: a ``NeighborList`` of int64 ``edge_index`` and
+    ``unit_shifts`` and float64 ``shifts`` of matching lengths on ``device``,
+    searched at ``cutoff``.
+
+    Raises:
+        ValueError: naming ``where`` and what differs.
+    """
+    if not isinstance(neighbors, NeighborList):
+        raise ValueError(
+            f"{where} returned {type(neighbors).__name__}, not a NeighborList."
+        )
+    if float(neighbors.cutoff) != cutoff:
+        raise ValueError(
+            f"{where} returned a list searched at cutoff {neighbors.cutoff} Å; the "
+            f"model's cutoff is {cutoff} Å."
+        )
+    edge_index = neighbors.edge_index
+    n_edges = edge_index.shape[-1] if isinstance(edge_index, torch.Tensor) else -1
+    check_tensors(
+        neighbors,
+        (
+            ("edge_index", torch.int64, (2, n_edges)),
+            ("unit_shifts", torch.int64, (n_edges, 3)),
+            ("shifts", torch.float64, (n_edges, 3)),
+        ),
+        device,
+        where,
+    )

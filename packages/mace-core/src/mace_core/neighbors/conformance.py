@@ -24,7 +24,7 @@ rows, since a provider's order is its own unless it declares one.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -41,6 +41,7 @@ __all__ = [
     "CONFORMANCE_CASES",
     "canonical_edges",
     "check_neighbor_backend",
+    "check_neighbor_search",
     "displaced_positions",
 ]
 
@@ -133,7 +134,18 @@ def check_neighbor_backend(
     name: str, settings: Mapping[str, Any] | None = None
 ) -> None:
     """Assert that the framework-free provider registered as ``name`` keeps the
-    neighbour-list contract.
+    neighbour-list contract, as :func:`check_neighbor_search` states it.
+
+    Raises:
+        AssertionError: naming the case and the part of the contract broken.
+    """
+    check_neighbor_search(name, lambda: get_neighbor_backend(name, settings))
+
+
+def check_neighbor_search(name: str, make_backend: Callable[[], Any]) -> None:
+    """Assert that the provider ``make_backend`` builds keeps the neighbour-list
+    contract. A framework's harness passes its provider seen through the host
+    protocol.
 
     Each case gets a fresh instance, since a provider that keeps state holds
     one system. On each: the all-pairs edge set; the features it declares hold
@@ -146,7 +158,7 @@ def check_neighbor_backend(
     """
     reference = AllPairsBackend()
     for case, (positions, cutoff, pbc, cell) in CONFORMANCE_CASES.items():
-        backend = get_neighbor_backend(name, settings)
+        backend = make_backend()
         capabilities = neighbor_capabilities(backend, name)
         for step, moved in enumerate([positions, *displaced_positions(positions)]):
             found = get_neighborhood(moved, cutoff, pbc, cell, backend=backend)
@@ -159,7 +171,7 @@ def check_neighbor_backend(
                     f"{name!r} declares sorted_by_sender and its senders decrease "
                     f"on {case!r}"
                 )
-    backend = get_neighbor_backend(name, settings)
+    backend = make_backend()
     if isinstance(backend, BatchedNeighborListBackend):
         _check_search_batch(name, backend, list(CONFORMANCE_CASES.values()))
 

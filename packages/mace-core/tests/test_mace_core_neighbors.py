@@ -32,16 +32,15 @@ from mace_core.neighbors import (
     search_geometry,
 )
 from mace_core.neighbors import geometry as geometry_module
-from mace_core.neighbors.conformance import CONFORMANCE_CASES
+from mace_core.neighbors.conformance import CONFORMANCE_CASES, canonical_edges
 from mace_core.neighbors.matscipy_backend import MatscipyBackend
+from mace_core_plugins import install_distribution
 
 MATSCIPY = MatscipyBackend()
 
 
 def _edges(neighbors):
-    """The edge set as sorted ``(sender, receiver, n0, n1, n2)`` integers."""
-    rows = np.concatenate((neighbors.edge_index.T, neighbors.unit_shifts), axis=1)
-    return sorted(map(tuple, rows.tolist()))
+    return canonical_edges(neighbors.edge_index, neighbors.unit_shifts)
 
 
 def _physical(cell):
@@ -357,22 +356,18 @@ def test_an_unregistered_name_is_refused_with_the_registered_ones():
         get_neighbor_backend("cell_list_on_the_moon")
 
 
-def _install(path, distribution, entry_point):
+def _install(path, monkeypatch, distribution, entry_point):
     """A distribution whose metadata declares one neighbour backend."""
-    info = path / f"{distribution}-1.0.dist-info"
-    info.mkdir()
-    (info / "METADATA").write_text(
-        f"Metadata-Version: 2.1\nName: {distribution}\nVersion: 1.0\n"
+    install_distribution(
+        path, monkeypatch, distribution, {"mace.neighbor_backends": [entry_point]}
     )
-    (info / "entry_points.txt").write_text(f"[mace.neighbor_backends]\n{entry_point}\n")
 
 
 def test_two_distributions_registering_different_backends_under_one_name_raise(
     tmp_path, monkeypatch
 ):
-    _install(tmp_path, "first_neighbors", "duplicate = first:Backend")
-    _install(tmp_path, "second_neighbors", "duplicate = second:Backend")
-    monkeypatch.syspath_prepend(str(tmp_path))
+    _install(tmp_path, monkeypatch, "first_neighbors", "duplicate = first:Backend")
+    _install(tmp_path, monkeypatch, "second_neighbors", "duplicate = second:Backend")
     with pytest.raises(DuplicateNeighborBackendError, match="duplicate"):
         available_neighbor_backends()
     with pytest.raises(DuplicateNeighborBackendError, match="duplicate"):
@@ -381,9 +376,8 @@ def test_two_distributions_registering_different_backends_under_one_name_raise(
 
 def test_two_identical_registrations_are_one(tmp_path, monkeypatch):
     target = "pairs = mace_core.neighbors.all_pairs:AllPairsBackend"
-    _install(tmp_path, "first_neighbors", target)
-    _install(tmp_path, "second_neighbors", target)
-    monkeypatch.syspath_prepend(str(tmp_path))
+    _install(tmp_path, monkeypatch, "first_neighbors", target)
+    _install(tmp_path, monkeypatch, "second_neighbors", target)
     names = [backend.name for backend in available_neighbor_backends()]
     assert names.count("pairs") == 1
     assert isinstance(get_neighbor_backend("pairs"), AllPairsBackend)
@@ -405,15 +399,9 @@ def test_a_backend_registered_through_an_entry_point_is_discovered(
             """
         )
     )
-    distribution = tmp_path / "dummy_neighbors-1.0.dist-info"
-    distribution.mkdir()
-    (distribution / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: dummy-neighbors\nVersion: 1.0\n"
+    _install(
+        tmp_path, monkeypatch, "dummy_neighbors", "dummy = dummy_neighbors:DummyBackend"
     )
-    (distribution / "entry_points.txt").write_text(
-        "[mace.neighbor_backends]\ndummy = dummy_neighbors:DummyBackend\n"
-    )
-    monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, "dummy_neighbors", raising=False)
 
     assert "dummy" in {backend.name for backend in available_neighbor_backends()}
@@ -434,8 +422,9 @@ def test_a_backend_returning_malformed_edges_is_refused():
 def _register_module(path, monkeypatch, name, source):
     """A module and a distribution registering ``name`` as its ``Backend``."""
     (path / f"{name}_neighbors.py").write_text(textwrap.dedent(source))
-    _install(path, f"{name}_neighbors", f"{name} = {name}_neighbors:Backend")
-    monkeypatch.syspath_prepend(str(path))
+    _install(
+        path, monkeypatch, f"{name}_neighbors", f"{name} = {name}_neighbors:Backend"
+    )
     monkeypatch.delitem(sys.modules, f"{name}_neighbors", raising=False)
 
 

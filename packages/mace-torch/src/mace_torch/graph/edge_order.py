@@ -12,12 +12,10 @@ from collections.abc import Mapping
 
 import torch
 from mace_core.batch import EDGE_PERMUTATION
-from mace_core.edges import EdgeOrder
+from mace_core.edges import SIDE_ROWS, EdgeOrder
 from mace_core.graph import GraphInfo
 
 __all__ = ["build"]
-
-_ROW = {"sender": 0, "receiver": 1}
 
 
 def build(
@@ -35,13 +33,13 @@ def build(
         built[EDGE_PERMUTATION] = permutation
         edge_index = edge_index[:, permutation]
     for side in requirement.sides():
-        nodes = edge_index[_ROW[side]]
-        built[f"edge_runs_{side}_order"] = (
+        nodes = edge_index[SIDE_ROWS[side]]
+        built[EdgeOrder.order_field(side)] = (
             torch.arange(nodes.shape[0], device=nodes.device)
             if side == "sender"
             else torch.argsort(nodes, stable=True)
         )
-        built[f"edge_runs_{side}_counts"] = torch.bincount(
+        built[EdgeOrder.counts_field(side)] = torch.bincount(
             nodes, minlength=info.num_nodes
         )
     return built
