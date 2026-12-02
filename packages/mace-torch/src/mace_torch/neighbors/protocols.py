@@ -28,6 +28,7 @@ __all__ = [
     "TorchNeighborListBackend",
     "check_neighbor_tensors",
     "check_tensors",
+    "on_device",
 ]
 
 
@@ -117,6 +118,14 @@ class BudgetedNeighborListBackend(Protocol):
         ...
 
 
+def on_device(actual: torch.device, requested: torch.device) -> bool:
+    """Whether a tensor on ``actual`` is on ``requested``: the same kind, and
+    the same index when ``requested`` names one, so ``cuda`` takes ``cuda:0``."""
+    return actual.type == requested.type and (
+        requested.index is None or actual.index == requested.index
+    )
+
+
 def check_tensors(
     values: Any,
     contract: Sequence[tuple[str, torch.dtype, tuple[int, ...]]],
@@ -132,7 +141,7 @@ def check_tensors(
         value = getattr(values, key)
         if (
             not isinstance(value, torch.Tensor)
-            or value.device != device
+            or not on_device(value.device, device)
             or value.dtype != dtype
             or tuple(value.shape) != shape
         ):
