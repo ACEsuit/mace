@@ -9,6 +9,7 @@ envelope that goes with them.
 from __future__ import annotations
 
 import math
+import operator
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import SupportsIndex, cast
@@ -25,7 +26,6 @@ from mace_core.config import (
     RadialBasisConfig,
     SoftTransformConfig,
 )
-from mace_core.elements import model_atomic_number_table
 from mace_core.kernels.precision import Precision
 from mace_core.kernels.specs import RadialBasisSpec
 from torch import Tensor
@@ -48,6 +48,9 @@ __all__ = [
 
 DistanceTransform = AgnesiTransform | SoftTransform
 
+#: The heaviest element an element table may hold.
+_LAST_ELEMENT = 118
+
 
 @dataclass(frozen=True)
 class ElementEncoding:
@@ -69,8 +72,10 @@ class ElementEncoding:
 class ElementEmbedding(torch.nn.Module):
     """The model's element table and the learned embedding of each element.
 
-    It saves both: the table, ascending, is fitted from the data or inherited
-    from a foundation model, and the embedding is learned. A node's column is
+    It saves both: the table is fitted from the data or inherited from a
+    foundation model, and the embedding is learned. The table holds the
+    elements it is built with in ascending atomic number, each once, and its
+    order is the order of the weight's rows. A node's column is
     found by searching the table, so the table this module holds, built with or
     loaded, is the one every forward uses, and nothing is derived from it and
     kept. Atomic number 0, a padding atom, sorts below every element and takes
@@ -80,7 +85,7 @@ class ElementEmbedding(torch.nn.Module):
     equivariant linear map on scalars with its fan-in applied in the forward.
 
     Args:
-        atomic_numbers: The element table, strictly ascending.
+        atomic_numbers: The elements, in any order and with any repeats.
         num_channels: The width of each element's embedding.
         precision: The dtype name the embedding and the one-hot are in.
     """
@@ -96,7 +101,7 @@ class ElementEmbedding(torch.nn.Module):
     ) -> None:
         super().__init__()
         try:
-            table = model_atomic_number_table(atomic_numbers).zs
+            table = _element_table(atomic_numbers)
         except ValueError as error:
             raise ValueError(f"atomic_numbers: {error}") from None
         self.num_elements = len(table)
@@ -133,51 +138,14 @@ class ElementEmbedding(torch.nn.Module):
         """Put a saved table and embedding back.
 
         Raises:
-            ValueError: If the saved table is not a model's: a forward would
-                search it and find the wrong columns. Nothing of this module
-                is loaded then.
+            ValueError: If the saved table is not ascending with each element
+                once. It is refused rather than sorted, since the saved
+                weight's rows follow it. Nothing of this module is loaded then.
         """
-        _check_model_table(state["atomic_numbers"], "atomic_numbers")
+        _check_saved_table(state["atomic_numbers"], "atomic_numbers")
         with torch.no_grad():
             self.atomic_numbers.copy_(state["atomic_numbers"])
             self.weight.copy_(state["weight"])
-
-    def _load_from_state_dict(
-        self,
-        state_dict: Mapping[str, Tensor],
-        prefix: str,
-        local_metadata: dict,
-        strict: bool,
-        missing_keys: list[str],
-        unexpected_keys: list[str],
-        error_msgs: list[str],
-    ) -> None:
-        """Refuse a table that is not a model's, as :meth:`load_canonical` does.
-
-        The refusal is reported through torch's ``error_msgs``, so
-        ``load_state_dict`` raises at the end even with ``strict=False``.
-        Nothing of this module is loaded then, but torch's loader still loads
-        every other module of the state; only ``load_canonical_state`` loads
-        nothing on a refusal. A value that is not a tensor is left to torch's
-        own check.
-        """
-        key = f"{prefix}atomic_numbers"
-        table = state_dict.get(key)
-        if isinstance(table, Tensor):
-            try:
-                _check_model_table(table, key)
-            except ValueError as error:
-                error_msgs.append(str(error))
-                return
-        super()._load_from_state_dict(
-            state_dict,
-            prefix,
-            local_metadata,
-            strict,
-            missing_keys,
-            unexpected_keys,
-            error_msgs,
-        )
 
     def extra_repr(self) -> str:
         return (
@@ -186,10 +154,77 @@ class ElementEmbedding(torch.nn.Module):
         )
 
 
-def _check_model_table(table: Tensor, name: str) -> None:
-    """Raise, naming ``name``, if a saved ``table`` is not a model's element table."""
+def _element_table(atomic_numbers: Iterable[SupportsIndex]) -> tuple[int, ...]:
+    """The elements ``atomic_numbers`` names, ascending and each once.
+
+    Raises:
+        ValueError: If ``atomic_numbers`` is not an iterable of atomic
+            numbers, names no element, or holds an entry that is not an
+            integer from 1 to 118. Zero marks a padding atom and is never an
+            element, and a boolean is not an integer here. A mapping, a string
+            and bytes are refused rather than read as their keys, characters
+            or bytes.
+    """
+    if isinstance(atomic_numbers, Tensor):
+        atomic_numbers = atomic_numbers.tolist()
+    if isinstance(atomic_numbers, (Mapping, str, bytes)):
+        raise ValueError(
+            f"the element table is a sequence of atomic numbers, not a "
+            f"{type(atomic_numbers).__name__}."
+        )
     try:
-        model_atomic_number_table(table.tolist())
+        entries = list(atomic_numbers)
+    except TypeError:
+        raise ValueError(
+            f"the element table is a sequence of atomic numbers, not "
+            f"{atomic_numbers!r}."
+        ) from None
+    invalid = [entry for entry in entries if not _is_integer(entry)]
+    if invalid:
+        raise ValueError(
+            f"the element table {entries!r} holds {invalid!r}, which are not "
+            f"atomic numbers."
+        )
+    numbers = [operator.index(entry) for entry in entries]
+    if not numbers:
+        raise ValueError(
+            "the element table is empty; a model names at least one element."
+        )
+    outside = [z for z in numbers if not 1 <= z <= _LAST_ELEMENT]
+    if outside:
+        raise ValueError(
+            f"the element table {numbers} holds {outside}, outside the atomic "
+            f"numbers 1 to {_LAST_ELEMENT}. Padding atoms carry 0, which is "
+            f"never an element."
+        )
+    return tuple(sorted(set(numbers)))
+
+
+def _is_integer(entry: object) -> bool:
+    """Whether ``entry`` has an exact integer value through ``__index__``, as a
+    numpy integer does, and is not a boolean."""
+    if isinstance(entry, bool):
+        return False
+    try:
+        operator.index(entry)  # ty: ignore[invalid-argument-type]
+    except TypeError:
+        return False
+    return True
+
+
+def _check_saved_table(table: Tensor, name: str) -> None:
+    """Raise, naming ``name``, unless a saved ``table`` is ascending with each
+    element once."""
+    entries = table.tolist()
+    try:
+        elements = _element_table(entries)
+        if list(entries) != list(elements):
+            raise ValueError(
+                f"the element table {entries} is not strictly ascending, so "
+                f"no model saved it. It is refused rather than sorted: the "
+                f"saved weight's rows follow it, and sorting it would move "
+                f"each row to another element."
+            )
     except ValueError as error:
         raise ValueError(f"{name}: {error}") from None
 

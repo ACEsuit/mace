@@ -5,9 +5,7 @@ consumes them; nothing in between passes a dictionary of tensors around. The
 key mapping that turns a file's own names into the stack's convention names is
 resolved here, at the parse, and goes no further.
 
-:class:`AtomicNumberTable` and :class:`DefaultKeys` are re-exported from
-:mod:`mace_core.elements`, where they live because a model needs the element
-table whether or not it ever reads a file.
+:class:`DefaultKeys` is re-exported from :mod:`mace_core.elements`.
 """
 
 from mace_core.data.backend import DataBackend, DataBackendError
@@ -43,11 +41,7 @@ from mace_core.data.xyz import (
     configuration_from_atoms,
     read_configurations,
 )
-from mace_core.elements import (
-    AtomicNumberTable,
-    DefaultKeys,
-    atomic_number_table_from_zs,
-)
+from mace_core.elements import DefaultKeys
 
 __all__ = [
     "ATOM_CONVENTION_NAMES",
@@ -55,7 +49,6 @@ __all__ = [
     "DEFAULT_HEAD",
     "GRAPH_CONVENTION_NAMES",
     "ISOLATED_ATOM_CONFIG_TYPE",
-    "AtomicNumberTable",
     "Configuration",
     "DataBackend",
     "DataBackendError",
@@ -67,7 +60,6 @@ __all__ = [
     "InMemoryBackend",
     "KeySpecification",
     "ParsedConfigurations",
-    "atomic_number_table_from_zs",
     "available_data_backends",
     "collect_atomic_numbers",
     "compute_statistics",

@@ -216,9 +216,10 @@ class MACEBackbone(nn.Module):
         backend: The kernel backend. Consulted at construction only.
         config: The architecture. Its ``clebsch_gordan_basis`` reaches every
             symmetric contraction's specification unchanged.
-        atomic_numbers: The element table, strictly ascending, the columns of
-            the element one-hot. The element embedding holds and saves it, so
-            a model built from a saved state reads it from there.
+        atomic_numbers: The elements, in any order. The element embedding
+            holds them ascending, each once, as the columns of the element
+            one-hot, and saves that table, so a model built from a saved state
+            reads it from there.
         avg_num_neighbors: The dataset's average neighbour count, the
             normalization of every block without a learned density.
         precision: The dtype name every op is built and computes in.

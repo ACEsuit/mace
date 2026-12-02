@@ -44,7 +44,6 @@ packages/mace-core/
 │   │   └── backend.py                  # BackendConfig (kernel backend name + options; replaces CuEquivarianceConfig/OEQConfig)
 │   │
 │   ├── elements/
-│   │   ├── number_table.py             # AtomicNumberTable (reimplemented; mirror of tools/utils.py, without dragging in train.py)
 │   │   └── default_keys.py             # DefaultKeys (reimplemented; mirror of tools/default_keys.py)
 │   │
 │   ├── observables/                    # a property is a declaration, not a module per property

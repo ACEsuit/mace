@@ -19,7 +19,8 @@ labels in instead, so the two agree on a fully labelled set only.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Mapping, Sequence
+import operator
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Annotated
 
 import numpy as np
@@ -28,7 +29,6 @@ from pydantic import Field, FiniteFloat, NonNegativeInt, PositiveInt, model_vali
 from mace_core.config.base import ConfigSection
 from mace_core.data.backend import DataBackend, DataBackendError
 from mace_core.data.configuration import Configuration
-from mace_core.elements import AtomicNumberTable, atomic_number_table_from_zs
 from mace_core.neighbors import NeighborListBackend, get_neighborhood
 
 logger = logging.getLogger(__name__)
@@ -182,13 +182,12 @@ def _label(
 
 def collect_atomic_numbers(
     backend: DataBackend, indices: Sequence[int] | None = None
-) -> AtomicNumberTable:
-    """The elements present in one head's structures, sorted.
+) -> tuple[int, ...]:
+    """The elements present in one head's structures, ascending.
 
     The element table comes before the other statistics: fitting the
     isolated-atom energies needs it, and :func:`compute_statistics` needs those
-    energies. The model's table is the union over its heads, which
-    :func:`~mace_core.elements.atomic_number_table_from_zs` builds from theirs.
+    energies. The model's table is the union over its heads.
 
     :func:`fit_atomic_energies` refuses an element that no energy-labelled
     structure it reads contains. A table taken over more structures than the
@@ -201,16 +200,20 @@ def collect_atomic_numbers(
             are read.
 
     Returns:
-        The table of every atomic number in those structures, sorted. It is
-        empty when ``indices`` is.
+        Every atomic number in those structures, ascending and each once. It
+        is empty when ``indices`` is.
 
     Raises:
         DataBackendError: at the first structure of a second head.
     """
-    return atomic_number_table_from_zs(
-        int(z)
-        for _, structure in _one_head(backend, indices)
-        for z in structure.atomic_numbers
+    return tuple(
+        sorted(
+            {
+                int(z)
+                for _, structure in _one_head(backend, indices)
+                for z in structure.atomic_numbers
+            }
+        )
     )
 
 
@@ -316,7 +319,7 @@ def fit_atomic_energies(
     backend: DataBackend,
     indices: Sequence[int] | None = None,
     *,
-    atomic_numbers: AtomicNumberTable,
+    atomic_numbers: Iterable[int],
 ) -> dict[int, float]:
     """Isolated-atom energies fitted to one head's total energies.
 
@@ -330,7 +333,7 @@ def fit_atomic_energies(
     Args:
         backend: Where the structures are read from.
         indices: Which structures; every structure when ``None``.
-        atomic_numbers: The elements to fit, in the order of the columns.
+        atomic_numbers: The elements to fit, in any order.
 
     Returns:
         ``{atomic number: eV}`` for every element of ``atomic_numbers``.
@@ -342,7 +345,8 @@ def fit_atomic_energies(
         ValueError: if an element of ``atomic_numbers`` is in no
             energy-labelled structure. Give its energy explicitly.
     """
-    columns = {z: column for column, z in enumerate(atomic_numbers.zs)}
+    elements = sorted({operator.index(z) for z in atomic_numbers})
+    columns = {z: column for column, z in enumerate(elements)}
     counts: list[np.ndarray] = []
     energies: list[float] = []
     for index, structure in _one_head(backend, indices):
@@ -356,7 +360,7 @@ def fit_atomic_energies(
                 backend.source,
                 index,
                 f"it holds elements {outside} outside the table "
-                f"{list(atomic_numbers.zs)} the energies are fitted over.",
+                f"{elements} the energies are fitted over.",
             )
         row = np.zeros(len(columns))
         for z in structure.atomic_numbers:

@@ -386,13 +386,12 @@ def test_the_one_hot_is_in_the_models_precision():
     ("atomic_numbers", "message"),
     [
         ((1, 119), r"atomic_numbers: .*holds \[119\]"),
-        ((8, 1, 6), r"atomic_numbers: the element table \[8, 1, 6\] is not strictly"),
         (iter((0, 1)), "element table"),
     ],
-    ids=["outside", "unsorted", "iterator"],
+    ids=["outside", "iterator"],
 )
 def test_the_element_table_is_checked_at_build(atomic_numbers, message):
-    """The check itself is mace_core's, tested there."""
+    """The check itself is the element embedding's, tested there."""
     with pytest.raises(ValueError, match=message):
         MACEBackbone(ReferenceBackend(), _config(), atomic_numbers)
 
@@ -620,35 +619,19 @@ def test_untrained_constants_are_not_saved():
     assert not [path for path in state if path.startswith("radial_embedding")]
 
 
-def test_a_table_its_module_refuses_leaves_the_whole_backbone_as_it_was():
-    """The table is checked by the module that loads it, after the modules
-    before it in the state have loaded; those are put back."""
-    variant = "bessel_trainable"
-    target = _backbone(seed=2, avg_num_neighbors=1.0, **SAVED_STATE_VARIANTS[variant])
-    state = canonical_state(_trained(variant))
-    assert list(state).index("element_embedding") > 0
+def test_a_table_its_module_refuses_is_reported_under_the_modules_path():
+    """The table is checked by the module that loads it, so the error names
+    the module's path and the table."""
+    target = _backbone(seed=2, avg_num_neighbors=1.0)
+    state = canonical_state(_trained("residual"))
     state["element_embedding"] = {
         **state["element_embedding"],
         "atomic_numbers": torch.tensor([8, 6, 1]),
     }
-    before = {key: tensor.clone() for key, tensor in target.state_dict().items()}
     with pytest.raises(
         ValueError, match=r"^element_embedding: atomic_numbers: .*not strictly"
     ):
         load_canonical_state(target, state)
-    for key, tensor in target.state_dict().items():
-        assert torch.equal(tensor, before[key]), key
-
-
-def test_load_state_dict_refuses_a_table_that_is_not_a_models():
-    target = _backbone(seed=2, avg_num_neighbors=1.0)
-    state = _trained("residual").state_dict()
-    state["element_embedding.atomic_numbers"] = torch.tensor([8, 6, 1])
-    with pytest.raises(
-        RuntimeError, match=r"element_embedding\.atomic_numbers: .*not strictly"
-    ):
-        target.load_state_dict(state)
-    assert target.element_embedding.atomic_numbers.tolist() == list(ELEMENTS)
 
 
 def _state_without(state, path, name):

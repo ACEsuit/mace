@@ -200,11 +200,29 @@ def test_a_head_that_is_not_a_name_is_refused(heads):
         _layout(heads=heads)
 
 
-@pytest.mark.parametrize("table", [(), (1, 1), (0, 1), (1, 119), (-8,), (1.7, 8.2)])
-def test_an_element_table_that_is_empty_repeats_or_is_not_a_set_of_elements_is_refused(
-    table,
-):
-    with pytest.raises(ValueError, match=r"element table|atomic numbers"):
+@pytest.mark.parametrize(
+    "table", [(), (0, 1), (1, 119), (-8,), (1.7, 8.2), (True, 8), ("8",)]
+)
+def test_an_element_table_that_is_empty_or_holds_a_non_element_is_refused(table):
+    with pytest.raises(ValueError, match="atomic_numbers"):
+        graph_layout(table, cutoff=CUTOFF)
+
+
+def test_an_element_table_reaches_the_last_element():
+    assert graph_layout((1, 8, 118), cutoff=CUTOFF).atomic_numbers == (1, 8, 118)
+
+
+def test_an_element_table_read_from_an_array_is_plain_integers():
+    table = graph_layout(np.array([1, 8], dtype=np.int64), cutoff=CUTOFF).atomic_numbers
+    assert table == (1, 8)
+    assert all(type(z) is int for z in table)
+
+
+@pytest.mark.parametrize(
+    "table", [np.array([True, False]), np.array([1.0, 8.0])], ids=["bool", "float"]
+)
+def test_an_array_that_holds_no_atomic_numbers_is_refused(table):
+    with pytest.raises(ValueError, match="atomic_numbers"):
         graph_layout(table, cutoff=CUTOFF)
 
 

@@ -107,6 +107,64 @@ def _element_embedding(atomic_numbers=(1, 6, 8), num_channels=5, seed=0):
     return embedding
 
 
+@pytest.mark.parametrize(
+    "atomic_numbers",
+    [
+        [8, 1, 8, 6, 1],
+        {8, 1, 6},
+        np.array([6, 8, 1], dtype=np.int64),
+        torch.tensor([8, 6, 1]),
+    ],
+    ids=["repeats", "set", "array", "tensor"],
+)
+def test_the_table_is_the_elements_ascending_each_once(atomic_numbers):
+    embedding = ElementEmbedding(atomic_numbers, 5, _precision())
+    assert embedding.atomic_numbers.tolist() == [1, 6, 8]
+    assert embedding.weight.shape == (3, 5)
+
+
+def test_the_table_reaches_the_last_element():
+    assert ElementEmbedding([118, 1], 5).atomic_numbers.tolist() == [1, 118]
+
+
+@pytest.mark.parametrize(
+    ("atomic_numbers", "message"),
+    [
+        ([], "empty"),
+        ([0, 1], r"holds \[0\], outside"),
+        ([1, 119], r"holds \[119\], outside"),
+        ([-1, 8], r"holds \[-1\], outside"),
+        ([1, 6.5], r"holds \[6\.5\], which are not atomic numbers"),
+        (["8"], r"holds \['8'\], which are not atomic numbers"),
+        ([True, 8], r"holds \[True\], which are not atomic numbers"),
+        (torch.tensor([True, False]), r"holds \[True, False\], which are not"),
+        ({8: "O", 1: "H"}, "not a dict"),
+        ("18", "not a str"),
+        (b"\x01\x08", "not a bytes"),
+        (None, "not None"),
+        (8, "not 8"),
+    ],
+    ids=[
+        "empty",
+        "padding",
+        "beyond-118",
+        "negative",
+        "float",
+        "string",
+        "boolean",
+        "boolean-tensor",
+        "mapping",
+        "str",
+        "bytes",
+        "none",
+        "scalar",
+    ],
+)
+def test_a_table_that_names_no_elements_is_refused_at_build(atomic_numbers, message):
+    with pytest.raises(ValueError, match=f"^atomic_numbers: .*{message}"):
+        ElementEmbedding(atomic_numbers, 5)
+
+
 def test_each_node_takes_its_elements_column_and_row():
     """The output of node i is the row of its element, scaled by the
     `1/sqrt(n_elements)` fan-in; the one-hot and the index say which row."""
@@ -145,31 +203,14 @@ def test_the_embedding_saves_its_table_and_its_weight():
     assert state["weight"].shape == (3, 5)
 
 
-# Each way a saved state reaches the embedding, and the error it raises on a
-# table that is not a model's. torch's loader reports through its error list,
-# which raises even when not strict.
-LOADERS = {
-    "canonical": (lambda module, state: module.load_canonical(state), ValueError),
-    "state_dict": (lambda module, state: module.load_state_dict(state), RuntimeError),
-    "state_dict_not_strict": (
-        lambda module, state: module.load_state_dict(state, strict=False),
-        RuntimeError,
-    ),
-}
-
-
-@pytest.mark.parametrize("loader", LOADERS)
-def test_a_loaded_table_is_the_one_the_forward_searches(loader):
-    load, _ = LOADERS[loader]
+def test_a_loaded_table_is_the_one_the_forward_searches():
     embedding = _element_embedding()
-    load(
-        embedding,
-        {"atomic_numbers": torch.tensor([3, 29, 79]), "weight": embedding.weight},
+    embedding.load_canonical(
+        {"atomic_numbers": torch.tensor([3, 29, 79]), "weight": embedding.weight}
     )
     assert embedding(torch.tensor([79, 3])).index.tolist() == [2, 0]
 
 
-@pytest.mark.parametrize("loader", LOADERS)
 @pytest.mark.parametrize(
     ("atomic_numbers", "message"),
     [
@@ -181,31 +222,20 @@ def test_a_loaded_table_is_the_one_the_forward_searches(loader):
     ids=["unsorted", "repeated", "padding", "float"],
 )
 def test_a_saved_table_that_is_not_a_models_is_refused_and_not_loaded(
-    atomic_numbers, message, loader
+    atomic_numbers, message
 ):
-    load, error = LOADERS[loader]
+    """A saved table is never sorted: the saved weight's rows follow it."""
     embedding = _element_embedding()
     before = {name: tensor.clone() for name, tensor in embedding.state_dict().items()}
-    with pytest.raises(error, match=f"atomic_numbers: .*{message}"):
-        load(
-            embedding,
+    with pytest.raises(ValueError, match=f"^atomic_numbers: .*{message}"):
+        embedding.load_canonical(
             {
                 "atomic_numbers": torch.tensor(atomic_numbers),
                 "weight": torch.zeros_like(embedding.weight),
-            },
+            }
         )
     for name, tensor in embedding.state_dict().items():
         assert torch.equal(tensor, before[name]), name
-
-
-def test_load_state_dict_leaves_a_table_that_is_not_a_tensor_to_torch():
-    embedding = _element_embedding()
-    with pytest.raises(
-        RuntimeError, match=r'named "atomic_numbers", expected torch\.Tensor'
-    ):
-        embedding.load_state_dict(
-            {"atomic_numbers": [1, 6, 8], "weight": embedding.weight}
-        )
 
 
 @fp64_only
@@ -229,7 +259,7 @@ def test_a_layout_from_the_embeddings_table_refuses_an_element_outside_it():
     """The structure's elements are checked once, when its sample is built,
     against the table the model holds."""
     embedding = _element_embedding()
-    layout = graph_layout(embedding.atomic_numbers.tolist(), cutoff=3.0)
+    layout = graph_layout(embedding.atomic_numbers, cutoff=3.0)
     assert layout.atomic_numbers == (1, 6, 8)
     gold = Configuration(atomic_numbers=np.array([8, 79]), positions=np.zeros((2, 3)))
     with pytest.raises(

@@ -10,7 +10,6 @@ Both sides compute in float64 and differ only in the order of the arithmetic.
 import numpy as np
 import pytest
 from mace_core.data import (
-    AtomicNumberTable,
     InMemoryBackend,
     KeySpecification,
     compute_statistics,
@@ -88,9 +87,7 @@ def test_the_fitted_energies_are_the_legacy_ones(structures, fp64, compositions)
     legacy = compute_average_E0s(
         _legacy_configurations(structures), LegacyAtomicNumberTable(zs)
     )
-    fitted = fit_atomic_energies(
-        _backend(structures), atomic_numbers=AtomicNumberTable(zs)
-    )
+    fitted = fit_atomic_energies(_backend(structures), atomic_numbers=zs)
     assert fitted.keys() == legacy.keys()
     for z, energy in fitted.items():
         _close(energy, legacy[z])
