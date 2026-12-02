@@ -51,7 +51,7 @@ from mace_torch.graph import (
     join_device_edges,
     pad_batch,
 )
-from mace_torch.neighbors import resolve_neighbor_provider
+from mace_torch.neighbors import BudgetedNeighborList, resolve_neighbor_provider
 from mace_torch.neighbors.conformance import check_torch_neighbor_backend
 
 CUTOFF = 3.0
@@ -125,26 +125,23 @@ class BudgetedPairs(TorchPairs):
         shifts = torch.cat([n.shifts for n in found])
         n_edges = edge_index.shape[1]
         kept = min(n_edges, edges_budget)
-        out_index = torch.full((2, edges_budget), padding_node, dtype=torch.int64)
-        out_units = torch.zeros((edges_budget, 3), dtype=torch.int64)
+        device = positions.device
+        out_index = torch.full(
+            (2, edges_budget), padding_node, dtype=torch.int64, device=device
+        )
+        out_units = torch.zeros((edges_budget, 3), dtype=torch.int64, device=device)
         out_units[:, 0] = 1
         out_shifts = out_units.to(torch.float64) * padding_length
         out_index[:, :kept] = edge_index[:, :kept]
         out_units[:kept] = unit_shifts[:kept]
         out_shifts[:kept] = shifts[:kept]
-        return _budgeted(out_index, out_units, out_shifts, n_edges, edges_budget)
-
-
-def _budgeted(edge_index, unit_shifts, shifts, n_edges, budget):
-    from mace_torch.neighbors import BudgetedNeighborList
-
-    return BudgetedNeighborList(
-        edge_index=edge_index,
-        unit_shifts=unit_shifts,
-        shifts=shifts,
-        n_edges=torch.tensor(n_edges),
-        overflow=torch.tensor(n_edges > budget),
-    )
+        return BudgetedNeighborList(
+            edge_index=out_index,
+            unit_shifts=out_units,
+            shifts=out_shifts,
+            n_edges=torch.tensor(n_edges, device=device),
+            overflow=torch.tensor(n_edges > edges_budget, device=device),
+        )
 
 
 class VerletPairs:
@@ -622,3 +619,56 @@ def test_the_join_refuses_what_it_cannot_join():
         join_device_edges(
             unpadded, unpadded_info, LAYOUT, FIXED, torch_pairs, _geometries()
         )
+
+
+class _ElsewhereBudgeted(BudgetedPairs):
+    """Writes its budget on another device than the batch's."""
+
+    def search_into(
+        self,
+        positions,
+        cutoff,
+        geometries,
+        structure_offsets,
+        edges_budget,
+        padding_node,
+        padding_length,
+    ):
+        written = super().search_into(
+            positions,
+            cutoff,
+            geometries,
+            structure_offsets,
+            edges_budget,
+            padding_node,
+            padding_length,
+        )
+        return dataclasses.replace(
+            written,
+            edge_index=written.edge_index.to("meta"),
+            unit_shifts=written.unit_shifts.to("meta"),
+            shifts=written.shifts.to("meta"),
+        )
+
+
+def test_a_budget_written_on_another_device_is_refused():
+    graph, info = _edgeless(LAYOUT, FIXED)
+    provider = dataclasses.replace(
+        _provider("test_budgeted_pairs"), backend=_ElsewhereBudgeted()
+    )
+    with pytest.raises(ValueError, match=r"wrote edge_index .* on meta"):
+        join_device_edges(
+            graph, info, LAYOUT, FIXED, provider, _geometries(), edges_budget=200
+        )
+
+
+def test_the_scalar_read_count_stays_on_the_host_whatever_the_default_device():
+    graph, info = _edgeless(LAYOUT, FIXED)
+    provider = _provider("test_torch_pairs")
+    torch.set_default_device("meta")
+    try:
+        _, join = join_device_edges(graph, info, LAYOUT, FIXED, provider, _geometries())
+    finally:
+        torch.set_default_device(None)
+    assert join.count.device.type == join.overflow.device.type == "cpu"
+    assert join.resolve().padding is not None

@@ -68,6 +68,10 @@ if TYPE_CHECKING:
 
 __all__ = ["EdgeBudgetExceededError", "EdgeJoin", "join_device_edges"]
 
+#: Where the scalar-read mode keeps its count: on the host, whatever device a
+#: process sets as its default.
+_HOST = torch.device("cpu")
+
 logger = logging.getLogger(__name__)
 
 
@@ -335,8 +339,9 @@ def _join_scalar(
         padding=dataclasses.replace(padding, n_real_edges=n_real),
     )
     check_layout(joined, layout, joined_info)
-    count = torch.tensor(n_real)
-    return joined, EdgeJoin(joined_info, policy, budget, count, torch.tensor(False))
+    count = torch.tensor(n_real, device=_HOST)
+    overflow = torch.tensor(False, device=_HOST)
+    return joined, EdgeJoin(joined_info, policy, budget, count, overflow)
 
 
 def _join_budgeted(
@@ -383,6 +388,7 @@ def _join_budgeted(
             f"the neighbour-list provider {provider.name!r} returned "
             f"{type(written).__name__} from search_into, not a BudgetedNeighborList."
         )
+    _check_budgeted(written, edges_budget, positions.device, provider.name)
     joined = _with_edges(graph, written.edge_index, written.unit_shifts, written.shifts)
     pending = dataclasses.replace(info, num_edges=edges_budget)
     check_layout(joined, layout, pending)
@@ -395,6 +401,34 @@ def _join_budgeted(
         event = torch.cuda.Event()
         event.record()
     return joined, EdgeJoin(pending, policy, edges_budget, count, overflow, event)
+
+
+def _check_budgeted(
+    written: BudgetedNeighborList, budget: int, device: torch.device, name: str
+) -> None:
+    """Shapes, dtypes and device of what ``search_into`` wrote, read without
+    a host read."""
+    for key, dtype, shape in (
+        ("edge_index", torch.int64, (2, budget)),
+        ("unit_shifts", torch.int64, (budget, 3)),
+        ("shifts", torch.float64, (budget, 3)),
+        ("n_edges", torch.int64, ()),
+        ("overflow", torch.bool, ()),
+    ):
+        value = getattr(written, key)
+        if (
+            not isinstance(value, torch.Tensor)
+            or value.device != device
+            or value.dtype != dtype
+            or tuple(value.shape) != shape
+        ):
+            raise ValueError(
+                f"the neighbour-list provider {name!r} wrote {key} as "
+                f"{getattr(value, 'dtype', type(value))} of shape "
+                f"{tuple(getattr(value, 'shape', ()))} on "
+                f"{getattr(value, 'device', None)}; search_into writes {dtype} of "
+                f"shape {list(shape)} on {device}."
+            )
 
 
 def _with_edges(

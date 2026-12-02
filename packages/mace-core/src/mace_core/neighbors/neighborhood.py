@@ -131,7 +131,9 @@ def get_neighborhoods(
 
     Raises:
         StructureSearchError: naming the structure, for what
-            :func:`get_neighborhood` refuses.
+            :func:`get_neighborhood` refuses, the backend's search included.
+            A ``search_batch`` that fails names no structure, since it
+            searched them all at once.
         ValueError: if ``search_batch`` does not return one result per
             structure.
     """
@@ -153,12 +155,12 @@ def get_neighborhoods(
                 f"results for {len(inputs)} structures."
             )
     else:
-        found = [backend.search(p, float(cutoff), g) for p, g in inputs]
-        if len(found) != len(inputs):
-            raise ValueError(
-                f"the neighbour backend's search_batch returned {len(found)} "
-                f"results for {len(inputs)} structures."
-            )
+        found = []
+        for index, (positions, geometry) in enumerate(inputs):
+            try:
+                found.append(backend.search(positions, float(cutoff), geometry))
+            except ValueError as error:
+                raise StructureSearchError(index, error) from None
     lists = []
     for index, (
         (edge_index, unit_shifts),
