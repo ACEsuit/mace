@@ -22,18 +22,15 @@ from ase import Atoms
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.stress import voigt_6_to_full_3x3_stress
 from mace_core.data import (
-    AtomicNumberTable,
     Configuration,
     DefaultKeys,
     EmbeddingFeatureSpec,
     KeySpecification,
-    atomic_number_table_from_zs,
     configuration_from_atoms,
     group_by_config_type,
     random_train_valid_split,
     read_configurations,
 )
-from mace_core.elements import model_atomic_number_table
 
 #: The default file keys, where each is stored and the shape of one value (of
 #: one atom's entry, for a per-atom property), written out rather than read
@@ -1193,113 +1190,3 @@ def test_grouping_reads_an_absent_head_as_the_empty_string():
     assert name == "bulk_"
     assert group == [config]
     assert config.head == ""
-
-
-# ---------------------------------------------------------------------------
-# The element table
-# ---------------------------------------------------------------------------
-
-
-def test_the_factory_sorts_and_de_duplicates():
-    table = atomic_number_table_from_zs([8, 1, 8, 6, 1])
-    assert list(table.zs) == [1, 6, 8]
-    assert len(table) == 3
-    assert table.index_to_z(2) == 8
-    assert table.z_to_index(6) == 1
-
-
-def test_the_class_takes_the_order_it_is_given():
-    """A trained model's element order comes out of its checkpoint and has to
-    be adopted exactly: sorting it would repoint every embedding weight."""
-    table = AtomicNumberTable([8, 1, 6])
-    assert list(table.zs) == [8, 1, 6]
-    assert table.z_to_index(8) == 0
-
-
-def test_the_class_refuses_an_element_listed_twice():
-    """Two indices would name one element, and dropping the repeat would shift
-    every index after it."""
-    with pytest.raises(ValueError, match=r"atomic numbers \[1\] appear more"):
-        AtomicNumberTable([1, 8, 1])
-
-
-def test_a_model_table_keeps_its_order_up_to_the_last_element():
-    assert model_atomic_number_table([118, 1, 8]).zs == (118, 1, 8)
-
-
-def test_a_model_table_read_from_an_array_is_plain_integers():
-    table = model_atomic_number_table(np.array([8, 1], dtype=np.int64))
-    assert table.zs == (8, 1)
-    assert all(type(z) is int for z in table.zs)
-
-
-@pytest.mark.parametrize(
-    ("atomic_numbers", "message"),
-    [
-        ([], "empty"),
-        ([0, 1], r"holds \[0\], outside"),
-        ([1, 119], r"holds \[119\], outside"),
-        ([-1, 8], r"holds \[-1\], outside"),
-        ([1, 8, 1], r"lists \[1\] more than once.*rather than sorting"),
-        ([1, 6.5], r"holds \[6\.5\], which are not atomic numbers"),
-        (["8"], r"holds \['8'\], which are not atomic numbers"),
-        ([True, 8], r"holds \[True\], which are not atomic numbers"),
-        ({8: "O", 1: "H"}, "not a dict"),
-        (None, "not None"),
-        (8, "not 8"),
-        ({8, 1}, "not a set"),
-        ("18", "not a str"),
-    ],
-    ids=[
-        "empty",
-        "padding",
-        "beyond-118",
-        "negative",
-        "repeated",
-        "float",
-        "string",
-        "boolean",
-        "mapping",
-        "none",
-        "scalar",
-        "set",
-        "string",
-    ],
-)
-def test_a_model_table_that_is_not_one_is_refused(atomic_numbers, message):
-    with pytest.raises(ValueError, match=message):
-        model_atomic_number_table(atomic_numbers)
-
-
-def test_an_element_the_table_does_not_have_raises():
-    with pytest.raises(ValueError, match=r"element 79 is not in the table \[1, 8\]"):
-        atomic_number_table_from_zs([1, 8]).z_to_index(79)
-
-
-def test_a_table_from_a_numpy_array_looks_up_like_one_from_a_list():
-    """A checkpoint stores the table as an array, which has no ``.index``."""
-    table = AtomicNumberTable(np.array([8, 1, 6]))
-    assert table == AtomicNumberTable([8, 1, 6])
-    assert table.z_to_index(6) == 2
-    assert table.z_to_index(np.int64(1)) == 1
-    assert all(type(z) is int for z in table.zs)
-
-
-def test_a_non_integer_atomic_number_is_refused():
-    with pytest.raises(TypeError):
-        AtomicNumberTable([1.0, 8.0])  # ty: ignore[invalid-argument-type]
-
-
-def test_the_table_does_not_follow_the_callers_list():
-    """The table is hashable, so it must not change after construction."""
-    zs = [1, 8]
-    table = AtomicNumberTable(zs)
-    lookup = {table: "water"}
-    zs.append(6)
-    assert table.zs == (1, 8)
-    assert lookup[AtomicNumberTable([1, 8])] == "water"
-
-
-def test_two_tables_with_the_same_order_are_equal():
-    assert atomic_number_table_from_zs([8, 1]) == AtomicNumberTable([1, 8])
-    assert AtomicNumberTable([1, 8]) != AtomicNumberTable([8, 1])

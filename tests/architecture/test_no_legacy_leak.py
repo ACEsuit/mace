@@ -58,8 +58,6 @@ DELIBERATELY_REUSED = frozenset(
         "PolynomialCutoff",
         "ZBLBasis",
         "RadialEmbeddingBlock",
-        "LinearNodeEmbeddingBlock",
-        "AtomicNumberTable",
         "Configuration",
         "KeySpecification",
         "DefaultKeys",
@@ -201,7 +199,7 @@ def test_the_check_fires_on_a_structural_port(snippet):
         '"""The PyTorch stack for MACE v1."""',
         "# MACE reproduces the behaviour of ScaleShiftMACE\nx = 1",
         "from mace_core.radial import BesselBasis, PolynomialCutoff",
-        "table = AtomicNumberTable([1, 8])",
+        "block = RadialEmbeddingBlock(radial_basis, None)",
     ],
 )
 def test_the_check_does_not_fire_on_prose_or_reused_names(snippet):

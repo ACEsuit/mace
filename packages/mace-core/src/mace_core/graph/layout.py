@@ -17,22 +17,22 @@ tensor, or ``0e+2e`` for a symmetric one. An embedding feature is declared with
 where it is stored and the shape of one value, and never takes a default
 name.
 
-The layout is resolved once per run and is plain data, so it can be recorded
-with the resolved configuration.
+The layout is resolved once per run and is plain data. It is not recorded
+with the model: its configured parts are in the config, and its element table
+is the model's, saved with the weights by the element embedding.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
 from mace_core.config.base import ConfigSection
 from mace_core.data.configuration import DEFAULT_HEAD
 from mace_core.elements.default_keys import STORAGES, DefaultKeys, Storage
-from mace_core.elements.number_table import model_atomic_number_table
 from mace_core.graph.schema import (
     FLOAT,
     GRAPH_CORE,
@@ -249,7 +249,8 @@ class GraphLayout(ConfigSection):
     the same way.
 
     Attributes:
-        atomic_numbers: The model's element table, in its order.
+        atomic_numbers: The model's element table. A structure's elements
+            are checked against it, so its order plays no part here.
         heads: The model's head names, in order; a structure's ``head`` is
             the index of its head here.
         cutoff: The neighbour cutoff, Angstrom. A list searched with another
@@ -266,7 +267,9 @@ class GraphLayout(ConfigSection):
             none, the latter until they are built.
     """
 
-    atomic_numbers: tuple[int, ...]
+    atomic_numbers: tuple[Annotated[int, Field(strict=True, ge=1, le=118)], ...] = (
+        Field(min_length=1)
+    )
     heads: tuple[str, ...]
     cutoff: float = Field(gt=0, allow_inf_nan=False, strict=True)
     float_dtype: FloatDtype = "float64"
@@ -274,14 +277,6 @@ class GraphLayout(ConfigSection):
     features: dict[str, FieldSpec] = Field(default_factory=dict)
     targets: dict[str, FieldSpec] = Field(default_factory=dict)
     requirement_fields: dict[str, FieldSpec] = Field(default_factory=dict)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _element_table(cls, data: object) -> object:
-        if isinstance(data, Mapping) and "atomic_numbers" in data:
-            table = model_atomic_number_table(data["atomic_numbers"])
-            data = {**data, "atomic_numbers": table.zs}
-        return data
 
     @model_validator(mode="after")
     def _validate(self) -> GraphLayout:
@@ -379,7 +374,10 @@ def graph_layout(
     """The layout of a run, from what the model and the trainer declare.
 
     Args:
-        atomic_numbers: The model's element table.
+        atomic_numbers: The model's element table, read from the model that
+            uses it so that every structure is checked against the table
+            the model was built or loaded with. An array or a tensor, such as
+            the element embedding's buffer, is read through its ``tolist``.
         cutoff: The neighbour cutoff, Angstrom.
         heads: The model's head names, in order.
         float_dtype: The run's floating dtype.
@@ -398,8 +396,9 @@ def graph_layout(
     features = dict(features or {})
     _unique([spec.name for spec in inputs], "input")
     _unique([spec.name for spec in targets], "target")
+    tolist = getattr(atomic_numbers, "tolist", None)
     return GraphLayout(
-        atomic_numbers=tuple(atomic_numbers),
+        atomic_numbers=tuple(tolist() if callable(tolist) else atomic_numbers),
         heads=tuple(heads),
         cutoff=cutoff,
         float_dtype=float_dtype,

@@ -1,6 +1,6 @@
 """Node and edge embeddings: the element embedding and the radial embedding.
 
-Both are the first thing a MACE model does with a graph. The node embedding
+Both are the first thing a MACE model does with a graph. The element embedding
 maps each atom's element to a vector of scalar channels; the radial embedding
 maps each edge's length to a vector of radial features and the smooth cutoff
 envelope that goes with them.
@@ -9,7 +9,10 @@ envelope that goes with them.
 from __future__ import annotations
 
 import math
-from typing import cast
+import operator
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import SupportsIndex, cast
 
 import torch
 from mace_core.config import (
@@ -25,7 +28,10 @@ from mace_core.config import (
 )
 from mace_core.kernels.precision import Precision
 from mace_core.kernels.specs import RadialBasisSpec
+from torch import Tensor
 
+from mace_torch.backends.reference import TORCH_DTYPES
+from mace_torch.kernels.initialization import standard_normal_like
 from mace_torch.nn.radial import (
     AgnesiTransform,
     SoftTransform,
@@ -33,7 +39,8 @@ from mace_torch.nn.radial import (
 
 __all__ = [
     "DistanceTransform",
-    "LinearNodeEmbeddingBlock",
+    "ElementEmbedding",
+    "ElementEncoding",
     "RadialEmbeddingBlock",
     "build_distance_transform",
     "radial_basis_spec",
@@ -41,30 +48,185 @@ __all__ = [
 
 DistanceTransform = AgnesiTransform | SoftTransform
 
+#: The heaviest element an element table may hold.
+_LAST_ELEMENT = 118
 
-class LinearNodeEmbeddingBlock(torch.nn.Module):
-    """One-hot element attributes -> scalar node channels, a plain weight matrix.
 
-    The element attributes are scalars (``l = 0``), so the equivariant linear
-    layer legacy used reduces to ``node_attributes @ weight / sqrt(num_elements)``
-    with no bias.
+@dataclass(frozen=True)
+class ElementEncoding:
+    """Each node's element, in the three forms a model reads it in.
+
+    Attributes:
+        index: ``[n_nodes]``, int64, each node's column of the element table.
+        one_hot: ``[n_nodes, n_elements]``, the index as a one-hot, in the
+            model's precision.
+        features: ``[n_nodes, num_channels]``, the learned embedding of each
+            node's element, the scalars the first layer reads.
     """
 
-    def __init__(self, num_elements: int, num_channels: int):
+    index: Tensor
+    one_hot: Tensor
+    features: Tensor
+
+
+class ElementEmbedding(torch.nn.Module):
+    """The model's element table and the learned embedding of each element.
+
+    It saves both: the table is fitted from the data or inherited from a
+    foundation model, and the embedding is learned. The table holds the
+    elements it is built with in ascending atomic number, each once, and its
+    order is the order of the weight's rows. A node's column is
+    found by searching the table, so the table this module holds, built with or
+    loaded, is the one every forward uses, and nothing is derived from it and
+    kept. Atomic number 0, a padding atom, sorts below every element and takes
+    the first column.
+
+    The embedding is ``one_hot @ weight / sqrt(n_elements)``, legacy's
+    equivariant linear map on scalars with its fan-in applied in the forward.
+
+    Args:
+        atomic_numbers: The elements, in any order and with any repeats.
+        num_channels: The width of each element's embedding.
+        precision: The dtype name the embedding and the one-hot are in.
+    """
+
+    #: ``[n_elements]``, int64, the element table.
+    atomic_numbers: Tensor
+
+    def __init__(
+        self,
+        atomic_numbers: Iterable[SupportsIndex],
+        num_channels: int,
+        precision: Precision = "float64",
+    ) -> None:
         super().__init__()
-        self.num_elements = num_elements
-        self.num_channels = num_channels
-        self.normalisation = 1.0 / math.sqrt(num_elements)
+        try:
+            table = _element_table(atomic_numbers)
+        except ValueError as error:
+            raise ValueError(f"atomic_numbers: {error}") from None
+        self.num_elements = len(table)
+        self.normalization = 1.0 / math.sqrt(self.num_elements)
+        self.register_buffer("atomic_numbers", torch.tensor(table, dtype=torch.int64))
         self.weight = torch.nn.Parameter(
-            torch.randn(num_elements, num_channels, dtype=torch.get_default_dtype())
+            torch.zeros(self.num_elements, num_channels, dtype=TORCH_DTYPES[precision])
         )
 
-    def forward(self, node_attributes: torch.Tensor) -> torch.Tensor:
-        """``[n_nodes, num_elements]`` one-hot -> ``[n_nodes, num_channels]``."""
-        return (node_attributes @ self.weight) * self.normalisation
+    def forward(self, node_atomic_numbers: Tensor) -> ElementEncoding:
+        """``node_atomic_numbers`` is ``[n_nodes]``, int64: 0 for a padding
+        atom, an element of the table otherwise."""
+        index = torch.searchsorted(self.atomic_numbers, node_atomic_numbers)
+        one_hot = torch.nn.functional.one_hot(index, self.num_elements).to(
+            self.weight.dtype
+        )
+        features = (one_hot @ self.weight) * self.normalization
+        return ElementEncoding(index=index, one_hot=one_hot, features=features)
+
+    def initialize_weights(self, seed: int) -> None:
+        """A standard normal, unscaled, since the forward applies the fan-in."""
+        with torch.no_grad():
+            self.weight.copy_(standard_normal_like(self.weight, seed))
+
+    def to_canonical(self) -> dict[str, Tensor]:
+        """The element table and the embedding, ``[n_elements, num_channels]``,
+        its rows in the table's order."""
+        return {
+            "atomic_numbers": self.atomic_numbers.detach(),
+            "weight": self.weight.detach(),
+        }
+
+    def load_canonical(self, state: Mapping[str, Tensor]) -> None:
+        """Put a saved table and embedding back.
+
+        Raises:
+            ValueError: If the saved table is not ascending with each element
+                once. It is refused rather than sorted, since the saved
+                weight's rows follow it. Nothing of this module is loaded then.
+        """
+        _check_saved_table(state["atomic_numbers"], "atomic_numbers")
+        with torch.no_grad():
+            self.atomic_numbers.copy_(state["atomic_numbers"])
+            self.weight.copy_(state["weight"])
 
     def extra_repr(self) -> str:
-        return f"num_elements={self.num_elements}, num_channels={self.num_channels}"
+        return (
+            f"atomic_numbers={self.atomic_numbers.tolist()}, "
+            f"num_channels={self.weight.shape[1]}"
+        )
+
+
+def _element_table(atomic_numbers: Iterable[SupportsIndex]) -> tuple[int, ...]:
+    """The elements ``atomic_numbers`` names, ascending and each once.
+
+    Raises:
+        ValueError: If ``atomic_numbers`` is not an iterable of atomic
+            numbers, names no element, or holds an entry that is not an
+            integer from 1 to 118. Zero marks a padding atom and is never an
+            element, and a boolean is not an integer here. A mapping, a string
+            and bytes are refused rather than read as their keys, characters
+            or bytes.
+    """
+    if isinstance(atomic_numbers, Tensor):
+        atomic_numbers = atomic_numbers.tolist()
+    if isinstance(atomic_numbers, (Mapping, str, bytes)):
+        raise ValueError(
+            f"the element table is a sequence of atomic numbers, not a "
+            f"{type(atomic_numbers).__name__}."
+        )
+    try:
+        entries = list(atomic_numbers)
+    except TypeError:
+        raise ValueError(
+            f"the element table is a sequence of atomic numbers, not "
+            f"{atomic_numbers!r}."
+        ) from None
+    invalid = [entry for entry in entries if not _is_integer(entry)]
+    if invalid:
+        raise ValueError(
+            f"the element table {entries!r} holds {invalid!r}, which are not "
+            f"atomic numbers."
+        )
+    numbers = [operator.index(entry) for entry in entries]
+    if not numbers:
+        raise ValueError(
+            "the element table is empty; a model names at least one element."
+        )
+    outside = [z for z in numbers if not 1 <= z <= _LAST_ELEMENT]
+    if outside:
+        raise ValueError(
+            f"the element table {numbers} holds {outside}, outside the atomic "
+            f"numbers 1 to {_LAST_ELEMENT}. Padding atoms carry 0, which is "
+            f"never an element."
+        )
+    return tuple(sorted(set(numbers)))
+
+
+def _is_integer(entry: object) -> bool:
+    """Whether ``entry`` has an exact integer value through ``__index__``, as a
+    numpy integer does, and is not a boolean."""
+    if isinstance(entry, bool):
+        return False
+    try:
+        operator.index(entry)  # ty: ignore[invalid-argument-type]
+    except TypeError:
+        return False
+    return True
+
+
+def _check_saved_table(table: Tensor, name: str) -> None:
+    """Raise, naming ``name``, unless a saved ``table`` is ascending with each
+    element once."""
+    entries = table.tolist()
+    try:
+        elements = _element_table(entries)
+        if list(entries) != list(elements):
+            raise ValueError(
+                f"the element table {entries} is not strictly ascending, so "
+                f"no model saved it. It is refused rather than sorted: the "
+                f"saved weight's rows follow it, and sorting it would move "
+                f"each row to another element."
+            )
+    except ValueError as error:
+        raise ValueError(f"{name}: {error}") from None
 
 
 class RadialEmbeddingBlock(torch.nn.Module):

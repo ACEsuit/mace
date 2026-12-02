@@ -14,7 +14,6 @@ import numpy as np
 import pytest
 from ase.build import bulk
 from mace_core.data import (
-    AtomicNumberTable,
     Configuration,
     DataBackendError,
     DatasetStatistics,
@@ -142,7 +141,7 @@ def test_an_energy_on_an_empty_structure_is_refused():
     with pytest.raises(DataBackendError, match="an energy and no atoms"):
         fit_atomic_energies(
             InMemoryBackend([_molecule([8, 1], -2.9), empty]),
-            atomic_numbers=AtomicNumberTable([1, 8]),
+            atomic_numbers=(1, 8),
         )
 
 
@@ -163,7 +162,7 @@ def test_one_call_reads_one_head():
             mixed, cutoff=CUTOFF, atomic_energies=E0, neighbor_backend=AllPairsBackend()
         )
     with pytest.raises(DataBackendError, match="head is 'b'"):
-        fit_atomic_energies(mixed, atomic_numbers=AtomicNumberTable([1, 8]))
+        fit_atomic_energies(mixed, atomic_numbers=(1, 8))
     with pytest.raises(DataBackendError, match="head is 'b'"):
         collect_atomic_numbers(mixed)
 
@@ -196,17 +195,15 @@ def test_only_the_given_indices_are_read():
     assert statistics == _statistics([structures[0], structures[2]])
 
     Counting.read.clear()
-    fitted = fit_atomic_energies(
-        backend, [0, 2], atomic_numbers=AtomicNumberTable([1, 8])
-    )
+    fitted = fit_atomic_energies(backend, [0, 2], atomic_numbers=(1, 8))
     assert Counting.read == [0, 2]
     assert fitted == fit_atomic_energies(
         InMemoryBackend([structures[0], structures[2]]),
-        atomic_numbers=AtomicNumberTable([1, 8]),
+        atomic_numbers=(1, 8),
     )
 
     Counting.read.clear()
-    assert collect_atomic_numbers(backend, [2, 0]) == AtomicNumberTable([1, 8])
+    assert collect_atomic_numbers(backend, [2, 0]) == (1, 8)
     assert Counting.read == [2, 0]
 
 
@@ -216,12 +213,8 @@ def test_only_the_given_indices_are_read():
 def test_the_elements_are_every_atomic_number_present_sorted():
     structures = [_molecule([8, 1], None), _molecule([6, 8, 1, 1], -3.4)]
     # An unlabelled structure counts: the model embeds every element it reads.
-    assert collect_atomic_numbers(InMemoryBackend(structures)) == AtomicNumberTable(
-        [1, 6, 8]
-    )
-    assert collect_atomic_numbers(InMemoryBackend(structures), []) == (
-        AtomicNumberTable([])
-    )
+    assert collect_atomic_numbers(InMemoryBackend(structures)) == (1, 6, 8)
+    assert collect_atomic_numbers(InMemoryBackend(structures), []) == ()
 
 
 # Neighbour counts.
@@ -341,9 +334,16 @@ def test_the_fit_recovers_the_energies_that_made_the_data():
     unlabelled = _molecule([1, 1], None)
     fit = fit_atomic_energies(
         InMemoryBackend([*structures, unlabelled]),
-        atomic_numbers=AtomicNumberTable([1, 8]),
+        atomic_numbers=(1, 8),
     )
     assert fit == pytest.approx(references)
+
+
+def test_the_fit_takes_the_elements_in_any_order():
+    structures = [_molecule([8, 1, 1], -3.0), _molecule([8, 1], -2.6)]
+    assert fit_atomic_energies(
+        InMemoryBackend(structures), atomic_numbers=[8, 1, 8]
+    ) == fit_atomic_energies(InMemoryBackend(structures), atomic_numbers=(1, 8))
 
 
 @pytest.mark.parametrize(
@@ -360,18 +360,14 @@ def test_the_fit_recovers_the_energies_that_made_the_data():
 )
 def test_the_fit_refuses_what_it_cannot_fit(structures, table, message):
     with pytest.raises(ValueError, match=message):
-        fit_atomic_energies(
-            InMemoryBackend(structures), atomic_numbers=AtomicNumberTable(table)
-        )
+        fit_atomic_energies(InMemoryBackend(structures), atomic_numbers=table)
 
 
 def test_one_composition_gives_the_minimum_norm_fit_and_says_so(caplog):
     """As the frozen tree: right for that composition, arbitrary per element."""
     structures = [_molecule([8, 1], -2.9), _molecule([8, 8, 1, 1], -5.8)]
     with caplog.at_level("WARNING"):
-        fit = fit_atomic_energies(
-            InMemoryBackend(structures), atomic_numbers=AtomicNumberTable([1, 8])
-        )
+        fit = fit_atomic_energies(InMemoryBackend(structures), atomic_numbers=(1, 8))
     assert fit[1] + fit[8] == pytest.approx(-2.9)
     assert fit[1] == pytest.approx(fit[8])
     assert "determine only 1 of the 2" in caplog.text

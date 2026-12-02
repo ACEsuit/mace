@@ -116,10 +116,17 @@ def load_canonical_state(
 ) -> None:
     """Put a saved state back into a model built from the same config.
 
+    Keys and shapes are checked, dtypes are not: each tensor is copied into
+    the model's own, so a float32 state loads into a float64 model, and the
+    reverse, converted.
+
     Raises:
         ValueError: If ``state`` lacks a tensor the model saves, holds one it
             does not or one of another shape, or names a module that saves
-            nothing. Nothing is loaded then.
+            nothing; nothing is loaded then. Also if a module refuses the
+            values of its own state, which is checked as that module loads:
+            the modules before it are loaded by then, and the model is to be
+            discarded.
     """
     modules = _saving_modules(model)
     expected = canonical_state(model)
@@ -147,5 +154,9 @@ def load_canonical_state(
             "the config it was saved with: " + "; ".join(problems) + "."
         )
     for path, tensors in state.items():
-        if tensors:
+        if not tensors:
+            continue
+        try:
             modules[path].load_canonical(dict(tensors))
+        except ValueError as error:
+            raise ValueError(f"{path or '<root>'}: {error}") from None
