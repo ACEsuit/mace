@@ -54,6 +54,7 @@ from mace_torch.graph import (
 )
 from mace_torch.neighbors import BudgetedNeighborList, resolve_neighbor_provider
 from mace_torch.neighbors.conformance import check_torch_neighbor_backend
+from mace_torch.neighbors.protocols import on_device
 
 CUTOFF = 3.0
 
@@ -737,3 +738,11 @@ def test_a_grown_budget_is_redone_with_no_edge_budget_to_start_from():
     )
     padding = join.resolve().padding
     assert padding is not None and padding.n_real_edges == real.num_edges
+
+
+def test_a_device_without_an_index_takes_any_index_of_its_kind():
+    cuda = torch.device("cuda")
+    assert on_device(torch.device("cuda", 1), cuda)
+    assert on_device(torch.device("cuda", 0), torch.device("cuda", 0))
+    assert not on_device(torch.device("cuda", 1), torch.device("cuda", 0))
+    assert not on_device(torch.device("cpu"), cuda)
