@@ -61,22 +61,36 @@ _PROMOTED = {
     "stress": ("info", DefaultKeys.STRESS.value),
 }
 
-#: One environment per database per process. LMDB refuses to open one file
-#: twice in a process, which a backend and its unpickled copy would do, and an
-#: environment must not cross a fork: hence the process id in the key.
-_ENVIRONMENTS: dict[tuple[int, str], lmdb.Environment] = {}
+#: One environment per database, owned by the process that opened them. LMDB
+#: refuses to open one file twice in a process, which a backend and its
+#: unpickled copy would do, so they share the environment.
+_ENVIRONMENTS: dict[str, lmdb.Environment] = {}
+
+#: The process that opened the environments in ``_ENVIRONMENTS``.
+_OWNER = os.getpid()
 
 
 def _environment(path: Path) -> lmdb.Environment:
     """The environment of ``path``, an absolute path resolved when the backend
-    was opened, so the key is computed without touching the filesystem."""
-    key = (os.getpid(), str(path))
-    environment = _ENVIRONMENTS.get(key)
+    was opened, so the key is computed without touching the filesystem.
+
+    A forked process inherits the parent's environments, and with them the
+    record that each file is open, so opening a file again there is refused.
+    An environment must not be used across a fork either, so a new process
+    closes the inherited ones, in its own copy only, and opens its own.
+    """
+    global _OWNER
+    if os.getpid() != _OWNER:
+        for inherited in _ENVIRONMENTS.values():
+            inherited.close()
+        _ENVIRONMENTS.clear()
+        _OWNER = os.getpid()
+    environment = _ENVIRONMENTS.get(str(path))
     if environment is None:
         environment = lmdb.open(
             str(path), subdir=False, readonly=True, lock=False, meminit=False
         )
-        _ENVIRONMENTS[key] = environment
+        _ENVIRONMENTS[str(path)] = environment
     return environment
 
 
@@ -322,6 +336,8 @@ class ASEDBBackend:
         them.
         """
         for path in self._databases:
-            environment = _ENVIRONMENTS.pop((os.getpid(), str(path)), None)
+            environment = (
+                _ENVIRONMENTS.pop(str(path), None) if os.getpid() == _OWNER else None
+            )
             if environment is not None:
                 environment.close()
