@@ -42,9 +42,13 @@ from typing import Any
 import h5py
 import numpy as np
 
-from mace_core.data.backend import REQUIRED_LABELS, DataBackendError
+from mace_core.data.backend import DataBackendError
 from mace_core.data.backends.hdf5 import refuse_parsing_options
-from mace_core.data.backends.parts import iterate_by_index, locate_in_parts
+from mace_core.data.backends.parts import (
+    iterate_by_index,
+    locate_in_parts,
+    require_each_part_labelled,
+)
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
 from mace_core.data_spec.shard_format import MANIFEST_NAME, pbc_flags
@@ -198,31 +202,15 @@ class LegacyHDF5Backend:
         entries = [cls._index(file) for file in files]
         backend = cls(text, files, entries, key_spec.property_names(), head)
         if require_labels:
-            if not len(backend):
-                raise DataBackendError(
-                    text,
-                    reason=(
-                        "it holds no structure. Pass require_labels=False to "
-                        "open it empty."
-                    ),
-                )
-            searched = [
-                name for name in REQUIRED_LABELS if name in backend._property_names
-            ]
-            start = 0
-            for file, found in zip(files, entries, strict=True):
-                if not found:
-                    continue
-                first = backend[start]
-                if not any(first.is_labelled(name) for name in searched):
-                    raise DataBackendError(
-                        str(file),
-                        start,
-                        f"the first structure of this file carries none of "
-                        f"{searched}. Pass require_labels=False to open it "
-                        f"unlabelled.",
-                    )
-                start += len(found)
+            # The frozen preparation stored convention names, so each label is
+            # its own key.
+            require_each_part_labelled(
+                backend,
+                files,
+                backend._ends,
+                {name: name for name in backend._property_names},
+                structure="structure",
+            )
         return backend
 
     @staticmethod
@@ -273,9 +261,10 @@ class LegacyHDF5Backend:
             return self._read(self._handle(file)[group][entry])
         except (KeyError, OSError, ValueError, TypeError) as failure:
             raise DataBackendError(
-                str(self._files[file]),
+                self.source,
                 index,
-                f"{group}/{entry} cannot be read: {failure!r}",
+                f"{group}/{entry} of {str(self._files[file])!r} cannot be read: "
+                f"{failure!r}",
             ) from failure
 
     def _read(self, group: h5py.Group) -> Configuration:

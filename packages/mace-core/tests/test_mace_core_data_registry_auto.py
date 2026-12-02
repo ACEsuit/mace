@@ -1,8 +1,8 @@
 """``format="auto"`` tells the shipped formats apart, and never falls through.
 
-The sniffs are disjoint: an XYZ file, a directory with a ``dataset.json``,
-HDF5 files outside one, LMDB databases. A source two of them claim, or none,
-is an error naming the candidates.
+Each sniff recognises one kind of source: an XYZ file, a directory with a
+``dataset.json``, HDF5 files outside one, LMDB databases. A source two of them
+claim, or none, is an error naming the candidates.
 """
 
 from __future__ import annotations

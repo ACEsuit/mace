@@ -50,21 +50,45 @@ def _manifest(directory: Path) -> dict:
 
 
 def test_the_manifest_is_this_version_with_these_fields(tmp_path):
-    """One snapshot of the file format: a field added, renamed or removed
-    changes it, and so must the version beside it."""
-    manifest = _manifest(write_prepared(tmp_path))
+    """One snapshot of the file format, nested records included: a field
+    added, renamed or removed at any level changes it, and so must the version
+    beside it."""
+    manifest = _manifest(write_prepared(tmp_path, neighbor_cutoff=3.0))
     assert manifest["schema_version"] == SCHEMA_VERSION == "1.0"
-    assert set(manifest) == {
-        "schema_version",
-        "shards",
-        "key_spec",
-        "atomic_numbers",
-        "cutoff",
-        "e0_provenance",
-        "statistics",
-        "label_counts",
-        "isolated_atom_energies",
-        "read_options",
+    assert {
+        "manifest": set(manifest),
+        "shard": set(manifest["shards"][0]),
+        "neighbors": set(manifest["shards"][0]["neighbors"]),
+        "key_spec": set(manifest["key_spec"]),
+        "statistics": set(manifest["statistics"]),
+        "read_options": set(manifest["read_options"]),
+    } == {
+        "manifest": {
+            "schema_version",
+            "shards",
+            "key_spec",
+            "atomic_numbers",
+            "cutoff",
+            "e0_provenance",
+            "statistics",
+            "label_counts",
+            "isolated_atom_energies",
+            "read_options",
+        },
+        "shard": {"name", "n_structures", "neighbors"},
+        "neighbors": {"cutoff", "backend"},
+        "key_spec": {"graph_keys", "atom_keys"},
+        "statistics": {
+            "cutoff",
+            "atomic_energies",
+            "n_edges",
+            "n_receivers",
+            "energy_mean",
+            "energy_std",
+            "rms_forces",
+            "rms_dipoles",
+        },
+        "read_options": {"config_type_weights", "keep_isolated_atoms"},
     }
 
 
@@ -493,3 +517,41 @@ def test_an_empty_legacy_dataset_is_refused_unless_labels_are_not_required(tmp_p
             directory, format="hdf5-legacy", key_spec=KEY_SPEC, require_labels=False
         )
     )
+
+
+def test_a_dataset_without_a_manifest_is_refused(tmp_path):
+    with pytest.raises(DataBackendError, match="no manifest"):
+        read_manifest(tmp_path)
+
+
+@pytest.mark.parametrize("content", ["{not json", "[1, 2]"])
+def test_a_manifest_that_is_not_a_json_object_is_refused(tmp_path, content):
+    (tmp_path / MANIFEST_NAME).write_text(content)
+    with pytest.raises(DataBackendError, match=r"unreadable|not a JSON object"):
+        read_manifest(tmp_path)
+
+
+def test_more_shards_than_writers_keeps_the_order(tmp_path):
+    """Five shards through two writers: the writer waits for the oldest shard
+    before it reads the next, and the manifest keeps the reading order."""
+    manifest = write_shards(
+        configurations(), tmp_path / "out", shard_size=1, key_spec=KEY_SPEC, processes=2
+    )
+    assert [s.name for s in manifest.shards] == [f"shard_{i}.h5" for i in range(5)]
+    backend = HDF5Backend.open(str(tmp_path / "out"), key_spec=KEY_SPEC)
+    assert [s.properties["energy"] for s in backend.iter_range()] == [
+        -10.0,
+        -11.0,
+        -12.0,
+        -13.0,
+        -14.0,
+    ]
+
+
+def test_the_manifest_does_not_share_the_writers_key_specification(tmp_path):
+    spec = KEY_SPEC.copy()
+    manifest = write_shards(
+        configurations(), tmp_path / "out", shard_size=5, key_spec=spec
+    )
+    spec.add_embedding_features({"later": {"per": "graph"}})
+    assert "later" not in manifest.key_spec.graph_keys

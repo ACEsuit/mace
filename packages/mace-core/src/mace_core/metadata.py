@@ -32,7 +32,6 @@ __all__ = [
     "TrainingSummary",
     "format_citations",
     "is_readable_schema_version",
-    "parse_schema_version",
 ]
 
 #: The schema version this code writes, `"<major>.<minor>"`. A minor bump only
@@ -52,9 +51,8 @@ class MetadataSchemaError(ValueError):
     """Metadata that would not read back from its JSON as the same record."""
 
 
-def parse_schema_version(version: object) -> tuple[int, int] | None:
-    """`(major, minor)` of a `"<major>.<minor>"` string, or None when it is not
-    one. Every versioned record mace-core writes is spelled this way."""
+def _parse_schema_version(version: object) -> tuple[int, int] | None:
+    """`(major, minor)` of a version string, or None when it is not one."""
     if not isinstance(version, str):
         return None
     match = _SCHEMA_VERSION_PATTERN.fullmatch(version)
@@ -67,7 +65,7 @@ def is_readable_schema_version(version: object, writes: str) -> bool:
     """Whether code that writes schema_version `writes` reads a record of
     `version`: the same major, and the same minor or an older one. Every
     versioned record mace-core writes is read by this rule."""
-    record, current = parse_schema_version(version), parse_schema_version(writes)
+    record, current = _parse_schema_version(version), _parse_schema_version(writes)
     return (
         record is not None
         and current is not None
@@ -98,7 +96,7 @@ def _check_schema_version(version: object, *, present: bool = True) -> None:
         )
     if is_readable_schema_version(version, SCHEMA_VERSION):
         return
-    record = parse_schema_version(version)
+    record = _parse_schema_version(version)
     if record is None:
         raise ValueError(
             f"model metadata has schema_version {version!r}, which is not a "

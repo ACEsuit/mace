@@ -238,6 +238,13 @@ class DatasetManifest(ConfigSection):
             raise ValueError(problem)
         return SCHEMA_VERSION
 
+    @field_validator("key_spec")
+    @classmethod
+    def _its_own_copy(cls, key_spec: KeySpecification) -> KeySpecification:
+        # A specification is mutable, so the manifest does not share the one
+        # the dataset was written with.
+        return key_spec.copy()
+
     @field_validator("atomic_numbers")
     @classmethod
     def _sorted_and_unique(cls, atomic_numbers: list[int]) -> list[int]:
