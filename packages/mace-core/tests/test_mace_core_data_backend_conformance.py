@@ -9,6 +9,7 @@ unlabelled source is refused at open unless labels are not required.
 from __future__ import annotations
 
 import json
+import multiprocessing
 import subprocess
 import sys
 
@@ -97,6 +98,32 @@ def test_two_backends_on_one_source_read_side_by_side(source):
     path, name, _ = source
     one, two = _open(path, name), _open(path, name)
     assert np.array_equal(one[1].positions, two[1].positions)
+
+
+def _read_in_child(backend, index, queue) -> None:
+    try:
+        queue.put(np.asarray(backend[index].positions).tolist())
+    except Exception as error:  # the parent asserts on what the child hit
+        queue.put(repr(error))
+
+
+@pytest.mark.skipif(
+    "fork" not in multiprocessing.get_all_start_methods(),
+    reason="the platform cannot fork",
+)
+def test_a_forked_worker_reads_a_backend_its_parent_has_read(source):
+    """A loader worker on Linux is a fork of a process that has already read,
+    and inherits its open files."""
+    path, name, length = source
+    backend = _open(path, name)
+    backend[0]
+    context = multiprocessing.get_context("fork")
+    queue = context.Queue()
+    child = context.Process(target=_read_in_child, args=(backend, length - 1, queue))
+    child.start()
+    read = queue.get(timeout=60)
+    child.join()
+    assert read == np.asarray(backend[length - 1].positions).tolist(), read
 
 
 def test_no_backend_imports_a_framework(source):
