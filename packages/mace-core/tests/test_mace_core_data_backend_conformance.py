@@ -86,9 +86,16 @@ def test_every_backend_yields_configurations_with_the_head_it_was_opened_for(sou
 def test_close_releases_the_lmdb_environments_and_a_later_read_reopens_them(
     tmp_path,
 ):
-    backend = _open(write_lmdb_source(tmp_path), "lmdb")
+    import lmdb
+
+    path = tmp_path / "corpus.aselmdb"
+    write_lmdb(path, [lmdb_row(atoms) for atoms in lmdb_atoms(2, 1)])
+    backend = _open(str(path), "lmdb")
     first = backend[0]
+    with pytest.raises(lmdb.Error, match="already open"):
+        lmdb.open(str(path), subdir=False, readonly=True, lock=False)
     backend.close()
+    lmdb.open(str(path), subdir=False, readonly=True, lock=False).close()
     assert np.array_equal(backend[0].positions, first.positions)
 
 
@@ -428,3 +435,58 @@ def test_an_lmdb_row_in_ase_array_encoding_decodes_complex_values(tmp_path):
     structure = open_dataset(path, format="lmdb", key_spec=spec)[0]
     assert np.array_equal(structure.properties["phases"], [1 + 2j, 3 + 4j, 5 + 6j])
     assert structure.properties["energy"] == atoms.get_potential_energy()
+
+
+@pytest.mark.parametrize("name", ["hdf5", "hdf5-legacy", "lmdb"])
+def test_iter_range_refuses_a_step_that_is_not_positive(tmp_path, name):
+    path, _, _ = {
+        "hdf5": _prepared,
+        "hdf5-legacy": _legacy_file,
+        "lmdb": _lmdb,
+    }[name](tmp_path)
+    with pytest.raises(DataBackendError, match="positive step"):
+        list(_open(path, name).iter_range(0, None, 0))
+
+
+def test_a_legacy_source_that_does_not_exist_is_refused(tmp_path):
+    with pytest.raises(DataBackendError, match="no such file or directory"):
+        _open(str(tmp_path / "missing.h5"), "hdf5-legacy")
+
+
+def test_a_legacy_directory_without_hdf5_files_is_refused(tmp_path):
+    (tmp_path / "notes.txt").write_text("nothing")
+    with pytest.raises(DataBackendError, match=r"holds no \.h5 files"):
+        _open(str(tmp_path), "hdf5-legacy")
+
+
+def test_a_legacy_file_that_is_not_hdf5_is_refused(tmp_path):
+    path = tmp_path / "broken.h5"
+    path.write_bytes(b"not an hdf5 file")
+    with pytest.raises(DataBackendError, match="not a readable HDF5 file"):
+        _open(str(path), "hdf5-legacy")
+
+
+def test_an_lmdb_directory_without_databases_is_refused(tmp_path):
+    (tmp_path / "notes.txt").write_text("nothing")
+    with pytest.raises(DataBackendError, match=r"holds no \.aselmdb or \.lmdb file"):
+        _open(str(tmp_path), "lmdb")
+
+
+def test_an_lmdb_part_that_does_not_exist_is_refused(tmp_path):
+    path = tmp_path / "real.aselmdb"
+    write_lmdb(path, [lmdb_row(atoms) for atoms in lmdb_atoms(1, 1)])
+    with pytest.raises(DataBackendError, match="no such file or directory"):
+        _open(f"{path}:{tmp_path / 'missing.aselmdb'}", "lmdb")
+
+
+def test_a_structure_error_names_the_dataset_and_its_index(tmp_path):
+    """The source is the dataset as opened, the index is its own; the shard
+    the structure sits in is named in the reason."""
+    directory = write_prepared(tmp_path)
+    with h5py.File(directory / "train_1.h5", "a") as shard:
+        del shard["configs/1/positions"]
+    with pytest.raises(DataBackendError) as error:
+        _open(str(directory), "hdf5")[3]
+    assert error.value.source == str(directory)
+    assert error.value.index == 3
+    assert "structure 1 of" in str(error.value) and "train_1.h5" in str(error.value)

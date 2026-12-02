@@ -38,8 +38,12 @@ from ase.calculators.singlepoint import SinglePointCalculator
 from ase.db.row import AtomsRow
 from ase.io.jsonio import decode
 
-from mace_core.data.backend import REQUIRED_LABELS, DataBackendError
-from mace_core.data.backends.parts import iterate_by_index, locate_in_parts
+from mace_core.data.backend import DataBackendError
+from mace_core.data.backends.parts import (
+    iterate_by_index,
+    locate_in_parts,
+    require_each_part_labelled,
+)
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
 from mace_core.data.xyz import configuration_from_atoms
@@ -260,31 +264,13 @@ class ASEDBBackend:
             text, databases, row_ids, key_spec, head, dict(config_type_weights or {})
         )
         if require_labels:
-            if not len(backend):
-                raise DataBackendError(
-                    text,
-                    reason=(
-                        "it holds no row. Pass require_labels=False to open it empty."
-                    ),
-                )
-            keys = key_spec.graph_keys | key_spec.atom_keys
-            searched = [keys[name] for name in REQUIRED_LABELS if name in keys]
-            for path, start, ids in zip(
-                databases, [0, *backend._ends[:-1]], row_ids, strict=True
-            ):
-                if not ids:
-                    continue
-                first = backend[start]
-                if not any(
-                    first.is_labelled(name) for name in REQUIRED_LABELS if name in keys
-                ):
-                    raise DataBackendError(
-                        str(path),
-                        start,
-                        f"the first row of this database carries none of "
-                        f"{searched}. Pass require_labels=False to open it "
-                        f"unlabelled.",
-                    )
+            require_each_part_labelled(
+                backend,
+                databases,
+                backend._ends,
+                key_spec.graph_keys | key_spec.atom_keys,
+                structure="row",
+            )
         return backend
 
     def __len__(self) -> int:
@@ -310,7 +296,9 @@ class ASEDBBackend:
             # with exceptions of its own, and every one of them means the same
             # thing here, that this structure cannot be read.
             raise DataBackendError(
-                str(path), index, f"row {row_id} cannot be read: {failure!r}"
+                self.source,
+                index,
+                f"row {row_id} of {str(path)!r} cannot be read: {failure!r}",
             ) from failure
 
     def __iter__(self) -> Iterator[Configuration]:

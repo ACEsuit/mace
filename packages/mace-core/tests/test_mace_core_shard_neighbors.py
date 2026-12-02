@@ -215,7 +215,7 @@ def refusing_default(monkeypatch):
 
 
 def test_the_stored_kind_reads_the_list_and_searches_nothing(
-    tmp_path, refusing_default
+    tmp_path, refusing_default, monkeypatch
 ):
     assert isinstance(
         resolve_neighbor_search(None, default=refusing_default), _RefusesToSearch
@@ -225,10 +225,20 @@ def test_the_stored_kind_reads_the_list_and_searches_nothing(
     )
     assert search is None
     backend = _open(_stored(tmp_path))
+    stored = backend.stored_neighbors(2)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a search ran where the stored list was asked for")
+
+    # The stored list equals a search at its cutoff, so only a search that
+    # cannot run tells a read from a search.
+    import mace_core.data.neighbor_lists as neighbor_lists
+
+    monkeypatch.setattr(neighbor_lists, "get_neighborhood", refuse)
     neighbors = structure_neighbors(
         backend, 2, backend[2], cutoff=CUTOFF, search=search
     )
-    assert np.array_equal(neighbors.edge_index, backend.stored_neighbors(2).edge_index)
+    assert np.array_equal(neighbors.edge_index, stored.edge_index)
 
 
 def test_a_shard_without_lists_raises_under_the_stored_kind(tmp_path):
