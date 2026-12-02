@@ -245,9 +245,7 @@ class DatasetManifest(ConfigSection):
     def _its_own_copy(cls, key_spec: KeySpecification) -> KeySpecification:
         # HDF5 reads a "/" in a dataset name as a path, so such a property
         # would be stored inside another one's group.
-        unstorable = sorted(
-            name for name in key_spec.property_names() if "/" in name or name == "."
-        )
+        unstorable = sorted(name for name in key_spec.property_names() if "/" in name)
         if unstorable:
             raise ValueError(
                 f"properties {unstorable} cannot be stored in a shard: HDF5 reads "
@@ -726,15 +724,19 @@ def write_shards(
         )
     property_names = key_spec.property_names()
     starts = range(0, len(configs), shard_size)
-    searched = (
-        None
-        if neighbor_cutoff is None
-        else ShardNeighbors(
-            cutoff=neighbor_cutoff,
-            backend=(neighbor_list.kind if neighbor_list else None)
-            or DEFAULT_NEIGHBOR_BACKEND,
-        )
-    )
+    searched = None
+    if neighbor_cutoff is not None:
+        try:
+            searched = ShardNeighbors(
+                cutoff=neighbor_cutoff,
+                backend=(neighbor_list.kind if neighbor_list else None)
+                or DEFAULT_NEIGHBOR_BACKEND,
+            )
+        except ValidationError:
+            raise ValueError(
+                f"neighbor_cutoff is {neighbor_cutoff!r}. Expected a positive, "
+                f"finite distance in Angstrom."
+            ) from None
     # Everything but the counts and the element table is known before a shard
     # is written, so a value the manifest refuses is refused before any file.
     draft: dict[str, Any] = {
@@ -775,6 +777,12 @@ def write_shards(
             )
 
     directory.mkdir(parents=True, exist_ok=True)
+    # A file of a shard's name already here is not this write's to remove.
+    ours = [
+        directory / shard.name
+        for shard in draft["shards"]
+        if not (directory / shard.name).exists()
+    ]
     try:
         results = _write_all(tasks(), processes, len(starts))
         present = sorted(set().union(*(result.atomic_numbers for result in results)))
@@ -801,8 +809,8 @@ def write_shards(
         os.replace(staging, directory / MANIFEST_NAME)
     except BaseException:
         # Shards without their manifest would look like another format's files.
-        for shard in draft["shards"]:
-            (directory / shard.name).unlink(missing_ok=True)
+        for path in ours:
+            path.unlink(missing_ok=True)
         (directory / f"{MANIFEST_NAME}.partial").unlink(missing_ok=True)
         raise
     return manifest

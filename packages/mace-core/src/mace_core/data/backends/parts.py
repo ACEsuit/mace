@@ -14,13 +14,16 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from mace_core.data.backend import REQUIRED_LABELS, DataBackend, DataBackendError
-from mace_core.data.configuration import Configuration
+from mace_core.data.configuration import MATRIX_PROPERTIES, Configuration
 
 __all__ = [
     "OpenFiles",
     "files_with_suffix",
     "iterate_by_index",
+    "legacy_matrix",
     "locate_in_parts",
     "refuse_parsing_options",
     "require_each_part_labelled",
@@ -40,6 +43,18 @@ def files_with_suffix(directory: Path, suffixes: Sequence[str]) -> list[Path]:
         and not child.name.startswith(".")
         and child.suffix.lower() in suffixes
     )
+
+
+def legacy_matrix(name: str, value: Any) -> Any:
+    """A stress or virial of nine numbers as the matrix, row by row.
+
+    The frozen tree reads such a value row by row, and ase keeps nine numbers
+    read from an XYZ file flat, so data the frozen tree wrote or read holds
+    them. Any other name or shape comes back as it is.
+    """
+    if name in MATRIX_PROPERTIES and np.shape(value) == (9,):
+        return np.asarray(value).reshape(3, 3)
+    return value
 
 
 def refuse_parsing_options(
@@ -86,7 +101,7 @@ class OpenFiles:
         capacity: How many files stay open.
     """
 
-    def __init__(self, capacity: int = 16) -> None:
+    def __init__(self, capacity: int = 64) -> None:
         self._capacity = capacity
         self._open: OrderedDict[int, Any] = OrderedDict()
 
@@ -106,9 +121,6 @@ class OpenFiles:
             _, oldest = self._open.popitem(last=False)
             oldest.close()
         return handle
-
-    def __len__(self) -> int:
-        return len(self._open)
 
     def __getstate__(self) -> dict[str, Any]:
         return {"_capacity": self._capacity, "_open": OrderedDict()}
