@@ -6,14 +6,22 @@ unlike a checkpoint, it can simply be prepared again into the v2 shards of
 data layer.
 
 The layout is two levels, ``config_batch_{i}/config_{j}``, in one file or a
-directory of files. Two things are read differently from the frozen reader,
+directory of files. Three things are read differently from the frozen reader,
 on purpose:
 
 * **the length is counted.** The frozen reader multiplies the number of
   groups by the size of the first, so a file whose last group is short
   reports structures that do not exist. Here every group is counted;
 * **a directory's files are read in sorted order**, where the frozen reader
-  takes them in the order ``glob`` returns, which is the filesystem's.
+  takes them in the order ``glob`` returns, which is the filesystem's;
+* **every structure trains the head it is opened for.** The frozen reader
+  assigns a head only to a structure without one, and its structures always
+  carry the default, so a run whose heads do not include it trained the
+  last head instead.
+
+A stress or virial stored as nine numbers, as ase keeps a flat nine read from
+an XYZ file, is the matrix written row by row, the reading the frozen tree
+gave it.
 
 A source is opened as one file or as a directory of them according to what it
 is, so a test set split across files needs nothing declared.
@@ -43,15 +51,18 @@ import h5py
 import numpy as np
 
 from mace_core.data.backend import DataBackendError
-from mace_core.data.backends.hdf5 import refuse_parsing_options
 from mace_core.data.backends.parts import (
+    OpenFiles,
+    files_with_suffix,
     iterate_by_index,
     locate_in_parts,
+    refuse_parsing_options,
     require_each_part_labelled,
 )
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
-from mace_core.data_spec.shard_format import MANIFEST_NAME, pbc_flags
+from mace_core.data_spec.shard_format import MANIFEST_NAME, SHARD_FORMAT
+from mace_core.neighbors import periodicity
 
 __all__ = ["LegacyHDF5Backend", "LegacyStatistics", "read_legacy_statistics"]
 
@@ -89,14 +100,19 @@ def _value(value: Any) -> Any:
     return value
 
 
+#: The two labels the frozen tree accepts as nine numbers, read row by row.
+_MATRICES = frozenset({"stress", "virials"})
+
+
 def _files(path: Path) -> list[Path]:
-    if path.is_dir():
-        return sorted(
-            child
-            for child in path.iterdir()
-            if child.is_file() and child.suffix.lower() in _SUFFIXES
-        )
-    return [path]
+    return files_with_suffix(path, _SUFFIXES) if path.is_dir() else [path]
+
+
+def _property(name: str, value: Any) -> Any:
+    value = _value(value)
+    if name in _MATRICES and np.shape(value) == (9,):
+        return np.asarray(value).reshape(3, 3)
+    return value
 
 
 @dataclass(frozen=True)
@@ -142,7 +158,7 @@ class LegacyHDF5Backend:
         self._property_names = property_names
         self._head = head
         self._ends = list(accumulate(len(found) for found in entries))
-        self._handles: dict[int, h5py.File] = {}
+        self._open = OpenFiles()
 
     @classmethod
     def sniff(cls, source: str) -> bool:
@@ -155,7 +171,7 @@ class LegacyHDF5Backend:
                 and not (path.parent / MANIFEST_NAME).exists()
             )
         if path.is_dir() and not (path / MANIFEST_NAME).exists():
-            return any(child.suffix.lower() in _SUFFIXES for child in path.iterdir())
+            return bool(files_with_suffix(path, _SUFFIXES))
         return False
 
     @classmethod
@@ -220,6 +236,15 @@ class LegacyHDF5Backend:
         structure left writes it with none."""
         try:
             with h5py.File(file, "r") as handle:
+                if handle.attrs.get("format") == SHARD_FORMAT:
+                    raise DataBackendError(
+                        str(file),
+                        reason=(
+                            f"a v2 shard with no {MANIFEST_NAME} beside it: the "
+                            f"write that made it did not finish, or it was moved "
+                            f"out of its dataset. Prepare the dataset again."
+                        ),
+                    )
                 groups = _numbered(handle.keys(), _GROUP)
                 not_groups = [
                     g for g in groups if not isinstance(handle[g], h5py.Group)
@@ -247,18 +272,12 @@ class LegacyHDF5Backend:
     def __len__(self) -> int:
         return self._ends[-1]
 
-    def _handle(self, file: int) -> h5py.File:
-        handle = self._handles.get(file)
-        if handle is None:
-            handle = h5py.File(self._files[file], "r")
-            self._handles[file] = handle
-        return handle
-
     def __getitem__(self, index: int) -> Configuration:
         file, local = locate_in_parts(self._ends, index, self.source)
         group, entry = self._entries[file][local]
         try:
-            return self._read(self._handle(file)[group][entry])
+            handle = self._open.get(file, lambda: h5py.File(self._files[file], "r"))
+            return self._read(handle[group][entry])
         except (KeyError, OSError, ValueError, TypeError) as failure:
             raise DataBackendError(
                 self.source,
@@ -271,7 +290,7 @@ class LegacyHDF5Backend:
         stored = group["properties"]
         weights = group["property_weights"]
         properties = {
-            name: _value(stored[name][()]) if name in stored else None
+            name: _property(name, stored[name][()]) if name in stored else None
             for name in self._property_names
         }
         property_weights = {
@@ -292,7 +311,7 @@ class LegacyHDF5Backend:
             properties=properties,
             property_weights=property_weights,
             cell=None if cell is None else np.asarray(cell),
-            pbc=None if pbc is None else pbc_flags(pbc),
+            pbc=None if pbc is None else periodicity(pbc),
             weight=float(_value(group["weight"][()])),
             config_type=str(_text(group["config_type"][()])),
             head=self._head,
@@ -304,8 +323,8 @@ class LegacyHDF5Backend:
     def iter_range(
         self, start: int = 0, stop: int | None = None, step: int = 1
     ) -> Iterator[Configuration]:
-        """The structures at ``range(start, stop, step)``. A file stays open
-        once read, so each is opened once for the run."""
+        """The structures at ``range(start, stop, step)``. The most recently
+        read files stay open, so each is opened once for a contiguous run."""
         return iterate_by_index(self, start, stop, step)
 
     def isolated_atom_energies(self) -> dict[int, float]:
@@ -331,12 +350,6 @@ class LegacyHDF5Backend:
         prefix = directory.name[: -len(_TRAIN)]
         candidate = directory.parent / f"{prefix}statistics.json"
         return read_legacy_statistics(candidate) if candidate.is_file() else None
-
-    def __getstate__(self) -> dict[str, Any]:
-        """Open files cannot be pickled, so they are dropped and reopened."""
-        state = dict(self.__dict__)
-        state["_handles"] = {}
-        return state
 
 
 # The frozen preparation writes ``str(dict)`` and ``str(list)``. Their numbers

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import h5py
+import numpy as np
 import pytest
 from mace_core.data import DataBackendError, KeySpecification, open_dataset
 from mace_core.data.backends.hdf5 import HDF5Backend
@@ -35,6 +36,7 @@ from mace_core_shard_fixtures import (
     READ_OPTIONS,
     STATISTICS,
     configurations,
+    legacy_configurations,
     write_legacy_directory,
     write_legacy_file,
     write_prepared,
@@ -53,7 +55,7 @@ def test_the_manifest_is_this_version_with_these_fields(tmp_path):
     """One snapshot of the file format, nested records included: a field
     added, renamed or removed at any level changes it, and so must the version
     beside it."""
-    manifest = _manifest(write_prepared(tmp_path, neighbor_cutoff=3.0))
+    manifest = _manifest(write_prepared(tmp_path, neighbor_cutoff=5.0))
     assert manifest["schema_version"] == SCHEMA_VERSION == "1.0"
     assert {
         "manifest": set(manifest),
@@ -210,7 +212,9 @@ def test_an_opened_backend_is_a_source_for_the_writer(tmp_path):
         ({"shard_size": 0}, "shard_size"),
         ({"processes": 0}, "processes"),
         ({"prefix": "sub/train"}, "prefix"),
-        ({"cutoff": 4.0, "statistics": STATISTICS}, "disagrees"),
+        ({"cutoff": 4.0, "statistics": STATISTICS}, "statistics were measured"),
+        ({"neighbor_cutoff": 3.0, "statistics": STATISTICS}, "lists were searched"),
+        ({"neighbor_cutoff": True}, "cutoff"),
         ({"atomic_numbers": [8]}, r"elements \[1\]"),
     ],
 )
@@ -555,3 +559,109 @@ def test_the_manifest_does_not_share_the_writers_key_specification(tmp_path):
     )
     spec.add_embedding_features({"later": {"per": "graph"}})
     assert "later" not in manifest.key_spec.graph_keys
+
+
+def test_a_failed_write_leaves_no_shard_behind(tmp_path):
+    """Shards without their manifest would be claimed as legacy HDF5 files."""
+    items = configurations()
+    items[3].properties["label"] = [object()]
+    directory = tmp_path / "out"
+    with pytest.raises(ValueError, match="structure 3"):
+        write_shards(items, directory, shard_size=2, key_spec=KEY_SPEC)
+    assert not list(directory.iterdir())
+
+
+def test_an_orphaned_v2_shard_is_named_as_one_by_the_legacy_reader(tmp_path):
+    directory = write_prepared(tmp_path)
+    (directory / MANIFEST_NAME).unlink()
+    with pytest.raises(DataBackendError, match=r"a v2 shard with no dataset\.json"):
+        open_dataset(directory, key_spec=KEY_SPEC)
+
+
+def test_a_property_name_with_a_slash_is_refused_before_writing(tmp_path):
+    spec = KEY_SPEC.copy().add_embedding_features({"energy/pbe": {"per": "graph"}})
+    directory = tmp_path / "out"
+    with pytest.raises(ValueError, match="'energy/pbe'"):
+        write_shards(configurations(), directory, shard_size=2, key_spec=spec)
+    assert not directory.exists()
+
+
+def test_a_text_subclass_and_a_numpy_table_are_written(tmp_path):
+    items = configurations()
+    items[0].properties["label"] = np.str_("numpy text")
+    manifest = write_shards(
+        items,
+        tmp_path / "out",
+        shard_size=5,
+        key_spec=KEY_SPEC,
+        atomic_numbers=np.array([8, 1]),
+    )
+    assert manifest.atomic_numbers == [1, 8]
+    backend = HDF5Backend.open(str(tmp_path / "out"), key_spec=KEY_SPEC)
+    assert backend[0].properties["label"] == "numpy text"
+
+
+def test_a_value_h5py_cannot_store_names_the_structure(tmp_path):
+    items = configurations()
+    items[1].properties["total_spin"] = 2**70
+    with pytest.raises(ValueError, match="structure 1"):
+        write_shards(items, tmp_path / "out", shard_size=5, key_spec=KEY_SPEC)
+
+
+def test_without_statistics_the_cutoff_is_the_neighbour_cutoff(tmp_path):
+    manifest = write_shards(
+        configurations(),
+        tmp_path / "out",
+        shard_size=5,
+        key_spec=KEY_SPEC,
+        neighbor_cutoff=3.0,
+    )
+    assert manifest.cutoff == 3.0
+
+
+def test_many_shards_stay_within_a_bounded_number_of_open_files(tmp_path):
+    many = [c for _ in range(10) for c in configurations()]
+    write_shards(many, tmp_path / "many", shard_size=1, key_spec=KEY_SPEC)
+    backend = HDF5Backend.open(str(tmp_path / "many"), key_spec=KEY_SPEC)
+    for index in range(len(many)):
+        backend[index]
+    assert len(backend._files) == 16
+    assert backend[0].properties["energy"] == -10.0
+
+
+def test_a_legacy_nine_component_stress_is_the_matrix_row_by_row(tmp_path):
+    """ase keeps nine numbers read from an XYZ file flat; the frozen tree read
+    them as the matrix, row by row."""
+    from mace_core_shard_fixtures import write_legacy_group
+
+    item = legacy_configurations()[0]
+    path = tmp_path / "stress9.h5"
+    with h5py.File(path, "w") as handle:
+        write_legacy_group(handle.create_group("config_batch_0"), [item, item])
+        del handle["config_batch_0/config_0/properties/stress"]
+        handle["config_batch_0/config_0/properties/stress"] = np.arange(9.0)
+    backend = open_dataset(path, format="hdf5-legacy", key_spec=KEY_SPEC)
+    assert np.array_equal(backend[0].properties["stress"], np.arange(9.0).reshape(3, 3))
+
+
+@pytest.mark.parametrize("name", ["legacy", "lmdb"])
+def test_a_hidden_sidecar_in_a_directory_is_not_a_part(tmp_path, name):
+    """Copying onto some volumes leaves ``._`` sidecars beside each file."""
+    if name == "legacy":
+        directory = write_legacy_directory(tmp_path)
+        (directory / "._train_a.h5").write_bytes(b"AppleDouble")
+        format_name = "hdf5-legacy"
+    else:
+        from mace_core_shard_fixtures import lmdb_atoms, lmdb_row, write_lmdb
+
+        directory = tmp_path / "corpus"
+        directory.mkdir()
+        write_lmdb(directory / "data.aselmdb", [lmdb_row(a) for a in lmdb_atoms(2, 1)])
+        (directory / "._data.aselmdb").write_bytes(b"AppleDouble")
+        format_name = "lmdb"
+    backend = open_dataset(directory, key_spec=KEY_SPEC)
+    assert (
+        type(backend).__name__
+        == {"hdf5-legacy": "LegacyHDF5Backend", "lmdb": "ASEDBBackend"}[format_name]
+    )
+    assert len(backend) == (5 if name == "legacy" else 2)

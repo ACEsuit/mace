@@ -57,6 +57,32 @@ class NeighborList:
     shifts: np.ndarray
     cutoff: float
 
+    @classmethod
+    def from_edges(
+        cls,
+        edge_index: np.ndarray,
+        unit_shifts: np.ndarray,
+        *,
+        pbc: tuple[bool, bool, bool],
+        cell: Any,
+        cutoff: float,
+    ) -> NeighborList:
+        """The list of checked int64 ``edge_index`` and ``unit_shifts``.
+
+        ``shifts`` are computed in the cell the graph carries, and every array
+        is made read-only, whoever produced the edges: a search, or a list
+        stored with the data.
+        """
+        shifts = np.dot(unit_shifts, graph_cell(pbc, cell))
+        for array in (edge_index, unit_shifts, shifts):
+            array.setflags(write=False)
+        return cls(
+            edge_index=edge_index,
+            unit_shifts=unit_shifts,
+            shifts=shifts,
+            cutoff=float(cutoff),
+        )
+
 
 def get_neighborhood(
     positions: Any,
@@ -91,16 +117,12 @@ def get_neighborhood(
     )
 
     true_self_edge = (edge_index[0] == edge_index[1]) & np.all(unit_shifts == 0, axis=1)
-    edge_index = edge_index[:, ~true_self_edge]
-    unit_shifts = unit_shifts[~true_self_edge]
-    shifts = np.dot(unit_shifts, graph_cell(geometry.pbc, cell))
-    for array in (edge_index, unit_shifts, shifts):
-        array.setflags(write=False)
-    return NeighborList(
-        edge_index=edge_index,
-        unit_shifts=unit_shifts,
-        shifts=shifts,
-        cutoff=float(cutoff),
+    return NeighborList.from_edges(
+        edge_index[:, ~true_self_edge],
+        unit_shifts[~true_self_edge],
+        pbc=geometry.pbc,
+        cell=cell,
+        cutoff=cutoff,
     )
 
 
