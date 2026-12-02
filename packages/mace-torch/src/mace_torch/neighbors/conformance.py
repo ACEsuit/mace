@@ -1,9 +1,9 @@
 """The checks every torch neighbour-list provider has to pass.
 
-:func:`check_torch_neighbor_backend` is
-:func:`mace_core.neighbors.conformance.check_neighbor_backend` for a provider
-of ``mace.neighbor_backends.torch``, on the cases and against the reference
-stated there, plus what only a device provider can get wrong: its tensors
+:func:`check_torch_neighbor_backend` runs
+:func:`mace_core.neighbors.conformance.check_neighbor_search` on a provider of
+``mace.neighbor_backends.torch``, seen through the host protocol, plus what
+only a device provider can get wrong: its tensors
 live on its device with the declared dtypes, it returns no cell, and the batch
 its edges are joined into passes the batch checks, takes every edge order,
 and carries the host batch's edges. A provider declaring ``edge_budget`` must
@@ -29,16 +29,13 @@ from mace_core.graph import (
 )
 from mace_core.neighbors import (
     AllPairsBackend,
-    NeighborList,
     get_neighbor_backend,
-    get_neighborhood,
-    graph_cell,
     search_geometry,
 )
 from mace_core.neighbors.conformance import (
     CONFORMANCE_CASES,
     canonical_edges,
-    displaced_positions,
+    check_neighbor_search,
 )
 
 from mace_torch.graph.collate import build_batch, collate
@@ -48,7 +45,10 @@ from mace_torch.graph.device_edges import (
 )
 from mace_torch.graph.padding import pad_batch
 from mace_torch.graph.requirements import apply_batch_requirements
-from mace_torch.neighbors.protocols import BatchedTorchNeighborListBackend
+from mace_torch.neighbors.protocols import (
+    BatchedTorchNeighborListBackend,
+    check_neighbor_tensors,
+)
 from mace_torch.neighbors.providers import NeighborProvider
 
 __all__ = ["check_torch_neighbor_backend"]
@@ -69,84 +69,63 @@ def check_torch_neighbor_backend(
         AssertionError: naming the case and the part of the contract broken.
     """
     device = torch.device(device)
-    reference = AllPairsBackend()
-    for case, (positions, cutoff, pbc, cell) in CONFORMANCE_CASES.items():
-        backend: Any = get_neighbor_backend(name, settings, framework="torch")
-        capabilities = neighbor_capabilities(backend, name)
-        for step, moved in enumerate([positions, *displaced_positions(positions)]):
-            where = f"{name!r} on {case!r}, step {step}"
-            found = backend.search(
-                torch.as_tensor(moved, dtype=torch.float64, device=device),
-                cutoff,
-                search_geometry(moved, cutoff, pbc, cell),
-            )
-            _check_tensors(found, device, cutoff, where)
-            edge_index = found.edge_index.cpu().numpy()
-            unit_shifts = found.unit_shifts.cpu().numpy()
-            expected = get_neighborhood(moved, cutoff, pbc, cell, backend=reference)
-            assert canonical_edges(edge_index, unit_shifts) == canonical_edges(
-                expected.edge_index, expected.unit_shifts
-            ), f"{where}: not the all-pairs edge set"
-            assert np.allclose(
-                found.shifts.cpu().numpy(),
-                unit_shifts @ graph_cell(pbc, cell),
-                rtol=0.0,
-                atol=1e-12,
-            ), f"{where}: shifts are not unit_shifts @ the parsed cell"
-            if "sorted_by_sender" in capabilities.features:
-                assert np.all(np.diff(edge_index[0]) >= 0), (
-                    f"{where}: declares sorted_by_sender and its senders decrease"
-                )
-    backend = get_neighbor_backend(name, settings, framework="torch")
-    if isinstance(backend, BatchedTorchNeighborListBackend):
-        _check_search_batch(name, backend, device)
-    _check_joined_batch(name, backend, device)
 
-
-def _check_tensors(found: Any, device: torch.device, cutoff: float, where: str) -> None:
-    assert isinstance(found, NeighborList), (
-        f"{where}: returned {type(found).__name__}, not a NeighborList"
-    )
-    for key, dtype in (
-        ("edge_index", torch.int64),
-        ("unit_shifts", torch.int64),
-        ("shifts", torch.float64),
-    ):
-        value = getattr(found, key)
-        assert isinstance(value, torch.Tensor) and value.device.type == device.type, (
-            f"{where}: {key} is not a tensor on {device}"
+    def seen_on_host() -> _OnHost:
+        backend = get_neighbor_backend(name, settings, framework="torch")
+        wrapper = (
+            _OnHostBatched
+            if isinstance(backend, BatchedTorchNeighborListBackend)
+            else _OnHost
         )
-        assert value.dtype == dtype, f"{where}: {key} is {value.dtype}, not {dtype}"
-    assert float(found.cutoff) == cutoff, f"{where}: records cutoff {found.cutoff}"
-    self_pairs = (found.edge_index[0] == found.edge_index[1]) & (
-        found.unit_shifts == 0
-    ).all(dim=1)
-    assert not bool(self_pairs.any()), f"{where}: returns a zero-shift self pair"
+        return wrapper(backend, name, device)
+
+    check_neighbor_search(name, seen_on_host)
+    _check_joined_batch(
+        name, get_neighbor_backend(name, settings, framework="torch"), device
+    )
 
 
-def _check_search_batch(name: str, backend: Any, device: torch.device) -> None:
-    by_cutoff: dict[float, list[tuple]] = {}
-    for positions, cutoff, pbc, cell in CONFORMANCE_CASES.values():
-        by_cutoff.setdefault(cutoff, []).append((positions, pbc, cell))
-    for cutoff, structures in by_cutoff.items():
+class _OnHost:
+    """A torch provider seen through the host protocol. Each list it returns
+    is checked on the way: its tensors, and its shifts against the search
+    box, which equals the parsed cell along every periodic axis."""
+
+    def __init__(self, backend: Any, name: str, device: torch.device) -> None:
+        self.backend, self.name, self.device = backend, name, device
+        self.capabilities = neighbor_capabilities(backend, name)
+
+    def _host(self, found: Any, cutoff: float, geometry: Any) -> tuple:
+        where = f"{self.name!r}"
+        try:
+            check_neighbor_tensors(found, cutoff, self.device, where)
+        except ValueError as error:
+            raise AssertionError(str(error)) from None
+        unit_shifts = found.unit_shifts.cpu().numpy()
+        assert np.allclose(
+            found.shifts.cpu().numpy(),
+            unit_shifts @ geometry.search_cell,
+            rtol=0.0,
+            atol=1e-12,
+        ), f"{where}: shifts are not unit_shifts @ the parsed cell"
+        return found.edge_index.cpu().numpy(), unit_shifts
+
+    def search(self, positions: np.ndarray, cutoff: float, geometry: Any) -> tuple:
+        tensor = torch.as_tensor(positions, dtype=torch.float64, device=self.device)
+        return self._host(
+            self.backend.search(tensor, cutoff, geometry), cutoff, geometry
+        )
+
+
+class _OnHostBatched(_OnHost):
+    def search_batch(self, positions: Any, cutoff: float, geometries: Any) -> list:
         tensors = [
-            torch.as_tensor(p, dtype=torch.float64, device=device)
-            for p, _, _ in structures
+            torch.as_tensor(p, dtype=torch.float64, device=self.device)
+            for p in positions
         ]
-        geometries = [
-            search_geometry(p, cutoff, pbc, cell) for p, pbc, cell in structures
+        found = self.backend.search_batch(tensors, cutoff, geometries)
+        return [
+            self._host(f, cutoff, g) for f, g in zip(found, geometries, strict=True)
         ]
-        batched = list(backend.search_batch(tensors, cutoff, geometries))
-        for index, (tensor, geometry) in enumerate(
-            zip(tensors, geometries, strict=True)
-        ):
-            single = backend.search(tensor, cutoff, geometry)
-            assert torch.equal(batched[index].edge_index, single.edge_index) and (
-                torch.equal(batched[index].unit_shifts, single.unit_shifts)
-            ), (
-                f"{name!r}: search_batch gives structure {index} at cutoff {cutoff} "
-                f"other edges, or another order, than search"
-            )
 
 
 def _configurations() -> list[Configuration]:

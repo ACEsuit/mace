@@ -21,8 +21,9 @@ different objects raise wherever discovery runs.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from importlib.metadata import entry_points
 from typing import Any, Literal
+
+from mace_core.entry_points import registered
 
 __all__ = [
     "ENTRY_POINT_GROUPS",
@@ -49,33 +50,6 @@ class BackendNotAvailableError(RuntimeError):
 
 class DuplicateBackendError(RuntimeError):
     """Two entry points registered different backends under one name."""
-
-
-def _describe(entry: Any) -> str:
-    """An entry point as ``name = value`` plus the distribution declaring it."""
-    distribution = getattr(entry, "dist", None)
-    origin = getattr(distribution, "name", None) or "an unknown distribution"
-    return f"{entry.name} = {getattr(entry, 'value', '?')} (from {origin})"
-
-
-def _refuse_duplicates(entries: list[Any], group: str) -> list[Any]:
-    """The entries with identical repeats dropped, or a raise on a conflict."""
-    by_name: dict[str, Any] = {}
-    for entry in entries:
-        seen = by_name.get(entry.name)
-        if seen is None:
-            by_name[entry.name] = entry
-            continue
-        if getattr(seen, "value", None) == getattr(entry, "value", None):
-            continue
-        raise DuplicateBackendError(
-            f"two entry points in {group!r} register the backend name "
-            f"{entry.name!r}: {_describe(seen)} and {_describe(entry)}. "
-            f"Neither is chosen, because the choice would follow install order "
-            f"and a different backend is a different set of numbers. Uninstall "
-            f"one of the two distributions, or register one under another name."
-        )
-    return list(by_name.values())
 
 
 @dataclass(frozen=True)
@@ -105,7 +79,8 @@ def _discover(framework: str) -> list[DiscoveredBackend]:
             f"frameworks are {sorted(ENTRY_POINT_GROUPS)}."
         )
     found = []
-    for entry in _refuse_duplicates(list(entry_points(group=group)), group):
+    entries = registered([group], error=DuplicateBackendError, what="backend name")
+    for entry in entries.values():
         try:
             factory = entry.load()
         except Exception as failure:

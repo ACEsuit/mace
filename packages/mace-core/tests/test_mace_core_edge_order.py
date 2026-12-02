@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import logging
+from typing import ClassVar
 
 import numpy as np
 import pytest
@@ -26,17 +27,13 @@ from mace_core.edges.builder import EDGE_ORDER
 from mace_core.graph import (
     FixedPadding,
     NoPadding,
-    PaddingInfo,
     check_batch_invariants,
     check_layout,
-    collate,
     graph_layout,
-    graph_sample,
-    padding_budget,
-    padding_samples,
 )
 from mace_core.kernels import BackendCapabilities
-from mace_core.neighbors import AllPairsBackend, get_neighborhood
+from mace_core.neighbors import AllPairsBackend
+from mace_core_batches import padded_batch
 
 FEATURE_SETS = [
     frozenset(chosen)
@@ -175,24 +172,7 @@ class _Unsorted(AllPairsBackend):
 
 
 def _padded(layout, policy):
-    samples = [
-        graph_sample(
-            s,
-            get_neighborhood(s.positions, CUTOFF, s.pbc, s.cell, backend=_Unsorted()),
-            layout,
-        )[0]
-        for s in STRUCTURES
-    ]
-    graph, info = collate(samples, layout, check=False)
-    real = PaddingInfo(info.num_nodes, info.num_edges, info.num_graphs)
-    budget = padding_budget(
-        policy, n_nodes=info.num_nodes, n_edges=info.num_edges, n_graphs=info.num_graphs
-    )
-    if budget is not None:
-        graph, info = collate(
-            [*samples, *padding_samples(budget, real, layout)], layout, check=False
-        )
-    return graph, dataclasses.replace(info, padding=real)
+    return padded_batch(STRUCTURES, layout, policy, _Unsorted())
 
 
 ORDERS = [
@@ -292,3 +272,22 @@ def test_validate_runs_the_value_checks_and_catches_a_wrong_guarantee():
     build_requirements(graph, info, layout.requirements, NoPadding())
     with pytest.raises(BatchRequirementError, match="edge_runs_sender_order"):
         build_requirements(graph, info, layout.requirements, NoPadding(), validate=True)
+
+
+def test_capabilities_are_refused_unless_they_name_the_registered_provider():
+    with pytest.raises(ValueError, match="a name and at least one device"):
+        NeighborListCapabilities(" ")
+    with pytest.raises(ValueError, match="a name and at least one device"):
+        NeighborListCapabilities("cpu_less", devices=frozenset())
+
+    class Declaring:
+        capabilities = NeighborListCapabilities("some_other_name")
+
+    with pytest.raises(EdgeRequirementError, match="registered as 'registered'"):
+        neighbor_capabilities(Declaring(), "registered")
+
+    class Wrong:
+        capabilities: ClassVar = {"name": "registered"}
+
+    with pytest.raises(EdgeRequirementError, match="not a NeighborListCapabilities"):
+        neighbor_capabilities(Wrong(), "registered")

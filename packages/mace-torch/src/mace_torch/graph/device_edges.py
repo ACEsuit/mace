@@ -7,8 +7,10 @@ on), builds the requirements that do not read edges in the worker, transfers
 the batch, and then calls :func:`join_device_edges`. The real edges come
 first and the padding edges after them, as the rows ``padding_sample`` would
 write: self loops on the last padding atom, ``unit_shifts = (1, 0, 0)``. The
-cell is not touched, so the graph keeps the parsed cell whatever provider
-searched.
+join writes the padding rows itself, by a mask on the device, and computes
+``shifts`` from the unit shifts and the cell of each edge's structure, as the
+host path recomputes them from the parsed cell. The cell is not touched, so
+the graph keeps the parsed cell whatever provider searched.
 
 The real edge count is known only after the search, in one of two modes:
 
@@ -16,9 +18,9 @@ The real edge count is known only after the search, in one of two modes:
   is their shape, and the padding edges are sized from it under the padding
   policy. Every provider supports it, and under ``NoPadding`` it is the only
   mode.
-* **Edge budget.** A provider declaring ``edge_budget`` writes into
-  ``edges_budget`` rows and returns the count and an overflow flag on its
-  device. They are copied to the host without blocking and read by
+* **Edge budget.** A provider declaring ``edge_budget`` writes its real edges
+  into the first of ``edges_budget`` rows and returns the count and an
+  overflow flag on its device. They are copied to the host without blocking and read by
   :meth:`EdgeJoin.resolve`, which the caller calls before it uses the step's
   outputs. Nothing is read synchronously in between, so in steady state the
   search is capturable in a CUDA graph.
@@ -31,18 +33,19 @@ batch whose real edges fill the budget exactly has none.
 
 The provider's lists are checked as cheaply as the host path checks a search:
 shapes, dtypes, device and the recorded cutoff, all read without touching a
-value. Their values are the conformance harness's to check.
+value (:func:`~mace_torch.neighbors.protocols.check_neighbor_tensors`). Their
+values are the conformance harness's to check.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import itertools
-import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import torch
 from mace_core.graph import (
     AutoPadding,
@@ -54,13 +57,15 @@ from mace_core.graph import (
     check_layout,
     padded_edge_count,
 )
-from mace_core.graph.padding import padding_atom, padding_length
+from mace_core.graph.padding import PADDING_UNIT_SHIFT, padding_atom, padding_length
 from mace_core.neighbors import NeighborList, SearchGeometry
 
 from mace_torch.neighbors.protocols import (
     BatchedTorchNeighborListBackend,
     BudgetedNeighborList,
     BudgetedNeighborListBackend,
+    check_neighbor_tensors,
+    check_tensors,
 )
 
 if TYPE_CHECKING:
@@ -71,8 +76,6 @@ __all__ = ["EdgeBudgetExceededError", "EdgeJoin", "join_device_edges"]
 #: Where the scalar-read mode keeps its count: on the host, whatever device a
 #: process sets as its default.
 _HOST = torch.device("cpu")
-
-logger = logging.getLogger(__name__)
 
 
 class EdgeBudgetExceededError(PaddingOverflowError):
@@ -214,41 +217,6 @@ def _padding_node(info: GraphInfo, n_padding_edges: int) -> int:
     return 0 if atom is None else atom
 
 
-def _check_list(
-    neighbors: Any, n_atoms: int, cutoff: float, device: torch.device, where: str
-) -> None:
-    """Shapes, dtypes, device and recorded cutoff of a provider's list, read
-    without a host read."""
-    if not isinstance(neighbors, NeighborList):
-        raise ValueError(
-            f"{where} returned {type(neighbors).__name__}, not a NeighborList."
-        )
-    if float(neighbors.cutoff) != cutoff:
-        raise ValueError(
-            f"{where} returned a list searched at cutoff {neighbors.cutoff} Å; the "
-            f"model's cutoff is {cutoff} Å."
-        )
-    edge_index = neighbors.edge_index
-    n_edges = edge_index.shape[-1] if isinstance(edge_index, torch.Tensor) else -1
-    for key, dtype, shape in (
-        ("edge_index", torch.int64, (2, n_edges)),
-        ("unit_shifts", torch.int64, (n_edges, 3)),
-        ("shifts", torch.float64, (n_edges, 3)),
-    ):
-        value = getattr(neighbors, key)
-        if (
-            not isinstance(value, torch.Tensor)
-            or value.device != device
-            or value.dtype != dtype
-            or tuple(value.shape) != shape
-        ):
-            raise ValueError(
-                f"{where} returned {key} as {getattr(value, 'dtype', type(value))} "
-                f"of shape {tuple(getattr(value, 'shape', ()))}; a torch provider "
-                f"returns {dtype} of shape {list(shape)} on {device}."
-            )
-
-
 def _search(
     provider: NeighborProvider,
     positions: torch.Tensor,
@@ -272,9 +240,9 @@ def _search(
             f"the neighbour-list provider {provider.name!r} returned {len(found)} "
             f"neighbour lists for {len(slices)} structures."
         )
-    for index, (neighbors, piece) in enumerate(zip(found, slices, strict=True)):
+    for index, neighbors in enumerate(found):
         where = f"the neighbour-list provider {provider.name!r}, on structure {index},"
-        _check_list(neighbors, len(piece), cutoff, positions.device, where)
+        check_neighbor_tensors(neighbors, cutoff, positions.device, where)
     return found
 
 
@@ -301,35 +269,14 @@ def _join_scalar(
         [n.unit_shifts for n in found]
         or [positions.new_zeros((0, 3), dtype=torch.int64)]
     )
-    shifts = torch.cat(
-        [n.shifts for n in found] or [positions.new_zeros((0, 3), dtype=torch.float64)]
-    )
     n_real = int(edge_index.shape[1])
     budget = padded_edge_count(policy, n_real)
-    if isinstance(policy, FixedPadding) and budget > policy.edges_budget:
-        logger.warning(
-            "the batch has %d edges, over its budget of %d; batching it at %d, "
-            "which recompiles a compiled model once",
-            n_real,
-            policy.edges_budget,
-            budget,
-        )
-    n_padding = budget - n_real
-    node = _padding_node(info, n_padding)
-    padding_edges = torch.full(
-        (2, n_padding), node, dtype=torch.int64, device=positions.device
-    )
-    padding_units = torch.zeros(
-        (n_padding, 3), dtype=torch.int64, device=positions.device
-    )
-    padding_units[:, 0] = 1
+    rows = budget - n_real
+    node = _padding_node(info, rows)
+    edge_index = torch.cat((edge_index, edge_index.new_zeros((2, rows))), dim=1)
+    unit_shifts = torch.cat((unit_shifts, unit_shifts.new_zeros((rows, 3))))
     joined = _with_edges(
-        graph,
-        torch.cat((edge_index, padding_edges), dim=1),
-        torch.cat((unit_shifts, padding_units)),
-        torch.cat(
-            (shifts, padding_units.to(torch.float64) * padding_length(layout.cutoff))
-        ),
+        graph, info, layout, geometries, edge_index, unit_shifts, n_real, node
     )
     padding = info.padding
     assert padding is not None
@@ -375,21 +322,32 @@ def _join_budgeted(
     positions = graph["positions"]
     node = _padding_node(info, edges_budget)
     written = provider.backend.search_into(
-        positions.to(torch.float64),
-        layout.cutoff,
-        geometries,
-        offsets,
-        edges_budget,
-        node,
-        padding_length(layout.cutoff),
+        positions.to(torch.float64), layout.cutoff, geometries, offsets, edges_budget
     )
+    where = f"the neighbour-list provider {provider.name!r}, from search_into,"
     if not isinstance(written, BudgetedNeighborList):
-        raise ValueError(
-            f"the neighbour-list provider {provider.name!r} returned "
-            f"{type(written).__name__} from search_into, not a BudgetedNeighborList."
-        )
-    _check_budgeted(written, edges_budget, positions.device, provider.name)
-    joined = _with_edges(graph, written.edge_index, written.unit_shifts, written.shifts)
+        raise ValueError(f"{where} returned {type(written).__name__}.")
+    check_tensors(
+        written,
+        (
+            ("edge_index", torch.int64, (2, edges_budget)),
+            ("unit_shifts", torch.int64, (edges_budget, 3)),
+            ("n_edges", torch.int64, ()),
+            ("overflow", torch.bool, ()),
+        ),
+        positions.device,
+        where,
+    )
+    joined = _with_edges(
+        graph,
+        info,
+        layout,
+        geometries,
+        written.edge_index,
+        written.unit_shifts,
+        written.n_edges,
+        node,
+    )
     pending = dataclasses.replace(info, num_edges=edges_budget)
     check_layout(joined, layout, pending)
     count, overflow, event = written.n_edges, written.overflow, None
@@ -403,44 +361,54 @@ def _join_budgeted(
     return joined, EdgeJoin(pending, policy, edges_budget, count, overflow, event)
 
 
-def _check_budgeted(
-    written: BudgetedNeighborList, budget: int, device: torch.device, name: str
-) -> None:
-    """Shapes, dtypes and device of what ``search_into`` wrote, read without
-    a host read."""
-    for key, dtype, shape in (
-        ("edge_index", torch.int64, (2, budget)),
-        ("unit_shifts", torch.int64, (budget, 3)),
-        ("shifts", torch.float64, (budget, 3)),
-        ("n_edges", torch.int64, ()),
-        ("overflow", torch.bool, ()),
-    ):
-        value = getattr(written, key)
-        if (
-            not isinstance(value, torch.Tensor)
-            or value.device != device
-            or value.dtype != dtype
-            or tuple(value.shape) != shape
-        ):
-            raise ValueError(
-                f"the neighbour-list provider {name!r} wrote {key} as "
-                f"{getattr(value, 'dtype', type(value))} of shape "
-                f"{tuple(getattr(value, 'shape', ()))} on "
-                f"{getattr(value, 'device', None)}; search_into writes {dtype} of "
-                f"shape {list(shape)} on {device}."
-            )
+def _structure_cells(
+    info: GraphInfo,
+    layout: GraphLayout,
+    geometries: Sequence[SearchGeometry],
+    device: torch.device,
+) -> torch.Tensor:
+    """``[n_graphs, 3, 3]`` float64: the cell each structure's shifts are
+    measured in. A real structure's search box equals its parsed cell along
+    every periodic axis, and its unit shifts are zero along the others, so the
+    shifts come out in the parsed cell; a padding structure has the padding
+    cell. Built on the host from host data and copied over, so nothing is
+    read back."""
+    padding = padding_length(layout.cutoff)
+    cells = np.tile(np.eye(3) * padding, (info.num_graphs, 1, 1))
+    for index, geometry in enumerate(geometries):
+        cells[index] = geometry.search_cell
+    host = torch.as_tensor(cells, dtype=torch.float64, device=_HOST)
+    return host.to(device, non_blocking=True)
 
 
 def _with_edges(
     graph: Mapping[str, torch.Tensor],
+    info: GraphInfo,
+    layout: GraphLayout,
+    geometries: Sequence[SearchGeometry],
     edge_index: torch.Tensor,
     unit_shifts: torch.Tensor,
-    shifts: torch.Tensor,
+    n_real: int | torch.Tensor,
+    node: int,
 ) -> dict[str, torch.Tensor]:
+    """The batch with ``edge_index`` and ``unit_shifts`` joined: every row past
+    the first ``n_real`` becomes a padding edge, a self loop on the padding
+    atom with unit shift ``(1, 0, 0)``, by a mask on the device; and
+    ``shifts`` is computed here, from the unit shifts and the cell of each
+    edge's structure, whatever the provider measured."""
+    device = edge_index.device
+    real = torch.arange(edge_index.shape[1], device=device) < n_real
+    edge_index = torch.where(real, edge_index, node)
+    unit_shifts = torch.where(
+        real[:, None], unit_shifts, torch.tensor(PADDING_UNIT_SHIFT, device=device)
+    )
+    cells = _structure_cells(info, layout, geometries, device)
+    structure = graph["batch"][edge_index[0]]
+    shifts = torch.einsum("ei,eij->ej", unit_shifts.to(torch.float64), cells[structure])
     dtype = graph["positions"].dtype
     return {
         **graph,
-        "edge_index": edge_index.to(torch.int64),
+        "edge_index": edge_index,
         "unit_shifts": unit_shifts.to(dtype),
         "shifts": shifts.to(dtype),
     }

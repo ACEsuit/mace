@@ -44,22 +44,21 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from importlib.metadata import entry_points
 from typing import Any, ClassVar, Literal, get_args, get_origin, get_type_hints
 
 import numpy as np
 from pydantic import TypeAdapter, ValidationError
 
+from mace_core.entry_points import registered
 from mace_core.graph.info import GraphInfo, PaddingInfo
 from mace_core.graph.padding import (
     AutoPadding,
     FixedPadding,
     NoPadding,
-    PaddingOverflowError,
     auto_padded_size,
+    fixed_padded_size,
     padding_atom,
 )
 from mace_core.graph.schema import (
@@ -70,6 +69,7 @@ from mace_core.graph.schema import (
     NODE_LEVEL,
     FieldSpec,
 )
+from mace_core.graph.validation import host_array
 
 __all__ = [
     "EDGE_PERMUTATION",
@@ -87,19 +87,18 @@ __all__ = [
     "batch_host_view",
     "build_order",
     "build_requirements",
+    "check_reads",
     "check_requirement_fields",
     "checked_build",
     "collect_requirements",
     "get_framework_builder",
     "get_requirement_builder",
-    "host_array",
+    "permute_edges",
     "requirement_budgets",
     "requirement_from_record",
     "requirement_group",
     "requirement_record",
 ]
-
-logger = logging.getLogger(__name__)
 
 #: The entry point group a kind registers its host builder in.
 REQUIREMENT_GROUP = "mace.batch_requirements"
@@ -214,7 +213,11 @@ def _plain(hint: Any) -> bool:
         return all(_plain(a) for a in get_args(hint) if a is not Ellipsis)
     if origin is Literal or hint in (str, int, float, bool):
         return True
-    return isinstance(hint, type) and issubclass(hint, BatchRequirement)
+    return (
+        isinstance(hint, type)
+        and issubclass(hint, BatchRequirement)
+        and hint is not BatchRequirement
+    )
 
 
 # --- records ----------------------------------------------------------------------
@@ -261,6 +264,7 @@ def requirement_from_record(record: Mapping[str, Any]) -> BatchRequirement:
             f"the record of a {cls.kind!r} requirement holds {sorted(fields)}; "
             f"{cls.__name__} declares {sorted(declared)}."
         )
+    _check_kinds(fields, cls)
     try:
         return TypeAdapter(cls).validate_python(fields)
     except ValidationError as error:
@@ -268,6 +272,30 @@ def requirement_from_record(record: Mapping[str, Any]) -> BatchRequirement:
             f"the record of a {cls.kind!r} requirement does not match "
             f"{cls.__name__}: {error}"
         ) from None
+
+
+def _check_kinds(fields: Mapping[str, Any], cls: type[BatchRequirement]) -> None:
+    """Each nested record names the kind its field is declared with."""
+    hints = _field_hints(cls)
+    for name, value in fields.items():
+        _check_kind(value, hints[name], f"{cls.__name__}.{name}")
+
+
+def _check_kind(value: Any, hint: Any, where: str) -> None:
+    origin = get_origin(hint)
+    if origin in (tuple, frozenset) and isinstance(value, list | tuple):
+        arguments = [a for a in get_args(hint) if a is not Ellipsis]
+        for index, element in enumerate(value):
+            argument = arguments[0] if len(arguments) == 1 else arguments[index]
+            _check_kind(element, argument, where)
+    elif isinstance(hint, type) and issubclass(hint, BatchRequirement):
+        if not isinstance(value, Mapping) or value.get("kind") != hint.kind:
+            raise BatchRequirementError(
+                f"{where} holds the record {value!r}; it is declared as a "
+                f"{hint.kind!r} requirement, so its record names that kind."
+            )
+        nested = {key: item for key, item in value.items() if key != "kind"}
+        _check_kinds(nested, hint)
 
 
 # --- collection -------------------------------------------------------------------
@@ -441,26 +469,8 @@ class DiscoveredRequirementBuilder:
     builder: Any = field(default=None, repr=False, compare=False)
 
 
-def _describe(entry: Any) -> str:
-    distribution = getattr(entry, "dist", None)
-    origin = getattr(distribution, "name", None) or "an unknown distribution"
-    return f"{entry.name} = {getattr(entry, 'value', '?')} (from {origin})"
-
-
 def _registered(group: str) -> dict[str, Any]:
-    by_kind: dict[str, Any] = {}
-    for entry in entry_points(group=group):
-        seen = by_kind.get(entry.name)
-        if seen is None:
-            by_kind[entry.name] = entry
-        elif getattr(seen, "value", None) != getattr(entry, "value", None):
-            raise DuplicateRequirementBuilderError(
-                f"two entry points in {group!r} register the kind {entry.name!r}: "
-                f"{_describe(seen)} and {_describe(entry)}. Neither is chosen, "
-                f"because the choice would follow install order. Uninstall one "
-                f"of the two distributions."
-            )
-    return by_kind
+    return registered([group], error=DuplicateRequirementBuilderError, what="kind")
 
 
 def _load(kind: str, group: str, entry: Any) -> DiscoveredRequirementBuilder:
@@ -569,14 +579,6 @@ def get_framework_builder(kind: str, framework: str) -> Callable[..., Any] | Non
 # --- the host views ---------------------------------------------------------------
 
 
-def host_array(value: Any) -> np.ndarray:
-    """A host numpy array of an array of any framework, copied from its
-    device when it has one."""
-    if hasattr(value, "detach"):
-        value = value.detach().cpu()
-    return np.asarray(value)
-
-
 @dataclass(frozen=True)
 class BatchHostView:
     """The host arrays of a collated, padded batch that a builder reads, and
@@ -640,14 +642,41 @@ def batch_host_view(
             "a BatchHostView needs the batch's GraphInfo: builders take sizes "
             "and padding from it, never from the dict."
         )
-    missing = sorted(set(reads) - set(graph))
+    reads = frozenset(reads)
+    _check_missing(reads, graph)
+    return BatchHostView({key: host_array(graph[key]) for key in reads}, info)
+
+
+def _check_missing(reads: frozenset[str], graph: Mapping[str, Any]) -> None:
+    missing = sorted(reads - set(graph))
     if missing:
         raise BatchRequirementError(
-            f"a requirement reads {missing}, which the batch does not carry. "
+            f"a requirement reads {missing}, which the batch does not carry yet. "
             f"Build it once the batch has them: edges, for instance, after a "
             f"device search joined them."
         )
-    return BatchHostView({key: host_array(graph[key]) for key in reads}, info)
+
+
+def check_reads(requirement: BatchRequirement, graph: Mapping[str, Any]) -> None:
+    """Refuse to build ``requirement`` on a batch missing a key it reads.
+
+    Raises:
+        BatchRequirementError: naming the keys.
+    """
+    _check_missing(requirement.reads(), graph)
+
+
+def permute_edges(graph: Mapping[str, Any], permutation: Any) -> dict[str, Any]:
+    """``graph`` with its edge keys reordered by ``permutation``, numpy or
+    torch alike: ``edge_index`` along its columns, the others along rows."""
+    result = dict(graph)
+    for key in EDGE_KEYS & set(result):
+        result[key] = (
+            result[key][:, permutation]
+            if key == "edge_index"
+            else result[key][permutation]
+        )
+    return result
 
 
 @dataclass(frozen=True)
@@ -702,23 +731,12 @@ def requirement_budgets(
                 f"own dimension of {requirement!r}. Budgets are fixed before the "
                 f"first step; measure it over the dataset and set one."
             )
-        budget = policy.extra_budgets[dimension]
-        if size > budget:
-            if policy.on_overflow == "error":
-                raise PaddingOverflowError(
-                    f"the batch needs {size} rows along {dimension!r}, over its "
-                    f"fixed budget of {budget}. Raise the budget, or set "
-                    f"on_overflow to 'grow'."
-                )
-            logger.warning(
-                "the batch needs %d rows along %r, over its budget of %d; "
-                "batching it at %d instead, which recompiles a compiled model once",
-                size,
-                dimension,
-                budget,
-                size,
-            )
-            budget = size
+        budget = fixed_padded_size(
+            f"rows along {dimension!r}",
+            size,
+            policy.extra_budgets[dimension],
+            policy.on_overflow,
+        )
         budgets[dimension] = max(budget, floor)
     return budgets
 
@@ -816,13 +834,7 @@ def build_requirements(
             requirement, builder.build(requirement, view, budgets), info, sizes
         )
         if permutation is not None:
-            permutation = np.asarray(permutation)
-            for key in EDGE_KEYS & set(result):
-                result[key] = (
-                    result[key][:, permutation]
-                    if key == "edge_index"
-                    else result[key][permutation]
-                )
+            result = permute_edges(result, np.asarray(permutation))
         result.update(fields)
     if validate:
         check_requirement_fields(result, info, requirements)

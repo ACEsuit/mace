@@ -69,6 +69,7 @@ packages/mace-core/
 │   ├── neighbors/
 │   │   └── neighborhood.py             # matscipy neighbor construction (mirror of data/neighborhood.py; numpy, no torch)
 │   │
+│   ├── entry_points.py                 # plugin discovery every registry shares: one name registered once, groups per framework
 │   ├── batch.py                        # batch requirements: the plain-data BatchRequirement, the builder registry (mace.batch_requirements[.<framework>]), host views, own-dimension budgets, the numpy build_requirements (DATA-4)
 │   │
 │   ├── edges/

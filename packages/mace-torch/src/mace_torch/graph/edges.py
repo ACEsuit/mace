@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 import torch
+from mace_core.edges import EdgeOrder
 
 __all__ = ["EdgeRuns"]
 
@@ -49,7 +50,10 @@ class EdgeRuns:
         """
         if side not in ("receiver", "sender"):
             raise ValueError(f"edge runs are by 'receiver' or 'sender', not {side!r}.")
-        order_key, counts_key = f"edge_runs_{side}_order", f"edge_runs_{side}_counts"
+        order_key, counts_key = (
+            EdgeOrder.order_field(side),
+            EdgeOrder.counts_field(side),
+        )
         for key in (order_key, counts_key):
             if key not in graph:
                 raise KeyError(

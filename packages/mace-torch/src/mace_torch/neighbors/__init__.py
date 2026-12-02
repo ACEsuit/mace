@@ -1,7 +1,9 @@
 """Neighbour-list providers for torch, and this framework's default.
 
-A ``neighbor_list`` config section that names no provider gets vesin, the
-fastest search on the CPU. This package requires vesin and registers its
+A ``neighbor_list`` config section is resolved in one step,
+:func:`resolve_neighbor_provider`, which also pairs the provider with the
+kernel backend. A section that names no provider gets vesin, the fastest
+search on the CPU. This package requires vesin and registers its
 backend (:mod:`mace_torch.neighbors.vesin_backend`) in the framework-free
 group, so the default is installed wherever this package is. Providers whose
 edges stay on their device register in ``mace.neighbor_backends.torch``
@@ -11,9 +13,6 @@ the section names it.
 """
 
 from __future__ import annotations
-
-from mace_core import neighbors
-from mace_core.neighbors import NeighborListBackend, NeighborListConfig
 
 from mace_torch.neighbors.protocols import (
     BatchedTorchNeighborListBackend,
@@ -34,17 +33,5 @@ __all__ = [
     "BudgetedNeighborListBackend",
     "NeighborProvider",
     "TorchNeighborListBackend",
-    "resolve_neighbor_backend",
     "resolve_neighbor_provider",
 ]
-
-
-def resolve_neighbor_backend(
-    config: NeighborListConfig | None = None,
-) -> NeighborListBackend:
-    """The host backend ``config`` names, or this framework's default, for a
-    graph builder that searches on the host.
-
-    See :func:`mace_core.neighbors.resolve_neighbor_backend`.
-    """
-    return neighbors.resolve_neighbor_backend(config, DEFAULT_NEIGHBOR_BACKEND)

@@ -54,13 +54,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from importlib.metadata import entry_points
 from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 from pydantic import Field, ValidationError, field_validator, model_validator
 
 from mace_core.config.base import ConfigSection
+from mace_core.entry_points import plugin_group, registered
 from mace_core.neighbors.geometry import SearchGeometry
 
 __all__ = [
@@ -85,9 +85,7 @@ NEIGHBOR_BACKEND_GROUP = "mace.neighbor_backends"
 
 def neighbor_backend_group(framework: str | None = None) -> str:
     """``mace.neighbor_backends``, or the group of ``framework``'s providers."""
-    if framework is None:
-        return NEIGHBOR_BACKEND_GROUP
-    return f"{NEIGHBOR_BACKEND_GROUP}.{framework}"
+    return plugin_group(NEIGHBOR_BACKEND_GROUP, framework)
 
 
 #: The backend used when the config names none and no framework passes its
@@ -220,12 +218,6 @@ class DiscoveredNeighborBackend:
     factory: Any = field(default=None, repr=False, compare=False)
 
 
-def _describe(entry: Any) -> str:
-    distribution = getattr(entry, "dist", None)
-    origin = getattr(distribution, "name", None) or "an unknown distribution"
-    return f"{entry.name} = {getattr(entry, 'value', '?')} (from {origin})"
-
-
 def _registered(framework: str | None = None) -> dict[str, Any]:
     """Every entry point of the framework-free group, and of ``framework``'s
     group, by name, read from metadata only.
@@ -237,25 +229,9 @@ def _registered(framework: str | None = None) -> dict[str, Any]:
     groups = [NEIGHBOR_BACKEND_GROUP]
     if framework is not None:
         groups.append(neighbor_backend_group(framework))
-    by_name: dict[str, Any] = {}
-    for group in groups:
-        for entry in entry_points(group=group):
-            seen = by_name.get(entry.name)
-            if seen is None:
-                by_name[entry.name] = entry
-            elif (seen.group, getattr(seen, "value", None)) != (
-                entry.group,
-                getattr(entry, "value", None),
-            ):
-                raise DuplicateNeighborBackendError(
-                    f"two entry points register the neighbour-list backend name "
-                    f"{entry.name!r}: {_describe(seen)} in {seen.group!r} and "
-                    f"{_describe(entry)} in {entry.group!r}. Neither is chosen, "
-                    f"because the choice would follow install order. Uninstall "
-                    f"one of the two distributions, or register one under another "
-                    f"name."
-                )
-    return by_name
+    return registered(
+        groups, error=DuplicateNeighborBackendError, what="neighbour-list backend name"
+    )
 
 
 def _load(name: str, entry: Any) -> DiscoveredNeighborBackend:

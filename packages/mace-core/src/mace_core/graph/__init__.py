@@ -22,6 +22,7 @@ from mace_core.graph.padding import (
     PaddingOverflowError,
     PaddingPolicy,
     auto_padded_size,
+    check_padding_policy,
     padded_edge_count,
     padding_atom,
     padding_budget,
@@ -43,6 +44,7 @@ from mace_core.graph.validation import (
     GraphValidationError,
     check_batch_invariants,
     check_layout,
+    host_array,
 )
 
 __all__ = [
@@ -66,10 +68,12 @@ __all__ = [
     "auto_padded_size",
     "check_batch_invariants",
     "check_layout",
+    "check_padding_policy",
     "collate",
     "collate_targets",
     "graph_layout",
     "graph_sample",
+    "host_array",
     "padded_edge_count",
     "padding_atom",
     "padding_budget",

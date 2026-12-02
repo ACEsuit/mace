@@ -17,14 +17,11 @@ from mace_core.batch import (
     BatchRequirementError,
     RequirementBuilder,
     StructureHostView,
-    host_array,
 )
-from mace_core.edges import EdgeOrder
-from mace_core.graph.info import GraphInfo
+from mace_core.edges import SIDE_ROWS, EdgeOrder
+from mace_core.graph import GraphInfo, host_array
 
 __all__ = ["EDGE_ORDER"]
-
-_ROW = {"sender": 0, "receiver": 1}
 
 
 def build(
@@ -41,14 +38,14 @@ def build(
         built[EDGE_PERMUTATION] = permutation
         edge_index = edge_index[:, permutation]
     for side in requirement.sides():
-        nodes = edge_index[_ROW[side]]
+        nodes = edge_index[SIDE_ROWS[side]]
         order = (
             np.arange(len(nodes), dtype=np.int64)
             if side == "sender"
             else np.argsort(nodes, kind="stable").astype(np.int64)
         )
-        built[f"edge_runs_{side}_order"] = order
-        built[f"edge_runs_{side}_counts"] = np.bincount(
+        built[EdgeOrder.order_field(side)] = order
+        built[EdgeOrder.counts_field(side)] = np.bincount(
             nodes, minlength=view.info.num_nodes
         ).astype(np.int64)
     return built
@@ -79,19 +76,19 @@ def check_fields(
             f"decreases."
         )
     for side in requirement.sides():
-        nodes = edge_index[_ROW[side]]
-        order = host_array(graph[f"edge_runs_{side}_order"])
-        counts = host_array(graph[f"edge_runs_{side}_counts"])
+        nodes = edge_index[SIDE_ROWS[side]]
+        order = host_array(graph[EdgeOrder.order_field(side)])
+        counts = host_array(graph[EdgeOrder.counts_field(side)])
         if not np.array_equal(order, np.argsort(nodes, kind="stable")):
             raise BatchRequirementError(
-                f"'edge_runs_{side}_order' is not the stable permutation that "
+                f"{EdgeOrder.order_field(side)!r} is not the stable permutation that "
                 f"groups the edges by {side}."
             )
         if counts.shape != (info.num_nodes,) or not np.array_equal(
             counts, np.bincount(nodes, minlength=info.num_nodes)
         ):
             raise BatchRequirementError(
-                f"'edge_runs_{side}_counts' is not the number of edges of each "
+                f"{EdgeOrder.counts_field(side)!r} is not the number of edges of each "
                 f"{side}; it sums to {int(counts.sum())} over {len(counts)} "
                 f"nodes for {len(nodes)} edges and {info.num_nodes} nodes."
             )

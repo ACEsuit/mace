@@ -47,6 +47,7 @@ from mace_core.kernels.capabilities import (
 __all__ = [
     "EDGE_ADAPTERS",
     "EDGE_FEATURES",
+    "SIDE_ROWS",
     "EdgeAdapter",
     "EdgeFeature",
     "EdgeOrder",
@@ -112,7 +113,7 @@ def neighbor_capabilities(backend: Any, name: str) -> NeighborListCapabilities:
 
     Raises:
         EdgeRequirementError: if it declares something that is not a
-            :class:`NeighborListCapabilities`.
+            :class:`NeighborListCapabilities`, or another name than ``name``.
     """
     declared = getattr(backend, "capabilities", None)
     if declared is None:
@@ -121,6 +122,12 @@ def neighbor_capabilities(backend: Any, name: str) -> NeighborListCapabilities:
         raise EdgeRequirementError(
             f"the neighbour-list provider {name!r} declares capabilities "
             f"{declared!r}, which is not a NeighborListCapabilities."
+        )
+    if declared.name != name:
+        raise EdgeRequirementError(
+            f"the neighbour-list provider registered as {name!r} declares the "
+            f"name {declared.name!r} in its capabilities. A provider has one "
+            f"name; declare the one it is registered under."
         )
     return declared
 
@@ -190,11 +197,8 @@ def plan_edges(required: Iterable[str], guaranteed: Iterable[str]) -> EdgePlan:
     )
 
 
-def _side_fields(side: str) -> dict[str, FieldSpec]:
-    return {
-        f"edge_runs_{side}_order": FieldSpec(shape=(EDGE_LEVEL,), dtype="int64"),
-        f"edge_runs_{side}_counts": FieldSpec(shape=(NODE_LEVEL,), dtype="int64"),
-    }
+#: The row of ``edge_index`` each side of an edge is in.
+SIDE_ROWS: Mapping[str, int] = {"sender": 0, "receiver": 1}
 
 
 @dataclass(frozen=True)
@@ -238,12 +242,26 @@ class EdgeOrder(BatchRequirement):
             side for side in ("receiver", "sender") if f"{side}_runs" in self.plan
         )
 
+    @classmethod
+    def order_field(cls, side: str) -> str:
+        """The field holding the stable permutation that groups by ``side``."""
+        return f"{cls.field_prefix}_{side}_order"
+
+    @classmethod
+    def counts_field(cls, side: str) -> str:
+        """The field holding the edge count of every node on ``side``."""
+        return f"{cls.field_prefix}_{side}_counts"
+
     def fields(self) -> Mapping[str, FieldSpec]:
-        return {
-            name: spec
-            for side in self.sides()
-            for name, spec in _side_fields(side).items()
-        }
+        fields: dict[str, FieldSpec] = {}
+        for side in self.sides():
+            fields[self.order_field(side)] = FieldSpec(
+                shape=(EDGE_LEVEL,), dtype="int64"
+            )
+            fields[self.counts_field(side)] = FieldSpec(
+                shape=(NODE_LEVEL,), dtype="int64"
+            )
+        return fields
 
     def reads(self) -> frozenset[str]:
         return frozenset({"edge_index"})

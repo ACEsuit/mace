@@ -18,6 +18,7 @@ from typing import ClassVar
 import numpy as np
 import pytest
 import torch
+from conftest import install_distribution
 from mace_core import batch as batch_module
 from mace_core.batch import (
     BatchHostView,
@@ -124,25 +125,18 @@ class DummyModelConfig:
         return (StructurePairs(max_atoms=6),)
 
 
-def _install(path, monkeypatch, group, line):
-    name = f"dist_{abs(hash((group, line))) % 10**8}"
-    info = path / f"{name}-1.0.dist-info"
-    info.mkdir()
-    (info / "METADATA").write_text(
-        f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n"
-    )
-    (info / "entry_points.txt").write_text(f"[{group}]\n{line}\n")
-    monkeypatch.syspath_prepend(str(path))
-
-
 @pytest.fixture(autouse=True)
 def _registered(tmp_path, monkeypatch):
     monkeypatch.setattr(batch_module, "_RESOLVED", {})
-    _install(
+    install_distribution(
         tmp_path,
         monkeypatch,
-        "mace.batch_requirements",
-        f"test_structure_pairs = {__name__}:STRUCTURE_PAIRS",
+        "structure_pairs",
+        {
+            "mace.batch_requirements": [
+                f"test_structure_pairs = {__name__}:STRUCTURE_PAIRS"
+            ]
+        },
     )
 
 
@@ -310,15 +304,7 @@ def test_an_own_dimension_is_padded_by_its_policy_and_never_below_its_floor(
     check_layout(graph, LAYOUT, info)
 
 
-def test_an_own_dimension_over_its_fixed_budget_raises_naming_it():
-    policy = BUDGET.model_copy(
-        update={"extra_budgets": {"structure_pairs:count": 7}, "on_overflow": "error"}
-    )
-    with pytest.raises(PaddingOverflowError, match="'structure_pairs:count'"):
-        BatchBuilder(LAYOUT, policy)(STRUCTURES[:2])
-
-
-def test_real_nodes_at_the_node_budget_are_over_budget_with_own_dimensions():
+def test_real_nodes_at_the_node_budget_are_over_budget_with_own_dims():
     plain = graph_layout([1], cutoff=CUTOFF)
     _, real = BatchBuilder(plain, NoPadding())(STRUCTURES[:2])
     policy = FixedPadding(

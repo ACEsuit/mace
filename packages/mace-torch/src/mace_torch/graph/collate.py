@@ -182,8 +182,10 @@ def build_batch(
 
     ``neighbor_backend`` searches every structure at the layout's cutoff, in
     one ``search_batch`` call when it has one. The caller resolves it once, with
-    :func:`~mace_torch.neighbors.resolve_neighbor_backend` from its
-    ``neighbor_list`` section, and passes the same object to every batch.
+    :func:`~mace_torch.neighbors.resolve_neighbor_provider` from its
+    ``neighbor_list`` section, and passes the same host provider to every
+    batch; a provider whose edges stay on its device goes through
+    :func:`~mace_torch.graph.join_device_edges` instead.
     ``check`` is :func:`collate`'s: a caller that pads next turns it off.
 
     Raises:

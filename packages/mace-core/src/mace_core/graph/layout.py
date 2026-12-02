@@ -403,7 +403,7 @@ class GraphLayout(ConfigSection):
         """The field names of each requirement: each comes all together."""
         return tuple(frozenset(r.fields()) for r in self.requirements)
 
-    def own_dimensions(self) -> dict[str, int]:
+    def own_dims(self) -> dict[str, int]:
         """The requirements' own dimensions, with their floors."""
         return {
             name: floor
