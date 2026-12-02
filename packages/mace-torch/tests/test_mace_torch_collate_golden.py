@@ -462,3 +462,19 @@ def test_build_batch_names_the_structure_it_refuses():
     for structure in (periodic_without_cell, unknown_element):
         with pytest.raises(SampleError, match="the structure from batch position 1"):
             build_batch([STRUCTURES[0], structure], LAYOUT, neighbor_backend=MATSCIPY)
+
+
+def test_build_batch_names_the_structure_a_backend_search_refuses():
+    class Refusing:
+        def search(self, positions, cutoff, geometry):
+            if len(positions) == 1:
+                raise ValueError("this backend takes no single atom")
+            return MATSCIPY.search(positions, cutoff, geometry)
+
+    lone = Configuration(
+        atomic_numbers=np.array([1]),
+        positions=np.zeros((1, 3)),
+        properties=_unlabelled(),
+    )
+    with pytest.raises(SampleError, match="batch position 1: this backend takes"):
+        build_batch([STRUCTURES[0], lone], LAYOUT, neighbor_backend=Refusing())
