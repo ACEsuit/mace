@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import numbers
 import os
+import tempfile
 from collections import deque
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -578,9 +579,8 @@ def _write_shard(task: _ShardTask) -> _ShardResult:
     )
     counts = dict.fromkeys(task.property_names, 0)
     elements: set[int] = set()
-    # "w-" creates the file and refuses one that exists, so a file this write
-    # did not create is never truncated.
-    with h5py.File(task.path, "w-") as shard:
+    # The file is the empty one write_shards created for this shard.
+    with h5py.File(task.path, "w") as shard:
         shard.attrs["format"] = SHARD_FORMAT
         shard.attrs["schema_version"] = SCHEMA_VERSION
         configs = shard.create_group("configs")
@@ -696,7 +696,8 @@ def write_shards(
         NeighborBackendNotAvailableError: if ``neighbor_list`` names
             ``"stored"`` or a backend that cannot be built.
         FileExistsError: if ``out_dir`` already holds a manifest or a file
-            of a shard's name.
+            of a shard's name, or another writer writes a manifest there while
+            this one runs.
     """
     if shard_size < 1:
         raise ValueError(f"shard_size must be at least 1, not {shard_size}.")
@@ -781,15 +782,22 @@ def write_shards(
                 neighbor_list=neighbor_list,
             )
 
-    ours = [directory / shard.name for shard in draft["shards"]]
-    taken = [path.name for path in ours if path.exists()]
-    if taken:
-        raise FileExistsError(
-            f"{directory} already holds {', '.join(taken)}. Write to a new "
-            f"directory; a file of a shard's name is not overwritten."
-        )
     directory.mkdir(parents=True, exist_ok=True)
+    # Every file this write removes on failure is one it created.
+    ours: list[Path] = []
     try:
+        for shard in draft["shards"]:
+            path = directory / shard.name
+            # O_EXCL creates the file or refuses one that exists in one step,
+            # so a file another writer creates is never claimed or truncated.
+            try:
+                os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            except FileExistsError:
+                raise FileExistsError(
+                    f"{path} already exists. Write to a new directory; a file "
+                    f"of a shard's name is not overwritten."
+                ) from None
+            ours.append(path)
         results = _write_all(tasks(), processes, len(starts))
         present = sorted(set().union(*(result.atomic_numbers for result in results)))
         outside = sorted(set(present) - set(draft["atomic_numbers"]))
@@ -810,14 +818,27 @@ def write_shards(
                 },
             }
         )
-        staging = directory / f"{MANIFEST_NAME}.partial"
-        staging.write_text(manifest.model_dump_json(indent=2) + "\n", encoding="utf-8")
-        os.replace(staging, directory / MANIFEST_NAME)
+        handle, staged = tempfile.mkstemp(
+            dir=directory, prefix=f".{MANIFEST_NAME}.", suffix=".partial"
+        )
+        staging = Path(staged)
+        ours.append(staging)
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            file.write(manifest.model_dump_json(indent=2) + "\n")
+        # A link refuses a manifest another writer put here since the check
+        # above, where a rename would replace it.
+        try:
+            os.link(staging, directory / MANIFEST_NAME)
+        except FileExistsError:
+            raise FileExistsError(
+                f"{directory / MANIFEST_NAME} was written by another writer "
+                f"while this one ran. Write to a new directory."
+            ) from None
     except BaseException:
         # A directory holds a dataset only with its manifest; shards left
         # without one would be files nothing can open.
         for path in ours:
             path.unlink(missing_ok=True)
-        (directory / f"{MANIFEST_NAME}.partial").unlink(missing_ok=True)
         raise
+    staging.unlink()
     return manifest
