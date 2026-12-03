@@ -37,7 +37,7 @@ from mace.cli.convert_oeq_e3nn import run as run_oeq_to_e3nn
 from mace.cli.visualise_train import TrainingPlotter
 from mace.data import KeySpecification, update_keyspec_from_kwargs
 from mace.modules.lora import inject_LoRAs, merge_lora_weights
-from mace.tools import torch_geometric
+from mace.tools import deprecation, torch_geometric
 from mace.tools.distributed_tools import init_distributed, xpu_device_index
 from mace.tools.model_script_utils import configure_model
 from mace.tools.multihead_tools import (
@@ -82,8 +82,21 @@ def main() -> None:
     """
     This script runs the training/fine tuning for mace
     """
-    args = tools.build_default_arg_parser().parse_args()
+    parser = tools.build_default_arg_parser()
+    args = parser.parse_args()
+    _warn_about_v1_removals(parser, args)
     run(args)
+
+
+def _warn_about_v1_removals(parser, args) -> None:
+    """Say which of the options actually passed do not survive MACE v1.0."""
+    passed = deprecation.explicit_dests(parser)
+    deprecation.warn_args("train", parser)
+    if "model" in passed:
+        deprecation.warn_choice("choice", args.model)
+    for dest in ("interaction", "interaction_first"):
+        if dest in passed:
+            deprecation.warn_choice("reg", getattr(args, dest, None))
 
 
 def run(args) -> None:
@@ -102,6 +115,7 @@ def run(args) -> None:
     # Setup
     tools.set_seeds(args.seed)
     tools.setup_logger(level=args.log_level, tag=tag, directory=args.log_dir, rank=rank)
+    logging.getLogger("matplotlib").setLevel(logging.WARNING)
     logging.info("===========VERIFYING SETTINGS===========")
     for message, loglevel in input_log_messages:
         logging.log(level=loglevel, msg=message)
@@ -891,7 +905,9 @@ def run(args) -> None:
             "MagneticScaleShiftMACE",
             "AtomicDielectricMACE",
         ]
-        model = run_e3nn_to_cueq(deepcopy(model), device=device)
+        model = run_e3nn_to_cueq(
+            deepcopy(model), device=device, conv_fusion=args.cueq_conv_fusion
+        )
     if args.enable_oeq:
         logging.info("Converting model to OEQ for accelerated training")
         assert model.__class__.__name__ in [
@@ -966,6 +982,18 @@ def run(args) -> None:
                 )
         if opt_start_epoch is not None:
             start_epoch = opt_start_epoch
+            if swa is not None:
+                # Restoring the optimizer replaces its param groups, including the
+                # "swa_lr" that SWALR stored there: a checkpoint written without
+                # stage two has none, and one written with it has the old value.
+                for param_group in optimizer.param_groups:
+                    param_group["swa_lr"] = args.swa_lr
+                if start_epoch >= swa.start:
+                    # The training loop only steps the stage-two scheduler after the
+                    # first epoch it runs, so a run that resumes into stage two would
+                    # train that epoch at the old learning rate. Anneal here instead
+                    # (a no-op for a run that already is at swa_lr).
+                    swa.scheduler.step()
 
     ema: Optional[ExponentialMovingAverage] = None
     if args.ema:
@@ -1003,6 +1031,7 @@ def run(args) -> None:
         data_load_name = "valid_" + head
         train_valid_data_loader[data_load_name] = valid_loader
 
+    plotter = None
     if args.plot and args.plot_frequency > 0:
         try:
             plotter = TrainingPlotter(
@@ -1019,9 +1048,7 @@ def run(args) -> None:
                 plot_interaction_e=args.plot_interaction_e
                 )
         except Exception as e:  # pylint: disable=W0718
-            logging.debug(f"Creating Plotter failed: {e}")
-    else:
-        plotter = None
+            logging.warning("Creating Plotter failed: %s", e, exc_info=True)
 
     if args.dry_run:
         logging.info("DRY RUN mode enabled. Stopping now.")
@@ -1196,6 +1223,10 @@ def run(args) -> None:
                 torch.save(
                     model_to_save, Path(args.model_dir) / (args.name + "_stagetwo.model")
                 )
+                # Outside the try: under -W error this warning is an
+                # exception, and the handler below reports anything it catches
+                # as a compile failure, which would lose the artifact.
+                deprecation.warn("lammps.compiled_side_artifact")
                 try:
                     path_complied = Path(args.model_dir) / (
                         args.name + "_stagetwo_compiled.model"
@@ -1214,6 +1245,10 @@ def run(args) -> None:
                     )
             else:
                 torch.save(model_to_save, Path(args.model_dir) / (args.name + ".model"))
+                # Outside the try: under -W error this warning is an
+                # exception, and the handler below reports anything it catches
+                # as a compile failure, which would lose the artifact.
+                deprecation.warn("lammps.compiled_side_artifact")
                 try:
                     path_complied = Path(args.model_dir) / (
                         args.name + "_compiled.model"
@@ -1274,11 +1309,12 @@ def run(args) -> None:
                     device=device,
                     plot_frequency=args.plot_frequency,
                     distributed=args.distributed,
-                    swa_start=swa.start if swa else None
+                    swa_start=swa.start if swa else None,
+                    plot_interaction_e=args.plot_interaction_e,
                 )
                 plotter.plot(epoch, model_to_evaluate, rank)
             except Exception as e:  # pylint: disable=W0718
-                logging.debug(f"Plotting failed: {e}")
+                logging.warning("Plotting failed: %s", e, exc_info=True)
 
         if args.distributed:
             torch.distributed.barrier()

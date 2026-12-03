@@ -49,6 +49,7 @@ over.
     - [Finetuning foundation models](#finetuning-foundation-models)
     - [Latest recommended foundation models](#latest-recommended-foundation-models)
   - [Caching](#caching)
+  - [What changes in MACE v1.0](#what-changes-in-mace-v10)
   - [Development](#development)
   - [Contributing](#contributing)
   - [References](#references)
@@ -90,6 +91,12 @@ pip install mace-torch
 ```
 
 **Note:** The homonymous package on [PyPI](https://pypi.org/project/MACE/) has nothing to do with this one.
+
+For D3 dispersion corrections with `mace_mp(..., dispersion=True)`, install the optional `torch-dftd` dependency:
+
+```sh
+pip install "mace-torch[dftd]"
+```
 
 ### Installation from source
 
@@ -318,6 +325,32 @@ atoms.calc = calc
 print(atoms.get_potential_energy())
 ```
 
+#### Optional FP64 total-energy accumulation
+
+For `ScaleShiftMACE` checkpoints, the ASE calculator can accumulate total-energy
+terms in FP64 while retaining the model's output dtype:
+
+```py
+from mace.calculators import MACECalculator
+
+calc = MACECalculator(
+    model_paths="model.model",
+    device="cuda",
+    default_dtype="float32",
+    energy_accumulation_dtype="float64",
+)
+```
+
+The default, `energy_accumulation_dtype=None`, preserves the existing reductions.
+The opt-in policy accumulates atomic reference, embedding-readout (when present),
+and scaled interaction energies per structure in FP64, then casts the total back
+to the original dtype. FP32 model weights, force/stress computation, and the
+other outputs retain their existing behavior; parameter quantization and final
+scalar rounding remain. Direct `ScaleShiftMACE.forward` calls accept the same
+keyword. The option requires a device with FP64 support; MPS is unsupported.
+Models that override `ScaleShiftMACE.forward`, including PolarMACE, are rejected
+by the ASE opt-in path because they define different total-energy expressions.
+
 ### MACE-Polar: Electrostatics foundation models
 
 PolarMACE checkpoints are electrostatics foundation models for molecular chemistry, trained on the OMol25 dataset.
@@ -358,6 +391,38 @@ If you want to finetune another model, the model will be loaded from the path pr
 
 By default automatically downloaded models, like mace_mp, mace_off and data for fine tuning, end up in `~/.cache/mace`. The path can be changed by using
 the environment variable XDG_CACHE_HOME. When set, the new cache path expands to $XDG_CACHE_HOME/.cache/mace
+
+## What changes in MACE v1.0
+
+MACE v1.0 is a rewrite, and it does not carry every surface of the 0.3.x line.
+The options, commands, classes and output keys that go away, or that survive
+only under a more general mechanism, now say so when you use them: they raise a
+`FutureWarning` and write the same text to the run log. Nothing changes about
+what they do in 0.3.x.
+
+A warning fires only for something you asked for. A flag warns when you pass it,
+not when it merely has a default, and a command warns when you run it. To see
+the whole list at once, including the parts that have no single moment to warn
+at, run:
+
+```sh
+python -m mace.tools.deprecation
+```
+
+Each entry says whether v1.0 removes the feature outright or replaces it with a
+more general mechanism, and why. The v1.0 migration guide will carry the new
+spellings; these warnings deliberately do not name v1 commands, because the
+last 0.3.x release ships before the v1 CLI exists.
+
+Every message starts with `MACE v1.0`, so one filter silences all of them:
+
+```python
+import warnings
+warnings.filterwarnings("ignore", message="MACE v1.0", category=FutureWarning)
+```
+
+`module="mace"` does not work here, because the warning is attributed to the
+caller that passed the option rather than to a module inside the package.
 
 ## Development
 
