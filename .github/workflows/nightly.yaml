@@ -228,6 +228,33 @@ jobs:
           numprocs: "0"
           timeout: "1200"
 
+  symmetrix:
+    # Real-tier Symmetrix: a MACE v1 model extracted and evaluated in C++.
+    # Symmetrix builds from source at a pinned commit, CPU only.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-mace
+        with:
+          python-version: "3.12"
+          extras: dev
+      - name: Install the v1 packages and Symmetrix
+        # mace-core is unpublished, so pip resolves it only beside the local
+        # paths, in one invocation.
+        run: |
+          python -m pip install -e packages/mace-core -e packages/mace-torch
+          python -m pip install "symmetrix @ git+https://github.com/wcwitt/symmetrix@d1cc0bf38202e9c66959a62e8875ccd80ed397ed#subdirectory=symmetrix"
+      - uses: ./.github/actions/run-tests
+        with:
+          tests: tests/integrations/symmetrix
+          markers: bin_symmetrix
+          require-caps: bin_symmetrix
+          numprocs: "0"
+          timeout: "1200"
+
   packages-coexistence:
     # The v1 package suites with BOTH stacks installed in one environment.
     #
