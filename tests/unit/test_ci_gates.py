@@ -648,3 +648,105 @@ def test_the_parity_job_imports_both_stacks_before_pytest_can_skip_them():
         "without an import before pytest, a broken v1 install turns into a "
         "conftest skip and the job passes having compared nothing"
     )
+
+
+# ---------------------------------------------------------------------------
+# post-merge runs and the legacy-suite filter
+#
+# A pull request is tested against its base as it stood, so only a push run
+# tests the merged branch. And a pull request that changes only trees the
+# legacy suites neither install nor read skips those suites; the cases below
+# pin which side of that line the known couplings fall on.
+# ---------------------------------------------------------------------------
+
+
+def _workflow(name: str) -> dict:
+    return yaml.safe_load((WORKFLOWS / f"{name}.yaml").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("name", ["ci-core", "ci-extensions", "ci-integrations"])
+def test_pr_workflows_also_run_after_a_merge_into_each_base(name):
+    """Every branch pull requests merge into gets a push run."""
+    # PyYAML reads the `on:` key as the boolean True.
+    branches = _workflow(name)[True]["push"]["branches"]
+    assert {"main", "develop", "mace-reforge"} <= set(branches)
+
+
+def _flatten(items) -> list:
+    return [leaf for item in items for leaf in (_flatten(item) if isinstance(item, list) else [item])]
+
+
+def _glob_match(path: str, glob: str) -> bool:
+    """picomatch's `**`, `*` and `{a,b}`, the subset the filters use."""
+    regex = re.escape(glob).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
+    regex = re.sub(r"\\\{(.*?)\\\}", lambda m: f"(?:{m[1].replace(',', '|')})", regex)
+    return re.fullmatch(regex, path) is not None
+
+
+def _legacy_suites_run(filter_name: str, changed: List[str]) -> bool:
+    """Evaluate one ci-core paths filter the way dorny/paths-filter does with `every`."""
+    step = next(
+        step
+        for step in _workflow("ci-core")["jobs"]["changes"]["steps"]
+        if step.get("id") == "filter"
+    )
+    assert step["with"]["predicate-quantifier"] == "every"
+    patterns = _flatten(yaml.safe_load(step["with"]["filters"])[filter_name])
+    return any(
+        all(
+            not _glob_match(path, pattern[1:])
+            if pattern.startswith("!")
+            else _glob_match(path, pattern)
+            for pattern in patterns
+        )
+        for path in changed
+    )
+
+
+@pytest.mark.parametrize(
+    ("changed", "unit_runs", "workflows_runs"),
+    [
+        (["packages/mace-torch/src/mace_torch/models/energy.py"], False, False),
+        (["packages/mace-jax/pyproject.toml", "packages/mace-core/README.md"], False, False),
+        (["tests/architecture/test_import_direction.py", "docs/reforge/overview.md"], False, False),
+        # tests/golden/check_inventory.py resolves inventory pins into these
+        (["packages/mace-jax/tests/test_energy.py"], True, False),
+        (["packages/mace-core/tests/test_heads.py"], True, False),
+        (["tests/parity/test_radial_parity.py"], True, False),
+        (["tests/golden/feature_inventory.md"], True, False),
+        # tests/workflows loads the golden models
+        (["tests/golden/models/tiny_scaleshift.model"], True, True),
+        # setup-mace installs the launcher for the mace_* console scripts
+        (["packages/mace-launcher/src/mace_launcher/main.py"], True, True),
+        (["mace/modules/models.py"], True, True),
+        ([".github/workflows/ci-core.yaml"], True, True),
+        (["packages/mace-core/src/mace_core/heads.py", "setup.cfg"], True, True),
+    ],
+)
+def test_legacy_suites_skip_only_v1_only_changes(changed, unit_runs, workflows_runs):
+    """A pull request skips a legacy suite only when every changed file is outside what it installs or reads."""
+    assert _legacy_suites_run("unit", changed) == unit_runs
+    assert _legacy_suites_run("workflows", changed) == workflows_runs
+
+
+def test_unit_runs_for_every_path_the_inventory_pins():
+    """tests/golden resolves each pin, so changing a pinned file must run the unit job."""
+    inventory = (REPO_ROOT / "tests" / "golden" / "feature_inventory.md").read_text(encoding="utf-8")
+    pinned = set(re.findall(r"`((?:tests|packages)/[^`:\s]+)", inventory))
+    assert len(pinned) > 50
+    assert [path for path in sorted(pinned) if not _legacy_suites_run("unit", [path])] == []
+
+
+@pytest.mark.parametrize(
+    ("job", "output"), [("unit", "unit"), ("workflows", "workflows"), ("coverage", "workflows")]
+)
+def test_each_legacy_job_is_gated_on_its_filter(job, output):
+    """Each legacy job waits on `changes` and runs everything when the filter did not run."""
+    jobs = _workflow("ci-core")["jobs"]
+    assert jobs["changes"]["steps"][0]["if"] == "github.event_name == 'pull_request'"
+    assert "changes" in jobs[job]["needs"]
+    assert jobs[job]["if"] == f"needs.changes.outputs.{output} == 'true'"
+    assert (
+        jobs["changes"]["outputs"][output]
+        == f"${{{{ steps.filter.outputs.{output} || 'true' }}}}"
+    )

@@ -9,7 +9,9 @@ on:
   workflow_dispatch:
   workflow_call:
   push:
-    branches: [ main, develop ]
+    # A pull request is tested against its base as it was, so only a push run
+    # tests the merged branch: every merge target is listed.
+    branches: [ main, develop, mace-reforge ]
 
 permissions:
   contents: read
