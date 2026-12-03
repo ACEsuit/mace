@@ -1014,7 +1014,7 @@ set:
 | `stdenv.TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD` | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD` — set by `mace/__init__.py` so pickled checkpoints load under newer torch defaults | `mace/__init__.py` | DROP — v1 checkpoints are neutral-format (safetensors + manifest), so nothing needs the unsafe-pickle escape hatch; the legacy loader keeps it until the converter is the only reader | `tests/unit/test_scale_shift_dtype.py::test_a_full_pickle_round_trip_preserves_every_buffer_bit_for_bit` |
 | `stdenv.MASTER_PORT` | `MASTER_ADDR` / `MASTER_PORT` / `RANK` / `WORLD_SIZE` / `LOCAL_RANK` / `SLURM_*` / `OMPI_*` — standard DDP and launcher plumbing | `mace/tools/slurm_distributed.py`, `mace/tools/distributed_tools.py` | KEEP — the launcher contract is torch's and SLURM's, not MACE's, so v1 reads the same variables | `tests/workflows/test_distributed.py` |
 
-## 14. Registered pytest markers (14)
+## 14. Registered pytest markers (9)
 
 The capability model of the suite: locally a test whose capability is missing skips, and in CI a
 job that exports `MACE_REQUIRE_CAPS` fails instead. CI generates its capabilities manifest from
@@ -1029,6 +1029,7 @@ than left to be inferred.
 | `marker.polar` | `@pytest.mark.polar` | `pyproject.toml:16` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[polar]` |
 | `marker.les` | `@pytest.mark.les` | `pyproject.toml:17` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[les]` |
 | `marker.magnetic` | `@pytest.mark.magnetic` | `pyproject.toml:18` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[magnetic]` |
+| `marker.bin_symmetrix` | `@pytest.mark.bin_symmetrix` | `pyproject.toml:19` | KEEP — a capability probe in `tests/conftest.py` (an external compiled package; its v1 extraction) | `tests/conftest.py::CAPABILITY_PROBES[bin_symmetrix]` |
 | `marker.network` | `@pytest.mark.network` | `pyproject.toml:13` | KEEP — a capability probe in `tests/conftest.py`; never autodetected, opt-in via `MACE_CI_ALLOW_NETWORK=1` | `tests/conftest.py::CAPABILITY_PROBES[network]` |
 | `marker.slow` | `@pytest.mark.slow` | `pyproject.toml:11` | KEEP — a cost marker, not a capability | `tests/parity/test_launcher_engine_parity.py` |
 

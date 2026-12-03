@@ -1,0 +1,2 @@
+# extract_mace_v1 is not in a Symmetrix release yet; pin its branch commit.
+symmetrix @ git+https://github.com/wcwitt/symmetrix@d1cc0bf38202e9c66959a62e8875ccd80ed397ed#subdirectory=symmetrix
