@@ -34,7 +34,6 @@ from typing import Any
 import lmdb
 import numpy as np
 from ase import Atoms
-from ase.calculators.singlepoint import SinglePointCalculator
 from ase.db.row import AtomsRow
 from ase.io.jsonio import decode
 
@@ -50,7 +49,8 @@ __all__ = ["ASEDBBackend"]
 _SUFFIXES = (".aselmdb", ".lmdb")
 
 
-#: The quantities ase stores at the top level of a row, as calculator results.
+#: The calculator results also copied into ``atoms.info``, as the frozen reader
+#: copies them.
 _CALCULATOR_RESULTS = ("energy", "forces", "stress", "free_energy")
 
 #: One environment per database, owned by the process that opened them. LMDB
@@ -103,9 +103,11 @@ def _atoms_from_row(row: Mapping[str, Any], row_id: int) -> Atoms:
     puts them.
 
     The row's ``data`` and key-value pairs land in ``atoms.info``, its extra
-    per-atom arrays in ``atoms.arrays``, its calculator results on a
-    single-point calculator and in ``atoms.info``, and its energy, forces and
-    stress also under the default file keys.
+    per-atom arrays in ``atoms.arrays``, and every calculator result ase
+    stores, the dipole and charges among them, on the single-point calculator
+    ase builds from the row. Its energy, forces, stress and free energy are
+    also copied into ``atoms.info``, and the first three under the default
+    file keys.
     """
     parsed = AtomsRow(dict(row, id=row_id))
     atoms = parsed.toatoms()
@@ -115,21 +117,16 @@ def _atoms_from_row(row: Mapping[str, Any], row_id: int) -> Atoms:
     atoms.info.update(data)
     atoms.info.update(dict(parsed.key_value_pairs))
 
-    results = {}
+    calculated = atoms.calc.results if atoms.calc is not None else {}
     for name in _CALCULATOR_RESULTS:
-        value = parsed.get(name)
-        if value is not None:
-            results[name] = value
-            atoms.info[name] = value
-    if results:
-        atoms.calc = SinglePointCalculator(atoms, **results)
+        if name in calculated:
+            atoms.info[name] = calculated[name]
     for name, value in extra_arrays.items():
         atoms.new_array(name, np.asarray(value))
     atoms.info.update(extra_info)
 
     # Copied from the calculator, which holds them as arrays, onto the keys the
     # XYZ parser rewrites ase's reserved spellings to.
-    calculated = atoms.calc.results if results else {}
     for name, reserved in RESERVED_CALCULATOR_KEYS.items():
         if name in calculated:
             getattr(atoms, reserved.stored_in)[reserved.rewritten] = calculated[name]

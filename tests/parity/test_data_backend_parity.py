@@ -167,3 +167,47 @@ def test_lmdb_config_type_weights_apply_where_the_frozen_tree_ignored_them(
 
     assert ours == {0.5}
     assert theirs == {1.0}
+
+
+def test_lmdb_reads_a_dipole_the_frozen_reader_dropped(tmp_path, monkeypatch):
+    """The recorded DROP: ase stores a dipole at the top level of a row, and
+    the frozen reader replaced the row's calculator with one holding only the
+    energy, forces and stress, so the dipole was lost. v1 keeps every result.
+
+    The vendored writer also copies the *last* calculator result into the
+    row's data, so the free energy goes last here, as in a fairchem corpus
+    whose dipole lives only at the top level.
+    """
+    import mace.data.lmdb_dataset as frozen_module
+    from mace.tools import AtomicNumberTable
+    from mace.tools.fairchem_dataset.lmdb_dataset_tools import LMDBDatabase
+
+    atoms = frames(1, 11)[0]
+    labelled = Atoms(atoms.numbers, atoms.positions, cell=atoms.cell, pbc=atoms.pbc)
+    labelled.calc = SinglePointCalculator(
+        labelled,
+        energy=atoms.info["REF_energy"],
+        forces=atoms.arrays["REF_forces"],
+        stress=atoms.info["REF_stress"],
+        dipole=np.array([0.1, 0.2, 0.3]),
+        free_energy=atoms.info["REF_energy"],
+    )
+    path = tmp_path / "data_0.aselmdb"
+    database = LMDBDatabase(path, readonly=False)
+    database.write(labelled)
+    database.close()
+
+    backend = ASEDBBackend.open(str(path), key_spec=KEY_SPEC)
+    ours = backend[0]
+    backend.close()
+
+    monkeypatch.setattr(frozen_module, "AtomicData", ParsedOnly)
+    reader = frozen_module.LMDBDataset(
+        str(path), r_max=5.0, z_table=AtomicNumberTable([1, 8])
+    )
+    theirs = reader[0]
+    del reader
+
+    np.testing.assert_array_equal(ours.properties["dipole"], [0.1, 0.2, 0.3])
+    assert theirs.properties["dipole"] is None
+    assert ours.properties["energy"] == theirs.properties["energy"]
