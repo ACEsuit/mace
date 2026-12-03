@@ -9,21 +9,19 @@ from __future__ import annotations
 import ast
 import json
 import pickle
-import warnings
 from pathlib import Path
 from typing import Any
 
 import h5py
 import numpy as np
 import pytest
-from mace_core.data import DataBackendError, KeySpecification, open_dataset
-from mace_core.data.backends.hdf5 import HDF5Backend
-from mace_core.data.backends.hdf5_legacy import (
-    LegacyHDF5Backend,
-    LegacyStatistics,
-    read_legacy_statistics,
+from mace_core.data import (
+    DataBackendError,
+    DataBackendNotAvailableError,
+    KeySpecification,
+    open_dataset,
 )
-from mace_core.data.backends.parts import OpenFiles
+from mace_core.data.backends.hdf5 import HDF5Backend, OpenFiles
 from mace_core.data_spec import (
     MANIFEST_NAME,
     SCHEMA_VERSION,
@@ -34,17 +32,11 @@ from mace_core.data_spec import (
 from mace_core_shard_fixtures import (
     ISOLATED_ATOM_ENERGIES,
     KEY_SPEC,
-    LEGACY_STATISTICS,
     READ_OPTIONS,
     STATISTICS,
     configurations,
-    legacy_configurations,
-    write_legacy_directory,
-    write_legacy_file,
     write_prepared,
 )
-
-pytestmark = pytest.mark.filterwarnings("ignore:.*legacy HDF5 layout:FutureWarning")
 
 DATA_LAYER = Path(__file__).resolve().parents[1] / "src" / "mace_core"
 
@@ -96,15 +88,11 @@ def test_the_manifest_is_this_version_with_these_fields(tmp_path):
     }
 
 
-def test_uneven_shards_have_an_exact_length_in_both_hdf5_formats(tmp_path):
-    """(2, 2, 1) structures are five. The frozen reader reports six."""
+def test_uneven_shards_have_an_exact_length(tmp_path):
+    """(2, 2, 1) structures are five, counted from the manifest."""
     prepared = write_prepared(tmp_path)
     assert [s["n_structures"] for s in _manifest(prepared)["shards"]] == [2, 2, 1]
     assert len(open_dataset(prepared, format="hdf5", key_spec=KEY_SPEC)) == 5
-    legacy = write_legacy_file(tmp_path)
-    with h5py.File(legacy) as handle:
-        assert [len(handle[g]) for g in sorted(handle)] == [2, 2, 1]
-    assert len(open_dataset(legacy, format="hdf5-legacy", key_spec=KEY_SPEC)) == 5
 
 
 def test_the_shards_are_listed_in_reading_order_under_the_prefix(tmp_path):
@@ -304,108 +292,6 @@ def test_a_manifest_naming_a_shard_outside_the_directory_is_refused(tmp_path):
         read_manifest(directory)
 
 
-# The legacy layout: read-only, with a warning, and its statistics file.
-
-
-def test_opening_the_legacy_layout_warns_with_a_future_warning(tmp_path):
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        LegacyHDF5Backend.open(str(write_legacy_file(tmp_path)), key_spec=KEY_SPEC)
-    assert [w.category for w in caught] == [FutureWarning]
-    assert "Prepare the dataset again" in str(caught[0].message)
-
-
-def test_a_legacy_directory_is_one_dataset_read_in_sorted_order(tmp_path):
-    """The frozen reader concatenates in glob order; the files here were
-    created in another order than their names sort in."""
-    backend = open_dataset(
-        write_legacy_directory(tmp_path), format="hdf5-legacy", key_spec=KEY_SPEC
-    )
-    energies = [s.properties["energy"] for s in backend.iter_range()]
-    assert energies == [-10.0, -11.0, -12.0, -13.0, -14.0]
-
-
-def test_a_legacy_file_whose_only_group_is_empty_holds_no_structure(tmp_path):
-    """The frozen preparation writes one per process left without a structure."""
-    directory = write_legacy_directory(tmp_path)
-    with h5py.File(directory / "train_d.h5", "w") as handle:
-        handle.create_group("config_batch_0")
-    backend = open_dataset(directory, format="hdf5-legacy", key_spec=KEY_SPEC)
-    assert len(backend) == 5
-    assert backend[4].properties["energy"] == -14.0
-
-
-def test_the_legacy_head_property_is_not_carried_over(tmp_path):
-    backend = open_dataset(
-        write_legacy_file(tmp_path), format="hdf5-legacy", key_spec=KEY_SPEC
-    )
-    assert "head" not in backend[0].properties
-
-
-def test_the_legacy_statistics_are_found_where_the_preparation_writes_them(tmp_path):
-    backend = LegacyHDF5Backend.open(
-        str(write_legacy_directory(tmp_path)), key_spec=KEY_SPEC
-    )
-    assert backend.statistics() == LegacyStatistics(
-        atomic_energies={1: -13.6, 8: -2041.5},
-        avg_num_neighbors=1.75,
-        mean=0.125,
-        std=0.875,
-        atomic_numbers=[1, 8],
-        cutoff=5.0,
-    )
-
-
-def test_a_legacy_file_with_no_statistics_beside_it_has_none(tmp_path):
-    backend = LegacyHDF5Backend.open(
-        str(write_legacy_file(tmp_path)), key_spec=KEY_SPEC
-    )
-    assert backend.statistics() is None
-
-
-@pytest.mark.parametrize(
-    ("energies", "numbers"),
-    [
-        ("{1: np.float64(-13.6), 8: -2041.5}", "[1, 8]"),
-        ("{1: -13.6, 8: -2.0415e3}", "[np.int64(8), np.int64(1)]"),
-        ({"1": -13.6, "8": -2041.5}, [8, 1]),
-    ],
-)
-def test_the_legacy_statistics_shim_parses_every_spelling(tmp_path, energies, numbers):
-    path = tmp_path / "statistics.json"
-    path.write_text(
-        json.dumps(
-            {
-                **LEGACY_STATISTICS,
-                "atomic_energies": energies,
-                "atomic_numbers": numbers,
-            }
-        )
-    )
-    statistics = read_legacy_statistics(path)
-    assert statistics.atomic_energies == {1: -13.6, 8: -2041.5}
-    assert statistics.atomic_numbers == [1, 8]
-    assert statistics.cutoff == 5.0
-
-
-def test_the_legacy_statistics_shim_follows_an_energies_file(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "e0s.json").write_text(json.dumps("{1: -13.6, 8: -2041.5}"))
-    path = tmp_path / "statistics.json"
-    path.write_text(json.dumps({**LEGACY_STATISTICS, "atomic_energies": "e0s.json"}))
-    assert read_legacy_statistics(path).atomic_energies == {1: -13.6, 8: -2041.5}
-
-
-@pytest.mark.parametrize(
-    "energies", ["{1: __import__('os').getcwd()}", "[1, 2]", "{1: -13.6, 8}"]
-)
-def test_the_legacy_statistics_shim_evaluates_nothing(tmp_path, energies):
-    path = tmp_path / "statistics.json"
-    path.write_text(json.dumps({**LEGACY_STATISTICS, "atomic_energies": energies}))
-    with pytest.raises(DataBackendError, match=r"statistics.json"):
-        read_legacy_statistics(path)
-
-
 def test_the_data_layer_neither_imports_ast_nor_evaluates(tmp_path):
     for module in [
         *(DATA_LAYER / "data").rglob("*.py"),
@@ -506,28 +392,6 @@ def test_a_property_a_shard_cannot_store_is_refused_naming_the_structure(tmp_pat
         write_shards(items, tmp_path / "out", shard_size=2, key_spec=KEY_SPEC)
 
 
-def test_a_legacy_batch_that_is_not_a_group_is_refused(tmp_path):
-    path = tmp_path / "flat.h5"
-    with h5py.File(path, "w") as handle:
-        handle["config_batch_0"] = [1.0, 2.0]
-    with pytest.raises(DataBackendError, match="are not groups"):
-        open_dataset(path, format="hdf5-legacy", key_spec=KEY_SPEC)
-
-
-def test_an_empty_legacy_dataset_is_refused_unless_labels_are_not_required(tmp_path):
-    directory = tmp_path / "empty_train"
-    directory.mkdir()
-    with h5py.File(directory / "train_0.h5", "w") as handle:
-        handle.create_group("config_batch_0")
-    with pytest.raises(DataBackendError, match="holds no structure"):
-        open_dataset(directory, format="hdf5-legacy", key_spec=KEY_SPEC)
-    assert not len(
-        open_dataset(
-            directory, format="hdf5-legacy", key_spec=KEY_SPEC, require_labels=False
-        )
-    )
-
-
 def test_a_dataset_without_a_manifest_is_refused(tmp_path):
     with pytest.raises(DataBackendError, match="no manifest"):
         read_manifest(tmp_path)
@@ -567,20 +431,13 @@ def test_the_manifest_does_not_share_the_writers_key_specification(tmp_path):
 
 
 def test_a_failed_write_leaves_no_shard_behind(tmp_path):
-    """Shards without their manifest would be claimed as legacy HDF5 files."""
+    """Shards without their manifest are files no backend can open."""
     items = configurations()
     items[3].properties["label"] = [object()]
     directory = tmp_path / "out"
     with pytest.raises(ValueError, match="structure 3"):
         write_shards(items, directory, shard_size=2, key_spec=KEY_SPEC)
     assert not list(directory.iterdir())
-
-
-def test_an_orphaned_v2_shard_is_named_as_one_by_the_legacy_reader(tmp_path):
-    directory = write_prepared(tmp_path)
-    (directory / MANIFEST_NAME).unlink()
-    with pytest.raises(DataBackendError, match=r"a v2 shard with no dataset\.json"):
-        open_dataset(directory, key_spec=KEY_SPEC)
 
 
 def test_a_property_name_with_a_slash_is_refused_before_writing(tmp_path):
@@ -650,39 +507,9 @@ def test_more_shards_than_stay_open_are_read_and_reread(tmp_path):
     assert energies == [many[index].properties["energy"] for index in order]
 
 
-def test_a_legacy_nine_component_stress_is_the_matrix_row_by_row(tmp_path):
-    """ase keeps nine numbers read from an XYZ file flat; the frozen tree read
-    them as the matrix, row by row."""
-    from mace_core_shard_fixtures import write_legacy_group
-
-    item = legacy_configurations()[0]
-    path = tmp_path / "stress9.h5"
-    with h5py.File(path, "w") as handle:
-        write_legacy_group(handle.create_group("config_batch_0"), [item, item])
-        del handle["config_batch_0/config_0/properties/stress"]
-        handle["config_batch_0/config_0/properties/stress"] = np.arange(9.0)
-    backend = open_dataset(path, format="hdf5-legacy", key_spec=KEY_SPEC)
-    assert np.array_equal(backend[0].properties["stress"], np.arange(9.0).reshape(3, 3))
-
-
-@pytest.mark.parametrize("name", ["legacy", "lmdb"])
-def test_a_hidden_sidecar_in_a_directory_is_not_a_part(tmp_path, name):
-    """Copying onto some volumes leaves ``._`` sidecars beside each file."""
-    if name == "legacy":
-        directory = write_legacy_directory(tmp_path)
-        (directory / "._train_a.h5").write_bytes(b"AppleDouble")
-        format_name = "hdf5-legacy"
-    else:
-        from mace_core_shard_fixtures import lmdb_atoms, lmdb_row, write_lmdb
-
-        directory = tmp_path / "corpus"
-        directory.mkdir()
-        write_lmdb(directory / "data.aselmdb", [lmdb_row(a) for a in lmdb_atoms(2, 1)])
-        (directory / "._data.aselmdb").write_bytes(b"AppleDouble")
-        format_name = "lmdb"
-    backend = open_dataset(directory, key_spec=KEY_SPEC)
-    assert (
-        type(backend).__name__
-        == {"hdf5-legacy": "LegacyHDF5Backend", "lmdb": "ASEDBBackend"}[format_name]
-    )
-    assert len(backend) == (5 if name == "legacy" else 2)
+def test_orphaned_shards_are_claimed_by_no_backend(tmp_path):
+    """A directory of v2 shards without its manifest is not a dataset."""
+    directory = write_prepared(tmp_path)
+    (directory / MANIFEST_NAME).unlink()
+    with pytest.raises(DataBackendNotAvailableError, match="no dataset backend"):
+        open_dataset(directory, key_spec=KEY_SPEC)

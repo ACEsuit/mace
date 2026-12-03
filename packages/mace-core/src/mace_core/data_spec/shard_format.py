@@ -808,7 +808,8 @@ def write_shards(
         staging.write_text(manifest.model_dump_json(indent=2) + "\n", encoding="utf-8")
         os.replace(staging, directory / MANIFEST_NAME)
     except BaseException:
-        # Shards without their manifest would look like another format's files.
+        # A directory holds a dataset only with its manifest; shards left
+        # without one would be files nothing can open.
         for path in ours:
             path.unlink(missing_ok=True)
         (directory / f"{MANIFEST_NAME}.partial").unlink(missing_ok=True)

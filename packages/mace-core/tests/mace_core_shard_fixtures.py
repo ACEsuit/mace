@@ -1,9 +1,9 @@
 """Tiny datasets in every on-disk format the shard and LMDB backends read.
 
-The legacy files and the LMDB databases are written by hand, from the layout
-each format defines, rather than through a backend under test: a reader tested
-only against its own writer agrees with itself and nothing else. The frozen
-tree's own writers are run against these readers in ``tests/parity``.
+The LMDB databases are written by hand, from the layout the format defines,
+rather than through the backend under test: a reader tested only against its
+own writer agrees with itself and nothing else. The frozen tree's own writer
+is run against the LMDB reader in ``tests/parity``.
 
 A module of its own, with a name no other package's tests use, because the
 package test directories are collected in one session and are not packages.
@@ -17,7 +17,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import h5py
 import lmdb
 import numpy as np
 from ase import Atoms
@@ -120,93 +119,6 @@ def write_prepared(tmp_path: Path, **options: Any) -> Path:
         "read_options": READ_OPTIONS,
     }
     write_shards(configurations(), directory, **{**arguments, **options})
-    return directory
-
-
-def _legacy_value(value: Any) -> Any:
-    """What the frozen writer stores: the value, or the text ``None``."""
-    return value if value is not None else "None"
-
-
-def legacy_configurations() -> list[Configuration]:
-    """The fixture structures as the frozen writer can store them: a cell and
-    periodicity on each, and no text property, which it would hand back as
-    bytes."""
-    key_spec = KeySpecification.from_defaults()
-    items = []
-    for item in configurations():
-        labels = {k: v for k, v in item.properties.items() if k != "label"}
-        items.append(
-            configuration(
-                list(item.atomic_numbers),
-                item.positions,
-                labels,
-                key_spec=key_spec,
-                weights={k: v for k, v in item.property_weights.items() if v},
-                cell=np.zeros((3, 3)) if item.cell is None else item.cell,
-                pbc=(False, False, False) if item.pbc is None else item.pbc,
-                weight=item.weight,
-                config_type=item.config_type,
-            )
-        )
-    return items
-
-
-def write_legacy_group(group: h5py.Group, items: list[Configuration]) -> None:
-    """``config_{j}`` subgroups in the frozen writer's layout, a ``head``
-    property included as it writes one."""
-    for index, item in enumerate(items):
-        entry = group.create_group(f"config_{index}")
-        entry["atomic_numbers"] = item.atomic_numbers
-        entry["positions"] = item.positions
-        properties = entry.create_group("properties")
-        weights = entry.create_group("property_weights")
-        for name, value in {**item.properties, "head": None}.items():
-            properties[name] = _legacy_value(value)
-            weights[name] = item.property_weights.get(name, 0.0)
-        entry["cell"] = _legacy_value(item.cell)
-        entry["pbc"] = _legacy_value(item.pbc)
-        entry["weight"] = item.weight
-        entry["config_type"] = item.config_type
-
-
-def write_legacy_file(tmp_path: Path, name: str = "legacy.h5") -> Path:
-    """One legacy file whose groups hold (2, 2, 1) structures. The frozen
-    reader reports six."""
-    path = tmp_path / name
-    items = legacy_configurations()
-    with h5py.File(path, "w") as handle:
-        handle.attrs["drop_last"] = True
-        for group, run in enumerate((items[0:2], items[2:4], items[4:5])):
-            write_legacy_group(handle.create_group(f"config_batch_{group}"), run)
-    return path
-
-
-LEGACY_STATISTICS = {
-    "atomic_energies": "{1: np.float64(-13.6), 8: -2041.5}",
-    "avg_num_neighbors": 1.75,
-    "mean": 0.125,
-    "std": 0.875,
-    "atomic_numbers": "[1, 8]",
-    "r_max": 5.0,
-}
-
-
-def write_legacy_directory(tmp_path: Path) -> Path:
-    """A sharded legacy directory as ``mace_prepare_data`` writes it, one
-    ``config_batch_0`` per file, beside a stringified statistics file. The
-    files are named so that sorted order differs from creation order."""
-    directory = tmp_path / "prep_train"
-    directory.mkdir()
-    items = legacy_configurations()
-    for name, run in (
-        ("train_b", items[2:4]),
-        ("train_a", items[0:2]),
-        ("train_c", items[4:5]),
-    ):
-        with h5py.File(directory / f"{name}.h5", "w") as handle:
-            write_legacy_group(handle.create_group("config_batch_0"), run)
-    (tmp_path / "prep_statistics.json").write_text(json.dumps(LEGACY_STATISTICS))
     return directory
 
 
