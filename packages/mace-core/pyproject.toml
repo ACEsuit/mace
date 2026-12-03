@@ -35,6 +35,11 @@ dependencies = [
     # the release whose reserved-key behaviour the parser is written against.
     "numpy>=1.23",
     "ase>=3.23",
+    # The on-disk dataset formats: the v2 shards are HDF5, and fairchem corpora
+    # are LMDB. Both are read through bindings that hand back numpy arrays and
+    # bring no framework.
+    "h5py>=3.8",
+    "lmdb>=1.4",
 ]
 
 # The all-pairs backend needs nothing beyond numpy, so neighbour-list
@@ -46,7 +51,13 @@ matscipy = ["matscipy>=1.0"]
 
 [project.entry-points."mace.data_backends"]
 # Discovered the same way a third-party format is, through its entry point.
+# format="auto" needs exactly one claim. Each sniff recognises one kind of
+# source: an XYZ file, a directory with a dataset.json, LMDB files. A source two
+# of them claim, such as a dataset directory that also holds an LMDB file, is an
+# error naming both.
 xyz = "mace_core.data.backends.xyz:XYZBackend"
+hdf5 = "mace_core.data.backends.hdf5:HDF5Backend"
+lmdb = "mace_core.data.backends.lmdb:ASEDBBackend"
 
 [project.entry-points."mace.neighbor_backends"]
 # Discovered the same way a third-party backend is, through its entry point.

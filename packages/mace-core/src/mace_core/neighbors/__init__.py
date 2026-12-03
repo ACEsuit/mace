@@ -14,6 +14,7 @@ from mace_core.neighbors.all_pairs import AllPairsBackend
 from mace_core.neighbors.backends import (
     DEFAULT_NEIGHBOR_BACKEND,
     NEIGHBOR_BACKEND_GROUP,
+    STORED_NEIGHBOR_LIST,
     DiscoveredNeighborBackend,
     DuplicateNeighborBackendError,
     NeighborBackendNotAvailableError,
@@ -22,13 +23,20 @@ from mace_core.neighbors.backends import (
     available_neighbor_backends,
     get_neighbor_backend,
     resolve_neighbor_backend,
+    resolve_neighbor_search,
 )
-from mace_core.neighbors.geometry import SearchGeometry, graph_cell, search_geometry
+from mace_core.neighbors.geometry import (
+    SearchGeometry,
+    graph_cell,
+    periodicity,
+    search_geometry,
+)
 from mace_core.neighbors.neighborhood import NeighborList, get_neighborhood
 
 __all__ = [
     "DEFAULT_NEIGHBOR_BACKEND",
     "NEIGHBOR_BACKEND_GROUP",
+    "STORED_NEIGHBOR_LIST",
     "AllPairsBackend",
     "DiscoveredNeighborBackend",
     "DuplicateNeighborBackendError",
@@ -41,6 +49,8 @@ __all__ = [
     "get_neighbor_backend",
     "get_neighborhood",
     "graph_cell",
+    "periodicity",
     "resolve_neighbor_backend",
+    "resolve_neighbor_search",
     "search_geometry",
 ]

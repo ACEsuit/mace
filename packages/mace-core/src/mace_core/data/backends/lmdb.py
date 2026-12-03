@@ -1,0 +1,398 @@
+"""Fairchem-style ASE databases in LMDB, read as they are.
+
+OMat24 and OMol25 are published in this format, so it is read rather than
+converted. A database is one LMDB file whose values are ASE database rows,
+JSON compressed with zlib and keyed by row id; two more keys hold the
+bookkeeping, ``nextid`` (one past the last id written) and ``deleted_ids``.
+
+A source is a database file (``.aselmdb`` or ``.lmdb``), a directory of them,
+or several of either joined with ``:``. The parts are taken in sorted order
+and a directory's databases in sorted order within it, the order the frozen
+tree's vendored reader uses, so an index names the same structure in both.
+
+A row becomes a :class:`~mace_core.data.configuration.Configuration` through
+:func:`~mace_core.data.xyz.configuration_from_atoms`, the function the XYZ
+reader uses, so a row parses to the configuration the same structure written
+to an XYZ file would. One step comes first, as in the frozen reader: the
+energy, forces and stress a row stores as calculator results are copied to
+the default file keys (``REF_energy``, ``REF_forces``, ``REF_stress``).
+
+A row that cannot be read raises
+:class:`~mace_core.data.backend.DataBackendError` naming the database and the
+index; nothing is put into a batch in its place.
+"""
+
+from __future__ import annotations
+
+import os
+import zlib
+from collections.abc import Iterator, Mapping
+from itertools import accumulate
+from pathlib import Path
+from typing import Any
+
+import lmdb
+import numpy as np
+from ase import Atoms
+from ase.db.row import AtomsRow
+from ase.io.jsonio import decode
+
+from mace_core.data.backend import REQUIRED_LABELS, DataBackendError
+from mace_core.data.backends.parts import iterate_by_index, locate_in_parts
+from mace_core.data.configuration import DEFAULT_HEAD, Configuration
+from mace_core.data.keys import KeySpecification
+from mace_core.data.xyz import RESERVED_CALCULATOR_KEYS, configuration_from_atoms
+
+__all__ = ["ASEDBBackend"]
+
+#: The suffixes a database file carries.
+_SUFFIXES = (".aselmdb", ".lmdb")
+
+
+#: The calculator results also copied into ``atoms.info``, as the frozen reader
+#: copies them.
+_CALCULATOR_RESULTS = ("energy", "forces", "stress", "free_energy")
+
+#: One environment per database, owned by the process that opened them. LMDB
+#: refuses to open one file twice in a process, which a backend and its
+#: unpickled copy would do, so they share the environment.
+_ENVIRONMENTS: dict[str, lmdb.Environment] = {}
+
+#: The process that opened the environments in ``_ENVIRONMENTS``.
+_OWNER = os.getpid()
+
+
+def _adopt_process() -> None:
+    """Close the environments a forked process inherited, in its own copy only.
+
+    A forked process inherits the parent's environments, and with them the
+    record that each file is open, so opening a file again there is refused.
+    An environment must not be used across a fork either.
+    """
+    global _OWNER
+    if os.getpid() != _OWNER:
+        for inherited in _ENVIRONMENTS.values():
+            inherited.close()
+        _ENVIRONMENTS.clear()
+        _OWNER = os.getpid()
+
+
+def _environment(path: Path) -> lmdb.Environment:
+    """The environment of ``path``, an absolute path resolved when the backend
+    was opened, so the key is computed without touching the filesystem.
+    """
+    _adopt_process()
+    environment = _ENVIRONMENTS.get(str(path))
+    if environment is None:
+        environment = lmdb.open(
+            str(path), subdir=False, readonly=True, lock=False, meminit=False
+        )
+        _ENVIRONMENTS[str(path)] = environment
+    return environment
+
+
+def _stored(transaction: lmdb.Transaction, key: str) -> Any:
+    """A stored value, decoded as ase decodes its own JSON: arrays written in
+    its ``__ndarray__`` encoding come back as arrays, complex ones included,
+    and plain lists stay lists, as the frozen reader leaves them."""
+    raw = transaction.get(key.encode("ascii"))
+    return (
+        None
+        if raw is None
+        else decode(zlib.decompress(raw).decode(), always_array=False)
+    )
+
+
+def _atoms_from_row(row: Mapping[str, Any], row_id: int) -> Atoms:
+    """One stored row as ase atoms, with its labels where the frozen reader
+    puts them.
+
+    The row's ``data`` and key-value pairs land in ``atoms.info``, its extra
+    per-atom arrays in ``atoms.arrays``, and every calculator result ase
+    stores, the dipole and charges among them, on the single-point calculator
+    ase builds from the row. Its energy, forces, stress and free energy are
+    also copied into ``atoms.info``, and the first three under the default
+    file keys.
+    """
+    parsed = AtomsRow(dict(row, id=row_id))
+    atoms = parsed.toatoms()
+    data = dict(parsed.data) if isinstance(parsed.get("data"), dict) else {}
+    extra_arrays = data.pop("__arrays__", {})
+    extra_info = data.pop("__info__", {})
+    atoms.info.update(data)
+    atoms.info.update(dict(parsed.key_value_pairs))
+
+    calculated = atoms.calc.results if atoms.calc is not None else {}
+    for name in _CALCULATOR_RESULTS:
+        if name in calculated:
+            atoms.info[name] = calculated[name]
+    for name, value in extra_arrays.items():
+        atoms.new_array(name, np.asarray(value))
+    atoms.info.update(extra_info)
+
+    # Copied from the calculator, which holds them as arrays, onto the keys the
+    # XYZ parser rewrites ase's reserved spellings to.
+    for name, reserved in RESERVED_CALCULATOR_KEYS.items():
+        if name in calculated:
+            getattr(atoms, reserved.stored_in)[reserved.rewritten] = calculated[name]
+    return atoms
+
+
+def _database_files(directory: Path) -> list[Path]:
+    """The visible database files of ``directory``, sorted.
+
+    A name starting with a dot is skipped, as ``glob`` skips it: copying onto
+    some volumes leaves sidecars such as ``._data.aselmdb`` that are not data.
+    Each is resolved, as a part named directly is, so a symbolic link and the
+    file it points to are one database.
+    """
+    return [
+        child.resolve()
+        for child in sorted(directory.iterdir())
+        if child.is_file()
+        and not child.name.startswith(".")
+        and child.suffix.lower() in _SUFFIXES
+    ]
+
+
+def _source_parts(source: str, *, windows: bool = os.name == "nt") -> list[str]:
+    """The ``:``-joined parts of ``source``.
+
+    On Windows the colon of a drive letter belongs to its path, so a single
+    letter followed by a part starting with a separator is one part:
+    ``C:\\data.aselmdb`` stays whole. Elsewhere ``a:/data`` is two parts.
+    """
+    pieces = source.split(":")
+    if not windows:
+        return pieces
+    parts: list[str] = []
+    index = 0
+    while index < len(pieces):
+        piece = pieces[index]
+        rest = pieces[index + 1] if index + 1 < len(pieces) else ""
+        if (
+            len(piece) == 1
+            and piece.isascii()
+            and piece.isalpha()
+            and rest[:1] in ("\\", "/")
+        ):
+            parts.append(f"{piece}:{rest}")
+            index += 2
+        else:
+            parts.append(piece)
+            index += 1
+    return parts
+
+
+def _databases(source: str) -> list[Path]:
+    paths: list[Path] = []
+    for part in sorted(_source_parts(source)):
+        if not part:
+            raise DataBackendError(
+                source, reason="an empty part between colons names no database"
+            )
+        path = Path(part).resolve()
+        if path.is_dir():
+            found = _database_files(path)
+            if not found:
+                raise DataBackendError(
+                    part, reason=f"the directory holds no {' or '.join(_SUFFIXES)} file"
+                )
+            paths.extend(found)
+        elif path.is_file():
+            paths.append(path)
+        else:
+            raise DataBackendError(part, reason="no such file or directory")
+    repeated = sorted({str(path) for path in paths if paths.count(path) > 1})
+    if repeated:
+        raise DataBackendError(
+            source,
+            reason=(
+                f"{repeated} are named more than once, so their rows would be read "
+                f"twice. Name each database once."
+            ),
+        )
+    return paths
+
+
+#: The keys an ASE database keeps beside its rows. One without ``nextid`` and
+#: holding any other key is some other LMDB, such as a pickled fairchem
+#: dataset, not an empty ASE database.
+_BOOKKEEPING_KEYS = frozenset({b"nextid", b"deleted_ids", b"metadata"})
+
+
+def _row_ids(path: Path) -> list[int]:
+    try:
+        with _environment(path).begin() as transaction:
+            next_id = _stored(transaction, "nextid")
+            if next_id is None and any(
+                key not in _BOOKKEEPING_KEYS
+                for key in transaction.cursor().iternext(values=False)
+            ):
+                raise ValueError("it holds entries but no nextid")
+            deleted = set(_stored(transaction, "deleted_ids") or [])
+            return [row for row in range(1, int(next_id or 1)) if row not in deleted]
+    except (lmdb.Error, zlib.error, ValueError, TypeError) as failure:
+        raise DataBackendError(
+            str(path), reason=f"not a readable ASE LMDB database: {failure}"
+        ) from failure
+
+
+class ASEDBBackend:
+    """One or more fairchem-style LMDB databases, read as one dataset."""
+
+    def __init__(
+        self,
+        source: str,
+        databases: list[Path],
+        row_ids: list[list[int]],
+        key_spec: KeySpecification,
+        head: str,
+        config_type_weights: dict[str, float],
+    ) -> None:
+        self.source = source
+        self._databases = databases
+        self._row_ids = row_ids
+        self._ends = list(accumulate(len(ids) for ids in row_ids))
+        self._key_spec = key_spec
+        self._head = head
+        self._config_type_weights = config_type_weights
+
+    @classmethod
+    def sniff(cls, source: str) -> bool:
+        """Every ``:``-joined part a database file or a directory of them."""
+        for part in _source_parts(source):
+            path = Path(part)
+            if not part:
+                return False
+            if path.is_file():
+                if path.suffix.lower() not in _SUFFIXES:
+                    return False
+            elif path.is_dir():
+                if not _database_files(path):
+                    return False
+            else:
+                return False
+        return True
+
+    @classmethod
+    def open(
+        cls,
+        source: str,
+        *,
+        key_spec: KeySpecification,
+        head: str = DEFAULT_HEAD,
+        config_type_weights: Mapping[str, float] | None = None,
+        keep_isolated_atoms: bool = False,
+        require_labels: bool = True,
+    ) -> ASEDBBackend:
+        """List every database's row ids. See
+        :meth:`~mace_core.data.backend.DataBackend.open`.
+
+        ``config_type_weights`` apply to every row as it is parsed. No
+        isolated-atom reference is taken out of a corpus, so
+        ``keep_isolated_atoms`` has nothing to keep and is refused.
+
+        Raises:
+            DataBackendError: if a part is missing or holds no database, a
+                database cannot be read, ``keep_isolated_atoms`` is set, or,
+                while ``require_labels`` is set, it holds no row or the first
+                row of a database carries none of the labels ``key_spec``
+                declares. A corpus is labelled uniformly, and a
+                mis-pointed key shows on its first row; a full scan at every
+                open is not affordable.
+        """
+        text = str(source)
+        if keep_isolated_atoms:
+            raise DataBackendError(
+                text,
+                reason=(
+                    "keep_isolated_atoms is refused: no isolated-atom reference "
+                    "is taken out of a corpus, so every row is kept already."
+                ),
+            )
+        databases = _databases(text)
+        row_ids = [_row_ids(path) for path in databases]
+        backend = cls(
+            text, databases, row_ids, key_spec, head, dict(config_type_weights or {})
+        )
+        if require_labels:
+            if not len(backend):
+                raise DataBackendError(
+                    text,
+                    reason=(
+                        "it holds no row. Pass require_labels=False to open it empty."
+                    ),
+                )
+            keys = key_spec.graph_keys | key_spec.atom_keys
+            labels = [name for name in REQUIRED_LABELS if name in keys]
+            for path, start, end in zip(
+                databases, [0, *backend._ends[:-1]], backend._ends, strict=True
+            ):
+                if start == end:
+                    continue
+                if not any(backend[start].is_labelled(name) for name in labels):
+                    raise DataBackendError(
+                        text,
+                        start,
+                        f"the first row of {str(path)!r} carries none of "
+                        f"{[keys[name] for name in labels]}. Pass "
+                        f"require_labels=False to open it unlabelled.",
+                    )
+        return backend
+
+    def __len__(self) -> int:
+        return self._ends[-1] if self._ends else 0
+
+    def __getitem__(self, index: int) -> Configuration:
+        database, local = locate_in_parts(self._ends, index, self.source)
+        row_id = self._row_ids[database][local]
+        path = self._databases[database]
+        try:
+            with _environment(path).begin() as transaction:
+                row = _stored(transaction, str(row_id))
+            if row is None:
+                raise KeyError(f"row {row_id} is missing")
+            return configuration_from_atoms(
+                _atoms_from_row(row, row_id),
+                self._key_spec,
+                config_type_weights=self._config_type_weights,
+                head_name=self._head,
+            )
+        except Exception as failure:
+            # Deliberately broad: a row is decoded by zlib, json and ase, each
+            # with exceptions of its own, and every one of them means the same
+            # thing here, that this structure cannot be read.
+            raise DataBackendError(
+                self.source,
+                index,
+                f"row {row_id} of {str(path)!r} cannot be read: {failure!r}",
+            ) from failure
+
+    def __iter__(self) -> Iterator[Configuration]:
+        return self.iter_range()
+
+    def iter_range(
+        self, start: int = 0, stop: int | None = None, step: int = 1
+    ) -> Iterator[Configuration]:
+        """The structures at ``range(start, stop, step)``, each database read
+        through the one environment this process holds for it."""
+        return iterate_by_index(self, start, stop, step)
+
+    def isolated_atom_energies(self) -> dict[int, float]:
+        """Empty: no isolated-atom reference is taken out of a corpus. Its E0s
+        come from a file, a fit or a foundation model."""
+        return {}
+
+    def close(self) -> None:
+        """Close this process's environments for these databases.
+
+        Needed only when something else in the process opens the same files,
+        which LMDB refuses while they are open here. A later read reopens
+        them.
+        """
+        _adopt_process()
+        for path in self._databases:
+            environment = _ENVIRONMENTS.pop(str(path), None)
+            if environment is not None:
+                environment.close()

@@ -35,7 +35,7 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["SearchGeometry", "graph_cell", "search_geometry"]
+__all__ = ["SearchGeometry", "graph_cell", "periodicity", "search_geometry"]
 
 
 @dataclass(frozen=True)
@@ -84,7 +84,7 @@ def search_geometry(
             f"positions has shape {positions.shape}. Expected [n_atoms, 3]."
         )
     cutoff = _distance(cutoff)
-    periodic = _periodicity(pbc)
+    periodic = periodicity(pbc)
     lattice = _lattice(cell, periodic)
 
     search_cell = lattice.copy()
@@ -112,7 +112,7 @@ def graph_cell(pbc: Any = None, cell: Any = None) -> np.ndarray:
             finite, or a periodic axis has an all-zero lattice vector (see
             :func:`search_geometry`).
     """
-    carried = _lattice(cell, _periodicity(pbc))
+    carried = _lattice(cell, periodicity(pbc))
     carried.setflags(write=False)
     return carried
 
@@ -130,7 +130,12 @@ def _distance(cutoff: Any) -> float:
     return value
 
 
-def _periodicity(pbc: Any) -> tuple[bool, bool, bool]:
+def periodicity(pbc: Any) -> tuple[bool, bool, bool]:
+    """Three periodicity flags as plain ``bool``; ``None`` is fully aperiodic.
+
+    Raises:
+        ValueError: unless ``pbc`` is ``None`` or three booleans.
+    """
     if pbc is None:
         return (False, False, False)
     flags = tuple(pbc)
