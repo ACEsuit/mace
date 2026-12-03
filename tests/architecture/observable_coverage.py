@@ -1,12 +1,12 @@
 """Where every legacy model output goes in the declarative specification.
 
-The frozen models emit 43 distinct keys from their ``forward`` methods. This
+The frozen models emit 44 distinct keys from their ``forward`` methods. This
 module says, for each one, what it becomes: a declared observable, a derivative
 of one, or a row saying explicitly that it is not an observable and naming the
 mechanism that owns it instead. A key with no row fails the test beside this
 file, so a key added to a legacy forward cannot slip through unclassified.
 
-The 43 are **not listed here**. They are read out of ``mace/modules/models.py``
+The 44 are **not listed here**. They are read out of ``mace/modules/models.py``
 and ``mace/modules/extensions.py`` by ``tests/golden/surface_scan.py``, which
 follows keys assigned onto the returned object as well as dict literals -- the
 self-consistent model assigns its three diagnostics after the fact, so an
@@ -97,7 +97,7 @@ class Spec:
 
     So a row states either ``irreps`` or ``irreps_pattern`` plus ``set_by``, and
     there is no third state. Nothing here is deferred to another ticket: every
-    one of the 43 was worked out, and a future row that cannot be fails the test
+    one of the 44 was worked out, and a future row that cannot be fails the test
     rather than acquiring a TODO.
 
     Attributes:
@@ -216,6 +216,17 @@ DISPOSITIONS: dict[str, Disposition] = {
     "dipole": Spec(irreps="1o"),
     "atomic_dipoles": Spec(irreps="1o"),
     "latent_dipoles": Spec(irreps="1o"),
+    "dipole_from_energy": Spec(
+        irreps="1o",
+        note=(
+            "`+d(energy)/d(external_field)`, returned by PolarMACE only on the "
+            "opt-in `energy` polarizability route (mace/modules/utils.py "
+            "`compute_polarizability`). Not a Derivative row because "
+            "`external_field` is not a declared input. It is a dipole of its "
+            "own rather than a second spelling of `dipole`: the model is not "
+            "variational, so the two differ."
+        ),
+    ),
     # --- rank-2 quantities -------------------------------------------------
     "polarizability": Spec(irreps="0e+2e"),
     "polarizability_sh": Spec(

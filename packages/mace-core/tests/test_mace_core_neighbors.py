@@ -83,6 +83,27 @@ CASES = {
         np.eye(3) * 2.7,
     ),
     "zero_edges": (np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]]), 2.0, None, None),
+    # Far from the origin and, for the chain and the slab, with periodic
+    # vectors that have a component along an aperiodic axis: matscipy < 1.3
+    # wrapped these along that axis unless the search moved and tilted the box.
+    "displaced_molecule": (
+        _cluster(6, 2.0, 5) + np.array([40.0, -25.0, 60.0]),
+        2.5,
+        None,
+        None,
+    ),
+    "tilted_chain_far_away": (
+        _cluster(4, 2.0, 6) + np.array([20.0, -15.0, 30.0]),
+        3.0,
+        (True, False, False),
+        np.array([[2.6, 0.8, 0.6], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]),
+    ),
+    "tilted_slab_far_away": (
+        _cluster(6, 2.0, 7) + np.array([0.0, 0.0, 40.0]),
+        3.5,
+        (True, True, False),
+        np.array([[3.0, 0.0, 0.6], [1.5, 2.598, 0.4], [0.0, 0.0, 0.0]]),
+    ),
 }
 
 
@@ -280,6 +301,29 @@ def test_the_search_box_is_wider_than_the_graph_cell_along_an_aperiodic_axis():
     assert np.array_equal(geometry.search_cell[:2], cell[:2])
     assert np.array_equal(geometry.search_cell[2], [0.0, 0.0, extent + 2 * cutoff + 1])
     assert not hasattr(geometry, "cell")
+
+
+def test_the_search_box_is_orthogonal_to_the_periodic_rows_and_holds_every_atom(
+    case,
+):
+    """Each aperiodic search row is orthogonal to every periodic one, and the
+    atoms move only along those rows, to a cutoff clear of the box walls."""
+    positions, cutoff, pbc, cell = case
+    geometry = search_geometry(positions, cutoff, pbc, cell)
+    periodic = [axis for axis in range(3) if geometry.pbc[axis]]
+    # Positions reach 60 A, so rounding is ~1e-14 A; 1e-10 A leaves headroom.
+    atol = 1e-10
+    periodic_rows = geometry.search_cell[periodic]
+    moved = geometry.search_positions - positions
+    np.testing.assert_allclose(moved @ periodic_rows.T, 0.0, rtol=0, atol=atol)
+    for axis in sorted(set(range(3)) - set(periodic)):
+        row = geometry.search_cell[axis]
+        length = float(np.linalg.norm(row))
+        direction = row / length
+        np.testing.assert_allclose(periodic_rows @ direction, 0.0, rtol=0, atol=atol)
+        projection = geometry.search_positions @ direction
+        assert projection.min() >= cutoff - atol
+        assert projection.max() <= length - cutoff - 1 + atol
 
 
 @pytest.mark.parametrize("cell", [None, np.zeros((3, 3))])

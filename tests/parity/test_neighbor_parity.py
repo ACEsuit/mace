@@ -47,17 +47,44 @@ def _geometry(atoms):
     )
 
 
-@pytest.mark.parametrize("name", sorted(FIXTURES))
+# Far from the origin, and periodic vectors with a component along an aperiodic
+# axis: the shapes where the search box must be moved and tilted.
+_RNG = np.random.default_rng(20261203)
+SHAPES = {
+    "displaced_molecule": (
+        _RNG.uniform(0.0, 2.0, (6, 3)) + np.array([40.0, -25.0, 60.0]),
+        (False, False, False),
+        np.zeros((3, 3)),
+    ),
+    "tilted_chain_far_away": (
+        _RNG.uniform(0.0, 2.0, (4, 3)) + np.array([20.0, -15.0, 30.0]),
+        (True, False, False),
+        np.array([[2.6, 0.8, 0.6], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]),
+    ),
+    "tilted_slab_far_away": (
+        _RNG.uniform(0.0, 2.0, (6, 3)) + np.array([0.0, 0.0, 40.0]),
+        (True, True, False),
+        np.array([[3.0, 0.0, 0.6], [1.5, 2.598, 0.4], [0.0, 0.0, 0.0]]),
+    ),
+}
+CASES = {
+    **{name: _geometry(atoms) for name, atoms in FIXTURES.items()},
+    **SHAPES,
+}
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
 def test_the_matscipy_neighbor_list_is_the_legacy_one_exactly(name):
     """Order included: legacy searches with matscipy too. Other backends are
     held to the edge set only, below."""
-    positions, pbc, cell = _geometry(FIXTURES[name])
+    positions, pbc, cell = CASES[name]
     edge_index, shifts, unit_shifts, returned = legacy_get_neighborhood(
         positions, cutoff=R_MAX, pbc=pbc, cell=cell
     )
     neighbors = get_neighborhood(
         positions, R_MAX, pbc, cell, backend=get_neighbor_backend("matscipy")
     )
+    assert name not in SHAPES or edge_index.shape[1] > 0
     assert np.array_equal(neighbors.edge_index, edge_index)
     assert np.array_equal(neighbors.unit_shifts, unit_shifts)
     assert np.array_equal(neighbors.shifts, shifts)
@@ -69,9 +96,9 @@ def test_the_matscipy_neighbor_list_is_the_legacy_one_exactly(name):
 @pytest.mark.parametrize(
     "backend", sorted(b.name for b in available_neighbor_backends())
 )
-@pytest.mark.parametrize("name", sorted(FIXTURES))
+@pytest.mark.parametrize("name", sorted(CASES))
 def test_neighbor_backend_reproduces_the_oracle(name, backend):
-    positions, pbc, cell = _geometry(FIXTURES[name])
+    positions, pbc, cell = CASES[name]
     neighbors = get_neighborhood(
         positions, R_MAX, pbc, cell, backend=get_neighbor_backend(backend)
     )

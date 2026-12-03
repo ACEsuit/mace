@@ -101,9 +101,12 @@ class NeighborListBackend(Protocol):
                 length instead drops a pair whose length rounds onto the
                 cutoff, such as the face diagonals of a unit cube against
                 ``cutoff = np.sqrt(2)``.
-            geometry: The periodicity and the search box to bin into. A
-                backend that does not bin may ignore ``search_cell``, but
-                images exist only along axes where ``geometry.pbc`` is true.
+            geometry: The periodicity, the search box to bin into, and the
+                positions moved inside it. A backend that bins searches
+                ``search_positions`` in ``search_cell``; one that does not may
+                ignore both, but images exist only along axes where
+                ``geometry.pbc`` is true. Either set of positions gives the
+                same edges and unit shifts.
 
         Returns:
             ``edge_index``, ``[2, n_edges]`` integers, row 0 the sender ``i``

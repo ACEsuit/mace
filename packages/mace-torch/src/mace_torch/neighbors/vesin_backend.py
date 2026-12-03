@@ -1,6 +1,7 @@
 """vesin's cell-list search, mace-torch's default neighbour-list backend.
 
 vesin bins atoms into cells of the box it is given, so it searches the
+:attr:`~mace_core.neighbors.geometry.SearchGeometry.search_positions` in the
 :attr:`~mace_core.neighbors.geometry.SearchGeometry.search_cell`, as matscipy
 does, and takes the periodicity per axis. It compares squared lengths against
 the cutoff and never reports the zero-shift self pair.
@@ -66,7 +67,7 @@ class VesinBackend:
             cutoff=cutoff, full_list=True, n_threads=self.settings.n_threads
         )
         senders, receivers, unit_shifts = neighbor_list.compute(
-            points=positions,
+            points=geometry.search_positions,
             box=geometry.search_cell,
             periodic=list(geometry.pbc),
             quantities="ijS",

@@ -102,8 +102,8 @@ def test_the_scan_resolves_every_write_it_finds(model_scan):
     assert surface_scan.unexplained(model_scan) == []
 
 
-def test_the_model_forward_surface_is_forty_three_keys(model_keys):
-    assert len(model_keys) == 43, sorted(model_keys)
+def test_the_model_forward_surface_is_forty_four_keys(model_keys):
+    assert len(model_keys) == 44, sorted(model_keys)
 
 
 def test_every_legacy_key_has_exactly_one_disposition(model_keys):
@@ -376,13 +376,13 @@ def test_the_surface_document_records_the_derived_counts(
         "c": (len(evaluation), len(evaluation - model - calculator)),
     }
     assert documented_counts() == derived
-    assert derived == {"a": (43, 43), "b": (31, 15), "c": (13, 3)}
+    assert derived == {"a": (44, 44), "b": (31, 15), "c": (13, 3)}
 
 
-def test_the_union_is_sixty_one_names(model_keys, calculator_keys, eval_keys):
+def test_the_union_is_sixty_two_names(model_keys, calculator_keys, eval_keys):
     union = model_keys | calculator_keys | eval_keys
-    assert len(union) == 61
-    assert "**61**" in SURFACE_DOC.read_text(encoding="utf-8")
+    assert len(union) == 62
+    assert "**62**" in SURFACE_DOC.read_text(encoding="utf-8")
 
 
 def test_every_core_field_of_the_output_is_claimed_by_exactly_one_key():
