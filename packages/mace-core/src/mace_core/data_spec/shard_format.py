@@ -123,7 +123,8 @@ SHARD_FORMAT: Final = "mace-v2-shard"
 
 _KINDS: Final = ("array", "scalar", "text")
 
-#: A length in Angstrom: positive and finite.
+#: A length in Angstrom: positive and finite. Strict takes an int or a float
+#: and refuses a bool or a numeric string.
 _Length = Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)]
 
 
@@ -577,7 +578,9 @@ def _write_shard(task: _ShardTask) -> _ShardResult:
     )
     counts = dict.fromkeys(task.property_names, 0)
     elements: set[int] = set()
-    with h5py.File(task.path, "w") as shard:
+    # "w-" creates the file and refuses one that exists, so a file this write
+    # did not create is never truncated.
+    with h5py.File(task.path, "w-") as shard:
         shard.attrs["format"] = SHARD_FORMAT
         shard.attrs["schema_version"] = SCHEMA_VERSION
         configs = shard.create_group("configs")
@@ -654,7 +657,8 @@ def write_shards(
             one declares every property of ``key_spec``. Their heads are not
             stored.
         out_dir: The dataset directory, created if missing. One that already
-            holds a manifest is refused rather than overwritten.
+            holds a manifest or a file of a shard's name is refused rather
+            than overwritten.
         shard_size: At most this many structures per shard; the last holds
             the remainder.
         key_spec: The key specification the structures were parsed with. The
@@ -691,7 +695,8 @@ def write_shards(
             not declare or a value a shard cannot store.
         NeighborBackendNotAvailableError: if ``neighbor_list`` names
             ``"stored"`` or a backend that cannot be built.
-        FileExistsError: if ``out_dir`` already holds a manifest.
+        FileExistsError: if ``out_dir`` already holds a manifest or a file
+            of a shard's name.
     """
     if shard_size < 1:
         raise ValueError(f"shard_size must be at least 1, not {shard_size}.")
@@ -776,13 +781,14 @@ def write_shards(
                 neighbor_list=neighbor_list,
             )
 
+    ours = [directory / shard.name for shard in draft["shards"]]
+    taken = [path.name for path in ours if path.exists()]
+    if taken:
+        raise FileExistsError(
+            f"{directory} already holds {', '.join(taken)}. Write to a new "
+            f"directory; a file of a shard's name is not overwritten."
+        )
     directory.mkdir(parents=True, exist_ok=True)
-    # A file of a shard's name already here is not this write's to remove.
-    ours = [
-        directory / shard.name
-        for shard in draft["shards"]
-        if not (directory / shard.name).exists()
-    ]
     try:
         results = _write_all(tasks(), processes, len(starts))
         present = sorted(set().union(*(result.atomic_numbers for result in results)))
