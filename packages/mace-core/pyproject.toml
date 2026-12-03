@@ -35,9 +35,9 @@ dependencies = [
     # the release whose reserved-key behaviour the parser is written against.
     "numpy>=1.23",
     "ase>=3.23",
-    # The on-disk dataset formats: the v2 shards and the legacy files are HDF5,
-    # and fairchem corpora are LMDB. Both are read through bindings that hand
-    # back numpy arrays and bring no framework.
+    # The on-disk dataset formats: the v2 shards are HDF5, and fairchem corpora
+    # are LMDB. Both are read through bindings that hand back numpy arrays and
+    # bring no framework.
     "h5py>=3.8",
     "lmdb>=1.4",
 ]

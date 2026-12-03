@@ -34,7 +34,7 @@ from mace_core.data_spec.shard_format import (
 )
 from mace_core.neighbors import NeighborList
 
-__all__ = ["HDF5Backend", "OpenFiles"]
+__all__ = ["HDF5Backend"]
 
 _Read = TypeVar("_Read")
 
@@ -74,7 +74,7 @@ def _refuse_parsing_options(
         )
 
 
-class OpenFiles:
+class _OpenFiles:
     """The most recently read parts of a dataset, kept open.
 
     A run reads its parts in sequence and opens each once; a shuffled run
@@ -135,7 +135,7 @@ class HDF5Backend:
         self._recorded_names = frozenset(manifest.key_spec.property_names())
         self._head = head
         self._ends = list(accumulate(shard.n_structures for shard in manifest.shards))
-        self._open = OpenFiles()
+        self._open = _OpenFiles()
 
     @classmethod
     def sniff(cls, source: str) -> bool:

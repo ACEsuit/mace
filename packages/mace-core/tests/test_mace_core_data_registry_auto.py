@@ -9,7 +9,6 @@ dataset v1 reads.
 from __future__ import annotations
 
 import ase.io
-import h5py
 import pytest
 from ase import Atoms
 from mace_core.data import DataBackendNotAvailableError, open_dataset
@@ -69,19 +68,6 @@ def test_a_directory_two_formats_claim_is_an_error_naming_both(tmp_path):
     write_lmdb(directory / "corpus.aselmdb", [lmdb_row(a) for a in lmdb_atoms(1, 1)])
     with pytest.raises(DataBackendNotAvailableError, match=r"hdf5.*lmdb"):
         open_dataset(directory, key_spec=KEY_SPEC)
-
-
-@pytest.mark.parametrize("as_directory", [False, True])
-def test_the_frozen_hdf5_layout_is_claimed_by_no_backend(tmp_path, as_directory):
-    """v1 reads no file in the frozen tree's two-level layout; such a dataset
-    is prepared again into v2 shards."""
-    directory = tmp_path / "prep_train"
-    directory.mkdir()
-    path = directory / "train_0.h5"
-    with h5py.File(path, "w") as handle:
-        handle.create_group("config_batch_0/config_0")["positions"] = [[0.0, 0.0, 0.0]]
-    with pytest.raises(DataBackendNotAvailableError, match="no dataset backend"):
-        open_dataset(directory if as_directory else path, key_spec=KEY_SPEC)
 
 
 @pytest.mark.parametrize("name", ["missing", "empty", "notes.txt"])

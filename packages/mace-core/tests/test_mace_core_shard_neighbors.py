@@ -213,33 +213,10 @@ def test_the_writer_refuses_a_list_it_cannot_search(tmp_path, options, message):
 # kind = "stored": read, never searched.
 
 
-class _RefusesToSearch:
-    def search(self, positions, cutoff, geometry):
-        raise AssertionError("a search ran where the stored list was asked for")
-
-
-@pytest.fixture
-def refusing_default(monkeypatch):
-    """A registered search backend that fails if it is ever called."""
-    import mace_core.neighbors.backends as backends
-
-    real = backends.get_neighbor_backend
-
-    def get(name, settings=None):
-        return _RefusesToSearch() if name == "refuses" else real(name, settings)
-
-    monkeypatch.setattr(backends, "get_neighbor_backend", get)
-    return "refuses"
-
-
-def test_the_stored_kind_reads_the_list_and_searches_nothing(
-    tmp_path, refusing_default, monkeypatch
-):
-    assert isinstance(
-        resolve_neighbor_search(None, default=refusing_default), _RefusesToSearch
-    )
+def test_the_stored_kind_reads_the_list_and_searches_nothing(tmp_path, monkeypatch):
+    # A default that cannot be built shows the default is never consulted.
     search = resolve_neighbor_search(
-        NeighborListConfig(kind=STORED_NEIGHBOR_LIST), default=refusing_default
+        NeighborListConfig(kind=STORED_NEIGHBOR_LIST), default="no_such_backend"
     )
     assert search is None
     backend = _open(_stored(tmp_path))
