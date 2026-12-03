@@ -21,6 +21,7 @@ from mace_core.data import (
     open_dataset,
 )
 from mace_core.data.backends.xyz import XYZBackend
+from mace_core_plugins import install_distribution
 
 KEY_SPEC = KeySpecification.from_defaults()
 
@@ -29,15 +30,12 @@ def _install(path, monkeypatch, name, module_source, entry_point):
     """A module and a distribution registering one dataset backend."""
     module = f"{name}_dataset"
     (path / f"{module}.py").write_text(textwrap.dedent(module_source))
-    info = path / f"{module}-1.0.dist-info"
-    info.mkdir()
-    (info / "METADATA").write_text(
-        f"Metadata-Version: 2.1\nName: {module}\nVersion: 1.0\n"
+    install_distribution(
+        path,
+        monkeypatch,
+        module,
+        {"mace.data_backends": [entry_point.format(module=module)]},
     )
-    (info / "entry_points.txt").write_text(
-        f"[mace.data_backends]\n{entry_point.format(module=module)}\n"
-    )
-    monkeypatch.syspath_prepend(str(path))
 
 
 @pytest.fixture(autouse=True)

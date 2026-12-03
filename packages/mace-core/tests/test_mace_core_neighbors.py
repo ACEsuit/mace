@@ -26,20 +26,21 @@ from mace_core.neighbors import (
     available_neighbor_backends,
     get_neighbor_backend,
     get_neighborhood,
+    get_neighborhoods,
     graph_cell,
     resolve_neighbor_backend,
     search_geometry,
 )
 from mace_core.neighbors import geometry as geometry_module
+from mace_core.neighbors.conformance import CONFORMANCE_CASES, canonical_edges
 from mace_core.neighbors.matscipy_backend import MatscipyBackend
+from mace_core_plugins import install_distribution
 
 MATSCIPY = MatscipyBackend()
 
 
 def _edges(neighbors):
-    """The edge set as sorted ``(sender, receiver, n0, n1, n2)`` integers."""
-    rows = np.concatenate((neighbors.edge_index.T, neighbors.unit_shifts), axis=1)
-    return sorted(map(tuple, rows.tolist()))
+    return canonical_edges(neighbors.edge_index, neighbors.unit_shifts)
 
 
 def _physical(cell):
@@ -52,38 +53,9 @@ def _cluster(n_atoms=8, spread=1.8, seed=20260810):
     return np.random.default_rng(seed).uniform(0.0, spread, size=(n_atoms, 3))
 
 
-TRICLINIC = np.array([[3.1, 0.2, 0.1], [0.9, 2.8, -0.2], [0.4, -0.3, 3.3]])
-HEXAGONAL_SLAB = np.array([[3.0, 0.0, 0.0], [1.5, 2.598, 0.0], [0.0, 0.0, 0.0]])
-
-CASES = {
-    "triclinic": (_cluster(5, 2.5, 1), 3.2, (True, True, True), TRICLINIC),
-    "cell_smaller_than_cutoff": (
-        np.zeros((1, 3)),
-        3.0,
-        (True, True, True),
-        np.eye(3) * 1.5,
-    ),
-    "aperiodic_cluster": (_cluster(), 2.0, (False, False, False), None),
-    "mixed_pbc_with_vacuum": (
-        _cluster(6, 2.0, 2),
-        3.5,
-        (True, True, False),
-        np.array([[3.0, 0.0, 0.0], [1.5, 2.598, 0.0], [0.0, 0.0, 12.0]]),
-    ),
-    "mixed_pbc_zero_vacuum_row": (
-        _cluster(6, 2.0, 3),
-        3.5,
-        (True, True, False),
-        HEXAGONAL_SLAB,
-    ),
-    "mixed_pbc_one_axis": (
-        _cluster(4, 2.0, 4),
-        3.0,
-        (True, False, False),
-        np.eye(3) * 2.7,
-    ),
-    "zero_edges": (np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]]), 2.0, None, None),
-}
+TRICLINIC = CONFORMANCE_CASES["triclinic"][3]
+HEXAGONAL_SLAB = CONFORMANCE_CASES["mixed_pbc_zero_vacuum_row"][3]
+CASES = CONFORMANCE_CASES
 
 
 @pytest.fixture(params=sorted(CASES), name="case")
@@ -327,7 +299,7 @@ def test_only_the_search_box_is_sized_from_the_extent():
 
     from mace_core.neighbors import all_pairs, matscipy_backend, neighborhood
 
-    assert "search_geometry(" in inspect.getsource(neighborhood.get_neighborhood)
+    assert "search_geometry(" in inspect.getsource(neighborhood._search_input)
     for module in (all_pairs, matscipy_backend, neighborhood):
         source = inspect.getsource(module)
         assert "2 * cutoff" not in source, module.__name__
@@ -361,22 +333,18 @@ def test_an_unregistered_name_is_refused_with_the_registered_ones():
         get_neighbor_backend("cell_list_on_the_moon")
 
 
-def _install(path, distribution, entry_point):
+def _install(path, monkeypatch, distribution, entry_point):
     """A distribution whose metadata declares one neighbour backend."""
-    info = path / f"{distribution}-1.0.dist-info"
-    info.mkdir()
-    (info / "METADATA").write_text(
-        f"Metadata-Version: 2.1\nName: {distribution}\nVersion: 1.0\n"
+    install_distribution(
+        path, monkeypatch, distribution, {"mace.neighbor_backends": [entry_point]}
     )
-    (info / "entry_points.txt").write_text(f"[mace.neighbor_backends]\n{entry_point}\n")
 
 
 def test_two_distributions_registering_different_backends_under_one_name_raise(
     tmp_path, monkeypatch
 ):
-    _install(tmp_path, "first_neighbors", "duplicate = first:Backend")
-    _install(tmp_path, "second_neighbors", "duplicate = second:Backend")
-    monkeypatch.syspath_prepend(str(tmp_path))
+    _install(tmp_path, monkeypatch, "first_neighbors", "duplicate = first:Backend")
+    _install(tmp_path, monkeypatch, "second_neighbors", "duplicate = second:Backend")
     with pytest.raises(DuplicateNeighborBackendError, match="duplicate"):
         available_neighbor_backends()
     with pytest.raises(DuplicateNeighborBackendError, match="duplicate"):
@@ -385,9 +353,8 @@ def test_two_distributions_registering_different_backends_under_one_name_raise(
 
 def test_two_identical_registrations_are_one(tmp_path, monkeypatch):
     target = "pairs = mace_core.neighbors.all_pairs:AllPairsBackend"
-    _install(tmp_path, "first_neighbors", target)
-    _install(tmp_path, "second_neighbors", target)
-    monkeypatch.syspath_prepend(str(tmp_path))
+    _install(tmp_path, monkeypatch, "first_neighbors", target)
+    _install(tmp_path, monkeypatch, "second_neighbors", target)
     names = [backend.name for backend in available_neighbor_backends()]
     assert names.count("pairs") == 1
     assert isinstance(get_neighbor_backend("pairs"), AllPairsBackend)
@@ -409,15 +376,9 @@ def test_a_backend_registered_through_an_entry_point_is_discovered(
             """
         )
     )
-    distribution = tmp_path / "dummy_neighbors-1.0.dist-info"
-    distribution.mkdir()
-    (distribution / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: dummy-neighbors\nVersion: 1.0\n"
+    _install(
+        tmp_path, monkeypatch, "dummy_neighbors", "dummy = dummy_neighbors:DummyBackend"
     )
-    (distribution / "entry_points.txt").write_text(
-        "[mace.neighbor_backends]\ndummy = dummy_neighbors:DummyBackend\n"
-    )
-    monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, "dummy_neighbors", raising=False)
 
     assert "dummy" in {backend.name for backend in available_neighbor_backends()}
@@ -438,8 +399,9 @@ def test_a_backend_returning_malformed_edges_is_refused():
 def _register_module(path, monkeypatch, name, source):
     """A module and a distribution registering ``name`` as its ``Backend``."""
     (path / f"{name}_neighbors.py").write_text(textwrap.dedent(source))
-    _install(path, f"{name}_neighbors", f"{name} = {name}_neighbors:Backend")
-    monkeypatch.syspath_prepend(str(path))
+    _install(
+        path, monkeypatch, f"{name}_neighbors", f"{name} = {name}_neighbors:Backend"
+    )
     monkeypatch.delitem(sys.modules, f"{name}_neighbors", raising=False)
 
 
@@ -573,3 +535,18 @@ def test_a_missing_matscipy_names_the_extra_to_install(monkeypatch):
     monkeypatch.delitem(sys.modules, "mace_core.neighbors.matscipy_backend")
     with pytest.raises(ImportError, match=r"mace-core\[matscipy\]"):
         importlib.import_module("mace_core.neighbors.matscipy_backend")
+
+
+def test_a_batched_search_returning_too_few_lists_is_refused():
+    class Short(AllPairsBackend):
+        def search_batch(self, positions, cutoff, geometries):
+            return [self.search(positions[0], cutoff, geometries[0])]
+
+    structures = [(_cluster(3), None, None), (_cluster(4), None, None)]
+    with pytest.raises(ValueError, match="1 results for 2 structures"):
+        get_neighborhoods(structures, 2.0, backend=Short())
+    found = get_neighborhoods(structures, 2.0, backend=AllPairsBackend())
+    assert [n.edge_index.shape[1] for n in found] == [
+        get_neighborhood(p, 2.0, backend=AllPairsBackend()).edge_index.shape[1]
+        for p, _, _ in structures
+    ]

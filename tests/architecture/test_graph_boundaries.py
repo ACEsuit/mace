@@ -9,7 +9,10 @@ Three rules of the flat graph contract that only a whole-tree scan can hold:
 * the host values of a batch live in ``GraphInfo``, read outside compiled
   regions only, so no module that defines a ``forward`` names ``GraphInfo``,
   ``PaddingInfo`` or ``structure_sizes``. A compiled frame would guard on
-  their values and recompile per batch.
+  their values and recompile per batch;
+* batch requirements, edge order included, are resolved and built where
+  batches are built, so no module that defines a ``forward`` names the
+  functions that plan, build or join them, or sorts.
 
 The scan is over syntax trees, so docstrings do not count.
 """
@@ -24,6 +27,18 @@ PACKAGES = REPO_ROOT / "packages"
 
 BOUNDARY_ONLY = frozenset({"check_layout", "check_batch_invariants"})
 HOST_VALUES = frozenset({"GraphInfo", "PaddingInfo", "structure_sizes"})
+BATCH_BUILDING = frozenset(
+    {
+        "apply_batch_requirements",
+        "argsort",
+        "build_requirements",
+        "edge_order_for",
+        "join_device_edges",
+        "plan_edges",
+        "resolve_neighbor_provider",
+        "sort",
+    }
+)
 
 #: The modules allowed to name a batch check: the graph contract itself, and
 #: the collation and padding that produce a batch.
@@ -33,7 +48,9 @@ CHECKING_MODULES = frozenset(
         "packages/mace-core/src/mace_core/graph/collate.py",
         "packages/mace-core/src/mace_core/graph/validation.py",
         "packages/mace-torch/src/mace_torch/graph/collate.py",
+        "packages/mace-torch/src/mace_torch/graph/device_edges.py",
         "packages/mace-torch/src/mace_torch/graph/padding.py",
+        "packages/mace-torch/src/mace_torch/neighbors/conformance.py",
     }
 )
 
@@ -115,4 +132,18 @@ def test_no_forward_reads_a_host_value():
     assert not offenders, (
         f"{offenders}: a forward reads a host value. Branch on GraphInfo outside "
         f"the compiled region."
+    )
+
+
+def test_no_forward_builds_a_batch_requirement_or_sorts():
+    offenders = []
+    for path in _sources():
+        source = path.read_text(encoding="utf-8")
+        hits = names_used(source) & BATCH_BUILDING
+        if _defines_forward(ast.parse(source)) and hits:
+            offenders.append(f"{path.relative_to(REPO_ROOT)}: {sorted(hits)}")
+    assert not offenders, (
+        f"{offenders}: a forward plans, builds or joins a batch requirement, or "
+        f"sorts. Declare the edge order the backend reads and let the batch "
+        f"builders complete it."
     )

@@ -9,9 +9,11 @@ import dataclasses
 import json
 import subprocess
 import sys
+from typing import ClassVar
 
 import numpy as np
 import pytest
+from mace_core.batch import BatchRequirement
 from mace_core.data import Configuration
 from mace_core.graph import (
     EDGE_KEYS,
@@ -148,6 +150,57 @@ def _born_charges():
 SCALAR_PER_STRUCTURE = FieldSpec(shape=("n_graphs",), dtype="float")
 
 
+@dataclasses.dataclass(frozen=True)
+class Single(BatchRequirement):
+    """A requirement building one per-structure field, named as asked."""
+
+    kind: ClassVar[str] = "test_single"
+    field_prefix: ClassVar[str] = "spin"
+
+    name: str = "spin_extra"
+
+    def fields(self):
+        return {self.name: SCALAR_PER_STRUCTURE}
+
+
+@dataclasses.dataclass(frozen=True)
+class Pairs(BatchRequirement):
+    """A requirement with an own dimension: pairs of atoms and their lengths."""
+
+    kind: ClassVar[str] = "test_pairs"
+    field_prefix: ClassVar[str] = "pairs"
+
+    def fields(self):
+        return {
+            "pairs_index": FieldSpec(shape=(2, "pairs:count"), dtype="int64"),
+            "pairs_length": FieldSpec(shape=("pairs:count",), dtype="float"),
+        }
+
+    def own_dims(self):
+        return {"pairs:count": 1}
+
+
+@dataclasses.dataclass(frozen=True)
+class Marks(BatchRequirement):
+    """A requirement building one field per node and one per structure."""
+
+    kind: ClassVar[str] = "test_marks"
+    field_prefix: ClassVar[str] = "marks"
+
+    def fields(self):
+        return {
+            "marks_node": FieldSpec(shape=("n_nodes",), dtype="float"),
+            "marks_graph": FieldSpec(shape=("n_graphs",), dtype="float"),
+        }
+
+
+def _declared(kind, name):
+    """``name`` declared as a field of ``kind``, as layout keyword arguments."""
+    if kind == "requirements":
+        return {"requirements": [Single(name)]}
+    return {kind: {name: SCALAR_PER_STRUCTURE}}
+
+
 # --- the structural core ---------------------------------------------------------
 
 
@@ -233,21 +286,27 @@ def test_a_cutoff_that_is_not_a_positive_finite_distance_is_refused(cutoff):
 
 
 @pytest.mark.parametrize("name", sorted(GRAPH_CORE))
-@pytest.mark.parametrize(
-    "kind", ["inputs", "features", "targets", "requirement_fields"]
-)
+@pytest.mark.parametrize("kind", ["inputs", "features", "targets", "requirements"])
 def test_a_declared_name_colliding_with_the_core_is_refused(name, kind):
     with pytest.raises(ValueError, match="named like a key of the graph core"):
-        _layout(**{kind: {name: SCALAR_PER_STRUCTURE}})
+        _layout(**_declared(kind, name))
 
 
-@pytest.mark.parametrize("name", ["energy_present", "spin_present", "spin_weight"])
 @pytest.mark.parametrize(
-    "kind", ["inputs", "features", "targets", "requirement_fields"]
+    ("name", "kind"),
+    [
+        *(
+            (name, kind)
+            for name in ("energy_present", "spin_present", "spin_weight")
+            for kind in ("inputs", "features", "targets")
+        ),
+        ("spin_present", "requirements"),
+        ("spin_weight", "requirements"),
+    ],
 )
 def test_a_declared_name_ending_like_a_flag_or_a_weight_is_refused(name, kind):
     with pytest.raises(ValueError, match="presence flag or a loss weight"):
-        _layout(**{kind: {name: SCALAR_PER_STRUCTURE}})
+        _layout(**_declared(kind, name))
 
 
 @pytest.mark.parametrize("name", ["", "  "])
@@ -267,18 +326,15 @@ def test_a_target_named_like_the_structure_weight_is_refused():
     [
         ("inputs", "features"),
         ("inputs", "targets"),
-        ("inputs", "requirement_fields"),
+        ("inputs", "requirements"),
         ("features", "targets"),
-        ("features", "requirement_fields"),
-        ("targets", "requirement_fields"),
+        ("features", "requirements"),
+        ("targets", "requirements"),
     ],
 )
 def test_a_name_declared_as_two_kinds_of_field_is_refused(first, second):
     with pytest.raises(ValueError, match="declared twice"):
-        _layout(
-            **{first: {"spin": SCALAR_PER_STRUCTURE}},
-            **{second: {"spin": SCALAR_PER_STRUCTURE}},
-        )
+        _layout(**_declared(first, "spin_extra"), **_declared(second, "spin_extra"))
 
 
 def test_a_name_declared_twice_is_refused_whatever_the_order():
@@ -344,7 +400,6 @@ def test_a_layout_round_trips_through_json():
         inputs=[TOTAL_SPIN],
         features={"spin_state": ("atom", ()), "phase": ("graph", (4,))},
         targets=[ENERGY, _born_charges()],
-        requirement_fields={"pairs": FieldSpec(shape=(2, "n_pairs"), dtype="int64")},
     )
     assert GraphLayout.model_validate_json(layout.model_dump_json()) == layout
 
@@ -1139,11 +1194,7 @@ def test_an_embedding_feature_is_checked_on_its_declared_shape():
 
 # --- batch-requirement fields ---------------------------------------------------------
 
-REQUIRED = {
-    "pair_index": FieldSpec(shape=(2, "n_pairs"), dtype="int64"),
-    "pair_length": FieldSpec(shape=("n_pairs",), dtype="float"),
-}
-WITH_REQUIREMENTS = _with(LAYOUT, requirement_fields=REQUIRED)
+WITH_REQUIREMENTS = _with(LAYOUT, requirements=[Pairs(), Marks()])
 
 
 def test_a_batch_before_its_requirement_fields_are_built_passes(batch):
@@ -1153,50 +1204,52 @@ def test_a_batch_before_its_requirement_fields_are_built_passes(batch):
 
 def test_a_batch_with_its_requirement_fields_built_passes(batch):
     graph, _, info = batch
-    graph["pair_index"] = np.zeros((2, 4), dtype=np.int64)
-    graph["pair_length"] = np.zeros(4)
+    graph["pairs_index"] = np.zeros((2, 4), dtype=np.int64)
+    graph["pairs_length"] = np.zeros(4)
+    check_layout(graph, WITH_REQUIREMENTS, info)
+
+
+def test_a_batch_with_one_requirement_built_and_the_other_not_passes(batch):
+    """Each requirement's fields come together, and a requirement whose reads
+    the batch does not carry yet is built later."""
+    graph, _, info = batch
+    graph["marks_node"] = np.zeros(info.num_nodes)
+    graph["marks_graph"] = np.zeros(info.num_graphs)
     check_layout(graph, WITH_REQUIREMENTS, info)
 
 
 def test_a_batch_with_its_requirement_fields_partly_built_is_refused(batch):
     graph, _, info = batch
-    graph["pair_index"] = np.zeros((2, 4), dtype=np.int64)
-    with pytest.raises(GraphValidationError, match="pair_length"):
+    graph["pairs_index"] = np.zeros((2, 4), dtype=np.int64)
+    with pytest.raises(GraphValidationError, match="pairs_length"):
         check_layout(graph, WITH_REQUIREMENTS, info)
 
 
 def test_a_requirement_dimension_bound_twice_with_different_sizes_is_refused(batch):
     graph, _, info = batch
-    graph["pair_index"] = np.zeros((2, 4), dtype=np.int64)
-    graph["pair_length"] = np.zeros(5)
-    with pytest.raises(GraphValidationError, match="'pair_length' has shape"):
+    graph["pairs_index"] = np.zeros((2, 4), dtype=np.int64)
+    graph["pairs_length"] = np.zeros(5)
+    with pytest.raises(GraphValidationError, match="'pairs_length' has shape"):
         check_layout(graph, WITH_REQUIREMENTS, info)
 
 
 def test_a_requirement_field_of_the_wrong_rank_is_named(batch):
     graph, _, info = batch
-    graph["pair_index"] = np.zeros((2, 4, 2), dtype=np.int64)
-    graph["pair_length"] = np.zeros(4)
-    with pytest.raises(GraphValidationError, match="'pair_index' has shape"):
+    graph["pairs_index"] = np.zeros((2, 4, 2), dtype=np.int64)
+    graph["pairs_length"] = np.zeros(4)
+    with pytest.raises(GraphValidationError, match="'pairs_index' has shape"):
         check_layout(graph, WITH_REQUIREMENTS, info)
 
 
 @pytest.mark.parametrize(
     ("key", "value"),
-    [("pair_length", np.zeros(2)), ("node_mark", np.zeros(3)), ("graph_mark", 1.0)],
+    [("pairs_length", np.zeros(2)), ("marks_node", np.zeros(3)), ("marks_graph", 1.0)],
 )
 def test_a_sample_carrying_a_requirement_field_is_refused_by_collation(key, value):
     """Requirement fields are built on the collated batch, so collation
     refuses one a sample already carries rather than stacking it."""
-    layout = _with(
-        LAYOUT,
-        requirement_fields={
-            **REQUIRED,
-            "node_mark": FieldSpec(shape=("n_nodes",), dtype="float"),
-            "graph_mark": FieldSpec(shape=("n_graphs",), dtype="float"),
-        },
-    )
-    sample, _ = _sample(_water(), layout)
+    layout = WITH_REQUIREMENTS
+    sample, _ = _sample(_water(), LAYOUT)
     sample[key] = value
     with pytest.raises(ValueError, match=f"carries '{key}', a batch-requirement"):
         collate([sample], layout)

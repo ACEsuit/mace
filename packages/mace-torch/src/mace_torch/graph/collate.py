@@ -30,7 +30,8 @@ from mace_core.graph import (
 )
 from mace_core.graph.collate import sample_keys
 from mace_core.graph.schema import EDGE_LEVEL, FLOAT, NODE_LEVEL, FieldSpec
-from mace_core.neighbors import NeighborList, NeighborListBackend, get_neighborhood
+from mace_core.neighbors import NeighborListBackend, get_neighborhoods
+from mace_core.neighbors.neighborhood import StructureSearchError
 
 __all__ = ["build_batch", "collate", "collate_targets"]
 
@@ -50,13 +51,20 @@ _HOST = torch.device("cpu")
 _FIXED_DTYPES = {"int64": torch.int64, "bool": torch.bool}
 
 
-def _as_tensor(value: Any, spec: FieldSpec, float_dtype: torch.dtype) -> torch.Tensor:
-    """A host tensor in the dtype ``spec`` declares, as the numpy reference
-    casts it. A value that is not a tensor goes through numpy first, so a
-    Python float is read as float64, never at the process default dtype."""
+def as_tensor(
+    value: Any,
+    spec: FieldSpec,
+    float_dtype: torch.dtype,
+    device: torch.device = _HOST,
+) -> torch.Tensor:
+    """A tensor on ``device`` in the dtype ``spec`` declares, as the numpy
+    reference casts it. A value that is not a tensor goes through numpy first,
+    so a Python float is read as float64, never at the process default dtype.
+    Collation builds on the host; requirement fields go to the batch's device.
+    """
     if not isinstance(value, torch.Tensor):
         value = np.asarray(value)
-    tensor = torch.as_tensor(value, device=_HOST)
+    tensor = torch.as_tensor(value, device=device)
     return tensor.to(float_dtype if spec.dtype == FLOAT else _FIXED_DTYPES[spec.dtype])
 
 
@@ -103,12 +111,12 @@ def collate(
         ValueError: as :func:`mace_core.graph.collate` does.
     """
     fields = layout.graph_fields()
-    keys = sample_keys(samples, fields, layout.requirement_fields)
+    keys = sample_keys(samples, fields, layout.requirement_fields())
     dtype = _float_dtype(layout)
     node_counts = [len(sample["positions"]) for sample in samples]
     batch: dict[str, torch.Tensor] = {}
     for key in keys:
-        tensors = [_as_tensor(sample[key], fields[key], dtype) for sample in samples]
+        tensors = [as_tensor(sample[key], fields[key], dtype) for sample in samples]
         if key == "edge_index":
             offset, shifted = 0, []
             for tensor, count in zip(tensors, node_counts, strict=True):
@@ -154,7 +162,7 @@ def collate_targets(
     dtype = _float_dtype(layout)
     batch = {
         key: _join(
-            [_as_tensor(sample[key], fields[key], dtype) for sample in samples],
+            [as_tensor(sample[key], fields[key], dtype) for sample in samples],
             fields[key],
         )
         for key in keys
@@ -172,10 +180,12 @@ def build_batch(
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], GraphInfo]:
     """Parsed structures to one batched graph dict, its targets and its info.
 
-    ``neighbor_backend`` searches every structure at the layout's cutoff. The
-    caller resolves it once, with
-    :func:`~mace_torch.neighbors.resolve_neighbor_backend` from its
-    ``neighbor_list`` section, and passes the same object to every batch.
+    ``neighbor_backend`` searches every structure at the layout's cutoff, in
+    one ``search_batch`` call when it has one. The caller resolves it once, with
+    :func:`~mace_torch.neighbors.resolve_neighbor_provider` from its
+    ``neighbor_list`` section, and passes the same host provider to every
+    batch; a provider whose edges stay on its device goes through
+    :func:`~mace_torch.graph.join_device_edges` instead.
     ``check`` is :func:`collate`'s: a caller that pads next turns it off.
 
     Raises:
@@ -183,31 +193,24 @@ def build_batch(
             the structure the neighbour search refuses.
         ValueError: as :func:`collate` does.
     """
-    pairs = []
-    for index, configuration in enumerate(configurations):
-        source = f"batch position {index}"
-        neighbors = _search(configuration, source, layout, neighbor_backend)
-        pairs.append(graph_sample(configuration, neighbors, layout, source=source))
+    try:
+        found = get_neighborhoods(
+            [(c.positions, c.pbc, c.cell) for c in configurations],
+            layout.cutoff,
+            backend=neighbor_backend,
+        )
+    except StructureSearchError as error:
+        raise SampleError(
+            f"the structure from batch position {error.index}: {error}"
+        ) from None
+    pairs = [
+        graph_sample(configuration, neighbors, layout, source=f"batch position {index}")
+        for index, (configuration, neighbors) in enumerate(
+            zip(configurations, found, strict=True)
+        )
+    ]
     graph, info = collate(
         [graph for graph, _ in pairs], layout, device=device, check=check
     )
     targets = collate_targets([targets for _, targets in pairs], layout, device=device)
     return graph, targets, info
-
-
-def _search(
-    configuration: Configuration,
-    source: str,
-    layout: GraphLayout,
-    backend: NeighborListBackend,
-) -> NeighborList:
-    try:
-        return get_neighborhood(
-            configuration.positions,
-            layout.cutoff,
-            pbc=configuration.pbc,
-            cell=configuration.cell,
-            backend=backend,
-        )
-    except ValueError as error:
-        raise SampleError(f"the structure from {source}: {error}") from None
