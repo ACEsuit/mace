@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import os
 import zlib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping
 from itertools import accumulate
 from pathlib import Path
 from typing import Any
@@ -38,9 +38,9 @@ from ase.calculators.singlepoint import SinglePointCalculator
 from ase.db.row import AtomsRow
 from ase.io.jsonio import decode
 
-from mace_core.data.backend import REQUIRED_LABELS, DataBackend, DataBackendError
+from mace_core.data.backend import REQUIRED_LABELS, DataBackendError
 from mace_core.data.backends.parts import iterate_by_index, locate_in_parts
-from mace_core.data.configuration import DEFAULT_HEAD, MATRIX_PROPERTIES, Configuration
+from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
 from mace_core.data.xyz import RESERVED_CALCULATOR_KEYS, configuration_from_atoms
 
@@ -136,8 +136,8 @@ def _atoms_from_row(row: Mapping[str, Any], row_id: int) -> Atoms:
     return atoms
 
 
-def _files_with_suffix(directory: Path, suffixes: Sequence[str]) -> list[Path]:
-    """The visible files of ``directory`` with one of ``suffixes``, sorted.
+def _database_files(directory: Path) -> list[Path]:
+    """The visible database files of ``directory``, sorted.
 
     A name starting with a dot is skipped, as ``glob`` skips it: copying onto
     some volumes leaves sidecars such as ``._data.aselmdb`` that are not data.
@@ -147,66 +147,8 @@ def _files_with_suffix(directory: Path, suffixes: Sequence[str]) -> list[Path]:
         for child in directory.iterdir()
         if child.is_file()
         and not child.name.startswith(".")
-        and child.suffix.lower() in suffixes
+        and child.suffix.lower() in _SUFFIXES
     )
-
-
-def _row_by_row(name: str, value: Any) -> Any:
-    """A stress or virial of nine numbers as the matrix, row by row.
-
-    The frozen reader's consumer read such a value row by row, and ase keeps
-    nine numbers read from an XYZ file flat, so a corpus written from one holds
-    them. Any other name or shape comes back as it is.
-    """
-    if name in MATRIX_PROPERTIES and np.shape(value) == (9,):
-        return np.asarray(value).reshape(3, 3)
-    return value
-
-
-def _require_each_part_labelled(
-    backend: DataBackend,
-    parts: Sequence[Path],
-    ends: Sequence[int],
-    file_keys: Mapping[str, str],
-    *,
-    structure: str,
-) -> None:
-    """Refuse a dataset that is empty, or one of whose parts starts unlabelled.
-
-    A part is labelled uniformly, and a mis-pointed key shows on its first
-    structure, so only that one is read. An empty part is skipped.
-
-    Args:
-        backend: The dataset, already opened.
-        parts: Its parts in reading order, one per entry of ``ends``.
-        ends: The running totals of the parts' lengths.
-        file_keys: Convention name to the key it was read from, per declared
-            label; an error names the keys.
-        structure: What one structure of this format is called in a message.
-
-    Raises:
-        DataBackendError: if the dataset holds nothing, or a part's first
-            structure carries none of :data:`REQUIRED_LABELS`.
-    """
-    if not len(backend):
-        raise DataBackendError(
-            backend.source,
-            reason=(
-                f"it holds no {structure}. Pass require_labels=False to open it empty."
-            ),
-        )
-    names = [name for name in REQUIRED_LABELS if name in file_keys]
-    for part, start, end in zip(parts, [0, *ends[:-1]], ends, strict=True):
-        if start == end:
-            continue
-        if not any(backend[start].is_labelled(name) for name in names):
-            raise DataBackendError(
-                backend.source,
-                start,
-                f"the first {structure} of {str(part)!r} carries none of "
-                f"{[file_keys[name] for name in names]}. Pass "
-                f"require_labels=False to open it unlabelled.",
-            )
 
 
 def _databases(source: str) -> list[Path]:
@@ -218,7 +160,7 @@ def _databases(source: str) -> list[Path]:
             )
         path = Path(part).resolve()
         if path.is_dir():
-            found = _files_with_suffix(path, _SUFFIXES)
+            found = _database_files(path)
             if not found:
                 raise DataBackendError(
                     part, reason=f"the directory holds no {' or '.join(_SUFFIXES)} file"
@@ -228,6 +170,15 @@ def _databases(source: str) -> list[Path]:
             paths.append(path)
         else:
             raise DataBackendError(part, reason="no such file or directory")
+    repeated = sorted({str(path) for path in paths if paths.count(path) > 1})
+    if repeated:
+        raise DataBackendError(
+            source,
+            reason=(
+                f"{repeated} are named more than once, so their rows would be read "
+                f"twice. Name each database once."
+            ),
+        )
     return paths
 
 
@@ -274,7 +225,7 @@ class ASEDBBackend:
                 if path.suffix.lower() not in _SUFFIXES:
                     return False
             elif path.is_dir():
-                if not _files_with_suffix(path, _SUFFIXES):
+                if not _database_files(path):
                     return False
             else:
                 return False
@@ -322,13 +273,28 @@ class ASEDBBackend:
             text, databases, row_ids, key_spec, head, dict(config_type_weights or {})
         )
         if require_labels:
-            _require_each_part_labelled(
-                backend,
-                databases,
-                backend._ends,
-                key_spec.graph_keys | key_spec.atom_keys,
-                structure="row",
-            )
+            if not len(backend):
+                raise DataBackendError(
+                    text,
+                    reason=(
+                        "it holds no row. Pass require_labels=False to open it empty."
+                    ),
+                )
+            keys = key_spec.graph_keys | key_spec.atom_keys
+            labels = [name for name in REQUIRED_LABELS if name in keys]
+            for path, start, end in zip(
+                databases, [0, *backend._ends[:-1]], backend._ends, strict=True
+            ):
+                if start == end:
+                    continue
+                if not any(backend[start].is_labelled(name) for name in labels):
+                    raise DataBackendError(
+                        text,
+                        start,
+                        f"the first row of {str(path)!r} carries none of "
+                        f"{[keys[name] for name in labels]}. Pass "
+                        f"require_labels=False to open it unlabelled.",
+                    )
         return backend
 
     def __len__(self) -> int:
@@ -343,13 +309,8 @@ class ASEDBBackend:
                 row = _stored(transaction, str(row_id))
             if row is None:
                 raise KeyError(f"row {row_id} is missing")
-            atoms = _atoms_from_row(row, row_id)
-            for name in MATRIX_PROPERTIES & set(self._key_spec.graph_keys):
-                key = self._key_spec.graph_keys[name]
-                if key in atoms.info:
-                    atoms.info[key] = _row_by_row(name, atoms.info[key])
             return configuration_from_atoms(
-                atoms,
+                _atoms_from_row(row, row_id),
                 self._key_spec,
                 config_type_weights=self._config_type_weights,
                 head_name=self._head,
