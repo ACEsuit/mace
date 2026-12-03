@@ -347,3 +347,27 @@ def test_the_writer_refuses_a_backend_that_cannot_search_before_writing(tmp_path
             neighbor_list=NeighborListConfig(kind=kind),
         )
     assert not directory.exists()
+
+
+def test_a_shard_searched_at_another_cutoff_than_its_manifest_is_refused(tmp_path):
+    """Shards put under another preparation's manifest: a list searched at a
+    smaller cutoff lacks pairs the manifest's cutoff promises."""
+    directory = _stored(tmp_path)
+    manifest = json.loads((directory / MANIFEST_NAME).read_text())
+    manifest["cutoff"] = CUTOFF + 1.0
+    for shard in manifest["shards"]:
+        shard["neighbors"]["cutoff"] = CUTOFF + 1.0
+    (directory / MANIFEST_NAME).write_text(json.dumps(manifest))
+    backend = _open(directory)
+    with pytest.raises(DataBackendError, match="searched at"):
+        backend.stored_neighbors(0)
+
+
+def test_each_shard_records_the_cutoff_its_lists_were_searched_at(tmp_path):
+    directory = _stored(tmp_path)
+    with h5py.File(directory / "shard_0.h5", "r") as shard:
+        assert shard.attrs["neighbor_cutoff"] == CUTOFF
+    plain = tmp_path / "plain"
+    write_shards(_cases(), plain, shard_size=2, key_spec=KEY_SPEC)
+    with h5py.File(plain / "shard_0.h5", "r") as shard:
+        assert "neighbor_cutoff" not in shard.attrs
