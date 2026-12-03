@@ -11,6 +11,7 @@ single shard file is part of a dataset and not one, so nothing claims it.
 
 from __future__ import annotations
 
+import os
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from itertools import accumulate
@@ -82,7 +83,10 @@ class _OpenFiles:
     open, so a dataset of many shards, read by several loader workers, stays
     within the process's limit on open files.
 
-    Open files cannot be pickled, so a pickled copy starts with none.
+    Open files cannot be pickled, so a pickled copy starts with none. A forked
+    process inherits them instead, and libhdf5 does not support using a file
+    across a fork, so a new process closes the inherited files, in its own copy
+    only, and opens its own.
 
     Args:
         capacity: How many files stay open.
@@ -91,6 +95,7 @@ class _OpenFiles:
     def __init__(self, capacity: int = 64) -> None:
         self._capacity = capacity
         self._open: OrderedDict[int, Any] = OrderedDict()
+        self._owner = os.getpid()
 
     def get(self, part: int, opener: Callable[[], Any]) -> Any:
         """The open file of ``part``, opened with ``opener`` if it is not.
@@ -98,6 +103,11 @@ class _OpenFiles:
         The least recently read file is closed when one more would exceed the
         capacity.
         """
+        if os.getpid() != self._owner:
+            for inherited in self._open.values():
+                inherited.close()
+            self._open.clear()
+            self._owner = os.getpid()
         handle = self._open.get(part)
         if handle is not None:
             self._open.move_to_end(part)
@@ -110,7 +120,11 @@ class _OpenFiles:
         return handle
 
     def __getstate__(self) -> dict[str, Any]:
-        return {"_capacity": self._capacity, "_open": OrderedDict()}
+        return {
+            "_capacity": self._capacity,
+            "_open": OrderedDict(),
+            "_owner": os.getpid(),
+        }
 
 
 class HDF5Backend:

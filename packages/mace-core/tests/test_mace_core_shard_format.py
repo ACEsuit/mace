@@ -21,6 +21,7 @@ from mace_core.data import (
     KeySpecification,
     open_dataset,
 )
+from mace_core.data.backends import hdf5 as hdf5_module
 from mace_core.data.backends.hdf5 import HDF5Backend
 from mace_core.data.backends.hdf5 import _OpenFiles as OpenFiles
 from mace_core.data_spec import (
@@ -28,10 +29,9 @@ from mace_core.data_spec import (
     SCHEMA_VERSION,
     ReadOptions,
     read_manifest,
+    shard_format,
     write_shards,
 )
-from mace_core.data_spec.shard_format import _ShardTask as ShardTask
-from mace_core.data_spec.shard_format import _write_shard as write_shard
 from mace_core_shard_fixtures import (
     ISOLATED_ATOM_ENERGIES,
     KEY_SPEC,
@@ -502,6 +502,23 @@ def test_the_least_recently_read_file_is_closed_first():
     assert pickle.loads(pickle.dumps(files)).get(5, lambda: Handle(5)).part == 5
 
 
+def test_a_forked_process_opens_its_own_files(monkeypatch):
+    """libhdf5 does not support a file used across a fork."""
+    closed = []
+
+    class Handle:
+        def close(self):
+            closed.append(self)
+
+    files = OpenFiles()
+    inherited = files.get(0, Handle)
+    monkeypatch.setattr(hdf5_module.os, "getpid", lambda: -1)
+    own = files.get(0, Handle)
+    assert own is not inherited
+    assert closed == [inherited]
+    assert files.get(0, Handle) is own
+
+
 def test_more_shards_than_stay_open_are_read_and_reread(tmp_path):
     many = [c for _ in range(14) for c in configurations()]
     write_shards(many, tmp_path / "many", shard_size=1, key_spec=KEY_SPEC)
@@ -529,21 +546,24 @@ def test_a_file_of_a_shards_name_is_refused_and_kept(tmp_path):
     assert (directory / "shard_2.h5").read_bytes() == b"someone else's file"
 
 
-def test_a_shard_is_never_written_over_a_file_it_did_not_create(tmp_path):
-    """The check before writing is not all that keeps a file intact."""
-    path = tmp_path / "shard_0.h5"
-    path.write_bytes(b"someone else's file")
-    task = ShardTask(
-        path=path,
-        start=0,
-        configurations=configurations()[:1],
-        property_names=KEY_SPEC.property_names(),
-        neighbor_cutoff=None,
-        neighbor_list=None,
-    )
-    with pytest.raises(FileExistsError):
-        write_shard(task)
-    assert path.read_bytes() == b"someone else's file"
+def test_a_manifest_another_writer_puts_here_is_kept(tmp_path, monkeypatch):
+    """Two writers in one directory: the one that finishes second removes its
+    own shards and leaves the other's manifest as it is."""
+    directory = tmp_path / "out"
+    write_all = shard_format._write_all
+
+    def finished_meanwhile(*args, **kwargs):
+        results = write_all(*args, **kwargs)
+        (directory / MANIFEST_NAME).write_text("the other writer's manifest")
+        return results
+
+    monkeypatch.setattr(shard_format, "_write_all", finished_meanwhile)
+    with pytest.raises(FileExistsError, match="another writer"):
+        write_shards(
+            configurations(), directory, shard_size=2, key_spec=KEY_SPEC, prefix="a"
+        )
+    assert sorted(path.name for path in directory.iterdir()) == [MANIFEST_NAME]
+    assert (directory / MANIFEST_NAME).read_text() == "the other writer's manifest"
 
 
 def test_an_integer_cutoff_is_a_length(tmp_path):
