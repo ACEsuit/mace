@@ -86,8 +86,8 @@ def test_close_releases_the_lmdb_environments_and_a_later_read_reopens_them(
 
 
 def test_two_backends_on_one_source_read_side_by_side(source):
-    """LMDB refuses to open one file twice in a process; the backends share
-    the environment."""
+    """Two openings of one dataset read independently; for LMDB, which refuses
+    to open a file twice in a process, they share one environment."""
     path, name, _ = source
     one, two = _open(path, name), _open(path, name)
     assert np.array_equal(one[1].positions, two[1].positions)
@@ -139,17 +139,6 @@ def test_no_backend_imports_a_framework(source):
 
 
 # A corrupt entry, per format. Each names the file and the index it failed at.
-
-
-def test_a_corrupt_v2_structure_raises_naming_the_shard_and_index(tmp_path):
-    directory = write_prepared(tmp_path)
-    with h5py.File(directory / "train_1.h5", "a") as shard:
-        del shard["configs/1/positions"]
-    backend = _open(str(directory), "hdf5")
-    assert backend[2].is_labelled("energy")
-    with pytest.raises(DataBackendError, match=r"train_1.h5") as error:
-        backend[3]
-    assert error.value.index == 3
 
 
 def test_a_v2_shard_that_is_not_hdf5_raises_naming_it(tmp_path):
@@ -398,8 +387,40 @@ def test_a_structure_error_names_the_dataset_and_its_index(tmp_path):
     assert "structure 1 of" in str(error.value) and "train_1.h5" in str(error.value)
 
 
-def test_lmdb_reads_a_nine_number_stress_row_by_row(tmp_path):
-    """The frozen reader's consumer read nine numbers as the matrix, row by row."""
+def test_a_hidden_sidecar_in_an_lmdb_directory_is_not_a_database(tmp_path):
+    """Copying onto some volumes leaves ``._`` sidecars beside each file."""
+    directory = tmp_path / "corpus"
+    directory.mkdir()
+    write_lmdb(directory / "data.aselmdb", [lmdb_row(a) for a in lmdb_atoms(2, 1)])
+    (directory / "._data.aselmdb").write_bytes(b"AppleDouble")
+    assert ASEDBBackend.sniff(str(directory))
+    assert len(_open(str(directory), "lmdb")) == 2
+
+
+def test_a_database_named_twice_is_refused(tmp_path):
+    """Its rows would be read twice."""
+    directory = tmp_path / "corpus"
+    directory.mkdir()
+    path = directory / "data.aselmdb"
+    write_lmdb(path, [lmdb_row(atoms) for atoms in lmdb_atoms(2, 1)])
+    for source in (f"{path}:{path}", f"{path}:{directory}"):
+        with pytest.raises(DataBackendError, match="named more than once"):
+            _open(source, "lmdb")
+
+
+def test_an_empty_database_between_labelled_ones_is_skipped(tmp_path):
+    first, empty, last = (tmp_path / f"{name}.aselmdb" for name in ("a", "b", "c"))
+    write_lmdb(first, [lmdb_row(atoms) for atoms in lmdb_atoms(1, 1)])
+    write_lmdb(empty, [])
+    write_lmdb(last, [lmdb_row(atoms) for atoms in lmdb_atoms(2, 2)])
+    backend = _open(f"{first}:{empty}:{last}", "lmdb")
+    assert len(backend) == 3
+    assert backend[1].is_labelled("energy")
+
+
+def test_lmdb_refuses_a_nine_number_stress_as_the_xyz_parser_does(tmp_path):
+    """One parser for both formats: nine numbers do not say whether they were
+    written row by row, so the configuration refuses them."""
     from ase import Atoms
     from ase.calculators.singlepoint import SinglePointCalculator
 
@@ -409,15 +430,5 @@ def test_lmdb_reads_a_nine_number_stress_row_by_row(tmp_path):
     row["data"] = {"REF_stress": list(range(9))}
     path = tmp_path / "stress9.aselmdb"
     write_lmdb(path, [row])
-    stress = _open(str(path), "lmdb")[0].properties["stress"]
-    assert np.array_equal(stress, np.arange(9.0).reshape(3, 3))
-
-
-def test_a_hidden_sidecar_in_an_lmdb_directory_is_not_a_database(tmp_path):
-    """Copying onto some volumes leaves ``._`` sidecars beside each file."""
-    directory = tmp_path / "corpus"
-    directory.mkdir()
-    write_lmdb(directory / "data.aselmdb", [lmdb_row(a) for a in lmdb_atoms(2, 1)])
-    (directory / "._data.aselmdb").write_bytes(b"AppleDouble")
-    assert ASEDBBackend.sniff(str(directory))
-    assert len(_open(str(directory), "lmdb")) == 2
+    with pytest.raises(DataBackendError, match="A flat list of nine is refused"):
+        _open(str(path), "lmdb", require_labels=False)[0]

@@ -21,7 +21,8 @@ from mace_core.data import (
     KeySpecification,
     open_dataset,
 )
-from mace_core.data.backends.hdf5 import HDF5Backend, OpenFiles
+from mace_core.data.backends.hdf5 import HDF5Backend
+from mace_core.data.backends.hdf5 import _OpenFiles as OpenFiles
 from mace_core.data_spec import (
     MANIFEST_NAME,
     SCHEMA_VERSION,
@@ -513,3 +514,32 @@ def test_orphaned_shards_are_claimed_by_no_backend(tmp_path):
     (directory / MANIFEST_NAME).unlink()
     with pytest.raises(DataBackendNotAvailableError, match="no dataset backend"):
         open_dataset(directory, key_spec=KEY_SPEC)
+
+
+def test_a_failed_write_keeps_a_file_it_did_not_write(tmp_path):
+    directory = tmp_path / "out"
+    directory.mkdir()
+    (directory / "shard_2.h5").write_bytes(b"someone else's file")
+    items = configurations()
+    items[0].properties["label"] = [object()]
+    with pytest.raises(ValueError, match="structure 0"):
+        write_shards(items, directory, shard_size=2, key_spec=KEY_SPEC)
+    assert sorted(path.name for path in directory.iterdir()) == ["shard_2.h5"]
+
+
+def test_a_manifest_counting_more_labels_than_structures_is_refused(tmp_path):
+    directory = write_prepared(tmp_path)
+    manifest = _manifest(directory)
+    manifest["label_counts"]["energy"] = 6
+    (directory / MANIFEST_NAME).write_text(json.dumps(manifest))
+    with pytest.raises(DataBackendError, match="exceed the 5 structures"):
+        read_manifest(directory)
+
+
+def test_a_manifest_listing_a_shard_twice_is_refused(tmp_path):
+    directory = write_prepared(tmp_path)
+    manifest = _manifest(directory)
+    manifest["shards"][1]["name"] = manifest["shards"][0]["name"]
+    (directory / MANIFEST_NAME).write_text(json.dumps(manifest))
+    with pytest.raises(DataBackendError, match="listed more than once"):
+        read_manifest(directory)

@@ -35,7 +35,6 @@ from mace_core.elements.default_keys import DefaultKeys
 __all__ = [
     "DEFAULT_CONFIG_TYPE",
     "DEFAULT_HEAD",
-    "MATRIX_PROPERTIES",
     "RESERVED_PROPERTY_NAMES",
     "Configuration",
 ]
@@ -55,7 +54,7 @@ _DEFAULT_PROPERTIES: dict[str, DefaultKeys] = {
 #: components in ase's order (xx, yy, zz, yz, xz, xy), which is what
 #: ``Atoms.get_stress`` returns. Both are symmetric, so the six determine the
 #: matrix. A polarizability need not be symmetric and gets no such reading.
-MATRIX_PROPERTIES = frozenset(
+_VOIGT_PROPERTIES = frozenset(
     {DefaultKeys.STRESS.convention_name, DefaultKeys.VIRIALS.convention_name}
 )
 
@@ -197,7 +196,7 @@ def _checked_property(name: str, value: Any, n_atoms: int) -> Any:
     if value is None or member is None:
         return value
     shape = np.shape(value)
-    if name in MATRIX_PROPERTIES:
+    if name in _VOIGT_PROPERTIES:
         if shape == (6,):
             return voigt_6_to_full_3x3_stress(np.asarray(value, dtype=float))
         if shape != (3, 3):
