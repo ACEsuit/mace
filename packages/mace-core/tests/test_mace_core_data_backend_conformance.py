@@ -563,3 +563,19 @@ def test_every_backend_takes_an_index_that_is_an_integer_by_index(source):
     path, name, _ = source
     backend = _open(path, name)
     assert np.array_equal(backend[_Index(1)].positions, backend[1].positions)
+
+
+@pytest.mark.parametrize(
+    ("source", "windows", "parts"),
+    [
+        (r"C:\data\a.aselmdb", True, [r"C:\data\a.aselmdb"]),
+        (r"C:\a.aselmdb:d:/b", True, [r"C:\a.aselmdb", "d:/b"]),
+        (r"corpus:C:\a.aselmdb", True, ["corpus", r"C:\a.aselmdb"]),
+        ("c:corpus", True, ["c", "corpus"]),
+        ("a:/data/b.aselmdb", False, ["a", "/data/b.aselmdb"]),
+    ],
+)
+def test_an_lmdb_source_keeps_a_windows_drive_letter_whole(source, windows, parts):
+    from mace_core.data.backends.lmdb import _source_parts
+
+    assert _source_parts(source, windows=windows) == parts
