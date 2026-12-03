@@ -225,7 +225,11 @@ class HDF5Backend:
         path = self._directory / entry.name
         try:
             handle = self._open.get(
-                shard, lambda: open_shard(path, n_structures=entry.n_structures)
+                shard, lambda: open_shard(
+                    path,
+                    n_structures=entry.n_structures,
+                    neighbors=entry.neighbors,
+                ),
             )
             return read(handle["configs"][str(local)])
         except (KeyError, OSError, ValueError, TypeError) as failure:

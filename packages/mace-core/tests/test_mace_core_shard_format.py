@@ -7,8 +7,11 @@ the way a checkpoint schema is: a field added or renamed shows up here.
 from __future__ import annotations
 
 import ast
+import errno
 import json
+import os
 import pickle
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -546,9 +549,21 @@ def test_a_file_of_a_shards_name_is_refused_and_kept(tmp_path):
     assert (directory / "shard_2.h5").read_bytes() == b"someone else's file"
 
 
-def test_a_manifest_another_writer_puts_here_is_kept(tmp_path, monkeypatch):
+def _without_hard_links(monkeypatch) -> None:
+    """The filesystem refuses ``os.link``, as exFAT and some FUSE mounts do."""
+
+    def refuse(*args, **kwargs):
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(shard_format.os, "link", refuse)
+
+
+@pytest.mark.parametrize("hard_links", [True, False])
+def test_a_manifest_another_writer_puts_here_is_kept(tmp_path, monkeypatch, hard_links):
     """Two writers in one directory: the one that finishes second removes its
     own shards and leaves the other's manifest as it is."""
+    if not hard_links:
+        _without_hard_links(monkeypatch)
     directory = tmp_path / "out"
     write_all = shard_format._write_all
 
@@ -564,6 +579,36 @@ def test_a_manifest_another_writer_puts_here_is_kept(tmp_path, monkeypatch):
         )
     assert sorted(path.name for path in directory.iterdir()) == [MANIFEST_NAME]
     assert (directory / MANIFEST_NAME).read_text() == "the other writer's manifest"
+
+
+def test_without_hard_links_the_manifest_is_published_by_a_rename(
+    tmp_path, monkeypatch
+):
+    _without_hard_links(monkeypatch)
+    directory = tmp_path / "out"
+    write_shards(configurations(), directory, shard_size=2, key_spec=KEY_SPEC)
+    assert sorted(path.name for path in directory.iterdir()) == [
+        MANIFEST_NAME,
+        "shard_0.h5",
+        "shard_1.h5",
+        "shard_2.h5",
+    ]
+    assert len(HDF5Backend.open(str(directory), key_spec=KEY_SPEC)) == 5
+
+
+def test_the_manifest_and_shards_are_readable_as_any_new_file(tmp_path):
+    """A shared dataset is opened by other users: the files get the mode
+    ``open`` gives, not an owner-only one."""
+    previous = os.umask(0o022)
+    try:
+        directory = tmp_path / "out"
+        write_shards(configurations(), directory, shard_size=2, key_spec=KEY_SPEC)
+    finally:
+        os.umask(previous)
+    modes = {
+        path.name: stat.S_IMODE(path.stat().st_mode) for path in directory.iterdir()
+    }
+    assert set(modes.values()) == {0o644}, modes
 
 
 def test_an_integer_cutoff_is_a_length(tmp_path):

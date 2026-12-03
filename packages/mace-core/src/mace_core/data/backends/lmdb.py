@@ -62,14 +62,12 @@ _ENVIRONMENTS: dict[str, lmdb.Environment] = {}
 _OWNER = os.getpid()
 
 
-def _environment(path: Path) -> lmdb.Environment:
-    """The environment of ``path``, an absolute path resolved when the backend
-    was opened, so the key is computed without touching the filesystem.
+def _adopt_process() -> None:
+    """Close the environments a forked process inherited, in its own copy only.
 
     A forked process inherits the parent's environments, and with them the
     record that each file is open, so opening a file again there is refused.
-    An environment must not be used across a fork either, so a new process
-    closes the inherited ones, in its own copy only, and opens its own.
+    An environment must not be used across a fork either.
     """
     global _OWNER
     if os.getpid() != _OWNER:
@@ -77,6 +75,13 @@ def _environment(path: Path) -> lmdb.Environment:
             inherited.close()
         _ENVIRONMENTS.clear()
         _OWNER = os.getpid()
+
+
+def _environment(path: Path) -> lmdb.Environment:
+    """The environment of ``path``, an absolute path resolved when the backend
+    was opened, so the key is computed without touching the filesystem.
+    """
+    _adopt_process()
     environment = _ENVIRONMENTS.get(str(path))
     if environment is None:
         environment = lmdb.open(
@@ -138,14 +143,16 @@ def _database_files(directory: Path) -> list[Path]:
 
     A name starting with a dot is skipped, as ``glob`` skips it: copying onto
     some volumes leaves sidecars such as ``._data.aselmdb`` that are not data.
+    Each is resolved, as a part named directly is, so a symbolic link and the
+    file it points to are one database.
     """
-    return sorted(
-        child
-        for child in directory.iterdir()
+    return [
+        child.resolve()
+        for child in sorted(directory.iterdir())
         if child.is_file()
         and not child.name.startswith(".")
         and child.suffix.lower() in _SUFFIXES
-    )
+    ]
 
 
 def _databases(source: str) -> list[Path]:
@@ -179,16 +186,27 @@ def _databases(source: str) -> list[Path]:
     return paths
 
 
+#: The keys an ASE database keeps beside its rows. One without ``nextid`` and
+#: holding any other key is some other LMDB, such as a pickled fairchem
+#: dataset, not an empty ASE database.
+_BOOKKEEPING_KEYS = frozenset({b"nextid", b"deleted_ids", b"metadata"})
+
+
 def _row_ids(path: Path) -> list[int]:
     try:
         with _environment(path).begin() as transaction:
-            next_id = _stored(transaction, "nextid") or 1
+            next_id = _stored(transaction, "nextid")
+            if next_id is None and any(
+                key not in _BOOKKEEPING_KEYS
+                for key in transaction.cursor().iternext(values=False)
+            ):
+                raise ValueError("it holds entries but no nextid")
             deleted = set(_stored(transaction, "deleted_ids") or [])
-    except (lmdb.Error, zlib.error, ValueError) as failure:
+            return [row for row in range(1, int(next_id or 1)) if row not in deleted]
+    except (lmdb.Error, zlib.error, ValueError, TypeError) as failure:
         raise DataBackendError(
             str(path), reason=f"not a readable ASE LMDB database: {failure}"
         ) from failure
-    return [row for row in range(1, int(next_id)) if row not in deleted]
 
 
 class ASEDBBackend:
@@ -344,9 +362,8 @@ class ASEDBBackend:
         which LMDB refuses while they are open here. A later read reopens
         them.
         """
+        _adopt_process()
         for path in self._databases:
-            environment = (
-                _ENVIRONMENTS.pop(str(path), None) if os.getpid() == _OWNER else None
-            )
+            environment = _ENVIRONMENTS.pop(str(path), None)
             if environment is not None:
                 environment.close()
