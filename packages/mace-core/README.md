@@ -39,9 +39,9 @@ What is here so far:
   flat `configs/{i}` groups under convention names, the typed `dataset.json`
   manifest (`DatasetManifest`, versioned `major.minor`), and `write_shards`,
   which can store a neighbour list per structure on request. The `hdf5`
-  backend reads it; `hdf5-legacy` reads the frozen tree's layout read-only and
-  `lmdb` reads fairchem-style corpora, all three through the
-  `mace.data_backends` entry point group.
+  backend reads it and `lmdb` reads fairchem-style corpora, both through the
+  `mace.data_backends` entry point group. Files in the frozen tree's HDF5
+  layout are not read: a dataset in it is prepared again.
 - `mace_core.graph` — the flat graph dict a model is handed: the structural
   core `GRAPH_CORE`, the per-run `GraphLayout` of declared inputs, embedding
   features, targets and batch-requirement fields, the `GraphInfo` kept beside a batch,

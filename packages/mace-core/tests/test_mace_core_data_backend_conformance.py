@@ -25,26 +25,14 @@ from mace_core_shard_fixtures import (
     configurations,
     lmdb_atoms,
     lmdb_row,
-    write_legacy_directory,
-    write_legacy_file,
     write_lmdb,
     write_lmdb_source,
     write_prepared,
 )
 
-pytestmark = pytest.mark.filterwarnings("ignore:.*legacy HDF5 layout:FutureWarning")
-
 
 def _prepared(tmp_path) -> tuple[str, str, int]:
     return str(write_prepared(tmp_path)), "hdf5", 5
-
-
-def _legacy_file(tmp_path) -> tuple[str, str, int]:
-    return str(write_legacy_file(tmp_path)), "hdf5-legacy", 5
-
-
-def _legacy_directory(tmp_path) -> tuple[str, str, int]:
-    return str(write_legacy_directory(tmp_path)), "hdf5-legacy", 5
 
 
 def _lmdb(tmp_path) -> tuple[str, str, int]:
@@ -53,8 +41,6 @@ def _lmdb(tmp_path) -> tuple[str, str, int]:
 
 SOURCES = {
     "hdf5": _prepared,
-    "hdf5-legacy-file": _legacy_file,
-    "hdf5-legacy-directory": _legacy_directory,
     "lmdb": _lmdb,
 }
 
@@ -182,24 +168,6 @@ def test_a_missing_v2_shard_is_an_error_at_open(tmp_path):
         _open(str(directory), "hdf5")
 
 
-def test_a_corrupt_legacy_structure_raises_naming_the_file_and_index(tmp_path):
-    path = write_legacy_file(tmp_path)
-    with h5py.File(path, "a") as handle:
-        del handle["config_batch_2/config_0/positions"]
-    backend = _open(str(path), "hdf5-legacy")
-    with pytest.raises(DataBackendError, match=r"legacy.h5") as error:
-        backend[4]
-    assert error.value.index == 4
-
-
-def test_a_legacy_file_without_the_layout_is_refused(tmp_path):
-    path = tmp_path / "other.h5"
-    with h5py.File(path, "w") as handle:
-        handle["something"] = np.zeros(3)
-    with pytest.raises(DataBackendError, match="not the legacy layout"):
-        _open(str(path), "hdf5-legacy")
-
-
 def test_a_corrupt_lmdb_row_raises_naming_the_database_and_index(tmp_path):
     rows = [lmdb_row(atoms) for atoms in lmdb_atoms(3, 1)]
     path = tmp_path / "data.aselmdb"
@@ -227,22 +195,17 @@ def test_an_lmdb_file_that_is_no_database_is_refused(tmp_path):
 # The read options, per the table every shard and LMDB backend follows.
 
 
-@pytest.mark.parametrize("name", ["hdf5", "hdf5-legacy"])
 @pytest.mark.parametrize(
     "option", [{"config_type_weights": {"type0": 2.0}}, {"keep_isolated_atoms": True}]
 )
-def test_the_hdf5_formats_refuse_a_parsing_option(tmp_path, name, option):
-    path = write_prepared(tmp_path) if name == "hdf5" else write_legacy_file(tmp_path)
+def test_the_hdf5_format_refuses_a_parsing_option(tmp_path, option):
     with pytest.raises(DataBackendError, match=next(iter(option))):
-        _open(str(path), name, **option)
+        _open(str(write_prepared(tmp_path)), "hdf5", **option)
 
 
-@pytest.mark.parametrize("name", ["hdf5", "hdf5-legacy"])
-def test_the_hdf5_formats_take_the_default_options(tmp_path, name):
-    path = write_prepared(tmp_path) if name == "hdf5" else write_legacy_file(tmp_path)
-    assert len(
-        _open(str(path), name, config_type_weights={}, keep_isolated_atoms=False)
-    )
+def test_the_hdf5_format_takes_the_default_options(tmp_path):
+    path = str(write_prepared(tmp_path))
+    assert len(_open(path, "hdf5", config_type_weights={}, keep_isolated_atoms=False))
 
 
 def test_lmdb_applies_config_type_weights_per_row(tmp_path):
@@ -262,11 +225,7 @@ def test_lmdb_refuses_keep_isolated_atoms(tmp_path):
         _open(str(path), "lmdb", keep_isolated_atoms=True)
 
 
-def test_no_shard_or_lmdb_backend_reports_isolated_atoms_it_does_not_record(tmp_path):
-    assert (
-        _open(str(write_legacy_file(tmp_path)), "hdf5-legacy").isolated_atom_energies()
-        == {}
-    )
+def test_lmdb_reports_no_isolated_atoms(tmp_path):
     path = tmp_path / "data.aselmdb"
     write_lmdb(path, [lmdb_row(atoms) for atoms in lmdb_atoms(2, 1)])
     assert _open(str(path), "lmdb").isolated_atom_energies() == {}
@@ -304,31 +263,6 @@ def test_a_v2_dataset_with_forces_alone_is_labelled(tmp_path):
     directory = tmp_path / "forces"
     write_shards(forces_only, directory, shard_size=2, key_spec=KEY_SPEC)
     assert len(_open(str(directory), "hdf5")) == 2
-
-
-def test_an_unlabelled_legacy_file_is_refused_on_its_first_structure(tmp_path):
-    from mace_core_shard_fixtures import write_legacy_group
-
-    path = tmp_path / "unlabelled.h5"
-    items = [
-        configuration(
-            list(c.atomic_numbers),
-            c.positions,
-            {},
-            key_spec=KEY_SPEC,
-            cell=np.zeros((3, 3)),
-            pbc=(False, False, False),
-        )
-        for c in _unlabelled()
-    ]
-    for item in items:
-        del item.properties["label"], item.property_weights["label"]
-    with h5py.File(path, "w") as handle:
-        write_legacy_group(handle.create_group("config_batch_0"), items)
-    with pytest.raises(DataBackendError, match="first structure") as error:
-        _open(str(path), "hdf5-legacy")
-    assert error.value.index == 0
-    assert len(_open(str(path), "hdf5-legacy", require_labels=False)) == 3
 
 
 def test_an_unlabelled_lmdb_database_is_refused_on_its_first_row(tmp_path):
@@ -432,33 +366,10 @@ def test_an_lmdb_row_in_ase_array_encoding_decodes_complex_values(tmp_path):
     assert structure.properties["energy"] == atoms.get_potential_energy()
 
 
-@pytest.mark.parametrize("name", ["hdf5", "hdf5-legacy", "lmdb"])
-def test_iter_range_refuses_a_step_that_is_not_positive(tmp_path, name):
-    path, _, _ = {
-        "hdf5": _prepared,
-        "hdf5-legacy": _legacy_file,
-        "lmdb": _lmdb,
-    }[name](tmp_path)
+def test_iter_range_refuses_a_step_that_is_not_positive(source):
+    path, name, _ = source
     with pytest.raises(DataBackendError, match="positive step"):
         list(_open(path, name).iter_range(0, None, 0))
-
-
-def test_a_legacy_source_that_does_not_exist_is_refused(tmp_path):
-    with pytest.raises(DataBackendError, match="no such file or directory"):
-        _open(str(tmp_path / "missing.h5"), "hdf5-legacy")
-
-
-def test_a_legacy_directory_without_hdf5_files_is_refused(tmp_path):
-    (tmp_path / "notes.txt").write_text("nothing")
-    with pytest.raises(DataBackendError, match=r"holds no \.h5 files"):
-        _open(str(tmp_path), "hdf5-legacy")
-
-
-def test_a_legacy_file_that_is_not_hdf5_is_refused(tmp_path):
-    path = tmp_path / "broken.h5"
-    path.write_bytes(b"not an hdf5 file")
-    with pytest.raises(DataBackendError, match="not a readable HDF5 file"):
-        _open(str(path), "hdf5-legacy")
 
 
 def test_an_lmdb_directory_without_databases_is_refused(tmp_path):
@@ -500,3 +411,13 @@ def test_lmdb_reads_a_nine_number_stress_row_by_row(tmp_path):
     write_lmdb(path, [row])
     stress = _open(str(path), "lmdb")[0].properties["stress"]
     assert np.array_equal(stress, np.arange(9.0).reshape(3, 3))
+
+
+def test_a_hidden_sidecar_in_an_lmdb_directory_is_not_a_database(tmp_path):
+    """Copying onto some volumes leaves ``._`` sidecars beside each file."""
+    directory = tmp_path / "corpus"
+    directory.mkdir()
+    write_lmdb(directory / "data.aselmdb", [lmdb_row(a) for a in lmdb_atoms(2, 1)])
+    (directory / "._data.aselmdb").write_bytes(b"AppleDouble")
+    assert ASEDBBackend.sniff(str(directory))
+    assert len(_open(str(directory), "lmdb")) == 2

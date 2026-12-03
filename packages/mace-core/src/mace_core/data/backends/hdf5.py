@@ -11,20 +11,16 @@ single shard file is part of a dataset and not one, so nothing claims it.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from itertools import accumulate
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import h5py
 
 from mace_core.data.backend import REQUIRED_LABELS, DataBackendError
-from mace_core.data.backends.parts import (
-    OpenFiles,
-    iterate_by_index,
-    locate_in_parts,
-    refuse_parsing_options,
-)
+from mace_core.data.backends.parts import iterate_by_index, locate_in_parts
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
 from mace_core.data.statistics import DatasetStatistics
@@ -38,7 +34,7 @@ from mace_core.data_spec.shard_format import (
 )
 from mace_core.neighbors import NeighborList
 
-__all__ = ["HDF5Backend"]
+__all__ = ["HDF5Backend", "OpenFiles"]
 
 _Read = TypeVar("_Read")
 
@@ -46,6 +42,75 @@ _Read = TypeVar("_Read")
 def _dataset_directory(source: str) -> Path:
     path = Path(source)
     return path.parent if path.name == MANIFEST_NAME else path
+
+
+def _refuse_parsing_options(
+    source: str,
+    config_type_weights: Mapping[str, float] | None,
+    keep_isolated_atoms: bool,
+) -> None:
+    """Refuse a parsing option on a format that stores parsed structures.
+
+    Its structures were parsed, and the options applied, when it was written;
+    applying them again would compound them. An empty ``config_type_weights``
+    applies nothing and passes.
+
+    Raises:
+        DataBackendError: naming every option given.
+    """
+    refused = []
+    if config_type_weights:
+        refused.append("config_type_weights")
+    if keep_isolated_atoms:
+        refused.append("keep_isolated_atoms")
+    if refused:
+        raise DataBackendError(
+            source,
+            reason=(
+                f"{refused} act where structures are parsed, and this dataset "
+                f"holds structures parsed when it was written. Prepare it again "
+                f"with the options instead."
+            ),
+        )
+
+
+class OpenFiles:
+    """The most recently read parts of a dataset, kept open.
+
+    A run reads its parts in sequence and opens each once; a shuffled run
+    reopens a part that was closed. Either way at most ``capacity`` files are
+    open, so a dataset of many shards, read by several loader workers, stays
+    within the process's limit on open files.
+
+    Open files cannot be pickled, so a pickled copy starts with none.
+
+    Args:
+        capacity: How many files stay open.
+    """
+
+    def __init__(self, capacity: int = 64) -> None:
+        self._capacity = capacity
+        self._open: OrderedDict[int, Any] = OrderedDict()
+
+    def get(self, part: int, opener: Callable[[], Any]) -> Any:
+        """The open file of ``part``, opened with ``opener`` if it is not.
+
+        The least recently read file is closed when one more would exceed the
+        capacity.
+        """
+        handle = self._open.get(part)
+        if handle is not None:
+            self._open.move_to_end(part)
+            return handle
+        handle = opener()
+        self._open[part] = handle
+        while len(self._open) > self._capacity:
+            _, oldest = self._open.popitem(last=False)
+            oldest.close()
+        return handle
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {"_capacity": self._capacity, "_open": OrderedDict()}
 
 
 class HDF5Backend:
@@ -104,7 +169,9 @@ class HDF5Backend:
                 or a dipole among the labels ``key_spec`` declares.
         """
         directory = _dataset_directory(str(source))
-        refuse_parsing_options(str(directory), config_type_weights, keep_isolated_atoms)
+        _refuse_parsing_options(
+            str(directory), config_type_weights, keep_isolated_atoms
+        )
         manifest = read_manifest(directory)
         for shard in manifest.shards:
             if not (directory / shard.name).is_file():
