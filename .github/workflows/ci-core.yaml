@@ -9,7 +9,9 @@ on:
   pull_request:
   workflow_dispatch:
   push:
-    branches: [ main, develop ]
+    # A pull request is tested against its base as it was, so only a push run
+    # tests the merged branch: every merge target is listed.
+    branches: [ main, develop, mace-reforge ]
 
 permissions:
   contents: read
@@ -158,6 +160,44 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
+  changes:
+    # Lets a pull request that touches only the v1 tree skip the legacy suites
+    # (unit, workflows, coverage), which install no v1 package. Each filter
+    # lists the paths its jobs neither install nor read; any other changed
+    # file runs them. If this job fails, they are skipped and the run is red. With `every`, a file counts only
+    # if it matches every pattern, i.e. sits outside all the negated paths.
+    # Outside a pull request the filter step is skipped and the `|| 'true'`
+    # fallback runs everything.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      unit: ${{ steps.filter.outputs.unit || 'true' }}
+      workflows: ${{ steps.filter.outputs.workflows || 'true' }}
+    steps:
+      # No checkout: on pull_request the action lists the files through the API.
+      - uses: dorny/paths-filter@7b450fff21473bca461d4b92ce414b9d0420d706 # v4.0.2
+        if: github.event_name == 'pull_request'
+        id: filter
+        with:
+          predicate-quantifier: every
+          filters: |
+            # tests/unit + tests/golden. Not the packages' tests, tests/parity
+            # nor feature_inventory.md: tests/golden/check_inventory.py
+            # resolves the inventory's pins into them. Not mace-launcher:
+            # setup-mace installs it for the mace_* console scripts.
+            unit: &v1_only
+              - '!packages/mace-{core,torch,jax}/{src/**,pyproject.toml,README.md}'
+              - '!tests/architecture/**'
+              - '!docs/**'
+            # tests/workflows, and coverage's tests/unit + tests/workflows.
+            # Neither reads the inventory nor the packages' tests, but
+            # tests/workflows loads the golden models and harness.
+            workflows:
+              - *v1_only
+              - '!packages/mace-{core,torch,jax}/tests/**'
+              - '!tests/parity/**'
+              - '!tests/golden/feature_inventory.md'
+
   unit:
     # The only full-matrix suite on pull requests: python-version bugs are
     # import/API-shaped and this suite is cheap. No pytest-split: if tests/unit
@@ -166,7 +206,8 @@ jobs:
     # Every other leg resolves the newest torch, so the min-torch leg is the
     # only job that exercises the torch floor setup.cfg declares. Keep the two
     # in sync.
-    needs: [ legacy-lint, packages-lint ]
+    needs: [ legacy-lint, packages-lint, changes ]
+    if: needs.changes.outputs.unit == 'true'
     runs-on: ubuntu-latest
     name: unit (py${{ matrix.python-version }}${{ matrix.torch && format(', torch {0}', matrix.torch) || '' }})
     timeout-minutes: 60
@@ -345,7 +386,8 @@ jobs:
     # End-to-end CLI trainings via subprocess — the expensive suite. PRs run
     # the python-version frontier (min+max); pushes run the full matrix, and
     # nightly.yaml repeats it with network tests enabled.
-    needs: [ legacy-lint, packages-lint ]
+    needs: [ legacy-lint, packages-lint, changes ]
+    if: needs.changes.outputs.workflows == 'true'
     runs-on: ubuntu-latest
     name: workflows (py${{ matrix.python-version }}, group ${{ matrix.split-group }})
     timeout-minutes: 90
@@ -386,7 +428,8 @@ jobs:
   coverage:
     # Informative (no threshold gate yet): summary + artifact. Nightly runs
     # the network-inclusive variant.
-    needs: [ legacy-lint, packages-lint ]
+    needs: [ legacy-lint, packages-lint, changes ]
+    if: needs.changes.outputs.workflows == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
