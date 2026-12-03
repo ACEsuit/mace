@@ -33,6 +33,7 @@ from mace_core.graph import (
     PaddingBudget,
     PaddingInfo,
     check_layout,
+    check_padding_policy,
     padding_budget,
     padding_samples,
     reserves_padding_atom,
@@ -69,11 +70,16 @@ def pad_batch(
         PaddingOverflowError: for a fixed budget the batch does not fit, when
             the policy says ``error``.
         ValueError: for a batch that is padded already, or that carries the
-            field of a batch requirement, which is built after padding.
+            field of a batch requirement, which is built after padding; or,
+            from :func:`~mace_core.graph.check_padding_policy`, for a fixed
+            policy whose extra budgets are not exactly the layout's own
+            dimensions, so a misspelt or missing budget is refused on the
+            first batch, before any requirement is built.
         GraphValidationError: for a result that breaks its layout.
     """
     if info.padding is not None:
         raise ValueError("the batch is padded already; pad a batch once.")
+    check_padding_policy(policy, layout)
     built = sorted(set(graph) & set(layout.requirement_fields()))
     if built:
         raise ValueError(

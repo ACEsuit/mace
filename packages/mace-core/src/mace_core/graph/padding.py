@@ -184,12 +184,18 @@ def check_padding_policy(
     if not isinstance(policy, FixedPadding):
         return
     declared, budgeted = set(layout.own_dims()), set(policy.extra_budgets)
-    if declared != budgeted:
+    problems = []
+    if budgeted - declared:
+        problems.append(
+            f"budgets {sorted(budgeted - declared)}, which no batch requirement "
+            f"of the layout declares"
+        )
+    if declared - budgeted:
+        problems.append(f"leaves out {sorted(declared - budgeted)}")
+    if problems:
         raise ValueError(
-            f"FixedPadding.extra_budgets budgets {sorted(budgeted - declared)}, "
-            f"which no batch requirement of the layout declares, and leaves out "
-            f"{sorted(declared - budgeted)}. Budget exactly the own dimensions "
-            f"{sorted(declared)}."
+            f"FixedPadding.extra_budgets {' and '.join(problems)}. Budget exactly "
+            f"the own dimensions {sorted(declared)}."
         )
 
 

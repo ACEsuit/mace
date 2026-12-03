@@ -311,12 +311,14 @@ def test_real_nodes_at_the_node_budget_are_over_budget_with_own_dims():
         nodes_budget=real.num_nodes,
         edges_budget=real.num_edges,
         graphs_budget=real.num_graphs + 1,
-        extra_budgets={"structure_pairs:count": 24},
         on_overflow="error",
     )
     BatchBuilder(plain, policy)(STRUCTURES[:2])
+    budgeted = policy.model_copy(
+        update={"extra_budgets": {"structure_pairs:count": 24}}
+    )
     with pytest.raises(PaddingOverflowError, match="nodes"):
-        BatchBuilder(LAYOUT, policy)(STRUCTURES[:2])
+        BatchBuilder(LAYOUT, budgeted)(STRUCTURES[:2])
 
 
 def test_equal_requirements_of_the_model_and_the_backend_are_built_once(monkeypatch):
@@ -361,3 +363,20 @@ def test_a_requirement_reading_edges_that_are_not_there_yet_waits_for_them():
     graph, info = pad_batch(*collate(samples, layout, check=False), NoPadding(), layout)
     with pytest.raises(BatchRequirementError, match=r"reads \['edge_index'\]"):
         apply_batch_requirements(graph, info, [order], NoPadding())
+
+
+@pytest.mark.parametrize(
+    ("layout", "extra_budgets", "message"),
+    [
+        (graph_layout([1], cutoff=CUTOFF), {"typo:count": 5}, "typo:count"),
+        (LAYOUT, {}, "leaves out"),
+    ],
+    ids=["undeclared", "missing"],
+)
+def test_pad_batch_refuses_extra_budgets_that_are_not_the_own_dimensions(
+    layout, extra_budgets, message
+):
+    policy = BUDGET.model_copy(update={"extra_budgets": extra_budgets})
+    samples = [graph_sample(c, None, layout)[0] for c in STRUCTURES[:2]]
+    with pytest.raises(ValueError, match=message):
+        pad_batch(*collate(samples, layout, check=False), policy, layout)
