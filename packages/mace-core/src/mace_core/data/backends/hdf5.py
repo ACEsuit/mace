@@ -225,7 +225,8 @@ class HDF5Backend:
         path = self._directory / entry.name
         try:
             handle = self._open.get(
-                shard, lambda: open_shard(
+                shard,
+                lambda: open_shard(
                     path,
                     n_structures=entry.n_structures,
                     neighbors=entry.neighbors,
