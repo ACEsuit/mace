@@ -539,7 +539,9 @@ def test_close_in_a_forked_worker_releases_the_inherited_environments(tmp_path):
     backend[0]
     context = multiprocessing.get_context("fork")
     queue = context.Queue()
-    child = context.Process(target=_close_and_reopen_in_child, args=(backend, path, queue))
+    child = context.Process(
+        target=_close_and_reopen_in_child, args=(backend, path, queue)
+    )
     child.start()
     outcome = queue.get(timeout=60)
     child.join()
