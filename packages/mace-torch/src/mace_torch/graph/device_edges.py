@@ -375,13 +375,23 @@ def _structure_cells(
     measured in. A real structure's search box equals its parsed cell along
     every periodic axis, and its unit shifts are zero along the others, so the
     shifts come out in the parsed cell; a padding structure has the padding
-    cell. Built on the host from host data and copied over, so nothing is
-    read back."""
+    cell. Built on the host from host data and copied over by
+    :func:`_to_device`."""
     padding = padding_length(layout.cutoff)
     cells = np.tile(np.eye(3) * padding, (info.num_graphs, 1, 1))
     for index, geometry in enumerate(geometries):
         cells[index] = geometry.search_cell
     host = torch.as_tensor(cells, dtype=torch.float64, device=_HOST)
+    return _to_device(host, device)
+
+
+def _to_device(host: torch.Tensor, device: torch.device) -> torch.Tensor:
+    """``host`` copied to ``device`` without the host waiting for the device.
+    A copy to CUDA leaves from pinned memory: from pageable memory, or without
+    ``non_blocking``, it synchronizes the stream, and the join would wait for
+    the step still running on it."""
+    if device.type == "cuda":
+        return host.pin_memory().to(device, non_blocking=True)
     return host.to(device, non_blocking=True)
 
 
@@ -403,8 +413,11 @@ def _with_edges(
     device = edge_index.device
     real = torch.arange(edge_index.shape[1], device=device) < n_real
     edge_index = torch.where(real, edge_index, node)
+    padding_shift = torch.tensor(
+        PADDING_UNIT_SHIFT, dtype=unit_shifts.dtype, device=_HOST
+    )
     unit_shifts = torch.where(
-        real[:, None], unit_shifts, torch.tensor(PADDING_UNIT_SHIFT, device=device)
+        real[:, None], unit_shifts, _to_device(padding_shift, device)
     )
     cells = _structure_cells(info, layout, geometries, device)
     structure = graph["batch"][edge_index[0]]
