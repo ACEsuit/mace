@@ -30,6 +30,8 @@ from mace_core.data_spec import (
     read_manifest,
     write_shards,
 )
+from mace_core.data_spec.shard_format import _ShardTask as ShardTask
+from mace_core.data_spec.shard_format import _write_shard as write_shard
 from mace_core_shard_fixtures import (
     ISOLATED_ATOM_ENERGIES,
     KEY_SPEC,
@@ -206,6 +208,7 @@ def test_an_opened_backend_is_a_source_for_the_writer(tmp_path):
         ({"cutoff": 4.0, "statistics": STATISTICS}, "statistics were measured"),
         ({"neighbor_cutoff": 3.0, "statistics": STATISTICS}, "lists were searched"),
         ({"neighbor_cutoff": True}, "neighbor_cutoff is True"),
+        ({"neighbor_cutoff": "3"}, "neighbor_cutoff is '3'"),
         ({"atomic_numbers": [8]}, r"elements \[1\]"),
     ],
 )
@@ -516,15 +519,51 @@ def test_orphaned_shards_are_claimed_by_no_backend(tmp_path):
         open_dataset(directory, key_spec=KEY_SPEC)
 
 
-def test_a_failed_write_keeps_a_file_it_did_not_write(tmp_path):
+def test_a_file_of_a_shards_name_is_refused_and_kept(tmp_path):
     directory = tmp_path / "out"
     directory.mkdir()
     (directory / "shard_2.h5").write_bytes(b"someone else's file")
-    items = configurations()
-    items[0].properties["label"] = [object()]
-    with pytest.raises(ValueError, match="structure 0"):
-        write_shards(items, directory, shard_size=2, key_spec=KEY_SPEC)
+    with pytest.raises(FileExistsError, match=r"shard_2\.h5"):
+        write_shards(configurations(), directory, shard_size=2, key_spec=KEY_SPEC)
     assert sorted(path.name for path in directory.iterdir()) == ["shard_2.h5"]
+    assert (directory / "shard_2.h5").read_bytes() == b"someone else's file"
+
+
+def test_a_shard_is_never_written_over_a_file_it_did_not_create(tmp_path):
+    """The check before writing is not all that keeps a file intact."""
+    path = tmp_path / "shard_0.h5"
+    path.write_bytes(b"someone else's file")
+    task = ShardTask(
+        path=path,
+        start=0,
+        configurations=configurations()[:1],
+        property_names=KEY_SPEC.property_names(),
+        neighbor_cutoff=None,
+        neighbor_list=None,
+    )
+    with pytest.raises(FileExistsError):
+        write_shard(task)
+    assert path.read_bytes() == b"someone else's file"
+
+
+def test_an_integer_cutoff_is_a_length(tmp_path):
+    directory = tmp_path / "out"
+    manifest = write_shards(
+        configurations(),
+        directory,
+        shard_size=5,
+        key_spec=KEY_SPEC,
+        cutoff=3,
+        neighbor_cutoff=3,
+    )
+    assert manifest.cutoff == 3.0
+    assert manifest.shards[0].neighbors is not None
+    assert manifest.shards[0].neighbors.cutoff == 3.0
+    record = _manifest(directory)
+    record["cutoff"] = 3
+    record["shards"][0]["neighbors"]["cutoff"] = 3
+    (directory / MANIFEST_NAME).write_text(json.dumps(record))
+    assert read_manifest(directory).cutoff == 3.0
 
 
 def test_a_manifest_counting_more_labels_than_structures_is_refused(tmp_path):
