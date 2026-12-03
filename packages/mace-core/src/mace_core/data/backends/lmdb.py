@@ -155,9 +155,38 @@ def _database_files(directory: Path) -> list[Path]:
     ]
 
 
+def _source_parts(source: str, *, windows: bool = os.name == "nt") -> list[str]:
+    """The ``:``-joined parts of ``source``.
+
+    On Windows the colon of a drive letter belongs to its path, so a single
+    letter followed by a part starting with a separator is one part:
+    ``C:\\data.aselmdb`` stays whole. Elsewhere ``a:/data`` is two parts.
+    """
+    pieces = source.split(":")
+    if not windows:
+        return pieces
+    parts: list[str] = []
+    index = 0
+    while index < len(pieces):
+        piece = pieces[index]
+        rest = pieces[index + 1] if index + 1 < len(pieces) else ""
+        if (
+            len(piece) == 1
+            and piece.isascii()
+            and piece.isalpha()
+            and rest[:1] in ("\\", "/")
+        ):
+            parts.append(f"{piece}:{rest}")
+            index += 2
+        else:
+            parts.append(piece)
+            index += 1
+    return parts
+
+
 def _databases(source: str) -> list[Path]:
     paths: list[Path] = []
-    for part in sorted(source.split(":")):
+    for part in sorted(_source_parts(source)):
         if not part:
             raise DataBackendError(
                 source, reason="an empty part between colons names no database"
@@ -232,7 +261,7 @@ class ASEDBBackend:
     @classmethod
     def sniff(cls, source: str) -> bool:
         """Every ``:``-joined part a database file or a directory of them."""
-        for part in source.split(":"):
+        for part in _source_parts(source):
             path = Path(part)
             if not part:
                 return False
