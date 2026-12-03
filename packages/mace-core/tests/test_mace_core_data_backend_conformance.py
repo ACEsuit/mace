@@ -288,6 +288,24 @@ def test_lmdb_labels_are_arrays_as_the_calculator_holds_them(tmp_path):
     assert structure.properties["stress"].shape == (3, 3)
 
 
+@pytest.mark.parametrize("with_energy", [True, False])
+def test_every_calculator_result_of_an_lmdb_row_is_read(tmp_path, with_energy):
+    """ase stores a dipole beside the energy at the top level of a row; a row
+    with an energy keeps it too."""
+    from ase.calculators.singlepoint import SinglePointCalculator
+
+    atoms = lmdb_atoms(1, 3)[0]
+    labels = dict(atoms.calc.results) if with_energy else {}
+    atoms.calc = SinglePointCalculator(
+        atoms, dipole=np.array([0.1, 0.2, 0.3]), **labels
+    )
+    path = tmp_path / "dipole.aselmdb"
+    write_lmdb(path, [lmdb_row(atoms)])
+    structure = _open(str(path), "lmdb", require_labels=False)[0]
+    np.testing.assert_array_equal(structure.properties["dipole"], [0.1, 0.2, 0.3])
+    assert structure.is_labelled("energy") == with_energy
+
+
 def test_an_empty_part_in_an_lmdb_source_is_refused(tmp_path, monkeypatch):
     """``Path("")`` is the working directory, which may hold a database."""
     path = tmp_path / "real.aselmdb"
