@@ -12,6 +12,7 @@ import json
 import multiprocessing
 import subprocess
 import sys
+import zlib
 
 import h5py
 import numpy as np
@@ -450,3 +451,113 @@ def test_lmdb_refuses_a_nine_number_stress_as_the_xyz_parser_does(tmp_path):
     write_lmdb(path, [row])
     with pytest.raises(DataBackendError, match="A flat list of nine is refused"):
         _open(str(path), "lmdb", require_labels=False)[0]
+
+
+def test_a_symbolic_link_and_its_database_are_one_database(tmp_path):
+    directory = tmp_path / "corpus"
+    directory.mkdir()
+    write_lmdb(directory / "a.aselmdb", [lmdb_row(atoms) for atoms in lmdb_atoms(2, 1)])
+    (directory / "b.aselmdb").symlink_to(directory / "a.aselmdb")
+    with pytest.raises(DataBackendError, match="named more than once"):
+        _open(str(directory), "lmdb")
+
+
+def test_two_directories_linking_one_database_share_it(tmp_path):
+    """Train and validation sets made of links into one corpus, read in one
+    process."""
+    corpus = tmp_path / "part.aselmdb"
+    write_lmdb(corpus, [lmdb_row(atoms) for atoms in lmdb_atoms(2, 1)])
+    for name in ("train", "valid"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "part.aselmdb").symlink_to(corpus)
+    train = _open(str(tmp_path / "train"), "lmdb")
+    valid = _open(str(tmp_path / "valid"), "lmdb")
+    assert np.array_equal(train[1].positions, valid[1].positions)
+
+
+def _write_pickled_lmdb(path) -> None:
+    """A fairchem dataset of pickled objects: keys from 0 and a length."""
+    import pickle
+
+    import lmdb
+
+    environment = lmdb.open(str(path), subdir=False, map_size=2**20)
+    with environment.begin(write=True) as transaction:
+        for index in range(3):
+            transaction.put(str(index).encode("ascii"), pickle.dumps({"x": index}))
+        transaction.put(b"length", pickle.dumps(3))
+    environment.close()
+
+
+@pytest.mark.parametrize("alone", [True, False])
+def test_an_lmdb_that_is_no_ase_database_is_refused(tmp_path, alone):
+    """Read as an empty database it would drop its rows without a word."""
+    directory = tmp_path / "corpus"
+    directory.mkdir()
+    _write_pickled_lmdb(directory / "oc20.lmdb")
+    if not alone:
+        write_lmdb(
+            directory / "a.aselmdb", [lmdb_row(atoms) for atoms in lmdb_atoms(2, 1)]
+        )
+    with pytest.raises(DataBackendError, match=r"oc20\.lmdb.*no nextid"):
+        _open(str(directory), "lmdb", require_labels=False)
+
+
+def test_a_malformed_lmdb_header_raises_naming_the_database(tmp_path):
+    path = tmp_path / "bad.aselmdb"
+    row = lmdb_row(lmdb_atoms(1, 1)[0])
+    write_lmdb(path, [row], deleted=[])
+    import lmdb
+
+    environment = lmdb.open(str(path), subdir=False, map_size=2**24)
+    with environment.begin(write=True) as transaction:
+        transaction.put(b"deleted_ids", zlib.compress(b"7"))
+    environment.close()
+    with pytest.raises(DataBackendError, match=r"bad\.aselmdb"):
+        _open(str(path), "lmdb")
+
+
+def _close_and_reopen_in_child(backend, path, queue) -> None:
+    import lmdb
+
+    backend.close()
+    try:
+        lmdb.open(str(path), subdir=False, readonly=True, lock=False).close()
+        queue.put("reopened")
+    except Exception as error:  # the parent asserts on what the child hit
+        queue.put(repr(error))
+
+
+@pytest.mark.skipif(
+    "fork" not in multiprocessing.get_all_start_methods(),
+    reason="the platform cannot fork",
+)
+def test_close_in_a_forked_worker_releases_the_inherited_environments(tmp_path):
+    path = (tmp_path / "data.aselmdb").resolve()
+    write_lmdb(path, [lmdb_row(atoms) for atoms in lmdb_atoms(2, 1)])
+    backend = _open(str(path), "lmdb")
+    backend[0]
+    context = multiprocessing.get_context("fork")
+    queue = context.Queue()
+    child = context.Process(target=_close_and_reopen_in_child, args=(backend, path, queue))
+    child.start()
+    outcome = queue.get(timeout=60)
+    child.join()
+    assert outcome == "reopened", outcome
+
+
+class _Index:
+    """An integer only through ``__index__``, as a 0-d tensor from a sampler
+    is."""
+
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+    def __index__(self) -> int:
+        return self.value
+
+
+def test_every_backend_takes_an_index_that_is_an_integer_by_index(source):
+    path, name, _ = source
+    backend = _open(path, name)
+    assert np.array_equal(backend[_Index(1)].positions, backend[1].positions)

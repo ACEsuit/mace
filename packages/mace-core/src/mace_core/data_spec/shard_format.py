@@ -16,7 +16,8 @@ A dataset is a directory::
 
 and one shard is::
 
-    /                       attrs: format, schema_version
+    /                       attrs: format, schema_version, and
+                            neighbor_cutoff when lists are stored
     configs/{i}             one group per structure, i counting from 0 within
                             the shard; attrs: weight, config_type, absent
         atomic_numbers      int64 [n_atoms]
@@ -49,15 +50,16 @@ error when the dataset is opened.
 **Neighbour lists are stored only on request.** They are tens of times larger
 than the structures, and a list searched at one cutoff serves no model of
 another, so the manifest records per shard the cutoff it was searched at and
-the backend that searched, or ``null``. ``shifts`` are not stored: they are
-``unit_shifts @ cell`` of the parsed cell.
+the backend that searched, or ``null``. The shard records the cutoff too, and
+a shard put under a manifest that names another is refused. ``shifts`` are not
+stored: they are ``unit_shifts @ cell`` of the parsed cell.
 """
 
 from __future__ import annotations
 
 import numbers
 import os
-import tempfile
+import uuid
 from collections import deque
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -416,18 +418,26 @@ def _write_neighbors(group: h5py.Group, neighbors: NeighborList) -> None:
     )
 
 
-def open_shard(path: str | os.PathLike[str], *, n_structures: int) -> h5py.File:
+def open_shard(
+    path: str | os.PathLike[str],
+    *,
+    n_structures: int,
+    neighbors: ShardNeighbors | None = None,
+) -> h5py.File:
     """A shard opened read-only, checked against what the manifest says of it.
 
     Args:
         path: The shard file.
         n_structures: How many structures the manifest says it holds.
+        neighbors: How the manifest says its stored lists were searched, if it
+            says they were.
 
     Raises:
         OSError: if it is not a readable HDF5 file.
         ValueError: if it carries no v2 shard marker, a schema version this
-            code does not read, no ``configs`` group, or another number of
-            structures than the manifest's.
+            code does not read, no ``configs`` group, another number of
+            structures than the manifest's, or lists searched at another
+            cutoff than the manifest's.
     """
     handle = h5py.File(path, "r")
     try:
@@ -444,6 +454,14 @@ def open_shard(path: str | os.PathLike[str], *, n_structures: int) -> h5py.File:
         if held != n_structures:
             raise ValueError(
                 f"it holds {held} structures and the manifest says {n_structures}"
+            )
+        # A list searched at a smaller cutoff lacks every pair between the two,
+        # so one labelled with the manifest's cutoff alone could be wrong.
+        searched = handle.attrs.get("neighbor_cutoff")
+        if neighbors is not None and searched != neighbors.cutoff:
+            raise ValueError(
+                f"its neighbour lists were searched at {searched!r} A and the "
+                f"manifest says {neighbors.cutoff} A"
             )
     except BaseException:
         handle.close()
@@ -583,6 +601,8 @@ def _write_shard(task: _ShardTask) -> _ShardResult:
     with h5py.File(task.path, "w") as shard:
         shard.attrs["format"] = SHARD_FORMAT
         shard.attrs["schema_version"] = SCHEMA_VERSION
+        if task.neighbor_cutoff is not None:
+            shard.attrs["neighbor_cutoff"] = float(task.neighbor_cutoff)
         configs = shard.create_group("configs")
         for local, configuration in enumerate(task.configurations):
             where = f"structure {task.start + local}"
@@ -605,6 +625,38 @@ def _write_shard(task: _ShardTask) -> _ShardResult:
                 raise ValueError(f"{where}: {error}") from None
             elements.update(int(z) for z in configuration.atomic_numbers)
     return _ShardResult(label_counts=counts, atomic_numbers=frozenset(elements))
+
+
+def _create(path: Path) -> int:
+    """A descriptor of ``path``, created for writing; one that exists is
+    refused.
+
+    ``O_EXCL`` creates the file or refuses it in one step, so a file another
+    writer made is never claimed or truncated. The mode is the one ``open``
+    gives, ``0o666`` less the umask.
+    """
+    return os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+
+
+def _publish(staging: Path, manifest: Path) -> None:
+    """Put the complete manifest at ``staging`` in place as ``manifest``.
+
+    A hard link refuses a manifest another writer put there, where a rename
+    would replace it. A filesystem without hard links (exFAT, some FUSE and
+    NFS mounts) is published by a rename after one more check.
+    """
+    refused = FileExistsError(
+        f"{manifest} was written by another writer while this one ran. Write "
+        f"to a new directory."
+    )
+    try:
+        os.link(staging, manifest)
+    except FileExistsError:
+        raise refused from None
+    except OSError:
+        if manifest.exists():
+            raise refused from None
+        os.replace(staging, manifest)
 
 
 def _write_all(
@@ -788,10 +840,8 @@ def write_shards(
     try:
         for shard in draft["shards"]:
             path = directory / shard.name
-            # O_EXCL creates the file or refuses one that exists in one step,
-            # so a file another writer creates is never claimed or truncated.
             try:
-                os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                os.close(_create(path))
             except FileExistsError:
                 raise FileExistsError(
                     f"{path} already exists. Write to a new directory; a file "
@@ -818,27 +868,18 @@ def write_shards(
                 },
             }
         )
-        handle, staged = tempfile.mkstemp(
-            dir=directory, prefix=f".{MANIFEST_NAME}.", suffix=".partial"
-        )
-        staging = Path(staged)
+        staging = directory / f".{MANIFEST_NAME}.{uuid.uuid4().hex}.partial"
+        handle = _create(staging)
         ours.append(staging)
         with os.fdopen(handle, "w", encoding="utf-8") as file:
             file.write(manifest.model_dump_json(indent=2) + "\n")
-        # A link refuses a manifest another writer put here since the check
-        # above, where a rename would replace it.
-        try:
-            os.link(staging, directory / MANIFEST_NAME)
-        except FileExistsError:
-            raise FileExistsError(
-                f"{directory / MANIFEST_NAME} was written by another writer "
-                f"while this one ran. Write to a new directory."
-            ) from None
+        _publish(staging, directory / MANIFEST_NAME)
     except BaseException:
         # A directory holds a dataset only with its manifest; shards left
         # without one would be files nothing can open.
         for path in ours:
             path.unlink(missing_ok=True)
         raise
-    staging.unlink()
+    # Gone already when the manifest was published by a rename.
+    staging.unlink(missing_ok=True)
     return manifest

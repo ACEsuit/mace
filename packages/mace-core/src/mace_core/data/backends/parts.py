@@ -7,6 +7,7 @@ read in order; an index is located by the running totals of their lengths.
 from __future__ import annotations
 
 import bisect
+import operator
 from collections.abc import Iterator, Sequence
 
 from mace_core.data.backend import DataBackend, DataBackendError
@@ -25,7 +26,10 @@ def locate_in_parts(ends: Sequence[int], index: int, source: str) -> tuple[int, 
 
     Raises:
         DataBackendError: with the index, if it is out of range.
+        TypeError: if ``index`` is not an integer, as a list raises it.
     """
+    # A 0-d integer tensor or numpy scalar, as a sampler may hand over.
+    index = operator.index(index)
     length = ends[-1] if ends else 0
     if not 0 <= index < length:
         raise DataBackendError(
