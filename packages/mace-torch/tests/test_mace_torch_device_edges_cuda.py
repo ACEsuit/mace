@@ -220,6 +220,22 @@ def test_the_budget_join_on_cuda_gives_the_host_batch():
         assert torch.equal(joined[key].cpu(), host[key]), key
 
 
+def test_the_budget_join_keeps_its_host_buffers_on_the_host_under_a_cuda_default():
+    """torch.set_default_device("cuda") must not move the pinned count and
+    overflow flag the join reads back, nor any other host buffer it builds."""
+    _, host_info = base._host(LAYOUT, FIXED)
+    prepared = _prepared("test_cuda_pairs", "cuda")
+    previous = torch.get_default_device()
+    torch.set_default_device("cuda")
+    try:
+        _, join = _join("test_cuda_pairs", "cuda", prepared=prepared)
+    finally:
+        torch.set_default_device(previous)
+    assert join.count.device.type == join.overflow.device.type == "cpu"
+    assert join.count.is_pinned() and join.overflow.is_pinned()
+    assert join.resolve() == host_info
+
+
 def test_the_device_search_gives_the_host_edges_and_the_same_batch_otherwise():
     host, host_info = base._host(LAYOUT, FIXED)
     joined, join = _join("test_cuda_pairs", "cuda")

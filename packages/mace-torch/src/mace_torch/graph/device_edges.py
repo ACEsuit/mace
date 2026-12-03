@@ -356,8 +356,8 @@ def _join_budgeted(
         # current stream of the edges' own device, whichever device is current.
         stream = torch.cuda.current_stream(positions.device)
         with torch.cuda.device(positions.device), torch.cuda.stream(stream):
-            count = torch.empty((), dtype=torch.int64, pin_memory=True)
-            overflow = torch.empty((), dtype=torch.bool, pin_memory=True)
+            count = torch.empty((), dtype=torch.int64, device=_HOST, pin_memory=True)
+            overflow = torch.empty((), dtype=torch.bool, device=_HOST, pin_memory=True)
             count.copy_(written.n_edges, non_blocking=True)
             overflow.copy_(written.overflow, non_blocking=True)
             event = torch.cuda.Event()
