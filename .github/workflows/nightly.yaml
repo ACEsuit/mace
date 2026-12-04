@@ -29,13 +29,6 @@ jobs:
           extras: test
           # graph_longrange so the polar foundation loaders run too.
           pip-packages: -r .oracle/requirements/polar.txt
-      - name: Cache foundation model downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/mace
-          # The URLs live in the oracle's foundations_models.py, so a new
-          # oracle commit is a new cache.
-          key: mace-foundations-${{ hashFiles('ORACLE_COMMIT') }}
       # Downloads are allowed and REQUIRED here: a broken download host
       # must turn this job red, never a PR.
       #

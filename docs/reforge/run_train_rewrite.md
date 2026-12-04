@@ -97,8 +97,7 @@ ResolvedConfig ──▶ DataStage ──▶ DataBundle ──▶ ModelStage ─
   calls the frozen `mace.cli.run_train:run` **byte-identically**; `--engine v1` calls
   `mace_torch.cli.run_train`. Day-one behavior is unchanged.
 - **CLI-1** exposes it as `mace train` with a faithful port of the pinned legacy flag surface, so
-  the 65 black-box workflow tests re-run under `--engine v1` unchanged (one indirection in
-  `tests/helpers.py`).
+  the 65 black-box workflow tests re-run under `--engine v1` unchanged.
 - **Gate (GATE-3).** `mace train --engine v1` on the tiny task reaches legacy-comparable
   loss/errors (`tiny_scaleshift_training_errors.json`), reinforced by PAR-1's single-step gradient
   parity. The default flips to `v1` only when parity is green; legacy stays as the oracle until

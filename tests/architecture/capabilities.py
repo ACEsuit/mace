@@ -10,7 +10,7 @@ capability keeps a CI job that watches nothing.
 Vocabulary, and why there are two kinds in one file:
 
 * a **probe** is an optional requirement of a test (a device, an optional
-  dependency, a binary, network access). The set is exactly the keys of
+  dependency, network access). The set is exactly the keys of
   ``CAPABILITY_PROBES`` in ``tests/conftest.py``.
 * an **axis** is a functional slice of the product. An axis is what
   ``--engine`` selects, so an axis has a default to flip and a probe does not.
@@ -20,7 +20,6 @@ Both migrate, so both are here, and the meta-tests hold each to its own rules.
 
 from __future__ import annotations
 
-import fnmatch
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -125,21 +124,6 @@ def axes() -> dict[str, Capability]:
     return {name: cap for name, cap in load().items() if cap.is_axis}
 
 
-def still_carried(path: str) -> bool:
-    """Whether mace-reforge still depends on this legacy file.
-
-    The oracle is develop at a pinned commit, so a legacy file never leaves it.
-    What retires is the dependency: a file is carried while it matches the
-    `legacy_surface` of a capability that is not yet `retired`.
-    """
-    return any(
-        fnmatch.fnmatchcase(path, pattern)
-        for cap in load().values()
-        if cap.state != "retired"
-        for pattern in cap.legacy_surface
-    )
-
-
 def ci_filters() -> list[CiFilter]:
     """The paths-filter entries, in manifest order."""
     return [cap.ci_filter for cap in load().values() if cap.ci_filter is not None]
@@ -193,15 +177,6 @@ def problems() -> list[str]:
             found.append(f"{name}: owned_by names {cap.owned_by!r}, not a capability")
         elif cap.owned_by and not capabilities[cap.owned_by].is_axis:
             found.append(f"{name}: owned_by names {cap.owned_by!r}, which is not an axis")
-        for pattern in cap.legacy_surface:
-            # still_carried matches with fnmatch, where `*` crosses `/`, and the
-            # manifest test with Path.glob, where it does not; the two agree only
-            # on literal paths and `dir/**`.
-            if any(char in pattern.removesuffix("/**") for char in "*?["):
-                found.append(
-                    f"{name}: legacy_surface pattern {pattern!r} must be a literal "
-                    f"path or end in `/**` with no other wildcard"
-                )
 
     seen_filters: dict[str, str] = {}
     for cap in capabilities.values():

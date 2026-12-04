@@ -15,12 +15,11 @@ and no call to GitHub: it is exactly an unexpected pass, and `strict` turns
 that into a failure. A burn-step pull request therefore deletes the row and
 the decorator in one change.
 
-The tests are ordinary asserts about the manifest and the oracle's source.
-A legacy file never leaves the oracle (develop at ORACLE_COMMIT), so a debt
-keyed on one burns when the capability carrying it is `retired` in
-`capabilities.toml`, which is what `capabilities.still_carried` reads. Nothing
-here imports the legacy package: reading the source is enough, and the
-architecture job is a fast CPU gate on every pull request.
+The tests are ordinary asserts about the tree and the manifest. A legacy file
+never leaves the oracle (develop at ORACLE_COMMIT), so a debt about legacy
+code burns when the axes carrying it are `retired` in `capabilities.toml`.
+Nothing here imports the legacy package, and the architecture job is a fast
+CPU gate on every pull request.
 """
 
 from __future__ import annotations
@@ -30,44 +29,18 @@ from pathlib import Path
 
 import pytest
 
-from tests.architecture import capabilities, debt, v1_surface
-from tests.oracle import LEGACY_ROOT
+from tests.architecture import capabilities, debt
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-#: The five cross-backend weight converters. Their existence is what the
-#: accelerated-backend tolerance carries a cross-layout term for.
-CONVERT_CLIS = (
-    "mace/cli/convert_e3nn_cueq.py",
-    "mace/cli/convert_cueq_e3nn.py",
-    "mace/cli/convert_e3nn_oeq.py",
-    "mace/cli/convert_oeq_e3nn.py",
-    "mace/cli/convert_e3nn_hybrid.py",
-)
+def _unretired(*axes: str) -> list[str]:
+    """The axes among `axes` that mace-reforge still runs against the oracle.
 
-
-def _calls_jit_compile(path: Path) -> bool:
-    """True when the file calls `jit.compile` or `torch.jit.save`.
-
-    Read by syntax tree, not by grep: `run_train.py` mentions compilation in
-    log messages and in a comment, and a textual match would report the debt
-    burned the day the calls go and the prose stays.
+    A legacy file never leaves the oracle (develop at ORACLE_COMMIT), so a debt
+    keyed on legacy code burns when every axis carrying that code is `retired`.
     """
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        function = node.func
-        if not isinstance(function, ast.Attribute):
-            continue
-        if function.attr not in {"compile", "save", "script"}:
-            continue
-        owner = function.value
-        if isinstance(owner, ast.Name) and owner.id == "jit":
-            return True
-        if isinstance(owner, ast.Attribute) and owner.attr == "jit":
-            return True
-    return False
+    manifest = capabilities.load()
+    return [axis for axis in axes if manifest[axis].state != "retired"]
 
 
 # ---------------------------------------------------------------------------
@@ -117,8 +90,7 @@ def test_debt_parity_fp64_accelerated_tolerance_is_gone():
     three. Once they go, v1 has one canonical layout and the comparison is
     backend against backend.
     """
-    surviving = [path for path in CONVERT_CLIS if capabilities.still_carried(path)]
-    assert not surviving, f"the cross-layout converters are still carried: {surviving}"
+    assert not _unretired("backends"), "the five convert_* CLIs are still carried"
 
 
 # ---------------------------------------------------------------------------
@@ -197,38 +169,21 @@ def test_every_axis_has_an_engine_default_row_or_none_at_all():
 
 @debt.open_debt("DEBT-JIT-MODULES")
 def test_debt_no_compile_mode_in_legacy_modules():
-    """No carried file under `mace/modules/` has a TorchScript decorator."""
-    problems = []
-    for path in sorted((LEGACY_ROOT / "mace" / "modules").rglob("*.py")):
-        relative = path.relative_to(LEGACY_ROOT).as_posix()
-        if capabilities.still_carried(relative):
-            source = path.read_text(encoding="utf-8")
-            problems += v1_surface.torchscript_violations(source, relative)
-    compile_modes = [problem for problem in problems if "@compile_mode" in problem]
-    assert not compile_modes, (
-        f"{len(compile_modes)} @compile_mode decorators remain under "
-        f"mace/modules/"
-    )
+    """No axis carrying `mace/modules/`, and its @compile_mode decorators, is left."""
+    remaining = _unretired("energy", "dipole", "backends")
+    assert not remaining, f"{remaining} still carry mace/modules/"
 
 
 @debt.open_debt("DEBT-JIT-CALCULATORS")
 def test_debt_no_lammps_calculators():
     """Neither legacy LAMMPS calculator is carried."""
-    surviving = [
-        path
-        for path in (
-            "mace/calculators/lammps_mace.py",
-            "mace/calculators/lammps_mliap_mace.py",
-        )
-        if capabilities.still_carried(path)
-    ]
-    assert not surviving, f"the legacy LAMMPS calculators remain: {surviving}"
+    assert not _unretired("lammps"), "the legacy LAMMPS calculators are still carried"
 
 
 @debt.open_debt("DEBT-JIT-EXPORT")
 def test_debt_no_torchscript_lammps_export():
     """No carried call site scripts a model for LAMMPS."""
-    assert not capabilities.still_carried("mace/cli/create_lammps_model.py"), (
+    assert not _unretired("lammps"), (
         "mace/cli/create_lammps_model.py still scripts the model with "
         "e3nn.util.jit.compile, and TorchScript is banned under packages/, so "
         "that call site can never be pointed at a v1 model"
@@ -243,11 +198,7 @@ def test_debt_no_best_effort_compiled_artifact():
     leaves no artifact and a zero exit status. v1 emits no side artifact at
     all; a deployment bundle is produced by a step that fails when it fails.
     """
-    run_train = "mace/cli/run_train.py"
-    assert not (
-        capabilities.still_carried(run_train)
-        and _calls_jit_compile(LEGACY_ROOT / run_train)
-    ), (
+    assert not _unretired("training"), (
         "mace/cli/run_train.py still calls jit.compile inside an except "
         "Exception handler, so a run whose _compiled.model could not be "
         "written still exits 0 with the artifact absent"

@@ -15,8 +15,8 @@ The other fixtures in this directory carry random labels, which is right for
 what they do: a golden compares two evaluations of one checkpoint, and the
 labels never enter. A *training* regression is the opposite -- it asserts that
 optimisation makes the error go down, and random labels make that assertion
-false rather than sensitive. Measured on the 20 rattled waters the shared
-``fitting_configs`` fixture builds, the validation loss of an L-BFGS run rises
+false rather than sensitive. Measured on the 20 rattled waters the launcher parity
+test's ``fitting_configs`` fixture builds, the validation loss of an L-BFGS run rises
 monotonically (23.8 -> 47.0 -> 112.6 -> 130.1 over four epochs) because a
 full-epoch quasi-Newton step fits the training noise exactly and the held-out
 noise is uncorrelated with it. That is not a broken optimiser and no tolerance

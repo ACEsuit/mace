@@ -105,7 +105,7 @@ jobs:
     # the wrong reason.
     #
     # Fast and CPU-only, so it gates every pull request. It does not depend on
-    # `lint`: a formatting failure and an import-direction failure are
+    # `packages-lint`: a formatting failure and an import-direction failure are
     # different answers and waiting for one to hear the other helps nobody.
     runs-on: ubuntu-latest
     timeout-minutes: 20

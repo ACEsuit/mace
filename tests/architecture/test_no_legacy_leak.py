@@ -13,6 +13,7 @@ the whole repository and be switched off within a week.
 """
 
 import ast
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,19 @@ PACKAGES = REPO_ROOT / "packages"
 LEGACY_MODELS = LEGACY_ROOT / "mace" / "modules" / "models.py"
 LEGACY_EXTENSIONS = LEGACY_ROOT / "mace" / "modules" / "extensions.py"
 LEGACY_REGISTRIES = LEGACY_ROOT / "mace" / "modules" / "__init__.py"
+
+# The oracle's own files. develop reaches this branch only through
+# ORACLE_COMMIT; a merge that brings any of these back makes a second,
+# drifting copy that tests can import instead of the pinned one.
+ORACLE_ONLY_PATHS = (
+    "mace",
+    "setup.cfg",
+    "MANIFEST.in",
+    "requirements",
+    "scripts",
+    *(f"tests/{name}" for name in ("unit", "workflows", "extensions", "integrations")),
+    *(f"tests/{name}" for name in ("foundations", "backends", "benchmarks", "references")),
+)
 
 # Legacy symbols v1 does not carry over. Adding or removing an entry is a
 # reviewed edit to this list, deliberately, rather than an open-ended read of
@@ -207,3 +221,18 @@ def test_the_check_fires_on_a_structural_port(snippet):
 def test_the_check_does_not_fire_on_prose_or_reused_names(snippet):
     """A docstring, a comment and the names v1 keeps must all pass."""
     assert not (names_used(snippet) & DENYLIST)
+
+
+def test_no_oracle_file_is_tracked_here():
+    """Bumping ORACLE_COMMIT is the only way develop's code reaches mace-reforge."""
+    tracked = subprocess.run(
+        ["git", "ls-files", "--", *ORACLE_ONLY_PATHS],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert not tracked, (
+        f"{len(tracked)} oracle files are tracked here, e.g. {tracked[:5]}: delete "
+        f"them and move ORACLE_COMMIT instead of merging develop's tree"
+    )

@@ -5,7 +5,7 @@
 # because both have to migrate and neither is complete on its own:
 #
 #   kind = "probe"   an optional requirement of a test -- a GPU, an optional
-#                    dependency, an external binary, network access. The
+#                    dependency, network access. The
 #                    vocabulary is exactly the entries of CAPABILITY_PROBES in
 #                    tests/conftest.py, asserted against that dict rather than
 #                    against a list retyped here: `magnetic` is
@@ -26,9 +26,8 @@
 #   retired     mace-reforge no longer depends on the oracle for it: its
 #               legacy_surface stops counting as carried
 #
-# Everything is `legacy` today, which is the honest reading of an empty
-# packages/ scaffold and is what makes the fitness tests xfail rather than
-# pass by accident.
+# Everything is `legacy` today: no v1 feature is selectable yet, and that is
+# what makes the fitness tests xfail rather than pass by accident.
 #
 # WHAT IS GENERATED FROM THIS FILE. Two pieces of CI configuration are
 # derived, never hand-maintained beside it:
@@ -60,6 +59,7 @@ paths = [
     "tests/architecture/capabilities.toml",
     ".github/workflows/ci-extensions.yaml",
     ".github/actions/setup-mace/**",
+    ".github/actions/run-tests/**",
     ".github/scripts/install_oracle.sh",
 ]
 

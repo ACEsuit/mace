@@ -134,8 +134,8 @@ NON_TEST_PINS = {
         "installs"
     ),
     "the lint job itself": (
-        "`[dev]` is what the lint job installs; same reason, and `pre-commit "
-        "run --all-files` is the assertion"
+        "`[dev]` is develop's lint toolchain, installed by develop's own CI; "
+        "same reason"
     ),
     "the docs, reviewed not tested": (
         "the pages live in the separate mace-docs repository and are not run in "

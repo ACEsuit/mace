@@ -31,7 +31,6 @@ like an error in these rows.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Union
 
 from mace_core.observables import DEFAULT_CATALOGUE, InputSpec, default_derivative_name
@@ -39,7 +38,6 @@ from mace_core.observables import DEFAULT_CATALOGUE, InputSpec, default_derivati
 from tests.golden import harness, surface_scan
 from tests.oracle import LEGACY_ROOT
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 
 #: The two files the ticket's count is defined over. The scanner discovers
 #: forwards across the whole package -- the LAMMPS and torchsim wrappers define
@@ -514,11 +512,6 @@ DISPOSITIONS: dict[str, Disposition] = {
         )
     ),
 }
-
-
-def legacy_model_keys() -> set[str]:
-    """The keys the two frozen model modules can return, read from the source."""
-    return surface_scan.scan_model_surface(list(LEGACY_MODEL_SOURCES)).all_keys
 
 
 def legacy_calculator_keys() -> set[str]:

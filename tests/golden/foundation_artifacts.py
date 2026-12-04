@@ -35,9 +35,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterator, List, Tuple
 
-from tests.oracle import LEGACY_ROOT
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
 
 TRACKED_MPA0 = "mace/calculators/foundations_models/mace-mpa-0-medium.model"
 _TRACKED_MPA0 = TRACKED_MPA0

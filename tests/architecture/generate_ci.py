@@ -101,11 +101,8 @@ def _filter_body() -> list[str]:
     return lines
 
 
-#: Region name -> (path, the lines to put between the markers).
-REGIONS: dict[str, tuple[Path, list[str]]] = {}
-
-
 def _regions() -> dict[str, tuple[Path, list[str]]]:
+    """Region name -> (path, the lines to put between the markers)."""
     return {
         "filter-outputs": (CI_EXTENSIONS, _filter_outputs()),
         "filter-paths": (CI_EXTENSIONS, _filter_body()),

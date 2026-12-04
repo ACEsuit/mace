@@ -17,7 +17,6 @@ the weights off their initialisation.
 from __future__ import annotations
 
 import json
-import os
 import re
 import shlex
 import subprocess
@@ -29,7 +28,6 @@ from typing import Dict, List
 from tests.oracle import LEGACY_ROOT
 
 GOLDEN_ROOT = Path(__file__).resolve().parent
-REPO_ROOT = GOLDEN_ROOT.parent.parent
 MODELS_DIR = GOLDEN_ROOT / "models"
 FIXTURES_DIR = GOLDEN_ROOT / "fixtures"
 REFERENCES_DIR = GOLDEN_ROOT / "references"
@@ -162,14 +160,8 @@ def train_anchor(model_path: Path) -> Path:
     with tempfile.TemporaryDirectory(prefix="golden_anchor_") as tmp:
         work_dir = Path(tmp)
         argv = build_argv(work_dir)
-        env = os.environ.copy()
-        env["PYTHONPATH"] = os.pathsep.join(
-            [str(REPO_ROOT), env.get("PYTHONPATH", "")]
-        ).strip(os.pathsep)
         completed = subprocess.run(
             argv,
-            cwd=REPO_ROOT,
-            env=env,
             check=True,
             capture_output=True,
             text=True,

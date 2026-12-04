@@ -107,13 +107,11 @@ def test_import_direction_one_way():
     logic: the guard is `.importlinter` plus the `lint-imports` step, and a
     second implementation of the same check would be a second thing to keep
     correct. What it does own is the invariant's *statement* -- packages/ never
-    imports mace/, with exactly two allowlisted double importers -- and the
-    fact that the check is reachable at all, which is what fails when the
-    config is deleted or the console script disappears from the environment.
+    imports mace/, with exactly two allowlisted double importers -- and that
+    the config exists; `test_all_import_contracts_hold` runs it.
     """
     assert CONFIG.exists(), (
         "there are no import contracts, so the direction is unguarded whatever "
         "the rest of this file asserts"
     )
     assert len(ALLOWED_DOUBLE_IMPORTERS) == 2, ALLOWED_DOUBLE_IMPORTERS
-    test_all_import_contracts_hold()

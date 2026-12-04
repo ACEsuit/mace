@@ -626,14 +626,14 @@ that is backend-swappable, and that goes through RFC-09, not here.
 | **Backend conformance** | develop's `tests/backends` (and its v1 successor): every `KernelBackend` satisfies the Protocol; fwd+bwd+**double-bwd** == reference; compile with no graph-break | torch + backend | fast (CPU for reference/example) / slow on GPU (cueq/oeq) |
 | **Numerical parity** | `tests/parity`: same tiny XYZ via `--engine legacy` and `--engine v1` → energy/forces/stress at fp64 tolerance; oracle = pinned legacy (`develop` at `ORACLE_COMMIT`) in-process | torch + legacy | **fast** on PR (tiny), **slow** on nightly (property/fuzz: PBC, mixed float32/64, high L, empty neighborhood) |
 | **Equivariance** | `tests/parity/test_equivariance.py`: rotation/translation/parity of MACEOutputs; energy invariant, forces covariant | torch/jax | fast |
-| **CLI E2E contracts** | develop's `tests/workflows` (65 black-box functions: 54 in `tests/workflows` + 11 in `tests/integrations`), run from the oracle checkout: subprocess to `mace_run_train` with `--engine v1`, returncode + loss-decrease + ASE `get_potential_energy` | subprocess, PYTHONPATH=REPO_ROOT | **slow** (auto-slow) |
+| **CLI E2E contracts** (planned, not wired yet) | develop's `tests/workflows` (65 black-box functions: 54 in `tests/workflows` + 11 in `tests/integrations`), run from the oracle checkout: subprocess to `mace_run_train` with `--engine v1`, returncode + loss-decrease + ASE `get_potential_energy` | subprocess, PYTHONPATH=REPO_ROOT | **slow** (auto-slow) |
 | **Goldens** | P0-2/P0-3 (external FM snapshots, network), P0-6 (finite-diff, virial sign PINNED), P0-7 (neighbors/radial/batching) | edit-locked | fast; foundations = network (opt-in) |
 
 Fast/slow split:
 - **Every PR (fast, CPU):** unit core + reference/example conformance + tiny parity + equivariance + fitness suite + goldens P0-6/P0-7.
 - **Nightly (slow):** property/fuzz parity, cueq/oeq on the GPU vendor jobs (`ci-gpu-mpcdf.yaml`: `-m gpu` on Nvidia, `-m "gpu and not cueq"` on AMD, skip-o-fail `MACE_REQUIRE_CAPS`), network foundations; full-matrix workflows and the real LAMMPS tier stay in develop's nightly.
 
-Reuse of the existing machinery: the live harness is the **65 black-box functions in develop's `tests/workflows` + `integrations/`**, run from the oracle checkout with `--engine v1`, without writing a new E2E test. The capability contract in `tests/conftest.py` (`CAPABILITY_PROBES`, zero-collection guard) is inherited as-is; a new backend enters as a probe+marker.
+Reuse of the existing machinery (planned, not wired yet): the E2E harness will be the **65 black-box functions in develop's `tests/workflows` + `integrations/`**, run from the oracle checkout with `--engine v1`, without writing a new E2E test. The capability contract in `tests/conftest.py` (`CAPABILITY_PROBES`, zero-collection guard) is inherited as-is; a new backend enters as a probe+marker.
 
 Multiple oracles for the reduced basis and its pinned order/normalization: `test_reduced_basis.py` compares it against (1) live legacy in-process, (2) cueq round-trip on GPU (alive for one release), (3) committed goldens — before any backend relies on it. This oracle sits on the critical path (RFC-A → CORE-4 → BKD-1): the pinned path order and per-path normalization *are* the on-disk weight format (rfc-01 §2.4.1).
 

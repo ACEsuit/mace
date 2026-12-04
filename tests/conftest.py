@@ -12,7 +12,7 @@ import pytest
 # Capability model
 #
 # Each optional requirement of a test (a GPU, an optional dependency, network
-# access, an external binary) is a "capability", expressed as a pytest marker
+# access) is a "capability", expressed as a pytest marker
 # (registered in pyproject.toml). The contract is:
 #
 #   * locally, a test whose capability is unavailable is SKIPPED;
@@ -135,16 +135,12 @@ def pytest_configure(config):
         # Some environments with pytest-randomly + thinc can produce invalid seeds.
         config.option.randomly_reset_seed = False
 
-    # Every number the goldens and parity suites compare against comes from the
-    # installed legacy package, so a run against an edited checkout or any
-    # other commit than the pinned one is refused rather than reported:
-    # importing tests.oracle checks both. Without the oracle installed there is
-    # nothing to check: the tests that need it fail on import.
-    if _module_available("mace"):
-        try:
-            import tests.oracle  # noqa: F401
-        except (ImportError, RuntimeError) as exc:
-            raise pytest.UsageError(str(exc)) from exc
+    # Importing tests.oracle refuses a missing oracle, an edited checkout and
+    # any commit other than ORACLE_COMMIT, before a single number is compared.
+    try:
+        import tests.oracle  # noqa: F401
+    except (ImportError, RuntimeError) as exc:
+        raise pytest.UsageError(str(exc)) from exc
 
     worker = os.environ.get("PYTEST_XDIST_WORKER")
     if worker:
@@ -152,23 +148,6 @@ def pytest_configure(config):
         cache_root.mkdir(parents=True, exist_ok=True)
         os.environ["XDG_CACHE_HOME"] = str(cache_root)
         print(f"[XDIST] Worker {worker} using cache {cache_root}")
-
-
-# ---------------------------------------------------------------------------
-# Shared data fixtures
-#
-# Canonical copies of the fitting/pretraining configuration fixtures that used
-# to be duplicated verbatim across test files. Files whose data differs (extra
-# keys, different seeds/sizes) keep their own local fixture, which shadows
-# these by name.
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture(name="fitting_configs")
-def fixture_fitting_configs():
-    from tests.helpers import make_fitting_configs
-
-    return make_fitting_configs()
 
 
 # ru_maxrss is in bytes on macOS and in kilobytes on Linux.
@@ -179,7 +158,7 @@ def _peak_rss_gb():
     """High-water mark of this process plus its reaped children, in GiB.
 
     Children count because tests that train do their real work in
-    ``run_mace_train`` subprocesses.
+    subprocesses.
     """
     return (
         _MAXRSS_TO_BYTES

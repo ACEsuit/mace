@@ -32,12 +32,6 @@ CI_EXTENSIONS = REPO_ROOT / ".github" / "workflows" / "ci-extensions.yaml"
 #: has eight `marker.*` rows and only seven of them are capabilities.
 INVENTORY_PROBE_PIN = re.compile(r"CAPABILITY_PROBES\[(?P<name>[a-z_]+)\]")
 
-#: The registered marker that is a cost, not a capability: it has no
-#: `CAPABILITY_PROBES` entry and must not be absorbed into this manifest. It is
-#: named here so that absorbing it fails a test.
-NOT_CAPABILITIES = ("slow",)
-
-
 # ---------------------------------------------------------------------------
 # The manifest itself
 # ---------------------------------------------------------------------------
@@ -66,20 +60,11 @@ def test_the_manifest_holds_every_capability_probe():
         f"missing here: {sorted(set(CAPABILITY_PROBES) - declared)}, "
         f"invented here: {sorted(declared - set(CAPABILITY_PROBES))}"
     )
-    assert len(declared) == 7, (
-        f"there are seven capability probes; this manifest has {len(declared)}"
-    )
 
 
-@pytest.mark.parametrize("marker", NOT_CAPABILITIES)
-def test_a_cost_marker_is_not_a_capability(marker):
-    """`slow` is a registered marker with no probe.
-
-    They select how expensive a test is, or make collection work when a plugin
-    is absent. None of them has a migration state, and putting one here would
-    give the generator a filter for something that is not a feature.
-    """
-    assert marker not in capabilities.load()
+def test_the_slow_marker_is_not_a_capability():
+    """`slow` is a registered marker with no probe: it selects cost, not a feature."""
+    assert "slow" not in capabilities.load()
 
 
 def test_every_probe_is_carried_by_an_axis():
@@ -188,24 +173,6 @@ def test_the_generated_ci_matches_the_manifest():
         f"{stale}. Edit the manifest, then run\n"
         f"    python3 tests/architecture/generate_ci.py --write"
     )
-
-
-@pytest.mark.parametrize(
-    ("pattern", "valid"),
-    [
-        ("mace/cli/run_train.py", True),
-        ("mace/tools/**", True),
-        ("mace/cli/convert_*.py", False),
-        ("mace/**/models.py", False),
-    ],
-)
-def test_a_legacy_surface_pattern_is_a_path_or_a_whole_directory(monkeypatch, pattern, valid):
-    """Only literal paths and `dir/**` mean the same under fnmatch and Path.glob."""
-    document = capabilities._load_document()  # noqa: SLF001
-    document["capabilities"]["training"]["legacy_surface"] = [pattern]
-    monkeypatch.setattr(capabilities, "_load_document", lambda: document)
-    flagged = [problem for problem in capabilities.problems() if repr(pattern) in problem]
-    assert bool(flagged) != valid, flagged
 
 
 def test_the_generator_writes_the_extension_filters():

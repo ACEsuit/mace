@@ -1,7 +1,7 @@
 """The MACELES anchor and its two references, model and calculator.
 
 Not part of ``--target all``: it needs the optional ``les`` package at the
-commit ``requirements/les.txt`` pins, and the numbers it writes are a
+commit the oracle's ``requirements/les.txt`` pins, and the numbers it writes are a
 property of that library as much as of this repository. Folding it into
 ``all`` would mean a regeneration on a machine without ``les`` either crashes
 halfway through the others or, worse, silently leaves the LES references
@@ -53,7 +53,7 @@ def run() -> None:
         raise SystemExit(
             "refusing to regenerate the LES goldens: the installed les "
             f"records no VCS provenance ({describe_les()}). Install it the "
-            "way CI does -- pip install -r requirements/les.txt -- so the "
+            "way CI does -- pip install -r .oracle/requirements/les.txt -- so the "
             "reference can record which solver produced its numbers."
         )
 

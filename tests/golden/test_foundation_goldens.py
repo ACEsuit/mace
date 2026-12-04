@@ -18,7 +18,6 @@ a path this test reconstructed.
 """
 
 import contextlib
-import pathlib
 
 import numpy as np
 import pytest
@@ -106,9 +105,8 @@ def test_the_registry_url_is_still_the_package_url(name):
     if not spec.network:
         from mace.calculators import foundations_models  # noqa: PLC0415
 
-        # Compared by suffix, not by absolute path: CI installs the wheel, so
-        # the package's idea of this path is inside site-packages while the
-        # registry names it relative to the repository.
+        # Compared by suffix: the package resolves this path inside the
+        # oracle checkout, while the registry names it relative to the oracle root.
         installed = foundations_models.local_model_path.replace("\\", "/")
         assert installed.endswith(spec.origin), (
             f"the tracked tier names {spec.origin}, the package short-circuits "
@@ -139,20 +137,7 @@ def test_an_unqualified_mace_mp_is_mpa0_medium_and_reads_no_url():
     assert fa.sha256_of(resolved) == spec.sha256
     # and it is a different file from the pre-3.10 default, which also ships
     older = LEGACY_ROOT / "mace/calculators/foundations_models/2023-12-03-mace-mp.model"
-    if older.exists():
-        assert fa.sha256_of(older) != spec.sha256
-
-
-def test_the_tracked_checkpoint_is_the_pinned_artifact():
-    """An unqualified mace_mp() reads the oracle's tracked MPA-0 file, with the pinned digest."""
-    from mace.calculators import foundations_models  # noqa: PLC0415
-
-    resolved = pathlib.Path(foundations_models.local_model_path)
-    assert resolved.is_file(), (
-        f"{resolved} does not exist, so an unqualified mace_mp() would "
-        f"download the checkpoint instead of reading it"
-    )
-    assert fa.sha256_of(resolved) == fa.ARTIFACTS["mpa0_medium"].sha256
+    assert fa.sha256_of(older) != spec.sha256
 
 
 @pytest.mark.parametrize("name", ARTIFACT_PARAMS)
@@ -248,8 +233,6 @@ def test_the_tracked_anicc_checkpoint_cannot_be_loaded_on_a_cpu_only_host():
     `foundation_artifacts.ARTIFACTS` rather than deleting this test.
     """
     path = LEGACY_ROOT / fa.ANICC_TRACKED_PATH
-    if not path.exists():  # pragma: no cover - the file is tracked
-        pytest.skip(f"{fa.ANICC_TRACKED_PATH} is not present")
     if torch.cuda.is_available():
         pytest.skip("the refusal is a property of a host without CUDA")
     with pytest.raises(RuntimeError, match="CUDA|NVIDIA"):

@@ -22,13 +22,11 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.helpers import REPO_ROOT, base_mace_params, run_mace_train
+from tests.oracle import LEGACY_ROOT
 
-# Only the two byte-identity tests need the script on PATH.
-needs_console_script = pytest.mark.skipif(
-    shutil.which("mace_run_train") is None,
-    reason="mace-launcher is not installed, so the console script does not exist",
-)
+#: The same training, called directly and through the launcher's console script.
+DIRECT = (sys.executable, str(LEGACY_ROOT / "mace" / "cli" / "run_train.py"))
+LAUNCHER = ("mace_run_train",)
 
 # The leading `%(asctime)s.%(msecs)03d` of every log line, plus anything that
 # reports a duration. Two subprocesses can never match on these, whatever the
@@ -54,6 +52,33 @@ def normalise(output: str) -> str:
 RUN_NAME = "parity"
 
 
+@pytest.fixture(name="fitting_configs")
+def fixture_fitting_configs() -> list:
+    """Two isolated atoms plus 20 jittered waters, seeded fixed."""
+    import numpy as np
+    from ase.atoms import Atoms
+
+    isolated = [Atoms(numbers=[z], positions=[[0, 0, 0]], cell=[6] * 3) for z in (8, 1)]
+    for atoms in isolated:
+        atoms.info.update(REF_energy=0.0, config_type="IsolatedAtom")
+    water = Atoms(
+        numbers=[8, 1, 1],
+        positions=[[0, -2.0, 0], [1, 0, 0], [0, 1, 0]],
+        cell=[4] * 3,
+        pbc=[True] * 3,
+    )
+    np.random.seed(5)
+    configs = []
+    for _ in range(20):
+        atoms = water.copy()
+        atoms.positions += np.random.normal(0.1, size=atoms.positions.shape)
+        atoms.info["REF_energy"] = np.random.normal(0.1)
+        atoms.new_array("REF_forces", np.random.normal(0.1, size=atoms.positions.shape))
+        atoms.info["REF_stress"] = np.random.normal(0.1, size=6)
+        configs.append(atoms)
+    return isolated + configs
+
+
 def tiny_params(work_dir: Path, fitting_configs) -> dict:
     """The smallest run that still exercises the whole CLI, seeded fixed."""
     from ase.io import write
@@ -62,40 +87,56 @@ def tiny_params(work_dir: Path, fitting_configs) -> dict:
     name = RUN_NAME
     xyz = work_dir / f"{name}.xyz"
     write(str(xyz), fitting_configs)
-    params = base_mace_params()
-    params.update(
-        {
-            "name": name,
-            "train_file": str(xyz),
-            "valid_fraction": 0.5,
-            "max_num_epochs": 1,
-            "batch_size": 2,
-            "valid_batch_size": 2,
-            "seed": 42,
-            "device": "cpu",
-            "default_dtype": "float64",
-            "hidden_irreps": "8x0e",
-            "r_max": 3.0,
-            "num_radial_basis": 4,
-            "max_L": 0,
-            "checkpoints_dir": str(work_dir / "ckpt"),
-            "model_dir": str(work_dir / "model"),
-            "log_dir": str(work_dir / "log"),
-            "results_dir": str(work_dir / "results"),
-        }
-    )
-    return params
+    return {
+        "name": name,
+        "train_file": str(xyz),
+        "valid_fraction": 0.5,
+        "max_num_epochs": 1,
+        "batch_size": 2,
+        "valid_batch_size": 2,
+        "seed": 42,
+        "device": "cpu",
+        "default_dtype": "float64",
+        "hidden_irreps": "8x0e",
+        "r_max": 3.0,
+        "num_radial_basis": 4,
+        "max_L": 0,
+        "checkpoints_dir": str(work_dir / "ckpt"),
+        "model_dir": str(work_dir / "model"),
+        "log_dir": str(work_dir / "log"),
+        "results_dir": str(work_dir / "results"),
+        "model": "MACE",
+        "loss": "stress",
+        "energy_weight": 1.0,
+        "forces_weight": 10.0,
+        "stress_weight": 1.0,
+        "energy_key": "REF_energy",
+        "forces_key": "REF_forces",
+        "stress_key": "REF_stress",
+        "swa": None,
+        "start_swa": 5,
+        "ema": None,
+        "ema_decay": 0.99,
+        "amsgrad": None,
+        "restart_latest": None,
+        "eval_interval": 2,
+        "use_reduced_cg": False,
+    }
 
 
-def run_via_launcher(params: dict, tmp_path: Path) -> subprocess.CompletedProcess:
-    env = os.environ.copy()
-    env["PYTHONPATH"] = os.pathsep.join([str(REPO_ROOT), *sys.path])
-    env["MACE_ENGINE"] = "legacy"
-    cmd = ["mace_run_train"]
-    for key, value in params.items():
-        cmd.append(f"--{key}" if value is None else f"--{key}={value}")
+def run_train(command: tuple, params: dict, cwd: Path) -> subprocess.CompletedProcess:
+    """Run `command --key=value ...` (`--key` alone for None), on the legacy engine."""
+    flags = [
+        f"--{key}" if value is None else f"--{key}={value}"
+        for key, value in params.items()
+    ]
     return subprocess.run(
-        cmd, env=env, check=True, capture_output=True, text=True, cwd=tmp_path
+        [*command, *flags],
+        env={**os.environ, "MACE_ENGINE": "legacy"},
+        check=True,
+        capture_output=True,
+        text=True,
+        cwd=cwd,
     )
 
 
@@ -106,13 +147,12 @@ def model_bytes(params: dict) -> bytes:
 
 
 @pytest.mark.slow
-@needs_console_script
 def test_the_launcher_reproduces_a_direct_call_flag_for_flag(tmp_path, fitting_configs):
     direct_params = tiny_params(tmp_path / "direct", fitting_configs)
     launcher_params = tiny_params(tmp_path / "launcher", fitting_configs)
 
-    direct = run_mace_train(direct_params, cwd=tmp_path, capture_output=True, text=True)
-    launched = run_via_launcher(launcher_params, tmp_path)
+    direct = run_train(DIRECT, direct_params, tmp_path)
+    launched = run_train(LAUNCHER, launcher_params, tmp_path)
 
     assert normalise(direct.stdout) == normalise(launched.stdout)
 
@@ -120,7 +160,6 @@ def test_the_launcher_reproduces_a_direct_call_flag_for_flag(tmp_path, fitting_c
 
 
 @pytest.mark.slow
-@needs_console_script
 def test_the_launcher_is_transparent_to_the_config_file_path(tmp_path, fitting_configs):
     """`--config` is configargparse's, and precedence is what an extra pass breaks."""
     direct_params = tiny_params(tmp_path / "cfg_direct", fitting_configs)
@@ -131,10 +170,8 @@ def test_the_launcher_is_transparent_to_the_config_file_path(tmp_path, fitting_c
     direct_yaml.write_text(yaml.safe_dump(direct_params))
     launcher_yaml.write_text(yaml.safe_dump(launcher_params))
 
-    direct = run_mace_train(
-        {"config": str(direct_yaml)}, cwd=tmp_path, capture_output=True, text=True
-    )
-    launched = run_via_launcher({"config": str(launcher_yaml)}, tmp_path)
+    direct = run_train(DIRECT, {"config": str(direct_yaml)}, tmp_path)
+    launched = run_train(LAUNCHER, {"config": str(launcher_yaml)}, tmp_path)
 
     assert normalise(direct.stdout) == normalise(launched.stdout)
 
@@ -151,8 +188,6 @@ def test_every_console_script_on_path_runs_the_launcher():
     """
     import configparser
     from importlib.metadata import distribution
-
-    from tests.oracle import LEGACY_ROOT
 
     declared = sorted(
         entry.name
