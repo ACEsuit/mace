@@ -30,7 +30,7 @@ jobs:
         with:
           # The attribution step needs both ends of the PR's commit range, and
           # the default checkout is a depth-1 merge commit.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          fetch-depth: 0
       - uses: ./.github/actions/setup-mace
         with:
           python-version: "3.12"

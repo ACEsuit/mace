@@ -525,6 +525,16 @@ def _cueq_job_script() -> str:
     )
 
 
+def test_the_lint_checkout_holds_the_history_the_attribution_step_reads():
+    """A shallow checkout lacks the PR's base commit, so `git log base..head` fails."""
+    checkout = next(
+        step
+        for step in _cueq_job()["steps"]
+        if str(step.get("uses", "")).startswith("actions/checkout")
+    )
+    assert checkout.get("with", {}).get("fetch-depth") == 0
+
+
 def test_a_pr_job_resolves_the_cueq_extras():
     assert _cueq_job_script(), f"the lint job has no {CUEQ_STEP!r} step"
     nightly_steps = [
