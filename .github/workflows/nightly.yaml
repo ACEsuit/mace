@@ -29,12 +29,6 @@ jobs:
           extras: dev
           # graph_longrange so the polar foundation loaders run too.
           pip-packages: -r requirements/polar.txt
-      - name: Cache foundation model downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/mace
-          # URLs live in foundations_models.py: new URLs -> new cache.
-          key: mace-foundations-${{ hashFiles('mace/calculators/foundations_models.py') }}
       # Downloads are allowed and REQUIRED here: a broken download host
       # must turn this job red, never a PR.
       #
@@ -252,11 +246,6 @@ jobs:
           python-version: "3.12"
           extras: dev, cueq, torchsim, schedulefree, magnetic, wandb
           pip-packages: -r requirements/polar.txt -r requirements/les.txt
-      - name: Cache foundation model downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/mace
-          key: mace-foundations-${{ hashFiles('mace/calculators/foundations_models.py') }}
       - uses: ./.github/actions/run-tests
         with:
           tests: tests

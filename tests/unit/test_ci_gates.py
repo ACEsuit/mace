@@ -505,22 +505,15 @@ def _declared_cueq_extras() -> list:
 CUEQ_STEP = "Resolve every cueq extra"
 
 
-def _cueq_job() -> dict:
-    """The lint job, which resolves the extras as one of its steps.
-
-    A PR gate rather than a nightly one: resolving a handful of extras is
-    seconds, so there is no reason to make a contributor wait until tomorrow to
-    learn that an extras group they touched no longer resolves."""
-    core = yaml.safe_load(
-        (WORKFLOWS / "ci-core.yaml").read_text(encoding="utf-8")
-    )
+def _lint_job() -> dict:
+    core = yaml.safe_load((WORKFLOWS / "ci-core.yaml").read_text(encoding="utf-8"))
     return core["jobs"]["lint"]
 
 
 def _cueq_job_script() -> str:
     return "\n".join(
         step.get("run", "")
-        for step in _cueq_job()["steps"]
+        for step in _lint_job()["steps"]
         if step.get("name") == CUEQ_STEP
     )
 
@@ -529,7 +522,7 @@ def test_the_lint_checkout_holds_the_history_the_attribution_step_reads():
     """A shallow checkout lacks the PR's base commit, so `git log base..head` fails."""
     checkout = next(
         step
-        for step in _cueq_job()["steps"]
+        for step in _lint_job()["steps"]
         if str(step.get("uses", "")).startswith("actions/checkout")
     )
     assert checkout.get("with", {}).get("fetch-depth") == 0
@@ -595,7 +588,7 @@ def test_the_job_needs_no_gpu():
     artifacts, so resolving them wants no device. If it ever moves to a GPU
     runner, the rows that point at it are pointing somewhere much more expensive.
     """
-    assert _cueq_job()["runs-on"] == "ubuntu-latest"
+    assert _lint_job()["runs-on"] == "ubuntu-latest"
 
 
 def test_the_job_names_no_platform_tag():

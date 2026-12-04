@@ -111,12 +111,6 @@ jobs:
           python-version: "3.11"
           extras: dev
           pip-packages: -r requirements/polar.txt
-      - name: Cache foundation model downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/mace
-          # URLs live in foundations_models.py: new URLs -> new cache.
-          key: mace-foundations-${{ hashFiles('mace/calculators/foundations_models.py') }}
       # Polar regression tests compare against released foundation models.
       # tests/golden rides along because this is the only PR-time job with
       # graph_longrange installed, and so the only one where the MACE-Polar
@@ -131,8 +125,6 @@ jobs:
           markers: not cueq and not gpu
           require-caps: polar,network
           allow-network: "true"
-          # A static audit with no optional imports; every unit leg runs it.
-          extra-args: --deselect tests/golden/test_inventory.py
 
   polar-cueq:
     needs: changes
@@ -178,8 +170,6 @@ jobs:
           markers: not gpu
           require-caps: les
           allow-network: "true"
-          # A static audit with no optional imports; every unit leg runs it.
-          extra-args: --deselect tests/golden/test_inventory.py
 
   magnetic:
     needs: changes
@@ -204,8 +194,6 @@ jobs:
           tests: tests/extensions/magnetic tests/golden
           markers: not gpu
           require-caps: magnetic
-          # A static audit with no optional imports; every unit leg runs it.
-          extra-args: --deselect tests/golden/test_inventory.py
 
   torchsim:
     needs: changes
