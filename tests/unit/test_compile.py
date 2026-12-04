@@ -99,7 +99,13 @@ def time_func(func: Callable):
     return wrapper
 
 
-@pytest.fixture(params=[torch.float32, torch.float64], ids=["fp32", "fp64"])
+@pytest.fixture(
+    # Each dtype is its own cold Inductor build (minutes on a CI runner), so
+    # pull requests compile fp64 only; pushes, nightly and the GPU job (whose
+    # marker expression ignores `slow`) run both.
+    params=[pytest.param(torch.float32, marks=pytest.mark.slow), torch.float64],
+    ids=["fp32", "fp64"],
+)
 def default_dtype(request):
     with tools.torch_tools.default_dtype(request.param):
         yield torch.get_default_dtype()
@@ -124,9 +130,8 @@ def run_compiled(model, *args, **kwargs):
 @pytest.mark.parametrize(
     "device",
     [
-        # Up to 130 s on a CI runner, so pull requests skip it and pushes run
-        # it. PRs still compile on CPU in test_mace_compile_stress, which
-        # checks energy and forces too, but through the compute_stress graph.
+        # Pull requests compile on CPU once, in
+        # test_mace_compile_stress[fp64-cpu]; pushes and nightly run this too.
         pytest.param("cpu", marks=pytest.mark.slow),
         pytest.param("cuda", marks=pytest.mark.gpu),
     ],
