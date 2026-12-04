@@ -472,7 +472,8 @@ Every CI test job runs through the `.github/actions/run-tests` composite
 action, whose inputs (`tests`, `markers`, `require-caps`, `allow-network`,
 `splits`, `coverage`, ...) map 1:1 to pytest flags — to reproduce a job
 locally, read its `with:` block in the workflow and run the equivalent pytest
-command (e.g. the unit job is `pytest tests/unit -m "not slow" -n auto`).
+command (e.g. on a pull request the unit job is
+`pytest tests/unit tests/golden -m "not slow" -n auto --dist worksteal`).
 
 We are happy to accept pull requests under an [MIT license](https://choosealicense.com/licenses/mit/). Please copy/paste the license text as a comment into your pull request.
 

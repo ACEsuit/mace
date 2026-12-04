@@ -122,7 +122,14 @@ def run_compiled(model, *args, **kwargs):
 # skip if on windows
 @pytest.mark.skipif(os.name == "nt", reason="Not supported on Windows")
 @pytest.mark.parametrize(
-    "device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)]
+    "device",
+    [
+        # Up to 130 s on a CI runner, so pull requests skip it and pushes run
+        # it. PRs still compile on CPU in test_mace_compile_stress, which
+        # checks energy and forces too, but through the compute_stress graph.
+        pytest.param("cpu", marks=pytest.mark.slow),
+        pytest.param("cuda", marks=pytest.mark.gpu),
+    ],
 )
 def test_mace(device, default_dtype):  # pylint: disable=W0621
     print(f"using default dtype = {default_dtype}")

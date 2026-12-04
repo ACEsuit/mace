@@ -64,8 +64,9 @@ jobs:
           python-version: "3.11"
           # cueq: the mliap export path converts to the cueq layout.
           extras: dev, cueq
-      - name: Run LAMMPS contract tests (no binary)
-        env:
-          MACE_REQUIRE_CAPS: cueq
-        run: |
-          pytest -v tests/integrations -m "not bin_lammps" --timeout=600
+      # The contract tests, without the LAMMPS binary.
+      - uses: ./.github/actions/run-tests
+        with:
+          tests: tests/integrations
+          markers: not bin_lammps
+          require-caps: cueq

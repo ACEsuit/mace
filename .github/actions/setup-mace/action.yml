@@ -1,7 +1,8 @@
 name: Setup MACE
 description: >
-  Set up Python with pip caching, install mace with the requested extras, and
-  log the resulting environment. Checkout must happen before using this action.
+  Set up Python and uv, install mace with the requested extras and any extra
+  packages in one resolve against CPU-only torch, and log the resulting
+  environment. Checkout must happen before using this action.
 
 inputs:
   python-version:
@@ -13,7 +14,9 @@ inputs:
     required: false
     default: "dev"
   pip-packages:
-    description: Extra pip packages to install after the project (space-separated)
+    description: >
+      Extra requirements resolved together with the project (space-separated,
+      e.g. "torch==2.5.0" or "-r requirements/polar.txt")
     required: false
     default: ""
 
@@ -24,19 +27,31 @@ runs:
       uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
       with:
         python-version: ${{ inputs.python-version }}
-        cache: pip
+
+    # No dependency cache: these runners have no GPU, so torch comes from
+    # PyTorch's CPU index, and the whole CPU set downloads in seconds.
+    - name: Set up uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        enable-cache: false
 
     - name: Install mace with extras [${{ inputs.extras }}]
       shell: bash
       env:
-        PIP_DEFAULT_TIMEOUT: "120"
+        UV_SYSTEM_PYTHON: "1"
+        UV_TORCH_BACKEND: cpu
+        UV_HTTP_TIMEOUT: "120"
+        EXTRAS: ${{ inputs.extras }}
+        PIP_PACKAGES: ${{ inputs.pip-packages }}
       run: |
-        python -m pip install -U pip
-        python -m pip install --retries 5 ".[${{ inputs.extras }}]"
-        if [ -n "${{ inputs.pip-packages }}" ]; then
-          python -m pip install --retries 5 ${{ inputs.pip-packages }}
-        fi
+        # One resolve for the project and the extra packages, so a pin there
+        # (torch==2.5.0, a requirements file) is checked against the project's
+        # own constraints instead of overwriting them afterwards.
+        # shellcheck disable=SC2086 # PIP_PACKAGES is split on purpose
+        uv pip install ".[${EXTRAS// /}]" $PIP_PACKAGES
+        # A lost UV_TORCH_BACKEND would bring the CUDA build back silently.
+        python -c 'import torch; assert torch.__version__.endswith("+cpu"), torch.__version__'
 
     - name: Log installed environment
       shell: bash
-      run: python -m pip freeze
+      run: uv pip freeze --system

@@ -113,7 +113,7 @@ def test_every_floor_is_a_usable_percentage():
 
 
 def test_the_floors_are_enforced_after_the_shards_are_combined():
-    """Not inside a shard, and not in the PR job -- both measure something else.
+    """Not inside a shard, and not in ci-core's coverage job -- both measure something else.
 
     A shard holds a third of the suite, so a module exercised entirely by
     tests that landed in another group would fail its own floor; the ci-core
@@ -137,8 +137,8 @@ def test_the_floors_are_enforced_after_the_shards_are_combined():
         step.get("run", "") for step in core["jobs"]["coverage"]["steps"]
     )
     assert "--fail-under" not in core_runs, (
-        "the per-PR coverage job is informative by design: it measures the "
-        "deterministic PR slice, which is a different denominator"
+        "ci-core's coverage job is informative by design: it measures "
+        "tests/unit + tests/workflows, which is a different denominator"
     )
 
 
@@ -502,25 +502,35 @@ def _declared_cueq_extras() -> list:
     ]
 
 
+CUEQ_STEP = "Resolve every cueq extra"
+
+
 def _cueq_job() -> dict:
-    """The job is a PR gate rather than a nightly one: resolving a handful of
-    extras is seconds, so there is no reason to make a contributor wait until
-    tomorrow to learn that an extras group they touched no longer resolves."""
+    """The lint job, which resolves the extras as one of its steps.
+
+    A PR gate rather than a nightly one: resolving a handful of extras is
+    seconds, so there is no reason to make a contributor wait until tomorrow to
+    learn that an extras group they touched no longer resolves."""
     core = yaml.safe_load(
         (WORKFLOWS / "ci-core.yaml").read_text(encoding="utf-8")
     )
-    return core["jobs"]["cueq-wheel-extras"]
+    return core["jobs"]["lint"]
 
 
 def _cueq_job_script() -> str:
-    return "\n".join(step.get("run", "") for step in _cueq_job()["steps"])
+    return "\n".join(
+        step.get("run", "")
+        for step in _cueq_job()["steps"]
+        if step.get("name") == CUEQ_STEP
+    )
 
 
 def test_a_pr_job_resolves_the_cueq_extras():
-    core = yaml.safe_load((WORKFLOWS / "ci-core.yaml").read_text(encoding="utf-8"))
-
-    assert "cueq-wheel-extras" in core["jobs"]
-    assert "cueq-wheel-extras" not in _nightly()["jobs"], (
+    assert _cueq_job_script(), f"the lint job has no {CUEQ_STEP!r} step"
+    nightly_steps = [
+        step.get("name") for job in _nightly()["jobs"].values() for step in job.get("steps", [])
+    ]
+    assert CUEQ_STEP not in nightly_steps, (
         "one copy only, and the PR gate is the useful one"
     )
 
