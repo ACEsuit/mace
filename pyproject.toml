@@ -33,6 +33,7 @@ markers = [
     "benchmark: performance measurement; never part of correctness gates",
     "bin_lammps: requires an external LAMMPS installation",
     "timeout: per-test timeout (provided by pytest-timeout; registered here so collection works without the plugin)",
+    "bin_symmetrix: requires the Symmetrix package with its MACE v1 extraction",
 ]
 
 [tool.coverage.run]

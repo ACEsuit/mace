@@ -68,6 +68,7 @@ CAPABILITY_PROBES = {
     "schedulefree": lambda: _module_available("schedulefree"),
     "wandb": lambda: _module_available("wandb"),
     "bin_lammps": _lammps_available,
+    "bin_symmetrix": lambda: _module_available("symmetrix.extract_mace_v1"),
     # Never autodetected: network access is an explicit opt-in so that PR jobs
     # stay deterministic and downloads live only in jobs that chose them.
     "network": lambda: os.environ.get("MACE_CI_ALLOW_NETWORK", "") == "1",

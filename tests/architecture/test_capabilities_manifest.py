@@ -31,7 +31,7 @@ CI_EXTENSIONS = REPO_ROOT / ".github" / "workflows" / "ci-extensions.yaml"
 #: The inventory's capability rows pin their own `CAPABILITY_PROBES` entry, and
 #: that is the shape this reads: `tests/conftest.py::CAPABILITY_PROBES[gpu]`.
 #: Keying on the pin rather than on the row id is deliberate -- the inventory
-#: has fourteen `marker.*` rows and only eleven of them are capabilities.
+#: has fifteen `marker.*` rows and only twelve of them are capabilities.
 INVENTORY_PROBE_PIN = re.compile(r"CAPABILITY_PROBES\[(?P<name>[a-z_]+)\]")
 
 #: The three registered markers that are costs or infrastructure, not
@@ -55,7 +55,7 @@ def test_the_manifest_is_valid():
 def test_the_manifest_holds_every_capability_probe():
     """Asserted against `CAPABILITY_PROBES` itself, never a list retyped here.
 
-    Two of the eleven are routinely dropped from hand-written enumerations --
+    Two of the twelve are routinely dropped from hand-written enumerations --
     `magnetic`, which carries the whole MagneticMACE family and two default
     property keys, and `wandb`, which the six `--wandb` flags need -- and both
     have their own job in `ci-extensions.yaml`. A manifest short by one would
@@ -70,8 +70,8 @@ def test_the_manifest_holds_every_capability_probe():
         f"missing here: {sorted(set(CAPABILITY_PROBES) - declared)}, "
         f"invented here: {sorted(declared - set(CAPABILITY_PROBES))}"
     )
-    assert len(declared) == 11, (
-        f"there are eleven capability probes; this manifest has {len(declared)}"
+    assert len(declared) == 12, (
+        f"there are twelve capability probes; this manifest has {len(declared)}"
     )
 
 

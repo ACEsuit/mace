@@ -149,7 +149,7 @@ burn_step = "RET-6 (#1602)"
 legacy_surface = ["mace/tools/**", "mace/cli/run_train.py"]
 
 # ===========================================================================
-# Capability probes -- the eleven entries of CAPABILITY_PROBES
+# Capability probes -- the twelve entries of CAPABILITY_PROBES
 #
 # Each names the axis whose retirement carries it, so that a probe cannot sit
 # in this file without a ticket that eventually moves it. `owned_by` is not
@@ -255,6 +255,13 @@ state = "legacy"
 summary = "A working LAMMPS python module with ML-IAP python coupling. An external binary rather than an import, which is why its probe imports rather than probing a spec."
 owned_by = "lammps"
 burn_step = "RET-5 (#1601)"
+
+[capabilities.bin_symmetrix]
+kind = "probe"
+state = "v1-optin"
+summary = "The Symmetrix package with its MACE v1 extraction, which evaluates v1 models in C++."
+owned_by = "energy"
+burn_step = "RET-1 (#1597)"
 
 [capabilities.network]
 kind = "probe"
