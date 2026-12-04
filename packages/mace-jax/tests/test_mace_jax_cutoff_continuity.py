@@ -3,6 +3,8 @@
 The JAX backbone builds every interaction kind but `nonlinear`. Each is
 checked with every `apply_cutoff` by moving one atom across `r_max` and
 comparing both sides at the closed-form float64 row of the tolerance table.
+A config that skipped validation leaves `apply_cutoff` unresolved and is
+refused.
 """
 
 from typing import get_args
@@ -124,3 +126,10 @@ def test_energy_and_forces_are_continuous_across_the_cutoff(kind, apply_cutoff):
     np.testing.assert_allclose(
         inside_forces, outside_forces, atol=row.atol, rtol=row.rtol
     )
+
+
+def test_a_config_built_without_validation_is_refused_unresolved():
+    with pytest.raises(ValueError, match="apply_cutoff is None"):
+        MACEBackbone(
+            ReferenceBackend(), ModelConfig.model_construct(), len(ELEMENTS), "float64"
+        )

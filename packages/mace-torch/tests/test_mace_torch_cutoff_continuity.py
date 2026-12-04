@@ -15,11 +15,13 @@ import pytest
 import torch
 from conftest import assert_close, fp64_only
 from mace_core.config import InteractionKind, ModelConfig
-from mace_core.weights.neutral_format import NeutralArtifact, NeutralSidecar
+from mace_core.weights.neutral_format import NeutralArtifact, read_neutral
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.deploy.neutral_io import NeutralImportError, resolved_config
 from mace_torch.kernels import initialize_model_weights
 from mace_torch.nn.backbone import MACEBackbone
+
+from tests.helpers import REPO_ROOT
 
 ELEMENTS = (1, 6, 8)
 R_MAX = 3.0
@@ -135,75 +137,26 @@ def test_a_nonlinear_block_with_the_envelope_on_the_basis_alone_jumps():
 # Legacy checkpoints
 # ---------------------------------------------------------------------------
 
-#: The recorded settings of a small legacy model, as the neutral converter
-#: writes them: one nonlinear layer after a plain first one.
-LEGACY_SETTINGS: dict[str, Any] = {
-    "MLP_irreps": "8x0e",
-    "apply_cutoff": True,
-    "atomic_energies": [-1.5, -5.25, -8.75],
-    "atomic_numbers": [1, 6, 8],
-    "avg_num_neighbors": 8.0,
-    "correlation": 3,
-    "cueq_config": None,
-    "distance_transform": None,
-    "edge_irreps": None,
-    "embedding_specs": None,
-    "gate": "silu",
-    "heads": ["Default"],
-    "hidden_irreps": "16x0e+16x1o",
-    "interaction_cls": "RealAgnosticResidualNonLinearInteractionBlock",
-    "interaction_cls_first": "RealAgnosticInteractionBlock",
-    "max_ell": 2,
-    "num_bessel": 8,
-    "num_elements": 3,
-    "num_interactions": 2,
-    "num_polynomial_cutoff": 5,
-    "pair_repulsion": False,
-    "r_max": 3.5,
-    "radial_MLP": [64, 64, 64],
-    "radial_type": "bessel",
-    "readout_cls": "NonLinearReadoutBlock",
-    "use_agnostic_product": False,
-    "use_edge_irreps_first": False,
-    "use_embedding_readout": False,
-    "use_last_readout_only": False,
-    "use_reduced_cg": False,
-    "use_so3": False,
-}
+#: The frozen tiny legacy model as the neutral converter records it, with a
+#: plain first layer and the envelope on the basis.
+TINY_LEGACY_MODEL = REPO_ROOT / "tests/retirement/artifacts/tiny_mace_neutral"
 
 
-def _legacy_artifact(**settings: Any) -> NeutralArtifact:
-    sidecar = NeutralSidecar.model_validate(
-        {
-            "format": "mace-neutral",
-            "version": "1.0",
-            "provenance": {
-                "source_file": "model.model",
-                "source_sha256": "0" * 64,
-                "source_class": "Example",
-                "source_version": "0.3.17",
-                "converter_version": "1.0",
-                "headless": False,
-            },
-            "family": "plain",
-            "config": {**LEGACY_SETTINGS, **settings},
-            "heads": ["Default"],
-            "dtype": "float64",
-            "ops": {},
-        }
+def _legacy_artifact(**settings: str) -> NeutralArtifact:
+    artifact = read_neutral(TINY_LEGACY_MODEL)
+    config = {**artifact.sidecar.config, **settings}
+    return NeutralArtifact(
+        sidecar=artifact.sidecar.model_copy(update={"config": config}),
+        tensors=artifact.tensors,
     )
-    return NeutralArtifact(sidecar=sidecar, tensors={})
 
 
 @fp64_only
 @pytest.mark.parametrize(
     "settings",
     [
-        {},
-        {
-            "interaction_cls_first": "RealAgnosticResidualNonLinearInteractionBlock",
-            "interaction_cls": "RealAgnosticResidualInteractionBlock",
-        },
+        {"interaction_cls": "RealAgnosticResidualNonLinearInteractionBlock"},
+        {"interaction_cls_first": "RealAgnosticResidualNonLinearInteractionBlock"},
     ],
     ids=["later-layer", "first-layer"],
 )

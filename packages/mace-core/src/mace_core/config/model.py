@@ -464,10 +464,10 @@ class LESConfig(ConfigSection):
 class ModelConfig(ConfigSection):
     """The architecture of the backbone.
 
-    Defaults are the legacy command-line defaults, `apply_cutoff` excepted,
-    which is resolved from the interaction blocks. The node features of every
-    layer but the last carry `num_channels` copies of each irrep up to `max_L`
-    with natural parity, `0e+1o+2e+...`; the last carries only the scalars.
+    Defaults are the legacy command-line defaults, `apply_cutoff` excepted.
+    The node features of every layer but the last carry `num_channels` copies
+    of each irrep up to `max_L` with natural parity, `0e+1o+2e+...`; the last
+    carries only the scalars.
     """
 
     model: str = "scale_shift"
