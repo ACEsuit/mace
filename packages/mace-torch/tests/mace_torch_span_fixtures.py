@@ -58,9 +58,10 @@ class Composition(nn.Module):
         self.convolution = backend.make_channelwise_tp_conv(shape.convolution)
         self.num_paths = len(shape.convolution.paths)
         self.num_features = shape.convolution.num_features
+        self.envelope_outside = not shape.radial_basis.apply_cutoff
 
     def forward(self, nodes, edges, sender, receiver, num_nodes):
-        radial, _ = self.radial(
+        radial, envelope = self.radial(
             edges.vectors.norm(dim=-1, keepdim=True),
             edges.node_atomic_numbers,
             edges.edge_index,
@@ -74,14 +75,19 @@ class Composition(nn.Module):
                 ),
                 dim=-1,
             )
-        weights = self.network(radial).reshape(-1, self.num_paths, self.num_features)
+        weights = self.network(radial)
+        if self.envelope_outside:
+            weights = weights * envelope
+        weights = weights.reshape(-1, self.num_paths, self.num_features)
         message = self.convolution(
             nodes, self.harmonics(edges.vectors), weights, sender, receiver, num_nodes
         )
         if self.density is None:
             return message
-        density = radial.new_zeros((num_nodes, 1))
-        density = density.index_add(0, receiver, torch.tanh(self.density(radial) ** 2))
+        edge_density = torch.tanh(self.density(radial) ** 2)
+        if self.envelope_outside:
+            edge_density = edge_density * envelope
+        density = radial.new_zeros((num_nodes, 1)).index_add(0, receiver, edge_density)
         return message, density
 
 
@@ -160,9 +166,7 @@ class SpanBackend(ReferenceBackend):
 
     def make_interaction_layer(self, kernel_specs):
         shape = EdgeConvolutionSpan.from_specs(kernel_specs)
-        # The composition multiplies the envelope into the basis only, so a
-        # basis whose envelope multiplies the radial network instead is declined.
-        if shape is None or not shape.radial_basis.apply_cutoff:
+        if shape is None:
             return None
         span = ReferenceSpan(shape)
         span.capabilities = self.span_capabilities

@@ -734,11 +734,7 @@ def test_the_isolated_atoms_stay_out_of_the_split(tmp_path, seed):
 
 def build_with(tmp_path, **model):
     config = configuration(tmp_path)
-    config = config.model_copy(
-        update={
-            "model": config.model.model_validate({**config.model.model_dump(), **model})
-        }
-    )
+    config = config.model_copy(update={"model": config.model.model_copy(update=model)})
     data = run_data_stage(config, CATALOGUE)
     return run_model_stage(config, data, CATALOGUE).engine
 
