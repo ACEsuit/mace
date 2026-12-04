@@ -14,6 +14,7 @@ import json
 
 import numpy as np
 import pytest
+from mace.data.neighborhood import get_neighborhood as legacy_get_neighborhood
 from mace_core.neighbors import (
     available_neighbor_backends,
     get_neighbor_backend,
@@ -21,7 +22,6 @@ from mace_core.neighbors import (
     graph_cell,
 )
 
-from mace.data.neighborhood import get_neighborhood as legacy_get_neighborhood
 from tests.golden import harness
 from tests.neighbour_oracle import (
     assert_neighbourhoods_match,

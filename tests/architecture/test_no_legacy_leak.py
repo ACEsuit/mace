@@ -17,11 +17,13 @@ from pathlib import Path
 
 import pytest
 
+from tests.oracle import LEGACY_ROOT
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKAGES = REPO_ROOT / "packages"
-LEGACY_MODELS = REPO_ROOT / "mace" / "modules" / "models.py"
-LEGACY_EXTENSIONS = REPO_ROOT / "mace" / "modules" / "extensions.py"
-LEGACY_REGISTRIES = REPO_ROOT / "mace" / "modules" / "__init__.py"
+LEGACY_MODELS = LEGACY_ROOT / "mace" / "modules" / "models.py"
+LEGACY_EXTENSIONS = LEGACY_ROOT / "mace" / "modules" / "extensions.py"
+LEGACY_REGISTRIES = LEGACY_ROOT / "mace" / "modules" / "__init__.py"
 
 # Legacy symbols v1 does not carry over. Adding or removing an entry is a
 # reviewed edit to this list, deliberately, rather than an open-ended read of

@@ -7,10 +7,10 @@ will not carry gets a `DROP` row with a reason; the *absence* of a row is a bug 
 decision.
 
 `check_inventory.py`, next to this file, re-derives every source surface by AST and fails when the
-two disagree. Run it from anywhere:
+two disagree. Run it from the repository root:
 
 ```bash
-python3 tests/golden/check_inventory.py     # prints "all sources covered"
+python3 -m tests.golden.check_inventory     # prints "all sources covered"
 ```
 
 **Row schema** (every table below, in this order):
@@ -1023,20 +1023,14 @@ than left to be inferred.
 
 | id | feature | source | disposition | pinned by |
 |---|---|---|---|---|
-| `marker.gpu` | `@pytest.mark.gpu` | `pyproject.toml:23` | KEEP — a capability probe in `tests/conftest.py` (any vendor: CUDA or ROCm) | `tests/conftest.py::CAPABILITY_PROBES[gpu]` |
-| `marker.cueq` | `@pytest.mark.cueq` | `pyproject.toml:25` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[cueq]` |
-| `marker.oeq` | `@pytest.mark.oeq` | `pyproject.toml:26` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[oeq]` |
-| `marker.polar` | `@pytest.mark.polar` | `pyproject.toml:27` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[polar]` |
-| `marker.les` | `@pytest.mark.les` | `pyproject.toml:28` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[les]` |
-| `marker.magnetic` | `@pytest.mark.magnetic` | `pyproject.toml:29` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[magnetic]` |
-| `marker.torchsim` | `@pytest.mark.torchsim` | `pyproject.toml:30` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[torchsim]` |
-| `marker.schedulefree` | `@pytest.mark.schedulefree` | `pyproject.toml:31` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[schedulefree]` |
-| `marker.wandb` | `@pytest.mark.wandb` | `pyproject.toml:32` | KEEP — a capability probe in `tests/conftest.py`; the `wandb` extra, needed for the `--wandb` flags of §3.11 | `tests/conftest.py::CAPABILITY_PROBES[wandb]` |
-| `marker.bin_lammps` | `@pytest.mark.bin_lammps` | `pyproject.toml:34` | KEEP — a capability probe in `tests/conftest.py` (an external binary rather than an import) | `tests/conftest.py::CAPABILITY_PROBES[bin_lammps]` |
-| `marker.network` | `@pytest.mark.network` | `pyproject.toml:24` | KEEP — a capability probe in `tests/conftest.py`; never autodetected, opt-in via `MACE_CI_ALLOW_NETWORK=1` | `tests/conftest.py::CAPABILITY_PROBES[network]` |
-| `marker.slow` | `@pytest.mark.slow` | `pyproject.toml:22` | KEEP — a cost marker, not a capability: applied by directory to `tests/workflows` | `tests/conftest.py::pytest_collection_modifyitems` |
-| `marker.benchmark` | `@pytest.mark.benchmark` | `pyproject.toml:33` | KEEP — a cost marker: performance measurement, never part of a correctness gate | `tests/conftest.py::pytest_collection_modifyitems` |
-| `marker.timeout` | `@pytest.mark.timeout` | `pyproject.toml:35` | KEEP — test infrastructure, and explicitly **not** a capability: it is registered only so collection works when `pytest-timeout` is absent (the plugin ships in the `test`/`dev` extras). It has no `CAPABILITY_PROBES` entry and must not be absorbed into the capabilities manifest. Three tests use it today (`tests/workflows/test_finetuning_pseudolabels.py:97,133,169`) | `tests/workflows/test_finetuning_pseudolabels.py` |
+| `marker.gpu` | `@pytest.mark.gpu` | `pyproject.toml:12` | KEEP — a capability probe in `tests/conftest.py` (any vendor: CUDA or ROCm) | `tests/conftest.py::CAPABILITY_PROBES[gpu]` |
+| `marker.cueq` | `@pytest.mark.cueq` | `pyproject.toml:14` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[cueq]` |
+| `marker.oeq` | `@pytest.mark.oeq` | `pyproject.toml:15` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[oeq]` |
+| `marker.polar` | `@pytest.mark.polar` | `pyproject.toml:16` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[polar]` |
+| `marker.les` | `@pytest.mark.les` | `pyproject.toml:17` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[les]` |
+| `marker.magnetic` | `@pytest.mark.magnetic` | `pyproject.toml:18` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[magnetic]` |
+| `marker.network` | `@pytest.mark.network` | `pyproject.toml:13` | KEEP — a capability probe in `tests/conftest.py`; never autodetected, opt-in via `MACE_CI_ALLOW_NETWORK=1` | `tests/conftest.py::CAPABILITY_PROBES[network]` |
+| `marker.slow` | `@pytest.mark.slow` | `pyproject.toml:11` | KEEP — a cost marker, not a capability | `tests/parity/test_launcher_engine_parity.py` |
 
 ## 15. Default property keys — the on-disk data contract (13)
 

@@ -20,7 +20,6 @@ build/
 .idea/
 .vscode/
 *.txt
-!requirements/*.txt
 *.log
 
 # Distribution
@@ -68,3 +67,7 @@ htmlcov/
 # Claude Code: the shared skills under .claude/ are tracked; per-machine
 # settings and tool approvals are not.
 .claude/settings.local.json
+
+# The legacy oracle: develop at ORACLE_COMMIT, checked out by
+# .github/scripts/install_oracle.sh.
+/.oracle/

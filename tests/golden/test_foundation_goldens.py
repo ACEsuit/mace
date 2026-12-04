@@ -26,6 +26,7 @@ import torch
 
 from tests.golden import foundation_artifacts as fa
 from tests.golden import harness
+from tests.oracle import LEGACY_ROOT
 
 #: pytest params: the two downloaded tiers carry the network marker, the
 #: tracked one carries nothing at all.
@@ -130,72 +131,28 @@ def test_an_unqualified_mace_mp_is_mpa0_medium_and_reads_no_url():
     """
     from mace.calculators import foundations_models  # noqa: PLC0415
 
-    with fa.tracked_checkpoint_in_place(), fa.no_network():
+    with fa.no_network():
         resolved = foundations_models.download_mace_mp_checkpoint(None)
         assert resolved == foundations_models.local_model_path
     assert resolved.endswith("mace-mpa-0-medium.model")
     spec = fa.ARTIFACTS["mpa0_medium"]
     assert fa.sha256_of(resolved) == spec.sha256
     # and it is a different file from the pre-3.10 default, which also ships
-    older = fa.REPO_ROOT / "mace/calculators/foundations_models/2023-12-03-mace-mp.model"
+    older = LEGACY_ROOT / "mace/calculators/foundations_models/2023-12-03-mace-mp.model"
     if older.exists():
         assert fa.sha256_of(older) != spec.sha256
 
 
-def test_the_tracked_checkpoint_resolves_to_a_real_file_in_either_install():
-    """The packaging fact the per-PR tier stands on, pinned rather than assumed.
-
-    "It is in the tree" is true of the repository and false of the installed
-    package: setup.cfg declares no package_data, so the wheel is ~300 KB and
-    carries `foundations_models.py` without the directory of the same name --
-    and CI installs the wheel. Unpatched, `mace_mp()` in the per-PR job would
-    resolve `local_model_path` to a missing file and download the artifact
-    from the release, which is precisely what a per-PR golden must not do.
-
-    `tracked_checkpoint_in_place()` closes that gap by pointing the package at
-    the copy in the checkout, and this is the assertion that the gap is really
-    closed in whichever way this environment is installed. It also fails, with
-    a digest mismatch, if the checkout's copy is not the pinned artifact.
-    """
+def test_the_tracked_checkpoint_is_the_pinned_artifact():
+    """An unqualified mace_mp() reads the oracle's tracked MPA-0 file, with the pinned digest."""
     from mace.calculators import foundations_models  # noqa: PLC0415
 
-    spec = fa.ARTIFACTS["mpa0_medium"]
-    with fa.tracked_checkpoint_in_place():
-        resolved = pathlib.Path(foundations_models.local_model_path)
-        assert resolved.is_file(), (
-            f"{resolved} does not exist, so an unqualified mace_mp() would "
-            f"download the checkpoint instead of reading it"
-        )
-        assert fa.sha256_of(resolved) == spec.sha256
-
-
-def test_a_wheel_shaped_install_would_download_without_the_redirect(
-    monkeypatch, tmp_path
-):
-    """The measurement behind the paragraph above, so it cannot rot into prose.
-
-    With `local_model_path` pointing where a wheel install puts it -- at
-    nothing -- and an empty download cache, `download_mace_mp_checkpoint(None)`
-    goes to the release. That is the failure the per-PR tier would hit in CI,
-    and it is silent on any machine whose cache is already warm, which is
-    every machine a developer would test this on.
-    """
-    from mace.calculators import foundations_models  # noqa: PLC0415
-
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    monkeypatch.setattr(
-        foundations_models,
-        "local_model_path",
-        str(tmp_path / "site-packages/mace/calculators/foundations_models/"
-            "mace-mpa-0-medium.model"),
+    resolved = pathlib.Path(foundations_models.local_model_path)
+    assert resolved.is_file(), (
+        f"{resolved} does not exist, so an unqualified mace_mp() would "
+        f"download the checkpoint instead of reading it"
     )
-    with fa.no_network():
-        with pytest.raises(fa.NetworkAccessRefused):
-            foundations_models.download_mace_mp_checkpoint(None)
-        # and with the redirect in place it resolves offline, to the checkout
-        with fa.tracked_checkpoint_in_place():
-            resolved = foundations_models.download_mace_mp_checkpoint(None)
-    assert pathlib.Path(resolved) == fa.REPO_ROOT / fa.TRACKED_MPA0
+    assert fa.sha256_of(resolved) == fa.ARTIFACTS["mpa0_medium"].sha256
 
 
 @pytest.mark.parametrize("name", ARTIFACT_PARAMS)
@@ -290,7 +247,7 @@ def test_the_tracked_anicc_checkpoint_cannot_be_loaded_on_a_cpu_only_host():
     `mace_anicc` golden becomes possible -- add it to
     `foundation_artifacts.ARTIFACTS` rather than deleting this test.
     """
-    path = fa.REPO_ROOT / fa.ANICC_TRACKED_PATH
+    path = LEGACY_ROOT / fa.ANICC_TRACKED_PATH
     if not path.exists():  # pragma: no cover - the file is tracked
         pytest.skip(f"{fa.ANICC_TRACKED_PATH} is not present")
     if torch.cuda.is_available():

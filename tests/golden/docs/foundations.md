@@ -49,15 +49,11 @@ identifies the model by either route.
 * `mace_mp` defaults to **float32** and to CUDA-if-present, so every loader
   call in the registry states `default_dtype="float64"` and `device="cpu"`,
   and a test asserts both the registry entry and the loaded weights.
-* the tracked checkpoints are **in git but not in the wheel**: `setup.cfg`
-  declares no `package_data` and `MANIFEST.in` carries only `py.typed`, so the
-  published wheel is ~300 KB and holds `foundations_models.py` without the
-  directory of the same name. CI installs the wheel, so in the very job the
-  per-PR golden runs in, `local_model_path` points at nothing and
-  `mace_mp()` would *download*. `tracked_checkpoint_in_place()` points the
-  package at the copy in the checkout (same digest), and the tracked tier
-  additionally runs inside `no_network()`, where any download attempt raises —
-  so "needs no network" is a gate rather than a claim about a warm cache.
+* the tracked checkpoints are **in git but not in the wheel**, which is one
+  reason the oracle is installed editable: `local_model_path` then points at
+  the tracked file. The tracked tier runs inside `no_network()`, where any
+  download attempt raises, so "needs no network" is a gate rather than a
+  claim about a warm cache.
 
 `mace_anicc` looks like a fourth no-download golden and is not: its tracked
 `ani500k_large_CC.model` was serialised with CUDA TorchScript archives, and
@@ -75,7 +71,7 @@ to refresh a downloaded artifact's reference.
 
 ## Running
 
-The tracked tier carries no marker and runs in the ci-core `unit` job with
+The tracked tier carries no marker and runs in the ci-core `parity` job with
 everything else. The `network` pair runs in the nightly `foundations` job,
 which passes `allow-network: "true"` and `require-caps: network,polar`: there
 a skip is a failure, so a dead download host or a replaced upstream artifact

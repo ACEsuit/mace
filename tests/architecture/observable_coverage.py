@@ -37,6 +37,7 @@ from typing import Union
 from mace_core.observables import DEFAULT_CATALOGUE, InputSpec, default_derivative_name
 
 from tests.golden import harness, surface_scan
+from tests.oracle import LEGACY_ROOT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -45,12 +46,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 #: one too -- and those are deployment layers with their own tickets, so this
 #: surface is named rather than discovered.
 LEGACY_MODEL_SOURCES = (
-    REPO_ROOT / "mace" / "modules" / "models.py",
-    REPO_ROOT / "mace" / "modules" / "extensions.py",
+    LEGACY_ROOT / "mace" / "modules" / "models.py",
+    LEGACY_ROOT / "mace" / "modules" / "extensions.py",
 )
 
 #: The ase calculator, layer (b) of the three-layer surface.
-LEGACY_CALCULATOR_SOURCES = (REPO_ROOT / "mace" / "calculators" / "mace.py",)
+LEGACY_CALCULATOR_SOURCES = (LEGACY_ROOT / "mace" / "calculators" / "mace.py",)
 
 PER_ATOM_KINDS = frozenset(
     {

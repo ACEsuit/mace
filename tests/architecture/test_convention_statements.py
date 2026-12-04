@@ -1,16 +1,14 @@
 """The v1 sign conventions are the characterization suite's, character for
 character.
 
-`tests/unit/test_physics_glue.py` pinned the force, stress and virial
+The legacy oracle's `tests/unit/test_physics_glue.py` pinned the force, stress and virial
 conventions against finite differences, and its module docstring is the
 normative statement of each one. `mace_core.units` restates them for the
 rewrite, which is only safe while the two texts are identical: a convention
 that has been re-worded has been re-derived, and re-deriving the virial's sign
 is exactly how a port loses it.
 
-The text is read out of both files rather than imported, so this test needs
-neither tree installed and works while the two are governed by different
-toolchains.
+The text is read out of both files rather than imported.
 """
 
 import ast
@@ -18,8 +16,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.oracle import LEGACY_ROOT
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CHARACTERIZATION = REPO_ROOT / "tests" / "unit" / "test_physics_glue.py"
+CHARACTERIZATION = LEGACY_ROOT / "tests" / "unit" / "test_physics_glue.py"
 UNITS = REPO_ROOT / "packages" / "mace-core" / "src" / "mace_core" / "units.py"
 
 #: The v1 constant holding each statement, and the bullet the characterization

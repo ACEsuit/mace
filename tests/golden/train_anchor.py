@@ -26,6 +26,8 @@ import tempfile
 from pathlib import Path
 from typing import Dict, List
 
+from tests.oracle import LEGACY_ROOT
+
 GOLDEN_ROOT = Path(__file__).resolve().parent
 REPO_ROOT = GOLDEN_ROOT.parent.parent
 MODELS_DIR = GOLDEN_ROOT / "models"
@@ -81,7 +83,7 @@ TRAIN_ARGS: Dict[str, object] = {
 
 def build_argv(work_dir: Path) -> List[str]:
     """The exact command, as an argv list, that produces the anchor."""
-    argv = [sys.executable, str(REPO_ROOT / "mace" / "cli" / "run_train.py")]
+    argv = [sys.executable, str(LEGACY_ROOT / "mace" / "cli" / "run_train.py")]
     for key, value in TRAIN_ARGS.items():
         argv.append(f"--{key}" if value is None else f"--{key}={value}")
     for directory in ("model_dir", "checkpoints_dir", "results_dir", "log_dir"):

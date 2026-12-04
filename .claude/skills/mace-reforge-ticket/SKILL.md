@@ -46,10 +46,10 @@ whose diff contains other people's already-merged work.
   its `Size` label, propose a split on the ticket. Do not silently expand scope,
   and do not fold in an unrelated fix you noticed along the way.
 - **A tolerance change is never part of a feature PR.** Same for regenerating a
-  golden reference, and for reformatting anything under `mace/`.
-- **`RET-*` tickets are deletion-only.** Zero new v1 logic: the PR removes a
-  piece of `mace/` and degrades its parity test to a frozen golden, once the v1
-  counterpart has full parity. Nothing else changes in the same PR.
+  golden reference, and for bumping `ORACLE_COMMIT`.
+- **`RET-*` tickets add no v1 logic.** The PR marks its capability `retired` in
+  `tests/architecture/capabilities.toml` and degrades its parity tests to frozen
+  goldens, once the v1 counterpart has full parity. Nothing else changes in the same PR.
 - **If the ticket implements v0.3 functionality, flip its rows in the feature
   inventory in the same PR** - `tests/golden/feature_inventory.md`, gated by
   `tests/golden/check_inventory.py`. Phase gates audit that file, so a PR that
@@ -58,15 +58,14 @@ whose diff contains other people's already-merged work.
 
 ## Before opening the PR
 
-Both toolchains, then the tests that can catch a behaviour change:
+The toolchain, then the tests that can catch a behaviour change:
 
 ```bash
-pre-commit run --all-files                                  # legacy toolchain, mace/**
-prek run --all-files                                        # new toolchain, packages/**
+.github/scripts/install_oracle.sh test                      # develop at ORACLE_COMMIT, once
+prek run --all-files                                        # ruff + ty
 python -m pytest packages/*/tests tests/architecture         # fast
-python -m pytest tests/golden -m "not slow"                  # the committed numbers
-python -m pytest tests/parity -m "not slow"                  # the live oracle
-python -m pytest tests/unit -m "not slow" -n auto            # legacy suite still green
+python -m pytest tests/golden                                # the committed numbers
+python -m pytest tests/parity                                # the live oracle
 ```
 
 The new toolchain expands to `ruff check packages/ && ruff format --check
@@ -74,12 +73,8 @@ packages/ && ty check packages/` if you would rather run it directly. Skip the
 suites whose directories do not exist yet on your branch, and say which ones you
 skipped rather than reporting a clean run.
 
-Two traps in the legacy toolchain, both of which read as a false pass locally:
-
-- pylint's cyclic-import check (`R0401`) is hidden by pre-commit's concurrency.
-  Reproduce what CI sees with `PRE_COMMIT_NO_CONCURRENCY=1 pre-commit run --all-files`.
-- `tests/` is excluded from formatting and lint by both pre-commit and CI, so
-  test files are not auto-formatted and a lint pass says nothing about them.
+`tests/` outside the seams is excluded from formatting and lint by both
+pre-commit and CI, so a lint pass says nothing about those files.
 
 **A GPU-marked ticket needs a GPU.** Either run the `-m gpu` selection on a GPU
 host, or state in the PR description that you are relying on the GPU CI
@@ -89,7 +84,7 @@ workflow. Do not report a GPU ticket as verified from a CPU-only run.
 
 CI has no shell scripts: every test job runs through the
 `.github/actions/run-tests` composite action, and its inputs (`tests`,
-`markers`, `require-caps`, `allow-network`, `splits`, `coverage`) map 1:1 to
+`markers`, `require-caps`, `allow-network`, `numprocs`) map 1:1 to
 pytest flags. A job's `with:` block **is** its local reproduction recipe - read
 it instead of guessing the command.
 

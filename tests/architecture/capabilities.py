@@ -2,11 +2,10 @@
 
 This module is the only reader. The manifest exists so that the migration
 state of a capability is written down once and everything else is derived from
-it: the paths-filter entries of the extension jobs, the per-file coverage
-floors, and the xfail markers of the per-debt fitness tests. Deriving them is
-the whole point -- a second copy of any of those three would go stale in the
-direction nobody checks, which is how a retired capability keeps a CI job that
-watches nothing.
+it: the paths-filter entries of the extension jobs and the xfail markers of
+the per-debt fitness tests. Deriving them is the whole point -- a second copy
+of either would go stale in the direction nobody checks, which is how a retired
+capability keeps a CI job that watches nothing.
 
 Vocabulary, and why there are two kinds in one file:
 
@@ -21,12 +20,12 @@ Both migrate, so both are here, and the meta-tests hold each to its own rules.
 
 from __future__ import annotations
 
+import fnmatch
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = Path(__file__).with_name("capabilities.toml")
 
 #: The migration states, in order. A capability moves forwards through them and
@@ -39,21 +38,6 @@ STATES: tuple[str, ...] = ("legacy", "v1-optin", "v1-default", "retired")
 V1_BY_DEFAULT = frozenset({"v1-default", "retired"})
 
 KINDS: tuple[str, ...] = ("probe", "axis")
-
-
-@dataclass(frozen=True)
-class CoverageFloor:
-    """One per-file line-coverage floor, and the capability that owns it.
-
-    The owner is the load-bearing part. A floor protects a *behaviour*, not a
-    legacy file, so when the capability ports, the floor has to move to the
-    corresponding module under ``packages/``. Recording the owner here is what
-    turns that from something to remember into a manifest edit.
-    """
-
-    path: str
-    floor: int
-    owner: str
 
 
 @dataclass(frozen=True)
@@ -75,7 +59,6 @@ class Capability:
     owned_by: str | None = None
     legacy_surface: tuple[str, ...] = ()
     ci_filter: CiFilter | None = None
-    coverage_floors: tuple[CoverageFloor, ...] = ()
 
     @property
     def is_probe(self) -> bool:
@@ -121,10 +104,6 @@ def load() -> dict[str, Capability]:
             owned_by=entry.get("owned_by"),
             legacy_surface=tuple(entry.get("legacy_surface", ())),
             ci_filter=ci_filter,
-            coverage_floors=tuple(
-                CoverageFloor(path=row["path"], floor=int(row["floor"]), owner=name)
-                for row in entry.get("coverage_floors", ())
-            ),
         )
     return result
 
@@ -146,14 +125,24 @@ def axes() -> dict[str, Capability]:
     return {name: cap for name, cap in load().items() if cap.is_axis}
 
 
+def still_carried(path: str) -> bool:
+    """Whether mace-reforge still depends on this legacy file.
+
+    The oracle is develop at a pinned commit, so a legacy file never leaves it.
+    What retires is the dependency: a file is carried while it matches the
+    `legacy_surface` of a capability that is not yet `retired`.
+    """
+    return any(
+        fnmatch.fnmatchcase(path, pattern)
+        for cap in load().values()
+        if cap.state != "retired"
+        for pattern in cap.legacy_surface
+    )
+
+
 def ci_filters() -> list[CiFilter]:
     """The paths-filter entries, in manifest order."""
     return [cap.ci_filter for cap in load().values() if cap.ci_filter is not None]
-
-
-def coverage_floors() -> list[CoverageFloor]:
-    """Every per-file coverage floor, in manifest order."""
-    return [floor for cap in load().values() for floor in cap.coverage_floors]
 
 
 # ---------------------------------------------------------------------------
@@ -204,26 +193,15 @@ def problems() -> list[str]:
             found.append(f"{name}: owned_by names {cap.owned_by!r}, not a capability")
         elif cap.owned_by and not capabilities[cap.owned_by].is_axis:
             found.append(f"{name}: owned_by names {cap.owned_by!r}, which is not an axis")
-
-    for floor in coverage_floors():
-        if not 0 < floor.floor <= 100:
-            found.append(f"{floor.path}: {floor.floor} is not a coverage percentage")
-        if not (REPO_ROOT / floor.path).is_file():
-            found.append(
-                f"{floor.path}: a coverage floor on a file that does not exist. "
-                f"`coverage report --include` takes an fnmatch pattern, so a "
-                f"stale path selects nothing rather than failing. If the "
-                f"behaviour moved to packages/, move the floor with it"
-            )
-
-    seen_floor_paths: dict[str, str] = {}
-    for floor in coverage_floors():
-        if floor.path in seen_floor_paths:
-            found.append(
-                f"{floor.path}: two floors, owned by {seen_floor_paths[floor.path]} "
-                f"and {floor.owner}. One file, one floor"
-            )
-        seen_floor_paths[floor.path] = floor.owner
+        for pattern in cap.legacy_surface:
+            # still_carried matches with fnmatch, where `*` crosses `/`, and the
+            # manifest test with Path.glob, where it does not; the two agree only
+            # on literal paths and `dir/**`.
+            if any(char in pattern.removesuffix("/**") for char in "*?["):
+                found.append(
+                    f"{name}: legacy_surface pattern {pattern!r} must be a literal "
+                    f"path or end in `/**` with no other wildcard"
+                )
 
     seen_filters: dict[str, str] = {}
     for cap in capabilities.values():

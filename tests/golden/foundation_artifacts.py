@@ -35,6 +35,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterator, List, Tuple
 
+from tests.oracle import LEGACY_ROOT
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 TRACKED_MPA0 = "mace/calculators/foundations_models/mace-mpa-0-medium.model"
@@ -288,42 +290,6 @@ def no_network() -> Iterator[None]:
         foundations_models._urlretrieve_with_timeout = real_retrieve  # noqa: SLF001  # pylint: disable=protected-access
 
 
-@contextlib.contextmanager
-def tracked_checkpoint_in_place() -> Iterator[None]:
-    """Make the tracked checkpoint reachable where the package looks for it.
-
-    The checkpoints under ``mace/calculators/foundations_models/`` are tracked
-    in git but **not packaged**: ``setup.cfg`` declares no ``package_data``
-    and ``MANIFEST.in`` carries only ``py.typed``, so the published wheel is
-    ~300 KB and contains ``foundations_models.py`` without the directory of
-    the same name. CI installs the wheel (``pip install ".[dev]"`` in
-    ``.github/actions/setup-mace``), so in the very job this golden runs in,
-    ``local_model_path`` points at a file that does not exist,
-    ``download_mace_mp_checkpoint(None)`` stops short-circuiting, and an
-    unqualified ``mace_mp()`` downloads MPA-0 from the release — on a job that
-    has no network opt-in and must not need one.
-
-    So the module's path is pointed at the copy in the checkout, which is the
-    same artifact (the digest check proves it) in the place the package
-    expects. This is a property of how MACE is packaged, not of this test: if
-    the wheel ever ships the checkpoint, the branch below simply never fires.
-    """
-    from mace.calculators import (  # pylint: disable=import-outside-toplevel
-        foundations_models,
-    )
-
-    installed = Path(foundations_models.local_model_path)
-    in_checkout = REPO_ROOT / TRACKED_MPA0
-    if installed.is_file() or not in_checkout.is_file():
-        yield
-        return
-    foundations_models.local_model_path = str(in_checkout)
-    try:
-        yield
-    finally:
-        foundations_models.local_model_path = str(installed)
-
-
 def load_calculator(spec: FoundationArtifact):
     """Build the calculator for ``spec`` and report the file it read.
 
@@ -336,7 +302,7 @@ def load_calculator(spec: FoundationArtifact):
     )
 
     loader = getattr(foundations_models, spec.loader)
-    with tracked_checkpoint_in_place(), _watch_torch_load() as loaded:
+    with _watch_torch_load() as loaded:
         calc = loader(**spec.loader_kwargs)
     # `.pt` is e3nn's Wigner table and anything else torch may pull in on
     # first use; a checkpoint is whatever else the loader opened.

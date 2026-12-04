@@ -61,10 +61,6 @@ def _missing_roots() -> list[str]:
     return [name for name in ROOT_PACKAGES if importlib.util.find_spec(name) is None]
 
 
-@pytest.mark.skipif(
-    shutil.which("lint-imports") is None,
-    reason="import-linter is not installed (it ships in the dev extra)",
-)
 def test_all_import_contracts_hold():
     """Run the contracts through the console script, not `python -m`.
 
@@ -120,11 +116,4 @@ def test_import_direction_one_way():
         "the rest of this file asserts"
     )
     assert len(ALLOWED_DOUBLE_IMPORTERS) == 2, ALLOWED_DOUBLE_IMPORTERS
-
-    if shutil.which("lint-imports") is None or _missing_roots():
-        pytest.skip(
-            "the contracts need import-linter and every root package "
-            "installed; test_all_import_contracts_hold above is the one that "
-            "runs them, and the ci-core `architecture` job is where it does"
-        )
     test_all_import_contracts_hold()

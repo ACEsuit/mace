@@ -34,4 +34,4 @@ them through the shared anchor registry.
 
 ## Running
 
-No marker; runs in the ci-core `unit` job with everything else.
+No marker; runs in the ci-core `parity` job with everything else.

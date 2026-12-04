@@ -15,8 +15,11 @@ and no call to GitHub: it is exactly an unexpected pass, and `strict` turns
 that into a failure. A burn-step pull request therefore deletes the row and
 the decorator in one change.
 
-The tests are ordinary asserts about the frozen tree and about the manifest.
-Nothing here imports the legacy package: reading the source is enough, and the
+The tests are ordinary asserts about the manifest and the oracle's source.
+A legacy file never leaves the oracle (develop at ORACLE_COMMIT), so a debt
+keyed on one burns when the capability carrying it is `retired` in
+`capabilities.toml`, which is what `capabilities.still_carried` reads. Nothing
+here imports the legacy package: reading the source is enough, and the
 architecture job is a fast CPU gate on every pull request.
 """
 
@@ -28,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from tests.architecture import capabilities, debt, v1_surface
+from tests.oracle import LEGACY_ROOT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -113,10 +117,8 @@ def test_debt_parity_fp64_accelerated_tolerance_is_gone():
     three. Once they go, v1 has one canonical layout and the comparison is
     backend against backend.
     """
-    surviving = [path for path in CONVERT_CLIS if (REPO_ROOT / path).is_file()]
-    assert not surviving, (
-        f"the cross-layout converters are still in the tree: {surviving}"
-    )
+    surviving = [path for path in CONVERT_CLIS if capabilities.still_carried(path)]
+    assert not surviving, f"the cross-layout converters are still carried: {surviving}"
 
 
 # ---------------------------------------------------------------------------
@@ -195,11 +197,13 @@ def test_every_axis_has_an_engine_default_row_or_none_at_all():
 
 @debt.open_debt("DEBT-JIT-MODULES")
 def test_debt_no_compile_mode_in_legacy_modules():
-    """`mace/modules/` carries no TorchScript decorator any more."""
-    modules = REPO_ROOT / "mace" / "modules"
-    if not modules.is_dir():
-        return
-    problems, _ = v1_surface.scan(v1_surface.torchscript_violations, [modules])
+    """No carried file under `mace/modules/` has a TorchScript decorator."""
+    problems = []
+    for path in sorted((LEGACY_ROOT / "mace" / "modules").rglob("*.py")):
+        relative = path.relative_to(LEGACY_ROOT).as_posix()
+        if capabilities.still_carried(relative):
+            source = path.read_text(encoding="utf-8")
+            problems += v1_surface.torchscript_violations(source, relative)
     compile_modes = [problem for problem in problems if "@compile_mode" in problem]
     assert not compile_modes, (
         f"{len(compile_modes)} @compile_mode decorators remain under "
@@ -209,23 +213,22 @@ def test_debt_no_compile_mode_in_legacy_modules():
 
 @debt.open_debt("DEBT-JIT-CALCULATORS")
 def test_debt_no_lammps_calculators():
-    """Neither legacy LAMMPS calculator is in the tree."""
+    """Neither legacy LAMMPS calculator is carried."""
     surviving = [
         path
         for path in (
             "mace/calculators/lammps_mace.py",
             "mace/calculators/lammps_mliap_mace.py",
         )
-        if (REPO_ROOT / path).is_file()
+        if capabilities.still_carried(path)
     ]
     assert not surviving, f"the legacy LAMMPS calculators remain: {surviving}"
 
 
 @debt.open_debt("DEBT-JIT-EXPORT")
 def test_debt_no_torchscript_lammps_export():
-    """No call site in the tree scripts a model for LAMMPS."""
-    export = REPO_ROOT / "mace" / "cli" / "create_lammps_model.py"
-    assert not export.is_file(), (
+    """No carried call site scripts a model for LAMMPS."""
+    assert not capabilities.still_carried("mace/cli/create_lammps_model.py"), (
         "mace/cli/create_lammps_model.py still scripts the model with "
         "e3nn.util.jit.compile, and TorchScript is banned under packages/, so "
         "that call site can never be pointed at a v1 model"
@@ -240,10 +243,11 @@ def test_debt_no_best_effort_compiled_artifact():
     leaves no artifact and a zero exit status. v1 emits no side artifact at
     all; a deployment bundle is produced by a step that fails when it fails.
     """
-    run_train = REPO_ROOT / "mace" / "cli" / "run_train.py"
-    if not run_train.is_file():
-        return
-    assert not _calls_jit_compile(run_train), (
+    run_train = "mace/cli/run_train.py"
+    assert not (
+        capabilities.still_carried(run_train)
+        and _calls_jit_compile(LEGACY_ROOT / run_train)
+    ), (
         "mace/cli/run_train.py still calls jit.compile inside an except "
         "Exception handler, so a run whose _compiled.model could not be "
         "written still exits 0 with the artifact absent"

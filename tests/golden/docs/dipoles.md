@@ -81,17 +81,16 @@ MACE_CI_ALLOW_NETWORK=1 python tests/golden/regenerate.py \
 
 ## Running
 
-The tiny anchor carries no marker and runs in the ci-core `unit` job with
+The tiny anchor carries no marker and runs in the ci-core `parity` job with
 everything else. The two published-model references are downloads, so they
 carry markers and have jobs that guarantee those markers, which is what keeps
 a skip from reading as a pass:
 
 | where | selection | guarantees |
 |---|---|---|
-| ci-core `unit` (per PR) | `tests/unit tests/golden` | nothing; the foundation goldens skip |
-| ci-extensions `polar` (per PR, paths-filtered on `tests/golden/**` among others) | `tests/extensions/polar tests/golden` | `polar,network` — the only PR-time job with `graph_longrange`, so the MACE-Polar golden is a result here and a skip everywhere else |
-| nightly `foundations` | `tests/foundations tests/golden` | `polar,network` |
-| nightly `coverage-full` | `tests` | `network,cueq,polar,les,torchsim,schedulefree` |
+| ci-core `parity` (per PR) | `tests/parity tests/golden` | nothing; the foundation goldens skip |
+| ci-extensions `polar` (per PR, paths-filtered on `tests/golden/**` among others) | `tests/golden` | `polar,network` — the only PR-time job with `graph_longrange`, so the MACE-Polar golden is a result here and a skip everywhere else |
+| nightly `foundations` | `tests/golden` | `polar,network` |
 
 ```bash
 MACE_CI_ALLOW_NETWORK=1 python -m pytest tests/golden -v

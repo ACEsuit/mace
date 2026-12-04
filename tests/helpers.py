@@ -3,85 +3,26 @@
 Consolidates the fixtures/utilities that used to be copy-pasted across test
 files:
 
-* ``run_mace_train`` — run ``mace/cli/run_train.py`` (or another CLI script)
-  in a subprocess with the repo prepended to ``PYTHONPATH``, replicating the
-  historical pattern used throughout the suite.
-* canonical availability flags (``CUET_AVAILABLE`` & co.) — one definition
-  each, preserving the semantics of the original per-file definitions
-  (a real ``import`` where files did a real import, ``find_spec`` otherwise).
+* ``run_mace_train`` — run the oracle's ``mace/cli/run_train.py`` (or another
+  CLI script) in a subprocess with this repo on ``PYTHONPATH``.
 * ``base_mace_params()`` — a fresh copy of the standard training params dict
   from ``test_run_train.py``.
-* ``destroy_process_group()`` — tear down a gloo process group without the
-  deadlock torch < 2.8 can hit there.
 
-Note: the shared ``fitting_configs`` / ``pretraining_configs`` fixtures live
-in ``tests/conftest.py``.
+Note: the shared ``fitting_configs`` fixture lives in ``tests/conftest.py``.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-import torch
+
+from tests.oracle import LEGACY_ROOT
 
 REPO_ROOT = Path(__file__).parent.parent
-TESTS_ROOT = Path(__file__).parent
-run_train = REPO_ROOT / "mace" / "cli" / "run_train.py"
-preprocess_data = REPO_ROOT / "mace" / "cli" / "preprocess_data.py"
-
-# ---------------------------------------------------------------------------
-# Canonical availability flags.
-#
-# Real try/import (not importlib.util.find_spec) wherever the original
-# per-file definitions did a real import: find_spec would report an installed
-# but broken package as available, changing skip behavior.
-# ---------------------------------------------------------------------------
-
-try:
-    import cuequivariance as cue  # noqa: F401  # pylint: disable=unused-import
-
-    CUET_AVAILABLE = True
-except ImportError:
-    CUET_AVAILABLE = False
-
-try:
-    import cuequivariance_torch as cuet  # noqa: F401  # pylint: disable=unused-import
-
-    CUET_OPS_AVAILABLE = True
-except (ImportError, ModuleNotFoundError):
-    CUET_OPS_AVAILABLE = False
-
-try:
-    import openequivariance as oeq  # noqa: F401  # pylint: disable=unused-import
-
-    OEQ_AVAILABLE = True
-except ImportError:
-    OEQ_AVAILABLE = False
-
-try:
-    import graph_longrange  # noqa: F401  # pylint: disable=unused-import
-
-    GRAPH_LONGRANGE_AVAILABLE = True
-except (ImportError, ModuleNotFoundError):
-    GRAPH_LONGRANGE_AVAILABLE = False
-
-try:
-    import torch_sim as ts  # noqa: F401  # pylint: disable=unused-import
-
-    TORCHSIM_AVAILABLE = True
-except ImportError:
-    TORCHSIM_AVAILABLE = False
-
-# These were only ever probed via find_spec (test_maceles.py / conftest.py).
-LES_AVAILABLE = importlib.util.find_spec("les") is not None
-SCHEDULEFREE_AVAILABLE = importlib.util.find_spec("schedulefree") is not None
-
-CUDA_AVAILABLE = torch.cuda.is_available()
-
+run_train = LEGACY_ROOT / "mace" / "cli" / "run_train.py"
 
 # ---------------------------------------------------------------------------
 # Standard training params (verbatim copy of tests/test_run_train.py's
@@ -173,10 +114,9 @@ def run_mace_train(
 ) -> subprocess.CompletedProcess:
     """Run a MACE CLI script in a subprocess, as the tests historically did.
 
-    Replicates the repeated pattern of test_run_train.py: copy ``os.environ``,
-    prepend the repo to ``sys.path`` and export it as ``PYTHONPATH`` (so the
-    subprocess uses the mace currently under test), build ``--k=v`` args
-    (``--k`` alone for ``None`` values), and run with ``check=True``.
+    Copies ``os.environ`` with this repo prepended to ``PYTHONPATH``, builds
+    ``--k=v`` args (``--k`` alone for ``None`` values), and runs with
+    ``check=True``.
 
     The command is built as an argv list (equivalent to the historical
     ``cmd.split()`` for whitespace-free values, and identical to the list
@@ -185,20 +125,17 @@ def run_mace_train(
     Args:
         mace_params: mapping of CLI flag name -> value (``None`` => bare flag).
         extra_argv: extra raw arguments appended after the flags.
-        script: CLI script path (default: ``mace/cli/run_train.py``).
+        script: CLI script path (default: the oracle's ``mace/cli/run_train.py``).
         check / capture_output / text / cwd: passed to ``subprocess.run``.
         env_extra: extra environment variables set on top of the copied env.
 
     Returns:
         The ``subprocess.CompletedProcess``.
     """
-    # make sure the script is using the mace that is currently being tested
     run_env = os.environ.copy()
-    sys.path.insert(0, str(REPO_ROOT))
-    run_env["PYTHONPATH"] = ":".join(sys.path)
+    run_env["PYTHONPATH"] = os.pathsep.join([str(REPO_ROOT), *sys.path])
     if env_extra:
         run_env.update(env_extra)
-    print("DEBUG subprocess PYTHONPATH", run_env["PYTHONPATH"])
 
     cmd = [sys.executable, str(script)]
     for k, v in mace_params.items():
@@ -218,29 +155,3 @@ def run_mace_train(
         text=text,
         cwd=cwd,
     )
-
-
-def destroy_process_group() -> None:
-    """Destroy the default process group without deadlocking on torch < 2.8.
-
-    Before torch 2.8 the Python binding of ProcessGroup drops its reference
-    to the backend with the GIL held. The gloo backend's destructor joins its
-    worker threads, and a worker still freeing the tensors of the last
-    collective needs the GIL, so neither thread can continue. The bindings of
-    the backends themselves release the GIL when they drop their reference.
-    Holding one reference per backend across the teardown makes that the
-    last reference, so the worker threads are joined without the GIL.
-
-    run_train does not need this: once a DistributedDataParallel wrapper has
-    been built, the group stays alive until the process exits and its
-    destructor never runs.
-    """
-    group = torch.distributed.group.WORLD
-    backends = [
-        group._get_backend(device)  # pylint: disable=protected-access
-        for device in group._device_types  # pylint: disable=protected-access
-    ]
-    # Otherwise this frame keeps the group alive past the backends.
-    del group
-    torch.distributed.destroy_process_group()
-    del backends
