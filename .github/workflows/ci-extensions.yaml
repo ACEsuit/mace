@@ -1,13 +1,13 @@
 name: extension tests
-# One job per optional dependency ("extension"), each guaranteeing its
-# capability via MACE_REQUIRE_CAPS: a broken install fails, never skips.
-# On PRs, paths-filter runs only the extensions the PR can affect; pushes to
-# main/develop always run everything (the safety net lives on the branch).
-# Adding an extension = tests/extensions/<name>/ + a row in
-# tests/architecture/capabilities.toml + a job. The `changes` job's outputs and
-# filters are GENERATED from that manifest by
-# tests/architecture/generate_ci.py; editing them here is reverted by the next
-# run of the generator and failed by a meta-test in tests/architecture.
+# One job per optional dependency ("extension") that a golden needs, each
+# guaranteeing its capability via MACE_REQUIRE_CAPS: a broken install fails,
+# never skips. The extensions themselves are develop's to test; here they only
+# run the goldens that need them, against the legacy oracle at ORACLE_COMMIT.
+# On PRs, paths-filter runs only the jobs the PR can affect; pushes always run
+# everything. The `changes` job's outputs and filters are GENERATED from
+# tests/architecture/capabilities.toml by tests/architecture/generate_ci.py;
+# editing them here is reverted by the next run of the generator and failed by
+# a meta-test in tests/architecture.
 
 on:
   pull_request:
@@ -39,8 +39,6 @@ jobs:
       polar: ${{ steps.filter.outputs.polar || 'true' }}
       les: ${{ steps.filter.outputs.les || 'true' }}
       magnetic: ${{ steps.filter.outputs.magnetic || 'true' }}
-      torchsim: ${{ steps.filter.outputs.torchsim || 'true' }}
-      schedulefree: ${{ steps.filter.outputs.schedulefree || 'true' }}
       # <<< generated from capabilities.toml: filter-outputs
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -51,62 +49,35 @@ jobs:
           filters: |
             # >>> generated from capabilities.toml: filter-paths
             shared: &shared
-              - 'setup.cfg'
+              - 'ORACLE_COMMIT'
               - 'pyproject.toml'
               - 'tests/conftest.py'
-              - 'tests/helpers.py'
+              - 'tests/oracle.py'
               - 'tests/architecture/capabilities.toml'
               - '.github/workflows/ci-extensions.yaml'
               - '.github/actions/setup-mace/**'
-              - 'mace/modules/**'
-              - 'mace/tools/**'
-              - 'mace/data/**'
+              - '.github/actions/run-tests/**'
+              - '.github/scripts/install_oracle.sh'
             backends:
               - *shared
-              - 'mace/cli/convert_*.py'
-              - 'tests/backends/**'
-              # The backend goldens live with the other goldens, not in tests/backends:
-              # they are cueq/oeq tests that happen to assert against a committed
-              # reference. Without this line a change to them is reviewed by no job that
-              # has cuequivariance installed.
+              # The backend goldens are cueq/oeq tests that assert against a committed
+              # reference, and this is the only job with cuequivariance installed.
               - 'tests/golden/**'
             polar:
               - *shared
-              - 'mace/cli/polar_density_cube.py'
-              - 'mace/calculators/**'
-              - 'tests/extensions/polar/**'
-              - 'requirements/polar.txt'
-              # The MACE-Polar golden lives here, and this is the only PR-time job with
-              # graph_longrange, so a change to tests/golden that this job would catch
-              # must be able to start it.
+              # The MACE-Polar golden lives here, and this is the only job with
+              # graph_longrange installed.
               - 'tests/golden/**'
             les:
               - *shared
-              - 'tests/extensions/les/**'
-              # The golden anchors run in this job, and two of the three surfaces they pin
-              # live outside mace/modules: the external-field and BEC handling in the
-              # calculator, and the eval CLI's flattened latent multipoles. Without these
-              # paths a change to either would not run the job that holds its numbers.
+              # The MACELES anchor is les-marked, and this is the only job with les
+              # installed.
               - 'tests/golden/**'
-              - 'mace/calculators/**'
-              - 'mace/cli/eval_configs.py'
-              - 'requirements/les.txt'
             magnetic:
               - *shared
-              - 'mace/calculators/**'
-              - 'mace/cli/**'
-              - 'tests/extensions/magnetic/**'
-              # This job owns the magnetic goldens too: they live in tests/golden and are
-              # the only place that runs them with sphericart installed, so a change there
-              # has to reach it.
+              # The magnetic goldens are magnetic-marked, and this is the only job with
+              # sphericart installed.
               - 'tests/golden/**'
-            torchsim:
-              - *shared
-              - 'mace/calculators/**'
-              - 'tests/extensions/torchsim/**'
-            schedulefree:
-              - *shared
-              - 'tests/extensions/schedulefree/**'
             # <<< generated from capabilities.toml: filter-paths
 
   polar:
@@ -119,46 +90,17 @@ jobs:
       - uses: ./.github/actions/setup-mace
         with:
           python-version: "3.11"
-          extras: dev
-          pip-packages: -r requirements/polar.txt
-      - name: Cache foundation model downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/mace
-          # URLs live in foundations_models.py: new URLs -> new cache.
-          key: mace-foundations-${{ hashFiles('mace/calculators/foundations_models.py') }}
-      # Polar regression tests compare against released foundation models.
-      # tests/golden rides along because this is the only PR-time job with
-      # graph_longrange installed, and so the only one where the MACE-Polar
-      # golden is more than a skip. `network` joins require-caps for the same
-      # reason: the job already allows downloads, and without it a lost
-      # MACE_CI_ALLOW_NETWORK would turn every foundation golden green by
-      # skipping. The energy anchors in tests/golden run here too; they are
-      # seconds and they are the reference the polar work is measured against.
+          extras: test
+          pip-packages: -r .oracle/requirements/polar.txt
+      # The MACE-Polar golden compares against a released foundation model.
+      # `network` joins require-caps because the job allows downloads, and
+      # without it a lost MACE_CI_ALLOW_NETWORK would turn every foundation
+      # golden green by skipping.
       - uses: ./.github/actions/run-tests
         with:
-          tests: tests/extensions/polar tests/golden
+          tests: tests/golden
           markers: not cueq and not gpu
           require-caps: polar,network
-          allow-network: "true"
-
-  polar-cueq:
-    needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.polar == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-      - uses: ./.github/actions/setup-mace
-        with:
-          python-version: "3.11"
-          extras: dev, cueq
-          pip-packages: -r requirements/polar.txt
-      - uses: ./.github/actions/run-tests
-        with:
-          tests: tests/extensions/polar
-          markers: cueq and not gpu
-          require-caps: polar,cueq
           allow-network: "true"
 
   les:
@@ -171,20 +113,15 @@ jobs:
       - uses: ./.github/actions/setup-mace
         with:
           python-version: "3.11"
-          extras: dev
-          pip-packages: -r requirements/les.txt
-      # First CI coverage of LES ever; documented xfails (see test file).
-      # tests/golden rides along because the MACELES anchor is les-marked and
-      # this is the only PR job with les installed at the pinned commit -- the
-      # ci-core unit job runs the same directory without it and skips that one
-      # file. The rest of tests/golden is unmarked and fast, so it simply runs
-      # in both.
+          extras: test
+          pip-packages: -r .oracle/requirements/les.txt
+      # The MACELES anchor is les-marked, and this is the only job with les
+      # installed at the pinned commit.
       - uses: ./.github/actions/run-tests
         with:
-          tests: tests/extensions/les tests/golden
-          markers: not gpu
+          tests: tests/golden
+          markers: les and not gpu
           require-caps: les
-          allow-network: "true"
 
   magnetic:
     needs: changes
@@ -196,56 +133,15 @@ jobs:
       - uses: ./.github/actions/setup-mace
         with:
           python-version: "3.11"
-          extras: dev, magnetic
+          extras: test,magnetic
+      # The magnetic goldens carry an explicit `magnetic` marker and skip in
+      # every job without sphericart. With require-caps below, a broken install
+      # fails here instead of turning them green by absence.
       - uses: ./.github/actions/run-tests
         with:
-          # tests/golden rides along because the magnetic goldens live there
-          # and carry an explicit `magnetic` marker: in the core job, which
-          # installs no extras, they skip, and this is the only job where they
-          # run at all. With require-caps below, a broken sphericart install
-          # fails here instead of turning them green by absence. The rest of
-          # tests/golden is CPU-only and cheap, so collecting it twice costs
-          # seconds and buys the anchors a second python version.
-          tests: tests/extensions/magnetic tests/golden
-          markers: not gpu
+          tests: tests/golden
+          markers: magnetic and not gpu
           require-caps: magnetic
-
-  torchsim:
-    needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.torchsim == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-      - uses: ./.github/actions/setup-mace
-        with:
-          python-version: "3.12"
-          extras: dev, torchsim
-          # graph_longrange so the torchsim×polar tests run (they never did
-          # before: the old job did not install it and they skipped silently).
-          pip-packages: -r requirements/polar.txt
-      - uses: ./.github/actions/run-tests
-        with:
-          tests: tests/extensions/torchsim
-          require-caps: torchsim,polar
-          allow-network: "true"
-
-  schedulefree:
-    needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.schedulefree == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-      - uses: ./.github/actions/setup-mace
-        with:
-          python-version: "3.12"
-          extras: dev, schedulefree
-      - uses: ./.github/actions/run-tests
-        with:
-          tests: tests/extensions/schedulefree
-          markers: not gpu
-          require-caps: schedulefree
 
   backends-cpu:
     needs: changes
@@ -257,13 +153,10 @@ jobs:
       - uses: ./.github/actions/setup-mace
         with:
           python-version: "3.11"
-          extras: dev, cueq
-      # Marker selection over the WHOLE tree, not just tests/backends: cueq
-      # tests that live with their subject (training in workflows/, dielectric
-      # cueq matrix in dipole_polar, calculator paths) run here too. polar+cueq
-      # has its own job; gpu-only cueq runs on the fleet.
+          extras: test,cueq
+      # The cueq backend goldens. gpu-only cueq runs on the fleet.
       - uses: ./.github/actions/run-tests
         with:
-          tests: tests
-          markers: cueq and not gpu and not polar
+          tests: tests/golden
+          markers: cueq and not gpu
           require-caps: cueq

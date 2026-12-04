@@ -29,4 +29,4 @@ guard that keeps the manifest and the directory in step.
 
 ## Running
 
-No marker; runs in the ci-core `unit` job with everything else.
+No marker; runs in the ci-core `parity` job with everything else.

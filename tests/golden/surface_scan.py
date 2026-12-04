@@ -41,8 +41,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
+from tests.oracle import LEGACY_ROOT
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PACKAGE_ROOT = REPO_ROOT / "mace"
+PACKAGE_ROOT = LEGACY_ROOT / "mace"
 EVAL_CLI = PACKAGE_ROOT / "cli" / "eval_configs.py"
 
 #: Vendored, excluded from lint and mypy by the project, and not ours to
@@ -111,7 +113,7 @@ def _display(path: Path) -> str:
     cannot assume every file it is handed lives under the repository.
     """
     try:
-        return str(path.relative_to(REPO_ROOT))
+        return str(path.relative_to(LEGACY_ROOT))
     except ValueError:
         return str(path)
 

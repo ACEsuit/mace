@@ -10,38 +10,11 @@ comparison that an empty set would satisfy.
 
 from __future__ import annotations
 
-import importlib.util
 import re
 from pathlib import Path
 
 import pytest
 
-# This module is the only thing under `tests/architecture` that imports the v1
-# stack, and four jobs run `pytest tests` over the whole tree with the legacy
-# distribution alone: the two GPU jobs of the MPCDF pipeline, and nightly's
-# coverage-full and durations-refresh. A module-level import of `mace_core`
-# fails there at *collection*, before any marker expression can deselect it, so
-# a capability marker on the tests below would not help.
-#
-# The guard has to live here rather than in the jobs, and the GPU pipeline is
-# why. For a pull request from a fork, `.github/workflows/ci-gpu-mpcdf.yaml`
-# takes the tested tree from the fork and the pipeline definition from the base
-# ref, deliberately, so that a fork cannot choose what runs on MPCDF hardware.
-# An `--ignore` added to `.github/gitlab/ci.yml` is therefore invisible to the
-# pull request that adds it. The tested tree is the only lever a fork has.
-#
-# `find_spec` and not `pytest.importorskip`: it resolves the module without
-# executing it, so "mace_core is not installed" skips while "mace_core is
-# installed and broken" still raises at the real import below. And the skip
-# cannot quietly hide the tests from the job that owes them, because the
-# `architecture` job runs `lint-imports` first and that step fails outright
-# when a root package is missing from the filesystem.
-if importlib.util.find_spec("mace_core") is None:  # pragma: no cover
-    pytest.skip(
-        "needs the v1 packages installed; run this suite from the architecture "
-        "job, or `pip install -e packages/mace-core`",
-        allow_module_level=True,
-    )
 from mace_core.observables import (
     DEFAULT_CATALOGUE,
     DEFAULT_SIGN,
@@ -63,7 +36,6 @@ from tests.architecture.observable_coverage import (
     channel_of,
     legacy_calculator_keys,
     legacy_eval_keys,
-    legacy_model_keys,
     per_atom_of,
     v1_name,
 )
@@ -102,8 +74,8 @@ def test_the_scan_resolves_every_write_it_finds(model_scan):
     assert surface_scan.unexplained(model_scan) == []
 
 
-def test_the_model_forward_surface_is_forty_three_keys(model_keys):
-    assert len(model_keys) == 43, sorted(model_keys)
+def test_the_model_forward_surface_is_forty_four_keys(model_keys):
+    assert len(model_keys) == 44, sorted(model_keys)
 
 
 def test_every_legacy_key_has_exactly_one_disposition(model_keys):
@@ -376,13 +348,13 @@ def test_the_surface_document_records_the_derived_counts(
         "c": (len(evaluation), len(evaluation - model - calculator)),
     }
     assert documented_counts() == derived
-    assert derived == {"a": (43, 43), "b": (31, 15), "c": (13, 3)}
+    assert derived == {"a": (44, 44), "b": (31, 15), "c": (13, 3)}
 
 
-def test_the_union_is_sixty_one_names(model_keys, calculator_keys, eval_keys):
+def test_the_union_is_sixty_two_names(model_keys, calculator_keys, eval_keys):
     union = model_keys | calculator_keys | eval_keys
-    assert len(union) == 61
-    assert "**61**" in SURFACE_DOC.read_text(encoding="utf-8")
+    assert len(union) == 62
+    assert "**62**" in SURFACE_DOC.read_text(encoding="utf-8")
 
 
 def test_every_core_field_of_the_output_is_claimed_by_exactly_one_key():

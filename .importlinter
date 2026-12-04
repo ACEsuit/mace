@@ -1,7 +1,7 @@
 ; Import contracts for the two-stack tree. Run with `lint-imports`.
 ;
-; The rewrite keeps the legacy `mace` package in the tree, byte-frozen, as the
-; numerical oracle the new stack is measured against. That only works while the
+; The rewrite measures the new stack against the legacy `mace` package of
+; develop, pinned at ORACLE_COMMIT and installed beside it. That only works while the
 ; two are physically unreachable from one another: a legacy class that can be
 ; imported can be subclassed, re-exported and quietly ported, and then the
 ; oracle is no longer independent of the thing it judges.
@@ -30,8 +30,7 @@ forbidden_modules =
     mace
 ; `mace_launcher` is deliberately absent from the source modules: dispatching
 ; into both stacks is its entire job, and it is one of the two allowlisted
-; crossers. The other is `tests/parity/`, which does not exist until PAR-1
-; creates it and cannot be named here before then.
+; crossers. The other is `tests/parity/`, which import-linter does not scan.
 
 [importlinter:contract:no-v1-from-legacy]
 name = The frozen legacy package never imports the v1 stack

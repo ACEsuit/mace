@@ -9,16 +9,6 @@ Both sides compute in float64 and differ only in the order of the arithmetic.
 
 import numpy as np
 import pytest
-from mace_core.data import (
-    InMemoryBackend,
-    KeySpecification,
-    compute_statistics,
-    configuration_from_atoms,
-    fit_atomic_energies,
-    joint_avg_num_neighbors,
-)
-from mace_core.neighbors import get_neighbor_backend
-
 from mace import data as legacy_data
 from mace.data.utils import compute_average_E0s
 from mace.modules.utils import (
@@ -29,6 +19,16 @@ from mace.modules.utils import (
 )
 from mace.tools import AtomicNumberTable as LegacyAtomicNumberTable
 from mace.tools import torch_geometric
+from mace_core.data import (
+    InMemoryBackend,
+    KeySpecification,
+    compute_statistics,
+    configuration_from_atoms,
+    fit_atomic_energies,
+    joint_avg_num_neighbors,
+)
+from mace_core.neighbors import get_neighbor_backend
+
 from tests.golden.anchors import load_training_structures
 from tests.golden.harness import tolerance
 

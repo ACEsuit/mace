@@ -40,21 +40,18 @@ import re
 from pathlib import Path
 from typing import Optional
 
-GOLDEN_ROOT = Path(__file__).resolve().parent
-REPO_ROOT = GOLDEN_ROOT.parent.parent
-REQUIREMENTS_PATH = REPO_ROOT / "requirements" / "les.txt"
+from tests.oracle import LEGACY_ROOT
+
+#: The oracle's pin: CI installs les with `pip install -r .oracle/requirements/les.txt`.
+REQUIREMENTS_PATH = LEGACY_ROOT / "requirements" / "les.txt"
 
 #: A 40-hex git object name at the end of a pip VCS requirement.
 _PINNED_SHA = re.compile(r"les\.git@(?P<sha>[0-9a-f]{40})\b")
 
 
 def pinned_les_commit(path: Path = REQUIREMENTS_PATH) -> Optional[str]:
-    """The commit ``requirements/les.txt`` asks for, or ``None``."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    match = _PINNED_SHA.search(text)
+    """The commit the oracle's ``requirements/les.txt`` asks for, or ``None`` if it names none."""
+    match = _PINNED_SHA.search(path.read_text(encoding="utf-8"))
     return match.group("sha") if match else None
 
 
@@ -114,7 +111,7 @@ def check_les_matches(reference_commit: Optional[str]) -> Optional[str]:
             f"the reference was taken with les {reference_commit}, and the "
             f"installed les records no VCS provenance (no direct_url.json "
             f"commit), so it cannot be shown to be the same code. Install it "
-            f"the way CI does -- pip install -r requirements/les.txt -- "
+            f"the way CI does -- pip install -r .oracle/requirements/les.txt -- "
             f"rather than from a wheel or a local checkout. "
             f"{describe_les()}."
         )

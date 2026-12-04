@@ -25,9 +25,10 @@ dependencies = []
 [project.urls]
 Homepage = "https://github.com/ACEsuit/mace"
 
-# The sole owner of every mace_* console script. Two distributions declaring
-# one script name is undefined behaviour in pip, which is why the root
-# setup.cfg no longer declares these.
+# The owner of every mace_* console script. The legacy oracle (develop's
+# setup.cfg) declares the same names, so .github/scripts/install_oracle.sh
+# reinstalls this package after it and the last install wins;
+# tests/parity/test_launcher_engine_parity.py checks the result.
 [project.scripts]
 mace_active_learning_md = "mace_launcher:active_learning_md"
 mace_create_lammps_model = "mace_launcher:create_lammps_model"

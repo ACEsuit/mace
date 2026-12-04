@@ -4,14 +4,26 @@ These are two different matrices with different readers.
 
 **The search cell** belongs to the search. A binning search cannot bin along an
 axis that is not periodic, so every aperiodic row is replaced, for the search
-only, by an axis-aligned row sized from the atom extent along that axis::
+only, by a row along a direction ``d`` orthogonal to every periodic lattice
+vector, sized from the atom extent along it::
 
-    search_cell[axis] = (extent + 2 * cutoff + 1) * e_axis
-    extent            = max(positions[:, axis]) - min(positions[:, axis])
+    search_cell[axis] = (extent + 2 * cutoff + 1) * d
+    extent            = max(positions @ d) - min(positions @ d)
 
-The size depends on the extent and not on the absolute coordinates, so the
-same molecule placed far from the origin gets the same box. A backend that
-bins may take this box from :func:`search_geometry`; it never leaves the
+and the atoms are moved into that box, a cutoff clear of its wall, as the
+:attr:`SearchGeometry.search_positions`. Both halves are needed for the edges
+not to depend on where the caller put the structure: the move handles a
+structure that starts outside the box, and ``d`` being orthogonal to the
+periodic vectors stops a periodic image from carrying an atom back out of it,
+which a box along a Cartesian axis allows as soon as a lattice vector has a
+component there. A search that wraps such an atom reports the wrap as a unit
+shift along an aperiodic axis (matscipy before 1.3 does). ``d`` is the
+Cartesian axis itself whenever that is already free, which is every cell built
+the usual way and every molecule. The move is rigid and only along the ``d``,
+so it changes no distance and no unit shift along a periodic axis. This is the
+legacy search geometry (``mace.data.neighborhood``) to the last bit, so a
+matscipy search reproduces legacy edge for edge. A backend that bins takes the
+box and the moved positions from :func:`search_geometry`; neither leaves the
 search.
 
 **The graph cell** is the cell as parsed. It is what the graph carries and what
@@ -46,12 +58,18 @@ class SearchGeometry:
         pbc: ``(3,)`` per-axis periodicity, as plain ``bool``.
         search_cell: ``[3, 3]`` row-vector lattice in Angstrom that the search
             bins into. Its periodic rows are the physical lattice vectors; every
-            aperiodic row is axis-aligned and sized from the atom extent.
+            aperiodic row is orthogonal to all of them and sized from the atom
+            extent along it. Read-only.
+        search_positions: ``[n_atoms, 3]`` float64 positions in Angstrom,
+            rigidly moved inside ``search_cell`` along its aperiodic rows. A
+            search over them gives the same edges and unit shifts as one over
+            the caller's positions would, without an atom outside the box.
             Read-only.
     """
 
     pbc: tuple[bool, bool, bool]
     search_cell: np.ndarray
+    search_positions: np.ndarray
 
 
 def search_geometry(
@@ -88,17 +106,65 @@ def search_geometry(
     lattice = _lattice(cell, periodic)
 
     search_cell = lattice.copy()
-    for axis in range(3):
-        if not periodic[axis]:
-            extent = (
-                float(positions[:, axis].max() - positions[:, axis].min())
-                if len(positions)
-                else 0.0
-            )
-            search_cell[axis] = (extent + 2 * cutoff + 1) * np.eye(3)[axis]
+    search_positions = positions.copy()
+    for axis, direction in _aperiodic_directions(periodic, lattice).items():
+        if not len(positions):
+            search_cell[axis] = (2 * cutoff + 1) * direction
+            continue
+        # The operation order is legacy's, so that matscipy bins exactly the
+        # numbers legacy hands it and the edge order matches too.
+        projection = search_positions @ direction
+        extent = projection.max() - projection.min()
+        search_cell[axis] = (extent + 2 * cutoff + 1) * direction
+        search_positions -= (projection.min() - cutoff) * direction
 
     search_cell.setflags(write=False)
-    return SearchGeometry(pbc=periodic, search_cell=search_cell)
+    search_positions.setflags(write=False)
+    return SearchGeometry(
+        pbc=periodic, search_cell=search_cell, search_positions=search_positions
+    )
+
+
+#: A direction is free only if what is left of it after removing the periodic
+#: span is a real direction rather than round-off.
+_DEGENERATE = 1e-8
+
+
+def _aperiodic_directions(
+    periodic: tuple[bool, bool, bool], lattice: np.ndarray
+) -> dict[int, np.ndarray]:
+    """One unit vector per aperiodic axis, orthogonal to every periodic lattice
+    vector and to each other: the Cartesian axis whenever it already is."""
+    identity = np.identity(3, dtype=np.float64)
+    aperiodic = [axis for axis in range(3) if not periodic[axis]]
+    if not any(periodic):
+        return {axis: identity[axis] for axis in aperiodic}
+    spanned: list[np.ndarray] = []
+    for axis in range(3):
+        if periodic[axis]:
+            residual = _orthogonal_residual(lattice[axis], spanned)
+            scale = max(float(np.linalg.norm(lattice[axis])), 1.0)
+            if np.linalg.norm(residual) > _DEGENERATE * scale:
+                spanned.append(residual / np.linalg.norm(residual))
+    directions: dict[int, np.ndarray] = {}
+    for axis in aperiodic:
+        # The axis this row stands for first, then the other two, for a cell
+        # whose periodic vectors happen to span it.
+        for candidate in (identity[axis], identity[0], identity[1], identity[2]):
+            residual = _orthogonal_residual(candidate, spanned)
+            norm = float(np.linalg.norm(residual))
+            if norm > _DEGENERATE:
+                directions[axis] = residual / norm
+                spanned.append(directions[axis])
+                break
+    return directions
+
+
+def _orthogonal_residual(vector: np.ndarray, basis: list[np.ndarray]) -> np.ndarray:
+    residual = np.array(vector, dtype=np.float64)
+    for unit in basis:
+        residual = residual - (residual @ unit) * unit
+    return residual
 
 
 def graph_cell(pbc: Any = None, cell: Any = None) -> np.ndarray:

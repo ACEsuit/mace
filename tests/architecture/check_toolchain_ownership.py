@@ -1,28 +1,18 @@
 #!/usr/bin/env python3
-"""Assert that no file is governed by two toolchains, and none by neither.
+"""Assert that every governed file is reached by the toolchain, and that the
+toolchain's version pins agree.
 
-Two toolchains coexist for the length of the migration:
+The governed trees are `packages/**` and the declared seams; ruff (lint and
+format) owns them, and ty type-checks `packages/**`. A hook's `files:` is not
+the whole story, since pre-commit drops anything the global `exclude:` matches
+before the hook sees it, so a file can look owned and be reached by nothing.
+This computes each hook's effective file set from the configuration that
+actually runs rather than from a table in a document.
 
-    mace/**                    black + isort + pylint + mypy
-    packages/** and the seams  ruff (lint + format) + ty
+Everything else is ungoverned on purpose. `tests/` in particular is not
+formatted, by a standing decision.
 
-The cost of that is thrash: a file claimed by both formatters is rewritten one
-way by a pull request and back by the next, and a file claimed by neither
-quietly rots. This computes each toolchain's effective file set from the hook
-patterns themselves, so the answer comes from the configuration that actually
-runs rather than from a table in a document.
-
-Two overlaps are hard failures, because they are the pairs that fight:
-
-    black  and ruff-format   two formatters, opposite rewrites
-    mypy   and ty            two type checkers, contradictory verdicts
-
-Scope: the governed trees are `mace/**`, `packages/**` and the declared seams.
-Everything else is ungoverned on purpose and reported as such, not as a
-failure. `tests/` in particular is not formatted, by a standing decision, and
-handing it over would reformat 93 files of the frozen suite.
-
-Run from anywhere:  python3 tests/architecture/check_toolchain_ownership.py
+Run from the repository root:  python3 tests/architecture/check_toolchain_ownership.py
 """
 
 from __future__ import annotations
@@ -38,64 +28,43 @@ REPO = Path(__file__).resolve().parents[2]
 CONFIG = REPO / ".pre-commit-config.yaml"
 CI = REPO / ".github" / "workflows" / "ci-core.yaml"
 
-#: Hook id -> the toolchain it belongs to. Hooks outside this map (whitespace
-#: hygiene) belong to neither and are not part of the ownership question.
-TOOLCHAIN_OF = {
-    "black": "legacy",
-    "isort": "legacy",
-    "pylint": "legacy",
-    "ruff-check": "new",
-    "ruff-format": "new",
-    "ty": "new",
-}
+#: The hooks every governed file must be reached by.
+FORMAT_AND_LINT = ("ruff-check", "ruff-format")
 
-#: The pairs that actively fight over a file.
-CONFLICTS = (("black", "ruff-format"), ("mypy", "ty"))
-
-GOVERNED = ("mace/", "packages/")
-SEAMS = ("tests/parity/", "tests/conftest.py")
-
-SETUP_CFG = REPO / "setup.cfg"
-
-#: Tools whose version is declared in more than one place. A pin that drifts
-#: between them is worse than no pin: pre-commit and CI then disagree about
-#: formatting, and the disagreement shows up as a diff nobody can reproduce.
-PINNED_EVERYWHERE = ("ruff", "ty")
+GOVERNED = ("packages/",)
+SEAMS = ("tests/parity/", "tests/conftest.py", "tests/oracle.py")
 
 
 def check_pins() -> list[str]:
-    """The ruff hook rev, the dev extra and the CI job must name one version."""
+    """The ruff hook rev and the packages-lint job must name one ruff version,
+    the job must pin ty, which the hook runs from the ambient environment, and
+    its ruff step must check the same files the hooks reach."""
     config = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
     hook_rev = next(
-        (repo["rev"].lstrip("v") for repo in config["repos"]
-         if "ruff-pre-commit" in (repo.get("repo") or "")),
+        (
+            repo["rev"].lstrip("v")
+            for repo in config["repos"]
+            if "ruff-pre-commit" in (repo.get("repo") or "")
+        ),
         None,
     )
-    setup = SETUP_CFG.read_text(encoding="utf-8")
-    ci = CI.read_text(encoding="utf-8") if CI.exists() else ""
-
+    ci = CI.read_text(encoding="utf-8")
+    ruff_job = re.search(r"ruff==(?P<v>[\w.]+)", ci)
     problems = []
-    for tool in PINNED_EVERYWHERE:
-        extra = re.search(rf"^\s*{tool}==(?P<v>[\w.]+)\s*$", setup, re.M)
-        job = re.search(rf"{tool}==(?P<v>[\w.]+)", ci)
-        if not extra:
-            problems.append(f"  {tool} is not pinned in the dev extra of setup.cfg")
-            continue
-        if not job:
-            problems.append(f"  {tool} is not pinned in the packages-lint CI job")
-            continue
-        if extra["v"] != job["v"]:
-            problems.append(
-                f"  {tool}: dev extra pins {extra['v']}, CI pins {job['v']}"
-            )
     if hook_rev is None:
         problems.append("  the ruff pre-commit hook has no rev")
-    else:
-        extra = re.search(r"^\s*ruff==(?P<v>[\w.]+)\s*$", setup, re.M)
-        if extra and extra["v"] != hook_rev:
-            problems.append(
-                f"  ruff: pre-commit rev is {hook_rev}, dev extra pins {extra['v']}"
-            )
+    if ruff_job is None:
+        problems.append("  ruff is not pinned in the packages-lint CI job")
+    elif hook_rev is not None and ruff_job["v"] != hook_rev:
+        problems.append(f"  ruff: pre-commit rev is {hook_rev}, CI pins {ruff_job['v']}")
+    if re.search(r"\bty==[\w.]+", ci) is None:
+        problems.append("  ty is not pinned in the packages-lint CI job")
+    ci_paths = re.search(r'paths="(?P<paths>[^"]*)"', ci)
+    if ci_paths is None or set(ci_paths["paths"].split()) != set(GOVERNED + SEAMS):
+        problems.append(
+            f"  the packages-lint ruff paths must be {sorted(GOVERNED + SEAMS)}, "
+            f"the set the hooks reach"
+        )
     return problems
 
 
@@ -109,22 +78,16 @@ def tracked_python_files() -> list[str]:
 def hook_patterns() -> dict[str, str]:
     """hook id -> its `files:` regex, resolved through the YAML anchors."""
     config = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
-    patterns: dict[str, str] = {}
-    for repo in config["repos"]:
-        for hook in repo["hooks"]:
-            if hook["id"] in TOOLCHAIN_OF:
-                patterns[hook["id"]] = hook.get("files", "")
-    return patterns
+    return {
+        hook["id"]: hook.get("files", "")
+        for repo in config["repos"]
+        for hook in repo["hooks"]
+        if hook["id"] in FORMAT_AND_LINT
+    }
 
 
 def global_exclude() -> re.Pattern:
-    """The top-level `exclude:`, which every hook is filtered through.
-
-    A hook's `files:` is not the whole story: pre-commit drops anything the
-    global exclude matches before the hook ever sees it. Reading `files:` alone
-    reports a path as owned when nothing can reach it, which is the failure
-    this check exists to catch, so it has to be applied here too.
-    """
+    """The top-level `exclude:`, which every hook is filtered through."""
     config = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
     pattern = (config.get("exclude") or "").strip()
     return re.compile(pattern) if pattern else re.compile(r"(?!)")
@@ -135,78 +98,44 @@ def owns(regex: re.Pattern, excluded: re.Pattern, path: str) -> bool:
     return bool(regex.match(path)) and not excluded.match(path)
 
 
-def mypy_scope() -> str:
-    """mypy owns `mace/**`, declared by the CI step rather than by a hook."""
-    text = CI.read_text(encoding="utf-8") if CI.exists() else ""
-    if "check_mypy_baseline.py" in text:
-        return "^mace/"
-    return ""
-
-
 def main() -> int:
     patterns = hook_patterns()
-    missing = sorted(set(TOOLCHAIN_OF) - set(patterns))
+    missing = sorted(set(FORMAT_AND_LINT) - set(patterns))
     if missing:
-        print(f"hooks named in the ownership map but absent from the config: {missing}")
+        print(f"hooks absent from the config: {missing}")
         return 1
-
     unscoped = sorted(name for name, pattern in patterns.items() if not pattern)
     if unscoped:
-        print(
-            f"hooks with no `files:` scope, so they claim the whole tree: {unscoped}"
-        )
+        print(f"hooks with no `files:` scope, so they claim the whole tree: {unscoped}")
         return 1
 
-    patterns["mypy"] = mypy_scope()
-    if not patterns["mypy"]:
-        print("mypy has no declared scope: the legacy-lint job does not run it")
-        return 1
-
-    compiled = {name: re.compile(pattern) for name, pattern in patterns.items()}
     excluded = global_exclude()
     files = tracked_python_files()
-
-    overlaps: list[str] = []
-    for left, right in CONFLICTS:
-        both = [
-            path for path in files
-            if owns(compiled[left], excluded, path)
-            and owns(compiled[right], excluded, path)
+    unreached = {
+        name: [
+            path
+            for path in files
+            if path.startswith(GOVERNED + SEAMS)
+            and not owns(re.compile(pattern), excluded, path)
         ]
-        if both:
-            overlaps.append(
-                f"  {left} AND {right} both claim {len(both)} file(s), "
-                f"e.g. {both[:3]}"
-            )
-
-    unowned = [
-        path for path in files
-        if path.startswith(GOVERNED) or path.startswith(SEAMS)
-        if not any(owns(regex, excluded, path) for regex in compiled.values())
-    ]
-
-    if overlaps:
-        print("toolchain ownership overlaps:")
-        print("\n".join(overlaps))
-    if unowned:
-        print(f"\nfiles in a governed tree that no toolchain claims: {len(unowned)}")
-        for path in unowned[:10]:
-            print(f"  {path}")
-    if overlaps or unowned:
+        for name, pattern in patterns.items()
+    }
+    unreached = {name: paths for name, paths in unreached.items() if paths}
+    for name, paths in unreached.items():
+        print(f"governed files {name} does not reach: {len(paths)}, e.g. {paths[:5]}")
+    if unreached:
         return 1
 
     pin_problems = check_pins()
     if pin_problems:
-        print("toolchain version pins disagree:")
+        print("toolchain configuration disagrees:")
         print("\n".join(pin_problems))
         return 1
 
-    legacy = sum(1 for path in files if owns(compiled["black"], excluded, path))
-    new = sum(1 for path in files if owns(compiled["ruff-format"], excluded, path))
-    ungoverned = len(files) - legacy - new
+    governed = sum(1 for path in files if path.startswith(GOVERNED + SEAMS))
     print(
-        f"1:1 ownership ok  (legacy {legacy} files, new {new} files, "
-        f"{ungoverned} deliberately ungoverned)"
+        f"ownership ok  ({governed} governed files, "
+        f"{len(files) - governed} deliberately ungoverned)"
     )
     return 0
 

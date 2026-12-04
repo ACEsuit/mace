@@ -324,7 +324,7 @@ python -m pytest tests/golden -v
 ```
 
 No GPU, no network, no optional dependency, and no capability marker — these
-tests run in the ci-core `unit` job on all four supported Python versions.
+tests run in the ci-core `parity` job.
 An anchor that could skip would be an anchor that could rot.
 
 A family whose tests do need a marker — a GPU, a download, an optional

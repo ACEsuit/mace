@@ -23,6 +23,7 @@ from __future__ import annotations
 import pytest
 
 from tests.architecture import v1_surface
+from tests.oracle import LEGACY_ROOT
 
 # ---------------------------------------------------------------------------
 # The invariants
@@ -284,7 +285,7 @@ def test_the_torchscript_detector_finds_the_legacy_tree_it_describes():
     came back clean, the detector would be broken rather than the tree
     surprising. It doubles as the count the `DEBT-JIT-MODULES` row quotes.
     """
-    roots = [v1_surface.REPO_ROOT / "mace" / "modules"]
+    roots = [LEGACY_ROOT / "mace" / "modules"]
     problems, scanned = v1_surface.scan(v1_surface.torchscript_violations, roots)
     assert scanned > 10
     assert len(problems) > 50, (

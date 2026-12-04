@@ -23,6 +23,8 @@ variables:
   # Keep the JIT-compiled OpenEquivariance kernels inside the project, the only
   # place the cache below can reach.
   TORCH_EXTENSIONS_DIR: "$CI_PROJECT_DIR/.cache/torch_extensions"
+  # Read-only unless the trigger says otherwise; see the cache block below.
+  CACHE_POLICY: "pull"
 
 stages:
   - test
@@ -43,22 +45,31 @@ stages:
   # a rejected upload does not fail the job, so the whole cache silently stops
   # working. Both paths are reused only when what produced them still matches,
   # so a warm cache can save work but never change a result.
+  #
+  # Only trusted pipelines write it. A pipeline started for a fork's pull
+  # request runs that fork's install script and conftest.py, and a
+  # restored wheel or compiled kernel is executed without being rebuilt, so
+  # whatever such a pipeline wrote would run inside every later one with the
+  # same key. CACHE_POLICY is set by the GitHub workflow, and anything that
+  # does not set it (a hand-started pipeline included) only reads.
   cache:
     key:
       files:
-        - setup.cfg
+        - ORACLE_COMMIT
       prefix: "$CI_JOB_NAME"
     paths:
       - .cache/pip/wheels
       - .cache/torch_extensions
+    policy: $CACHE_POLICY
   before_script:
     # `before_script` and `script` are concatenated into ONE shell, which is why
     # both the venv activation below and this function survive into `script`.
     #
-    # pip's --retries covers its own HTTP requests, NOT the `git clone` it shells
-    # out to for the git+https pins in requirements/*.txt — a DNS blip there
-    # fails the install outright. The retired self-hosted workflow wrapped every
-    # install for this reason; containers on shared runners are no less exposed.
+    # pip's --retries covers its own HTTP requests, NOT the git fetch of the
+    # oracle commit or the `git clone` pip shells out to for git+https pins — a
+    # DNS blip there fails the install outright. The retired self-hosted
+    # workflow wrapped every install for this reason; containers on shared
+    # runners are no less exposed.
     - |
       retry() {
         for i in 1 2 3; do
@@ -77,11 +88,8 @@ stages:
       if [ -n "$TORCH_INDEX" ]; then
         retry python -m pip install --retries 5 torch --index-url "$TORCH_INDEX"
       fi
-    - retry python -m pip install --retries 5 ".[${EXTRAS}]"
-    - |
-      for req in $PIP_REQUIREMENTS; do
-        retry python -m pip install --retries 5 -r "$req"
-      done
+    # The legacy oracle (develop at ORACLE_COMMIT), editable, then the launcher.
+    - PIP_INSTALL="python -m pip install --retries 5" retry .github/scripts/install_oracle.sh "$EXTRAS"
     - python -m pip freeze
     # Fail loudly rather than silently running the CPU path: a runner that
     # hands us no GPU must not report a green pipeline.
@@ -104,20 +112,13 @@ stages:
     # It is in REQUIRE_CAPS too, so removing this line fails the job instead of
     # quietly dropping those tests again.
     #
-    # `and not benchmark` stays, and it is a decision rather than an oversight:
-    # this job runs -n 2 on a contended shared runner under a 2 h cap, so a
-    # timing taken here would be noise wearing a number, and it is a
-    # correctness gate that must not grow a perf-shaped flake. The consequence
-    # is that no CI job anywhere runs a gpu-marked benchmark — the CPU baseline
-    # in tests/benchmarks/test_inference_cpu.py is what the nightly publishes,
-    # and the GPU cases are the by-hand reproduction recipe recorded in that
-    # file's module docstring. Removing this clause is not the way to fix that;
-    # a separate, non-gating benchmark job would be.
+    # Only tests/golden: the GPU tests here are the accelerated-backend goldens.
+    # Everything else gpu-marked is develop's, and runs in develop's pipeline.
     - >
       MACE_REQUIRE_CAPS="$REQUIRE_CAPS"
       MACE_CI_ALLOW_NETWORK=1
-      python -m pytest tests
-      -m "($MARKER_EXPR) and not benchmark"
+      python -m pytest tests/golden
+      -m "$MARKER_EXPR"
       -n 2 --timeout 1200 -ra
 
 # ONLY_VENDOR is set by the bridge so each GitHub job drives a pipeline
@@ -146,13 +147,12 @@ gpu-nvidia:
   variables:
     CUDA_HOME: /usr/local/cuda
     TORCH_INDEX: ""
-    EXTRAS: "dev,cueq,cueq-cuda-13,oeq,schedulefree"
-    PIP_REQUIREMENTS: "requirements/polar.txt requirements/les.txt"
+    EXTRAS: "test,cueq,cueq-cuda-13,oeq"
     # Everything listed IS reachable under `-m gpu`, which is the whole point:
     # a capability whose tests are all deselected passes the guard in
     # tests/conftest.py silently, because that guard counts collected tests
     # rather than selected ones.
-    REQUIRE_CAPS: "gpu,cueq,oeq,polar,les,schedulefree,network"
+    REQUIRE_CAPS: "gpu,cueq,oeq,network"
     MARKER_EXPR: "gpu"
 
 # cuEquivariance is NVIDIA-only, hence the narrower marker expression. This
@@ -181,14 +181,6 @@ gpu-amd:
     ROCM_PATH: /opt/rocm
     PYTORCH_ROCM_ARCH: "gfx90a"
     TORCH_INDEX: "https://download.pytorch.org/whl/rocm7.1"
-    EXTRAS: "dev,oeq,schedulefree"
-    PIP_REQUIREMENTS: "requirements/polar.txt requirements/les.txt"
-    # Narrower than the Nvidia list, because `not cueq` removes the only test
-    # that could exercise `les` or `network`: both of those `gpu` tests are also
-    # `cueq`-marked. Requiring them here would read as coverage this job does
-    # not have, and the zero-collection guard in tests/conftest.py cannot catch
-    # that for us, since it counts collected tests rather than selected ones.
-    # `polar` is required: its `gpu` test carries no `cueq` mark, so it runs
-    # here too — verified on an MI210, 39 passed.
-    REQUIRE_CAPS: "gpu,oeq,polar,schedulefree"
+    EXTRAS: "test,oeq"
+    REQUIRE_CAPS: "gpu,oeq"
     MARKER_EXPR: "gpu and not cueq"

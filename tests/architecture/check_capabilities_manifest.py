@@ -5,8 +5,8 @@ Two things are checked that a reader cannot check by looking: that the
 manifest's probe set is exactly `CAPABILITY_PROBES` from `tests/conftest.py`,
 and that the generated regions of the workflow files still match. The first is
 asserted against the dict itself rather than a list retyped here, because
-`magnetic` and `wandb` are routinely dropped from hand-written enumerations
-and each has its own CI job.
+`magnetic` is routinely dropped from hand-written enumerations and has its own
+CI job.
 
 The printed summary is the point of running this by hand: it is the one place
 the migration state of every capability is visible at once.
@@ -47,7 +47,7 @@ def main() -> int:
     stale = generate_ci.drift()
     for path in stale:
         problems.append(
-            f"{path.relative_to(capabilities.REPO_ROOT)}: its generated region "
+            f"{path.relative_to(generate_ci.REPO_ROOT)}: its generated region "
             f"disagrees with the manifest. Run "
             f"`python3 tests/architecture/generate_ci.py --write`"
         )
@@ -69,7 +69,7 @@ def main() -> int:
             print(f"    {name:14s} {cap.state:11s} {cap.burn_step:16s}{owner}")
     print("\n  generated:")
     for path in generate_ci.files():
-        print(f"    in sync    {path.relative_to(capabilities.REPO_ROOT)}")
+        print(f"    in sync    {path.relative_to(generate_ci.REPO_ROOT)}")
     return 0
 
 

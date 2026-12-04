@@ -19,6 +19,8 @@ import pytest
 import torch
 from ase.data import chemical_symbols
 from e3nn import o3
+from mace import modules
+from mace.tools import utils
 from mace_core.config import (
     AgnesiTransformConfig,
     BesselBasisConfig,
@@ -29,8 +31,6 @@ from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.descriptors import aggregate_atomic_descriptors
 from mace_torch.nn.backbone import MACEBackbone
 
-from mace import modules
-from mace.tools import utils
 from tests.golden import anchors, harness
 from tests.golden.harness import tolerance
 from tests.parity.legacy_weights import (

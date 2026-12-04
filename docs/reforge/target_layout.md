@@ -17,8 +17,8 @@ mace_jax ─┐
 ## 1. Final directory tree (file-level)
 
 > Paths below use the `packages/` container — the name in force through the entire migration
-> (Milestones A–B), while the frozen legacy `mace/` still lives at the root. The optional final
-> step **REL-4** renames `packages/ → mace/` once `git ls-files mace/ == 0` (§5, Milestone C);
+> (Milestones A–B), while the legacy `mace` package is installed from `develop` at `ORACLE_COMMIT`. The optional final
+> step **REL-4** renames `packages/ → mace/` once `ORACLE_COMMIT` is deleted (§5, Milestone C);
 > import names (`mace_core`/`mace_torch`/`mace_jax`) are unaffected either way.
 
 ### 1.1 `packages/mace-core/` — contract + pure math, **no torch/jax/e3nn**
@@ -261,15 +261,15 @@ packages/mace-launcher/
     └── audit.py                        # sys.addaudithook: fails if it detects an importlib/entry-point reach-in from packages→mace
 ```
 
-**What it does.** During coexistence two full stacks are installed side by side — the frozen legacy
-`mace/` and the new `mace_torch`/`mace_core` — and the hard rule is that they **never import each
+**What it does.** During coexistence two full stacks are installed side by side — the legacy
+`mace` (`develop` at `ORACLE_COMMIT`) and the new `mace_torch`/`mace_core` — and the hard rule is that they **never import each
 other** (`packages ⊥ mace`). The launcher is the *single operational meeting point*, one of only two
 modules on the double-import allowlist (the other is `tests/parity/`). It is deliberately tiny
 (~50 LOC):
 
-- **Owns every console script.** The root `setup.cfg` `console_scripts` are removed and re-pointed
-  at `mace_launcher:*`, so exactly one installed distribution provides each `mace_*` command (two
-  distributions declaring the same script is undefined in pip). Asserted in CI.
+- **Owns every console script.** The oracle still declares the same `mace_*` scripts, so
+  `install_oracle.sh` reinstalls `mace-launcher` after it and the launcher's scripts are the ones
+  installed. CI asserts every `mace_*` script on `PATH` runs `mace_launcher`.
 - **Dispatches on `--engine {legacy,v1}` / `MACE_ENGINE`**, default **`legacy`** → day-one behaviour
   is byte-identical to calling `mace.cli.*` directly. The flag is consumed *before* the target's
   argparse; `legacy` calls `mace.cli.<mod>:main`, `v1` calls `mace_torch.cli.<mod>:main`. `--engine v1`
@@ -280,8 +280,8 @@ modules on the double-import allowlist (the other is `tests/parity/`). It is del
 
 **It is temporary, and it is never published.** The launcher exists *only* for the coexistence
 window: its whole job is to pick between two engines. As each capability reaches parity its `--engine`
-default flips to `v1` (opt-out); at **RET-6**, once the legacy `mace/` is deleted
-(`git ls-files mace/ == 0`), there is no second engine to choose, and what would be left is a
+default flips to `v1` (opt-out); at **RET-6**, once the oracle is unpinned
+(`ORACLE_COMMIT` deleted), there is no second engine to choose, and what would be left is a
 distribution whose entire content is a `[project.scripts]` table. So RET-6 deletes the package and
 moves that table into `packages/mace-torch/pyproject.toml`, pointed at `mace_torch.cli.*`. Single
 script ownership survives the move: exactly one installed distribution still provides each `mace_*`
@@ -306,8 +306,7 @@ tests/
 
 ### 1.6 `tutorials/` (repo root) — the educational implementation
 
-An **independent track** (EDU-1/EDU-2, no phase gate), a top-level sibling of `packages/` and the
-frozen `mace/` — **not** a package and **not** the "reference backend" (that is the plain-torch/jax
+An **independent track** (EDU-1/EDU-2, no phase gate), a top-level sibling of `packages/` — **not** a package and **not** the "reference backend" (that is the plain-torch/jax
 kernel oracle inside the packages, `mace_torch/backends/reference.py` and `mace_jax/kernels/reference.py`).
 Pure-function JAX, readable over fast, **evaluation-only**: it exists so chemists/physicists can read
 and inspect the model blocks, not as a training path nor a mirror of the latest architecture. There is
@@ -350,7 +349,7 @@ tutorials/                              # top-level, independent track (roadmap 
   L5    │  mace-launcher (entry points, --engine)  +  tests/parity/  │
         │           — ONLY ONES with double-import legacy/v1 —        │
                                 │
-  Lx    │  mace/ (legacy)  — FROZEN, does not import packages, nobody imports it except launcher+parity │
+  Lx    │  mace (legacy, develop at ORACLE_COMMIT) — does not import packages, nobody imports it except launcher+parity │
 ```
 
 ### 2.2 Import rules (invariants)
@@ -371,7 +370,7 @@ tutorials/                              # top-level, independent track (roadmap 
   - internal layers of `mace_torch` (`layers: cli > train,data > models > nn > kernels > mace_core`)
 - **runtime audit-hook** (`mace_launcher.audit`, active in `tests/parity`): closes the static false-negative — a dynamic `importlib.import_module("mace...")` from packages fails the test.
 - **fitness suite** (`tests/architecture/`, fast CPU job, gating every PR): always-green asserts about the target shape — "forward returns `MACEOutputs`", "models are built via `ModelConfig`", "zero `torch_geometric` in the model interface", "zero `jit.*`/`@compile_mode('script')` in the live v1 path", "no v1 file references legacy class names".
-- **toolchain meta-lint**: no file matches two toolchains (1:1 ownership: `mace/**`→black+isort+pylint+mypy; `packages/**`→ruff+ty+prek).
+- **toolchain meta-lint**: every file under `packages/` and the test seams is reached by the ruff hooks, and the ruff/ty pins agree (`tests/architecture/check_toolchain_ownership.py`).
 
 ---
 
@@ -437,7 +436,7 @@ model, change by change), see [`extending_mace.md`](extending_mace.md).
   mybackend = "my_pkg.backend:MyBackend"
   ```
 - **Core touched:** **zero**. It is discovered via `mace_core.kernels.registry.get_backend("mybackend")`.
-- **Test covering it:** inherits the parametrized `tests/backends/conftest.py::BackendConformance` — forward + backward + **double-backward** == `ReferenceBackend` at fp64, and **torch.compile with no graph-break** (forces `register_fake`). The **example** backend already runs this harness as a permanent gate, so a third party only needs to register and the harness picks it up.
+- **Test covering it:** inherits the parametrized `BackendConformance` harness (today in develop's `tests/backends/conftest.py`) — forward + backward + **double-backward** == `ReferenceBackend` at fp64, and **torch.compile with no graph-break** (forces `register_fake`). The **example** backend already runs this harness as a permanent gate, so a third party only needs to register and the harness picks it up.
 
 **Worked example — define, install, select.** A minimal third-party backend that only accelerates the
 symmetric contraction and lets everything else fall back to the reference:
@@ -624,17 +623,17 @@ that is backend-swappable, and that goes through RFC-09, not here.
 | Layer | What it tests | Depends on | Speed |
 |------|-----------|-----------|-----------|
 | **Pure unit (core)** | `mace_core/tests`: Clebsch-Gordan, reduced basis, neighbors, `ModelConfig.from_namespace`, observable/canonical registries | numpy only | **fast** (no torch, no GPU) |
-| **Backend conformance** | `tests/backends`: every `KernelBackend` satisfies the Protocol; fwd+bwd+**double-bwd** == reference; compile with no graph-break | torch + backend | fast (CPU for reference/example) / slow on GPU (cueq/oeq) |
-| **Numerical parity** | `tests/parity`: same tiny XYZ via `--engine legacy` and `--engine v1` → energy/forces/stress at fp64 tolerance; oracle = frozen legacy in-process | torch + legacy | **fast** on PR (tiny), **slow** on nightly (property/fuzz: PBC, mixed float32/64, high L, empty neighborhood) |
+| **Backend conformance** | develop's `tests/backends` (and its v1 successor): every `KernelBackend` satisfies the Protocol; fwd+bwd+**double-bwd** == reference; compile with no graph-break | torch + backend | fast (CPU for reference/example) / slow on GPU (cueq/oeq) |
+| **Numerical parity** | `tests/parity`: same tiny XYZ via `--engine legacy` and `--engine v1` → energy/forces/stress at fp64 tolerance; oracle = pinned legacy (`develop` at `ORACLE_COMMIT`) in-process | torch + legacy | **fast** on PR (tiny), **slow** on nightly (property/fuzz: PBC, mixed float32/64, high L, empty neighborhood) |
 | **Equivariance** | `tests/parity/test_equivariance.py`: rotation/translation/parity of MACEOutputs; energy invariant, forces covariant | torch/jax | fast |
-| **CLI E2E contracts** | `tests/workflows` (65 black-box functions: 54 in `tests/workflows` + 11 in `tests/integrations`) + `integrations/lammps`: subprocess to `mace_run_train` with `--engine v1`, returncode + loss-decrease + ASE `get_potential_energy` | subprocess, PYTHONPATH=REPO_ROOT | **slow** (auto-slow) |
+| **CLI E2E contracts** (planned, not wired yet) | develop's `tests/workflows` (65 black-box functions: 54 in `tests/workflows` + 11 in `tests/integrations`), run from the oracle checkout: subprocess to `mace_run_train` with `--engine v1`, returncode + loss-decrease + ASE `get_potential_energy` | subprocess, PYTHONPATH=REPO_ROOT | **slow** (auto-slow) |
 | **Goldens** | P0-2/P0-3 (external FM snapshots, network), P0-6 (finite-diff, virial sign PINNED), P0-7 (neighbors/radial/batching) | edit-locked | fast; foundations = network (opt-in) |
 
 Fast/slow split:
 - **Every PR (fast, CPU):** unit core + reference/example conformance + tiny parity + equivariance + fitness suite + goldens P0-6/P0-7.
-- **Nightly (slow):** property/fuzz parity, cueq/oeq on the GPU vendor jobs (`ci-gpu-mpcdf.yaml`: `-m gpu` on Nvidia, `-m "gpu and not cueq"` on AMD, skip-o-fail `MACE_REQUIRE_CAPS`), full-matrix workflows, `bin_lammps` real tier, network foundations.
+- **Nightly (slow):** property/fuzz parity, cueq/oeq on the GPU vendor jobs (`ci-gpu-mpcdf.yaml`: `-m gpu` on Nvidia, `-m "gpu and not cueq"` on AMD, skip-o-fail `MACE_REQUIRE_CAPS`), network foundations; full-matrix workflows and the real LAMMPS tier stay in develop's nightly.
 
-Reuse of the existing machinery: the live harness is the **65 black-box functions in `tests/workflows` + `integrations/`** run with `--engine v1` via the `PYTHONPATH=REPO_ROOT` harness, without writing a new E2E test or touching `tests/helpers.py`. The capability contract in `tests/conftest.py` (`CAPABILITY_PROBES`, auto-marked by directory, zero-collection guard) is inherited as-is; a new backend enters as a probe+marker.
+Reuse of the existing machinery (planned, not wired yet): the E2E harness will be the **65 black-box functions in develop's `tests/workflows` + `integrations/`**, run from the oracle checkout with `--engine v1`, without writing a new E2E test. The capability contract in `tests/conftest.py` (`CAPABILITY_PROBES`, zero-collection guard) is inherited as-is; a new backend enters as a probe+marker.
 
 Multiple oracles for the reduced basis and its pinned order/normalization: `test_reduced_basis.py` compares it against (1) live legacy in-process, (2) cueq round-trip on GPU (alive for one release), (3) committed goldens — before any backend relies on it. This oracle sits on the critical path (RFC-A → CORE-4 → BKD-1): the pinned path order and per-path normalization *are* the on-disk weight format (rfc-01 §2.4.1).
 
@@ -642,12 +641,12 @@ Multiple oracles for the reduced basis and its pinned order/normalization: `test
 
 ## 5. The tree at three migration milestones
 
-The legacy `mace/` package stays frozen as the behavioral oracle through Milestones A and B. It is retired capability-by-capability in Milestone C, gated by the hard release requirement `git ls-files mace/ == 0` before the 1.0 tag.
+The legacy `mace` package, `develop` at `ORACLE_COMMIT`, is the behavioral oracle through Milestones A and B. It is retired capability-by-capability in Milestone C, gated by the hard release requirement that `ORACLE_COMMIT` is deleted before the 1.0 tag.
 
 ### Milestone A — packages scaffolded, legacy the only live path
 
 ```
-mace/                         ← FROZEN byte-for-byte, legacy suite green (oracle)
+ORACLE_COMMIT                 ← develop pinned, legacy suite green there (oracle)
 packages/
   mace-core/                  ← installable scaffold, nearly empty (types.py, kernels/registry.py, config/ stubs)
   mace-torch/                 ← installable scaffold, nearly empty
@@ -656,15 +655,15 @@ packages/
 tests/
   parity/                     ← in-process legacy-vs-v1 harness (still trivial)
   architecture/               ← first fitness functions + import-linter contract
-  (unit,workflows,backends,extensions,foundations,integrations,benchmarks)  ← legacy, unchanged
-.importlinter, .pre-commit dual-path, audit hook
+  golden/                     ← committed reference numbers
+.importlinter, ruff+ty pre-commit, audit hook
 ```
-`git ls-files mace/` = maximum. Everything goes through `mace.cli.*`. import-linter is green because `packages/` is empty.
+Every capability is `legacy`. Everything goes through `mace.cli.*`. import-linter is green because `packages/` is empty.
 
 ### Milestone B — data, kernels, and models complete in `mace_torch`; deployment remains legacy
 
 ```
-mace/                         ← frozen and complete; remains the default for non-migrated capabilities
+ORACLE_COMMIT                 ← develop pinned; remains the default for non-migrated capabilities
 packages/
   mace-core/                  ← complete: clebsch_gordan.reduced_basis with pinned order, observables, config Pydantic, kernels.protocol, neighbors
   mace-torch/
@@ -678,7 +677,7 @@ tests/
   backends/                   ← conformance + double-backward gate (permanent example backend)
   workflows/                  ← running with --engine v1 for what's migrated
 ```
-`git ls-files mace/` = maximum: the legacy package is untouched and continues to serve as the oracle. Dual toolchain active. The 5 `convert_*` CLIs remain alive only for legacy (redundant for v1: single canonical layout).
+The legacy package is untouched and continues to serve as the oracle. The 5 `convert_*` CLIs remain alive only for legacy (redundant for v1: single canonical layout).
 
 ### Milestone C — capability-by-capability retirement complete, release gate satisfied
 
@@ -690,8 +689,8 @@ tests/
   unit/ backends/ workflows/ extensions/ foundations/ integrations/ parity/ architecture/
     parity/ degraded to frozen goldens (legacy counterparts no longer exist)
   (SINGLE toolchain: ruff+ty+prek; per-package --cov floors)
-mace/                                        ← REMOVED (git ls-files mace/ == 0)
+ORACLE_COMMIT                                ← REMOVED (every capability retired)
 ```
-Deletion order (delete-only PRs): energy models → data layer → `convert_*` CLIs → dipole/polar → LAMMPS jit → `mace/tools` god-module + launcher legacy branch. The hard release gate blocks the 1.0 tag until `git ls-files mace/ == 0`. The extensibility layer (kernels) is native from the start — `custom_op + register_fake` — and was never deformed by TorchScript.
+Retirement order: energy models → data layer → `convert_*` CLIs → dipole/polar → LAMMPS jit → `mace/tools` god-module + launcher legacy branch. The hard release gate blocks the 1.0 tag until `ORACLE_COMMIT` is deleted. The extensibility layer (kernels) is native from the start — `custom_op + register_fake` — and was never deformed by TorchScript.
 
-Once `git ls-files mace/ == 0`, the freed `mace` name no longer shadows anything, so the container `packages/` may be renamed to `mace/` as a final cosmetic step (**REL-4**) — container directory only; import names stay `mace_core`/`mace_torch`/`mace_jax`. Optional: keeping `packages/` is equally valid (LangChain `libs/`, uv `packages/`).
+Once `ORACLE_COMMIT` is deleted, the `mace` name no longer shadows anything, so the container `packages/` may be renamed to `mace/` as a final cosmetic step (**REL-4**) — container directory only; import names stay `mace_core`/`mace_torch`/`mace_jax`. Optional: keeping `packages/` is equally valid (LangChain `libs/`, uv `packages/`).

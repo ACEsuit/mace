@@ -30,7 +30,7 @@ never on the option string: an option string is a spelling, a dest is a knob.
 disposition); `--config` is registered with `parser.add`, not `add_argument`,
 and is invisible to an extractor that only knows the latter.
 
-Run from anywhere:  python3 tests/golden/check_inventory.py
+Run from the repository root:  python3 -m tests.golden.check_inventory
 """
 
 from __future__ import annotations
@@ -42,6 +42,8 @@ import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from tests.oracle import LEGACY_ROOT
 
 REPO = Path(__file__).resolve().parents[2]
 INVENTORY = Path(__file__).with_name("feature_inventory.md")
@@ -132,8 +134,8 @@ NON_TEST_PINS = {
         "installs"
     ),
     "the lint job itself": (
-        "`[dev]` is what the lint job installs; same reason, and `pre-commit "
-        "run --all-files` is the assertion"
+        "`[dev]` is develop's lint toolchain, installed by develop's own CI; "
+        "same reason"
     ),
     "the docs, reviewed not tested": (
         "the pages live in the separate mace-docs repository and are not run in "
@@ -156,7 +158,7 @@ COLUMNS = (
 # derived from `setup.cfg` misses them twice over: not as entry points and not
 # as parsers. The list is derived from the directory, not written out, so a new
 # CLI cannot be missed the same way.
-CLI_DIR = REPO / "mace" / "cli"
+CLI_DIR = LEGACY_ROOT / "mace" / "cli"
 
 
 @dataclass(frozen=True)
@@ -180,6 +182,12 @@ class SourceSet:
 
 
 def _rel(path: Path) -> str:
+    """`path` relative to the oracle checkout or, failing that, to the repo.
+
+    The checkout sits inside the repo (`.oracle/`), so it is tried first.
+    """
+    if path.is_relative_to(LEGACY_ROOT):
+        return str(path.relative_to(LEGACY_ROOT))
     return str(path.relative_to(REPO))
 
 
@@ -252,8 +260,9 @@ def _dests(scope: ast.AST, path: Path) -> dict[str, Decl]:
 
 
 def _setup_cfg() -> configparser.ConfigParser:
+    """The legacy package's metadata, read out of the oracle checkout."""
     parser = configparser.ConfigParser()
-    parser.read(REPO / "setup.cfg", encoding="utf-8")
+    parser.read(LEGACY_ROOT / "setup.cfg", encoding="utf-8")
     return parser
 
 
@@ -267,37 +276,18 @@ def _project_scripts(pyproject: Path) -> dict[str, str]:
 
 
 def source_entry_points() -> dict[str, Decl]:
-    """The console scripts, read from whichever distribution declares them.
+    """The console scripts, as the launcher declares them.
 
-    They moved out of `setup.cfg` when the launcher took ownership: two
-    distributions declaring one script name is undefined behaviour in pip, so
-    exactly one file may carry them. Reading both and refusing when both are
-    populated keeps that rule checkable here rather than only at install time.
+    The oracle's `setup.cfg` declares the same names, pointing straight at
+    `mace.cli`. Both distributions are installed side by side, so whichever is
+    installed last owns the scripts: every install path installs the oracle
+    first and the launcher after it, which is what makes the launcher's
+    declaration the one a user runs.
     """
-    cfg = _setup_cfg()
-    legacy_raw = []
-    if cfg.has_option("options.entry_points", "console_scripts"):
-        legacy_raw = cfg["options.entry_points"]["console_scripts"].strip().splitlines()
-
-    launcher_scripts: dict[str, str] = {}
-    if LAUNCHER_PYPROJECT.exists():
-        launcher_scripts = _project_scripts(LAUNCHER_PYPROJECT)
-
-    if legacy_raw and launcher_scripts:
-        raise SystemExit(
-            "console scripts are declared in BOTH setup.cfg and "
-            "packages/mace-launcher/pyproject.toml. Two distributions "
-            "providing one script name is undefined behaviour in pip; exactly "
-            "one of the two files may carry them."
-        )
-
-    out = {}
-    for line in legacy_raw:
-        name, target = (part.strip() for part in line.split("=", 1))
-        out[name] = Decl(name, target, "setup.cfg")
-    for name, target in launcher_scripts.items():
-        out[name] = Decl(name, target, "packages/mace-launcher/pyproject.toml")
-    return out
+    return {
+        name: Decl(name, target, "packages/mace-launcher/pyproject.toml")
+        for name, target in _project_scripts(LAUNCHER_PYPROJECT).items()
+    }
 
 
 def source_extras() -> dict[str, Decl]:
@@ -306,12 +296,12 @@ def source_extras() -> dict[str, Decl]:
 
 
 def source_train_dests() -> dict[str, Decl]:
-    path = REPO / "mace" / "tools" / "arg_parser.py"
+    path = LEGACY_ROOT / "mace" / "tools" / "arg_parser.py"
     return _dests(_func(_parse(path), "build_default_arg_parser"), path)
 
 
 def source_preprocess_dests() -> dict[str, Decl]:
-    path = REPO / "mace" / "tools" / "arg_parser.py"
+    path = LEGACY_ROOT / "mace" / "tools" / "arg_parser.py"
     return _dests(_func(_parse(path), "build_preprocess_arg_parser"), path)
 
 
@@ -339,7 +329,7 @@ def source_model_choices() -> dict[str, Decl]:
     Deliberately a separate set from the model classes: two of the choices name
     a class that exists nowhere in the tree and reach only a deprecation raise.
     """
-    path = REPO / "mace" / "tools" / "arg_parser.py"
+    path = LEGACY_ROOT / "mace" / "tools" / "arg_parser.py"
     for node in ast.walk(_func(_parse(path), "build_default_arg_parser")):
         if not _is_add_call(node):
             continue
@@ -364,18 +354,18 @@ def _classes(path: Path) -> dict[str, Decl]:
 
 
 def source_model_classes() -> dict[str, Decl]:
-    out = _classes(REPO / "mace" / "modules" / "models.py")
-    out.update(_classes(REPO / "mace" / "modules" / "extensions.py"))
+    out = _classes(LEGACY_ROOT / "mace" / "modules" / "models.py")
+    out.update(_classes(LEGACY_ROOT / "mace" / "modules" / "extensions.py"))
     return out
 
 
 def source_loss_classes() -> dict[str, Decl]:
-    return _classes(REPO / "mace" / "modules" / "loss.py")
+    return _classes(LEGACY_ROOT / "mace" / "modules" / "loss.py")
 
 
 def source_registries() -> dict[str, Decl]:
     """The string->class registries that connect CLI values to implementations."""
-    path = REPO / "mace" / "modules" / "__init__.py"
+    path = LEGACY_ROOT / "mace" / "modules" / "__init__.py"
     wanted = ("interaction_classes", "readout_classes", "scaling_classes", "gate_dict")
     out: dict[str, Decl] = {}
     for node in ast.walk(_parse(path)):
@@ -497,7 +487,7 @@ def source_calculator_params() -> dict[str, Decl]:
     keeps its extra knobs from being invisible. Each of the two is read twice:
     the signature, and the names taken back out of `**kwargs`.
     """
-    path = REPO / "mace" / "calculators" / "mace.py"
+    path = LEGACY_ROOT / "mace" / "calculators" / "mace.py"
     out: dict[str, Decl] = {}
     for class_name in ("MACECalculator", "MagneticMACECalculator"):
         for source in (_init_params, _kwargs_reads):
@@ -507,7 +497,7 @@ def source_calculator_params() -> dict[str, Decl]:
 
 
 def source_calculator_exports() -> dict[str, Decl]:
-    path = REPO / "mace" / "calculators" / "__init__.py"
+    path = LEGACY_ROOT / "mace" / "calculators" / "__init__.py"
     for node in ast.walk(_parse(path)):
         if isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
@@ -527,7 +517,7 @@ def source_radial_classes() -> dict[str, Decl]:
     are reached by other flags or by construction, so counting the choices does
     not account for the file.
     """
-    return _classes(REPO / "mace" / "modules" / "radial.py")
+    return _classes(LEGACY_ROOT / "mace" / "modules" / "radial.py")
 
 
 def source_block_classes() -> dict[str, Decl]:
@@ -538,20 +528,20 @@ def source_block_classes() -> dict[str, Decl]:
     A block class added without a registry entry is reachable from Python and
     from a checkpoint, and was invisible here until this set existed.
     """
-    out = _classes(REPO / "mace" / "modules" / "blocks.py")
-    out.update(_classes(REPO / "mace" / "modules" / "gate.py"))
+    out = _classes(LEGACY_ROOT / "mace" / "modules" / "blocks.py")
+    out.update(_classes(LEGACY_ROOT / "mace" / "modules" / "gate.py"))
     return out
 
 
 def source_contraction_classes() -> dict[str, Decl]:
     """The many-body contraction, which the accelerated backends replace."""
-    return _classes(REPO / "mace" / "modules" / "symmetric_contraction.py")
+    return _classes(LEGACY_ROOT / "mace" / "modules" / "symmetric_contraction.py")
 
 
 def source_data_transforms() -> dict[str, Decl]:
     """Training-data transforms. `--data_aug_magmom` is one flag over a class
     that could gain siblings, and a second transform would arrive unlisted."""
-    return _classes(REPO / "mace" / "data" / "augmentation.py")
+    return _classes(LEGACY_ROOT / "mace" / "data" / "augmentation.py")
 
 
 def source_calculator_classes() -> dict[str, Decl]:
@@ -563,7 +553,7 @@ def source_calculator_classes() -> dict[str, Decl]:
     """
     out: dict[str, Decl] = {}
     for name in ("mace.py", "lammps_mace.py", "lammps_mliap_mace.py", "mace_torchsim.py"):
-        out.update(_classes(REPO / "mace" / "calculators" / name))
+        out.update(_classes(LEGACY_ROOT / "mace" / "calculators" / name))
     return out
 
 
@@ -572,7 +562,7 @@ def source_model_output_keys() -> dict[str, Decl]:
     consumer (calculator, eval CLI, LAMMPS, training loop) reads."""
     out: dict[str, Decl] = {}
     for name in ("models.py", "extensions.py"):
-        path = REPO / "mace" / "modules" / name
+        path = LEGACY_ROOT / "mace" / "modules" / name
         for cls in _parse(path).body:
             if not isinstance(cls, ast.ClassDef):
                 continue
@@ -646,7 +636,7 @@ def source_calculator_result_keys() -> dict[str, Decl]:
     `self.results["k"] = ...` assignments, the `results_map` table, and the
     committee suffixes derived from `results_store_ensemble`.
     """
-    path = REPO / "mace" / "calculators" / "mace.py"
+    path = LEGACY_ROOT / "mace" / "calculators" / "mace.py"
     out: dict[str, Decl] = {}
 
     def add(key: str, lineno: int, detail: str) -> None:
@@ -695,7 +685,7 @@ def source_eval_output_keys() -> dict[str, Decl]:
     All of them are written as `info_prefix + "<key>"`, so the constant on the
     right of the concatenation is the key; the prefix itself is a flag.
     """
-    path = REPO / "mace" / "cli" / "eval_configs.py"
+    path = LEGACY_ROOT / "mace" / "cli" / "eval_configs.py"
     out: dict[str, Decl] = {}
     for node in ast.walk(_parse(path)):
         if not isinstance(node, ast.Assign):
@@ -723,7 +713,7 @@ def source_env_vars() -> dict[str, Decl]:
     would report none of them.
     """
     out: dict[str, Decl] = {}
-    for path in sorted((REPO / "mace").rglob("*.py")):
+    for path in sorted((LEGACY_ROOT / "mace").rglob("*.py")):
         if "torch_geometric" in path.parts:  # vendored
             continue
         for const in _str_consts(_parse(path)):
@@ -754,7 +744,7 @@ def source_pytest_markers() -> dict[str, Decl]:
 def source_default_keys() -> dict[str, Decl]:
     """`DefaultKeys` — the on-disk data contract. Every labelled dataset in the
     wild uses these names, so a silent rename breaks all of them at once."""
-    path = REPO / "mace" / "tools" / "default_keys.py"
+    path = LEGACY_ROOT / "mace" / "tools" / "default_keys.py"
     for node in _parse(path).body:
         if isinstance(node, ast.ClassDef) and node.name == "DefaultKeys":
             return {
@@ -938,7 +928,12 @@ def check_pins(rows: list[Row]) -> list[str]:
             if not legacy_path and not V1_TEST_PATH.match(span):
                 continue  # flag and command names quoted inside gap prose
             file_part, _, node_id = span.partition("::")
+            # A pin into a legacy suite (`tests/unit`, `tests/workflows`, ...)
+            # names a test of develop's, which runs in develop's CI at the
+            # pinned commit and is read out of the oracle checkout.
             target = REPO / file_part
+            if not target.exists():
+                target = LEGACY_ROOT / file_part
             normalised = file_part.rstrip("/")
             if not target.exists():
                 problems.append(
@@ -997,10 +992,8 @@ def check_marker_rows(rows: list[Row]) -> list[str]:
     `tests/conftest.py::CAPABILITY_PROBES[<name>]`, which resolves to the
     entry itself and fails the moment that entry is renamed or dropped.
 
-    The three cost markers (`slow`, `benchmark`, `timeout`) are the mirror
-    rule: they have no probe and must not claim one, because absorbing them
-    into the capability manifest is exactly the mistake the inventory row for
-    `marker.timeout` was written to prevent.
+    The cost marker (`slow`) is the mirror rule: it has no probe and must not
+    claim one, because a cost is not a capability.
     """
     problems: list[str] = []
     probes = _dict_literal(CONFTEST, "CAPABILITY_PROBES")
@@ -1182,13 +1175,22 @@ AUDIT_MATCH_CEILING = 6
 
 
 def _asserting_test_functions() -> list[tuple[str, str, str]]:
-    """Every `def test_*` under `tests/` that asserts, as (path, name, source).
+    """Every `def test_*` that asserts, as (path, name, source): this tree's
+    `tests/` and develop's, out of the oracle checkout.
 
     Functions with no assertion are dropped here rather than filtered later: a
     helper or a fixture that mentions a flag is not coverage of it.
     """
     found: list[tuple[str, str, str]] = []
-    for path in sorted((REPO / "tests").rglob("*.py")):
+    # develop's own suites are read out of the oracle checkout, except where
+    # this tree carries its own copy of a file, which is the one that runs here.
+    ours = sorted((REPO / "tests").rglob("*.py"))
+    theirs = [
+        path
+        for path in sorted((LEGACY_ROOT / "tests").rglob("*.py"))
+        if not (REPO / path.relative_to(LEGACY_ROOT)).exists()
+    ]
+    for path in ours + theirs:
         try:
             source = path.read_text(encoding="utf-8")
             tree = ast.parse(source)

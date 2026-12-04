@@ -1,6 +1,8 @@
 name: core tests
-# Required PR checks: lint + the CPU-only core suites. Everything here is
-# deterministic (no network: foundation-download tests live in nightly.yaml).
+# PR checks: lint, the attribution check, and the CPU-only suites of the v1
+# stack and of its comparison against the legacy oracle (develop at
+# ORACLE_COMMIT). Everything here is deterministic (no network:
+# foundation-download tests live in nightly.yaml).
 # Test jobs run through the .github/actions/run-tests composite action —
 # the single place that assembles the pytest command (see its inputs to
 # reproduce any job locally).
@@ -21,48 +23,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  legacy-lint:
-    # The frozen tree's toolchain: black + isort + pylint, plus mypy against a
-    # committed baseline. It runs the hooks scoped to mace/** in
-    # .pre-commit-config.yaml, so a violation in packages/** cannot fail it.
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-      - uses: ./.github/actions/setup-mace
-        with:
-          # 3.11, the version .mypy.ini declares. mypy parses third-party stubs
-          # against python_version, and numpy 2.5's are PEP 695, so on a newer
-          # interpreter the run stops at a parse error and checks nothing. The
-          # hooks pass identically on 3.11.
-          python-version: "3.11"
-          extras: dev
-          # The pylint hook is `language: system`: packages the linted code
-          # imports must be importable in this environment.
-          pip-packages: wandb
-      - name: Install the v1 packages
-        # pylint resolves imports against this environment, and the seams
-        # import the new packages, so both trees have to be present even
-        # though this job only lints one of them.
-        run: |
-          python -m pip install -e packages/mace-core \
-                                -e packages/mace-torch \
-                                -e packages/mace-jax
-      - name: Legacy hooks
-        # `pre-commit run` takes at most one hook id, so the new toolchain's
-        # hooks are skipped by name instead. That is what keeps a packages/**
-        # violation out of this job: the hooks are path-scoped, but running
-        # them here at all would report the other tree's failures as this
-        # tree's.
-        env:
-          SKIP: ruff-check,ruff-format,ty
-        run: pre-commit run --all-files --show-diff-on-failure
-      - name: mypy against the committed baseline
-        # mypy has never run here, so the frozen tree carries a backlog it is
-        # not this migration's job to fix: the tree is the numerical oracle and
-        # editing it moves the oracle. Only a new error fails.
-        run: python tests/architecture/check_mypy_baseline.py
-
   packages-lint:
     # The new tree's toolchain: ruff lint, ruff format and ty, scoped to
     # packages/** and the two seams.
@@ -85,9 +45,8 @@ jobs:
                                 -e packages/mace-torch \
                                 -e packages/mace-jax \
                                 -e packages/mace-launcher
-          # Pinned to the same versions as the dev extra and the
-          # ruff-pre-commit rev, so this job and a developer's machine
-          # cannot reach different verdicts.
+          # ruff pinned to the ruff-pre-commit rev, so this job and a
+          # developer's machine cannot reach different verdicts.
           # pytest too: the packages' own tests import it, and ty has to
           # resolve every import or it reports the absence as an error.
           python -m pip install ruff==0.16.5 ty==0.0.77 pytest
@@ -95,168 +54,58 @@ jobs:
         # The same set the ruff hooks claim in .pre-commit-config.yaml. A list
         # written out here drifts from that one silently, and the drift shows
         # up as a file that passes CI and fails pre-commit, which is the
-        # disagreement this split exists to prevent. tests/parity/ is created
-        # by PAR-1 and ruff errors on a path that does not exist yet, so it
-        # joins the set the moment it appears.
+        # disagreement this split exists to prevent.
         run: |
-          paths="packages/ tests/conftest.py"
-          [ -d tests/parity ] && paths="$paths tests/parity/"
-          echo "checking: $paths"
+          paths="packages/ tests/conftest.py tests/oracle.py tests/parity/"
           ruff check $paths
           ruff format --check $paths
       - name: ty
         # packages/ only: see the ty hook in .pre-commit-config.yaml.
         run: ty check packages/
 
-  cueq-wheel-extras:
-    # The `cueq*` extras name wheels no PR job installs: the GPU pipeline pulls
-    # cueq-cuda-13 and nothing anywhere touches cu11 or cu12. The only failure
-    # mode of an extras group is a job resolving it, so no test in the suite can
-    # stand in for this.
+  attribution:
+    # A commit's authors have to be people. GitHub builds the contributor list
+    # from the author, the committer and `Co-authored-by:`, so an assistant in
+    # any of the three lands on MACE's contributor list, and a squash merge
+    # copies the branch's trailers into the permanent history: two commits on
+    # develop carry nineteen such lines between them. Using a tool is fine and
+    # disclosing it is fine; only the authorship claim fails.
     #
-    # It is here rather than in the nightly because it is cheap: the ops wheels
-    # are a few hundred kilobytes each and `--dry-run` stops at a resolution, so
-    # the whole job is seconds. It needs no GPU either -- these are ordinary
-    # manylinux artifacts, and only running them would want a device.
+    # Only the commits the PR adds are inspected, so what is already merged
+    # cannot fail an unrelated branch.
     #
-    # No `--platform` flag. pip matches platform tags exactly when told one, so
-    # naming a tag resolves nothing for the packages that ship a different one:
-    # the runner's own tags are the only set that is right for all of them.
-    #
-    # The list is read out of `setup.cfg`, not written here, so an extras group
-    # added or retired there needs no edit in this file to be covered.
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-      - uses: actions/setup-python@e9d6f990972a57673cdb72ec29e19d42ba28880f # v6.0.0
-        with:
-          python-version: "3.12"
-      - name: Resolve every cueq extra
-        run: |
-          python -m pip install -U pip
-          extras=$(python -c 'import configparser; c = configparser.ConfigParser(); c.read("setup.cfg", encoding="utf-8"); print(" ".join(n for n in c["options.extras_require"] if n.startswith("cueq")))')
-          echo "resolving: $extras"
-          # A derived list can come back empty -- a renamed section, a changed
-          # prefix, a parse that failed -- and an empty `for` runs no pip at all,
-          # so the job would exit green having measured nothing.
-          if [ -z "$extras" ]; then
-            echo "no cueq extra found in setup.cfg: the derivation above is broken" >&2
-            exit 1
-          fi
-          status=0
-          echo '## cueq wheel extras' >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          for extra in $extras; do
-            if report=$(python -m pip install --dry-run --quiet ".[$extra]" 2>&1); then
-              verdict=ok
-            else
-              verdict='DOES NOT RESOLVE'
-              status=1
-            fi
-            printf '%-16s %s\n' "$extra" "$verdict" >> "$GITHUB_STEP_SUMMARY"
-            printf -- '--- %s: %s\n%s\n' "$extra" "$verdict" "$report"
-          done
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          exit "$status"
-
-  changes:
-    # Lets a pull request that touches only the v1 tree skip the legacy suites
-    # (unit, workflows, coverage), which install no v1 package. Each filter
-    # lists the paths its jobs neither install nor read; any other changed
-    # file runs them. If this job fails, they are skipped and the run is red. With `every`, a file counts only
-    # if it matches every pattern, i.e. sits outside all the negated paths.
-    # Outside a pull request the filter step is skipped and the `|| 'true'`
-    # fallback runs everything.
+    # `pull_request` only. On a push the offending commit is already in, and
+    # there is nothing the run could ask anyone to do about it.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    outputs:
-      unit: ${{ steps.filter.outputs.unit || 'true' }}
-      workflows: ${{ steps.filter.outputs.workflows || 'true' }}
-    steps:
-      # No checkout: on pull_request the action lists the files through the API.
-      - uses: dorny/paths-filter@7b450fff21473bca461d4b92ce414b9d0420d706 # v4.0.2
-        if: github.event_name == 'pull_request'
-        id: filter
-        with:
-          predicate-quantifier: every
-          filters: |
-            # tests/unit + tests/golden. Not the packages' tests, tests/parity
-            # nor feature_inventory.md: tests/golden/check_inventory.py
-            # resolves the inventory's pins into them. Not mace-launcher:
-            # setup-mace installs it for the mace_* console scripts.
-            unit: &v1_only
-              - '!packages/mace-{core,torch,jax}/{src/**,pyproject.toml,README.md}'
-              - '!tests/architecture/**'
-              - '!docs/**'
-            # tests/workflows, and coverage's tests/unit + tests/workflows.
-            # Neither reads the inventory nor the packages' tests, but
-            # tests/workflows loads the golden models and harness.
-            workflows:
-              - *v1_only
-              - '!packages/mace-{core,torch,jax}/tests/**'
-              - '!tests/parity/**'
-              - '!tests/golden/feature_inventory.md'
-
-  unit:
-    # The only full-matrix suite on pull requests: python-version bugs are
-    # import/API-shaped and this suite is cheap. No pytest-split: if tests/unit
-    # needs sharding, the tests are misclassified.
-    #
-    # Every other leg resolves the newest torch, so the min-torch leg is the
-    # only job that exercises the torch floor setup.cfg declares. Keep the two
-    # in sync.
-    needs: [ legacy-lint, packages-lint, changes ]
-    if: needs.changes.outputs.unit == 'true'
-    runs-on: ubuntu-latest
-    name: unit (py${{ matrix.python-version }}${{ matrix.torch && format(', torch {0}', matrix.torch) || '' }})
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: [ '3.11', '3.12', '3.13', '3.14' ]
-        # Empty means the newest torch. The include entry cannot be merged
-        # into the 3.11 leg without overwriting this value, so it becomes a
-        # job of its own rather than repinning that leg.
-        torch: [ '' ]
-        include:
-          - python-version: '3.11'
-            torch: '2.5.0'
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-      - uses: ./.github/actions/setup-mace
         with:
-          python-version: ${{ matrix.python-version }}
-          extras: dev
-          pip-packages: ${{ matrix.torch && format('torch=={0}', matrix.torch) || '' }}
-      - uses: ./.github/actions/run-tests
-        with:
-          # tests/golden rides along here rather than in a nightly: the
-          # committed anchors and their references are the numerical contract
-          # the rewrite is measured against, so a change that moves them has
-          # to fail the pull request that made it, not a run nobody reads the
-          # next morning. They are CPU-only, network-free, carry no capability
-          # marker and no `slow` mark, so they collect on every version.
-          #
-          # tests/architecture is NOT here: it moved to the `architecture` job
-          # below, which is the only one that installs both trees editable and
-          # can therefore run the import contracts alongside it.
-          tests: tests/unit tests/golden
-          markers: not slow
-          numprocs: auto
+          # Both sides of the range have to be present, and the default
+          # checkout is a depth-1 merge commit.
+          fetch-depth: 0
+      - name: Reject AI attribution in the commits this PR adds
+        # The SHAs go through the environment rather than into the script
+        # body: nothing from the event should be expanded into a shell.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # Stdlib only, so the runner's interpreter is enough.
+        run: python3 .github/scripts/check_ai_attribution.py "$BASE_SHA" "$HEAD_SHA"
 
   architecture:
-    # The guard that keeps the frozen legacy package unreachable from the v1
-    # stack: the static import contracts, and the meta-lint that catches a
-    # legacy symbol named in a v1 file with or without an import.
+    # The guard that keeps the legacy oracle unreachable from the v1 stack: the
+    # static import contracts, and the meta-lint that catches a legacy symbol
+    # named in a v1 file with or without an import.
     #
-    # It needs BOTH trees installed editable, which is what separates it from
-    # every other job: import-linter resolves each root package on the
-    # filesystem, so a missing one is reported as a broken contract rather than
-    # as a missing install, and the gate would fail for the wrong reason.
+    # It needs BOTH stacks installed editable: import-linter resolves each root
+    # package on the filesystem, so a missing one is reported as a broken
+    # contract rather than as a missing install, and the gate would fail for
+    # the wrong reason.
     #
     # Fast and CPU-only, so it gates every pull request. It does not depend on
-    # `lint`: a formatting failure and an import-direction failure are
+    # `packages-lint`: a formatting failure and an import-direction failure are
     # different answers and waiting for one to hear the other helps nobody.
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -268,7 +117,8 @@ jobs:
       - uses: ./.github/actions/setup-mace
         with:
           python-version: "3.12"
-          extras: dev
+          extras: test
+          pip-packages: import-linter
       - name: Install the v1 packages
         run: |
           python -m pip install -e packages/mace-core \
@@ -277,8 +127,9 @@ jobs:
       - name: Check the import contracts
         run: lint-imports --config .importlinter
       - name: Check toolchain ownership
-        # One owner per file, computed from the hook patterns themselves rather
-        # than from a table that can drift away from them.
+        # Every file in packages/ and the seams is reached by the ruff hooks,
+        # computed from the hook patterns themselves, and the ruff and ty pins
+        # agree.
         run: python tests/architecture/check_toolchain_ownership.py
       - name: Check the debt book
         # Every coexistence compromise has a row, every row a burn-step ticket
@@ -289,7 +140,7 @@ jobs:
       - name: Check the capabilities manifest
         # Its probe set against CAPABILITY_PROBES itself, and the generated
         # regions of the workflow files against the manifest. A hand edit to a
-        # paths filter or a coverage floor fails here.
+        # paths filter fails here.
         run: python tests/architecture/check_capabilities_manifest.py
       - uses: ./.github/actions/run-tests
         with:
@@ -303,10 +154,9 @@ jobs:
     # legacy environment first would keep passing on the day one of them grows
     # a dependency on it.
     #
-    # Same versions as the unit job, for the same reason: what breaks
-    # across python versions here is import- and packaging-shaped, and the job
-    # takes seconds.
-    needs: [ legacy-lint, packages-lint ]
+    # Every supported python version: what breaks across versions here is
+    # import- and packaging-shaped, and the job takes seconds.
+    needs: [ packages-lint ]
     runs-on: ubuntu-latest
     name: packages (py${{ matrix.python-version }})
     timeout-minutes: 15
@@ -342,15 +192,16 @@ jobs:
         run: python -m pytest packages/*/tests -v
 
   parity:
-    # The live oracle: tests/parity compares the v1 stack against the frozen
-    # legacy package in one process, so this is the one test job that installs
-    # both trees and runs tests against them. No other job collects
-    # tests/parity: the legacy jobs install no v1 package and the packages job
-    # installs no legacy one.
+    # The live oracle: tests/parity compares the v1 stack against the legacy
+    # oracle (develop at ORACLE_COMMIT) in one process, and tests/golden holds
+    # the committed anchors and references the rewrite is measured against, so
+    # a change that moves them fails the pull request that made it. This is the
+    # one test job that installs both stacks; the packages job installs no
+    # legacy one.
     #
     # One python version, like the architecture job: what this measures is
     # numbers, not import or packaging behaviour across interpreters.
-    needs: [ legacy-lint, packages-lint ]
+    needs: [ packages-lint ]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -361,7 +212,7 @@ jobs:
       - uses: ./.github/actions/setup-mace
         with:
           python-version: "3.12"
-          extras: dev
+          extras: test
       - name: Install the v1 packages
         # One pip invocation: mace-torch-v1 requires mace-core, which is not
         # published, so pip only resolves it when it sees the local path in
@@ -369,131 +220,7 @@ jobs:
         run: |
           python -m pip install -e packages/mace-core \
                                 -e packages/mace-torch
-      - name: Import both stacks
-        # tests/parity/conftest.py skips the whole directory when mace_torch
-        # does not import, which is right for the jobs that collect all of
-        # tests/ without the v1 stack and wrong here: a broken v1 install must
-        # fail this job, by name, before pytest can turn it into a skip. If
-        # everything is skipped or deselected anyway, pytest exits 5 for "no
-        # tests collected" and the job fails on that.
-        run: python -c "import mace, mace_core, mace_torch"
       - uses: ./.github/actions/run-tests
         with:
-          tests: tests/parity
-          markers: not slow
+          tests: tests/parity tests/golden
 
-  workflows:
-    # End-to-end CLI trainings via subprocess — the expensive suite. PRs run
-    # the python-version frontier (min+max); pushes run the full matrix, and
-    # nightly.yaml repeats it with network tests enabled.
-    needs: [ legacy-lint, packages-lint, changes ]
-    if: needs.changes.outputs.workflows == 'true'
-    runs-on: ubuntu-latest
-    name: workflows (py${{ matrix.python-version }}, group ${{ matrix.split-group }})
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ${{ github.event_name == 'pull_request' && fromJSON('["3.11","3.14"]') || fromJSON('["3.11","3.12","3.13","3.14"]') }}
-        split-group: [ 1, 2 ]
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-      - uses: ./.github/actions/setup-mace
-        with:
-          python-version: ${{ matrix.python-version }}
-          # The wandb extra: test_wandb_logging.py is the only place the
-          # --wandb flags run, and it is `wandb`-marked, so without the client
-          # installed here the whole file skips and the flags go back to being
-          # covered by nothing.
-          extras: dev, wandb
-
-      # Training tests can leave large files around until the run ends.
-      - name: Free up disk space
-        run: |
-          sudo rm -rf /usr/lib/jvm /usr/share/dotnet /usr/share/swift \
-            /usr/local/.ghcup /usr/local/lib/android \
-            /usr/local/share/chromium /opt/microsoft /opt/google
-          df -h
-
-      - uses: ./.github/actions/run-tests
-        with:
-          tests: tests/workflows
-          # A lost wandb install must fail this job, not quietly stop testing
-          # the flags. The zero-collection guard runs before pytest-split
-          # deselects, so it sees the whole directory in either group.
-          require-caps: wandb
-          splits: "2"
-          group: ${{ matrix.split-group }}
-
-  coverage:
-    # Informative (no threshold gate yet): summary + artifact. Nightly runs
-    # the network-inclusive variant.
-    needs: [ legacy-lint, packages-lint, changes ]
-    if: needs.changes.outputs.workflows == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-      - uses: ./.github/actions/setup-mace
-        with:
-          python-version: "3.12"
-          # As in the workflows job above: without the extra the wandb tests
-          # skip, and setup_wandb reads as uncovered.
-          extras: dev, wandb
-      - name: Free up disk space
-        run: |
-          sudo rm -rf /usr/lib/jvm /usr/share/dotnet /usr/share/swift \
-            /usr/local/.ghcup /usr/local/lib/android \
-            /usr/local/share/chromium /opt/microsoft /opt/google
-      - uses: ./.github/actions/run-tests
-        with:
-          tests: tests/unit tests/workflows
-          require-caps: wandb
-          coverage: "true"
-      - name: Coverage summary
-        if: always()
-        run: |
-          {
-            echo '## Coverage (tests/unit + tests/workflows, no network)'
-            echo '```'
-            coverage report --skip-covered --sort=cover | tail -40
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Per-file coverage floors
-        # The floors themselves are enforced in nightly.yaml, against the full
-        # CPU scope they were calibrated on. Here they are only rendered
-        # beside what this narrower selection measures, so that a pull request
-        # can see the gate it will be judged by tomorrow without being failed
-        # by a number measured somewhere else.
-        if: always()
-        run: |
-          # >>> generated from capabilities.toml: coverage-floors-informative
-          # Generated by tests/architecture/generate_ci.py from tests/architecture/capabilities.toml.
-          # Informative only: this job measures tests/unit + tests/workflows, a
-          # narrower denominator than the nightly gate the floors are calibrated
-          # against, so it reports the two numbers and gates on neither.
-          echo "## Per-file coverage floors (informative: narrower selection than the nightly gate)" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          while read -r file floor; do
-            case "$file" in ''|'#'*) continue ;; esac
-            measured=$(coverage report --include="$file" 2>/dev/null | tail -1 | awk '{print $NF}')
-            printf '%-34s floor %3s%%   measured %s\n' "$file" "$floor" "${measured:-n/a}" \
-              >> "$GITHUB_STEP_SUMMARY"
-          done <<'FLOORS'
-          # energy
-          mace/modules/loss.py 90
-          mace/modules/radial.py 90
-          mace/modules/utils.py 85
-          # data
-          mace/data/utils.py 85
-          mace/data/neighborhood.py 95
-          mace/data/atomic_data.py 85
-          FLOORS
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          # <<< generated from capabilities.toml: coverage-floors-informative
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
-        with:
-          name: coverage-html
-          path: htmlcov/
-          retention-days: 14

@@ -10,12 +10,12 @@ The surface is therefore the union of three layers.
 
 | layer | read from | owner | keys | new at this layer |
 |---|---|---|---|---|
-| (a) model forward | `mace/modules/models.py`, `mace/modules/extensions.py` | CORE-1 (#1555) | 43 | 43 |
+| (a) model forward | `mace/modules/models.py`, `mace/modules/extensions.py` | CORE-1 (#1555) | 44 | 44 |
 | (b) ase calculator `results` | `mace/calculators/mace.py` | DEP-1 (#1583) for the energy family, DEP-1a (#1634) for dipole / dielectric / polar / LES / magnetic | 31 | 15 |
 | (c) `mace_eval_configs` | `mace/cli/eval_configs.py` | CLI-1 (#1579) | 13 | 3 |
-| **union** | | | | **61** |
+| **union** | | | | **62** |
 
-61, not 43, is the number "the output surface survived the rewrite" is measured
+62, not 44, is the number "the output surface survived the rewrite" is measured
 against.
 
 ## Deriving it, rather than trusting this table
@@ -58,7 +58,7 @@ layer writes reach the user through this CLI alone.
 
 ## Layer (a), key by key
 
-CORE-1 owns layer (a) and classifies all 43 in
+CORE-1 owns layer (a) and classifies all 44 in
 `tests/architecture/observable_coverage.py`: each key becomes a declared
 `ObservableSpec`, a derivative of one under the `d_<q>_d_<x>` rule, or a row
 saying explicitly that it is not an observable and naming the mechanism that

@@ -5,8 +5,7 @@ the commit `requirements/les.txt` pins.
 
 `tiny_maceles.model` is a third anchor and the only one that skips: it is
 `les`-marked, so it runs where the `[les]` extra is installed and fails
-rather than skips in the two CI jobs that promise it (ci-extensions `les`,
-nightly `coverage-full`). Same backbone as `tiny_scaleshift` — same cutoff,
+rather than skips in the CI job that promises it (ci-extensions `les`). Same backbone as `tiny_scaleshift` — same cutoff,
 irreps, species and ZBL — plus the long-range head, and
 `keep_last_layer_irreps=True`, which `MACELES` forces on its base class so
 the LES readouts can see vector features.
@@ -70,9 +69,8 @@ python tests/golden/regenerate.py --target les --i-know-what-i-am-doing
 
 `test_tiny_maceles.py` skips cleanly where `[les]` is absent and the rest of
 the directory is unaffected; it **fails** where a job promises the
-capability, which is why the ci-extensions `les` job runs
-`tests/extensions/les tests/golden` and nightly `coverage-full` runs the
-whole suite with `les` in `require-caps`.
+capability, which is why the ci-extensions `les` job runs `tests/golden`
+with `les` in `require-caps`.
 
 ```bash
 python -m pytest tests/golden -m les -v
