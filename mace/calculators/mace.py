@@ -88,6 +88,22 @@ def _uses_scale_shift_forward(model: torch.nn.Module) -> bool:
     return type(model).forward is ScaleShiftMACE.forward
 
 
+def _info_equal(a: Any, b: Any) -> bool:
+    """Equality of `Atoms.info` values, numpy arrays included at any depth.
+
+    `a != b` on two arrays, or on dicts and lists holding them, returns an array
+    whose truth value raises, so containers are compared item by item and arrays
+    by shape and value.
+    """
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_info_equal(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(map(_info_equal, a, b))
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        return np.shape(a) == np.shape(b) and bool(np.array_equal(a, b))
+    return bool(a == b)
+
+
 class MACECalculator(Calculator):
     """MACE ASE Calculator
     args:
@@ -489,19 +505,8 @@ class MACECalculator(Calculator):
             list: A list of changes detected in the system.
         """
 
-        def _infos_equal(a: dict, b: dict) -> bool:
-            if a.keys() != b.keys():
-                return False
-            for k in a:
-                va, vb = a[k], b[k]
-                if isinstance(va, np.ndarray) or isinstance(vb, np.ndarray):
-                    continue
-                if va != vb:
-                    return False
-            return True
-
         state = super().check_state(atoms, tol=tol)
-        if (not state) and (not _infos_equal(self.atoms.info, atoms.info)):
+        if (not state) and (not _info_equal(self.atoms.info, atoms.info)):
             state.append("info")
         return state
 
@@ -1410,20 +1415,6 @@ class MagneticMACECalculator(Calculator):
             list: A list of changes detected in the system.
         """
 
-        def _infos_equal(a: dict, b: dict) -> bool:
-            # Raw dict `!=` on `Atoms.info` raises when a value is a numpy
-            # array (arr != arr returns an array, not a bool). Skip ndarray
-            # values — matches the safe pattern used by MACECalculator above.
-            if a.keys() != b.keys():
-                return False
-            for k in a:
-                va, vb = a[k], b[k]
-                if isinstance(va, np.ndarray) or isinstance(vb, np.ndarray):
-                    continue
-                if va != vb:
-                    return False
-            return True
-
         def _magmoms_equal(a, b) -> bool:
             if a is None or b is None:
                 return a is None and b is None
@@ -1431,7 +1422,7 @@ class MagneticMACECalculator(Calculator):
             return a.shape == b.shape and bool(np.allclose(a, b, atol=tol, rtol=0.0))
 
         state = super().check_state(atoms, tol=tol)
-        if (not state) and (not _infos_equal(self.atoms.info, atoms.info)):
+        if (not state) and (not _info_equal(self.atoms.info, atoms.info)):
             state.append("info")
         # Magmoms are a primary input here, but they live under magmom_key
         # (REF_magmom by default), which is not one of ASE's all_changes. Left

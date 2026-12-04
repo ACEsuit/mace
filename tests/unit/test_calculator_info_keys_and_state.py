@@ -193,18 +193,35 @@ def test_a_new_info_entry_is_a_change(model_path):
     assert "info" in calc.check_state(annotated)
 
 
-def test_an_array_valued_info_entry_is_not_compared(model_path):
-    """The override skips ndarray values on purpose: `!=` on an array is an array,
-    and truth-testing it raises. Pinned so the skip is a decision, not a bug
-    waiting to be reintroduced as an exception.
+@pytest.mark.parametrize(
+    "key, value, changed",
+    [
+        # read into the model by the default info_keys
+        ("external_field", np.zeros(3), np.array([0.0, 0.0, 1.0])),
+        # ase.build.fcc111 and friends store a dict holding arrays
+        (
+            "adsorbate_info",
+            {"cell": np.eye(2), "sites": {"ontop": (0, 0)}},
+            {"cell": 2 * np.eye(2), "sites": {"ontop": (0, 0)}},
+        ),
+        ("history", [np.zeros(3), 1.0], [np.ones(3), 1.0]),
+    ],
+)
+def test_array_valued_info_entries_are_compared_by_value(
+    model_path, key, value, changed
+):
+    """`!=` on an array is an array, and truth-testing it raises, so arrays at
+    any depth of `atoms.info` are compared by value: an equal copy (a new array
+    object, as `atoms.copy()` makes) is no change, a changed value is one.
     """
     calc = calculator(model_path)
     atoms = water()
-    atoms.info["external_field"] = np.array([0.0, 0.0, 0.0])
+    atoms.info[key] = value
     atoms.calc = calc
     atoms.get_potential_energy()
 
-    changed_field = atoms.copy()
-    changed_field.info["external_field"] = np.array([0.0, 0.0, 1.0])
+    assert calc.check_state(atoms.copy()) == []
 
-    assert calc.check_state(changed_field) == []
+    edited = atoms.copy()
+    edited.info[key] = changed
+    assert "info" in calc.check_state(edited)
