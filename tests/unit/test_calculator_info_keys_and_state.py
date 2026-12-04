@@ -205,6 +205,10 @@ def test_a_new_info_entry_is_a_change(model_path):
             {"cell": 2 * np.eye(2), "sites": {"ontop": (0, 0)}},
         ),
         ("history", [np.zeros(3), 1.0], [np.ones(3), 1.0]),
+        # NaN is not equal to itself, yet an unchanged NaN entry is no change
+        ("stress", np.array([np.nan, 0.0, 0.0]), np.array([np.nan, 0.0, 1.0])),
+        ("energy", float("nan"), 1.0),
+        ("label", np.array(["a", "b"]), np.array(["a", "c"])),
     ],
 )
 def test_array_valued_info_entries_are_compared_by_value(

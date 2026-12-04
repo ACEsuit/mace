@@ -93,14 +93,18 @@ def _info_equal(a: Any, b: Any) -> bool:
 
     `a != b` on two arrays, or on dicts and lists holding them, returns an array
     whose truth value raises, so containers are compared item by item and arrays
-    by shape and value.
+    and floats by shape and value, with NaN equal to NaN (an unchanged NaN entry
+    is no change).
     """
     if isinstance(a, dict) and isinstance(b, dict):
         return a.keys() == b.keys() and all(_info_equal(a[k], b[k]) for k in a)
     if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
         return len(a) == len(b) and all(map(_info_equal, a, b))
-    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
-        return np.shape(a) == np.shape(b) and bool(np.array_equal(a, b))
+    numeric = (np.ndarray, np.generic, float)
+    if isinstance(a, numeric) or isinstance(b, numeric):
+        a, b = np.asarray(a), np.asarray(b)
+        nan_able = a.dtype.kind in "fc" and b.dtype.kind in "fc"
+        return a.shape == b.shape and bool(np.array_equal(a, b, equal_nan=nan_able))
     return bool(a == b)
 
 
