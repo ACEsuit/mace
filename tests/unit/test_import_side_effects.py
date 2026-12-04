@@ -24,6 +24,8 @@ def test_importing_mace_does_not_set_the_weights_only_escape_hatch():
     code = (
         "import os\n"
         "import mace\n"
+        "import mace.calculators.mace\n"
+        "import mace.cli.create_lammps_model\n"
         f"assert {ENV_VAR!r} not in os.environ, 'import mace set {ENV_VAR}'\n"
     )
     subprocess.run(
