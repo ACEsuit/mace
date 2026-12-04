@@ -13,6 +13,8 @@ handed to each section's module when the model is built.
 
 Defaults are the legacy command-line defaults (`--num_radial_basis 8`,
 `--num_cutoff_basis 5`), which differ from some of the legacy class defaults.
+`apply_cutoff` is the exception: unset, it is resolved from the interaction
+blocks rather than defaulting to the legacy `--apply_cutoff True`.
 
 A section with `trainable` set gives the starting value of what it makes
 trainable. The trained value is saved with the weights, and is what a loaded
@@ -22,9 +24,15 @@ model computes with.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import (
+    Field,
+    ModelWrapValidatorHandler,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from mace_core.clebsch_gordan.irreps import Irrep, Irreps, IrrepsError
 from mace_core.config.base import ConfigSection
@@ -456,9 +464,10 @@ class LESConfig(ConfigSection):
 class ModelConfig(ConfigSection):
     """The architecture of the backbone.
 
-    Defaults are the legacy command-line defaults. The node features of every
-    layer but the last carry `num_channels` copies of each irrep up to `max_L`
-    with natural parity, `0e+1o+2e+...`; the last carries only the scalars.
+    Defaults are the legacy command-line defaults, `apply_cutoff` excepted.
+    The node features of every layer but the last carry `num_channels` copies
+    of each irrep up to `max_L` with natural parity, `0e+1o+2e+...`; the last
+    carries only the scalars.
     """
 
     model: str = "scale_shift"
@@ -493,8 +502,12 @@ class ModelConfig(ConfigSection):
     distance_transform: DistanceTransformConfig = NoDistanceTransformConfig()
     cutoff: PolynomialCutoffConfig = PolynomialCutoffConfig()
     #: Multiply the envelope into the radial basis. Off, every interaction
-    #: multiplies it into what its radial networks produce instead.
-    apply_cutoff: bool = True
+    #: multiplies it into what its radial networks produce instead. Unset, it
+    #: is resolved from the layers: off when one is `nonlinear`, on otherwise.
+    #: A `nonlinear` layer refuses it on, since its networks read the element
+    #: embeddings beside the basis and stay finite at `r_max` however the
+    #: basis vanishes there.
+    apply_cutoff: bool | None = None
     #: The hidden widths of every interaction's radial network.
     radial_mlp: tuple[int, ...] = (64, 64, 64)
     #: The interaction block of every layer, the first included unless
@@ -515,6 +528,49 @@ class ModelConfig(ConfigSection):
     #: against. Recorded with the model and never inferred from what is
     #: installed; `full` builds only on a backend that declares it.
     clebsch_gordan_basis: Literal["reduced", "full"] = "reduced"
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _resolve_apply_cutoff(
+        cls, data: Any, handler: ModelWrapValidatorHandler[ModelConfig]
+    ) -> ModelConfig:
+        """Hold the resolved `apply_cutoff` without counting it as written.
+
+        The validated config and its resolved export say where the envelope
+        is applied; the user export leaves it out unless the config wrote it,
+        so an edited config resolves it again. The layers are read from a
+        validation with the envelope after the networks, which no validator
+        refuses; when that fails, the config as written fails the same way and
+        is what the error reports.
+        """
+        if not isinstance(data, Mapping) or data.get("apply_cutoff") is not None:
+            return handler(data)
+        try:
+            config = handler({**data, "apply_cutoff": False})
+        except ValidationError:
+            return handler(data)
+        if not config._has_a_nonlinear_layer():
+            config = handler({**data, "apply_cutoff": True})
+        config.model_fields_set.discard("apply_cutoff")
+        return config
+
+    @model_validator(mode="after")
+    def _a_nonlinear_layer_takes_the_envelope_after_its_networks(
+        self,
+    ) -> ModelConfig:
+        """Refuse the envelope on the basis alone with a `nonlinear` layer."""
+        if self.apply_cutoff and self._has_a_nonlinear_layer():
+            raise ValueError(
+                "apply_cutoff=True with a 'nonlinear' layer: its radial and "
+                "density networks read the element embeddings beside the radial "
+                "basis, so with the envelope on the basis alone the message "
+                "weights and the density stay finite at r_max and the energy "
+                "jumps when a neighbour crosses it. Leave apply_cutoff unset, or "
+                "set it to false, so the envelope multiplies the networks' "
+                "outputs. A model trained with it on computes another function "
+                "and has to be retrained."
+            )
+        return self
 
     @model_validator(mode="after")
     def _les_settings_belong_to_les(self) -> ModelConfig:
@@ -660,6 +716,12 @@ class ModelConfig(ConfigSection):
                     f"and edge_irreps={self.edge_irreps!r} has no '0e' term."
                 )
         return self
+
+    def _has_a_nonlinear_layer(self) -> bool:
+        return any(
+            self.interaction_of(layer) == "nonlinear"
+            for layer in range(self.num_interactions)
+        )
 
     def interaction_of(self, layer: int) -> InteractionKind:
         """The interaction block layer `layer` builds, counting from 0."""

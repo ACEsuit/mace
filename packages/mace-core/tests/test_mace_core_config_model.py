@@ -213,6 +213,99 @@ def test_edge_irreps_are_accepted_where_a_nonlinear_layer_reads_them():
     )
 
 
+# ---------------------------------------------------------------------------
+# Where the cutoff envelope is applied
+# ---------------------------------------------------------------------------
+
+
+class ModelRoot(BaseConfig):
+    """The model section as a whole config holds it."""
+
+    model: ModelConfig = ModelConfig()
+
+
+@pytest.mark.parametrize(
+    ("options", "resolved"),
+    [
+        ({}, True),
+        ({"interaction": "density"}, True),
+        ({"interaction_first": "plain", "interaction": "density_residual"}, True),
+        ({"interaction": "nonlinear"}, False),
+        ({"interaction_first": "nonlinear"}, False),
+        ({"interaction_first": "residual", "interaction": "nonlinear"}, False),
+        # The one layer is the first, so the `nonlinear` block is never built.
+        (
+            {
+                "num_interactions": 1,
+                "interaction_first": "residual",
+                "interaction": "nonlinear",
+            },
+            True,
+        ),
+    ],
+)
+def test_apply_cutoff_unset_resolves_from_the_layers(options, resolved):
+    for written in (options, {**options, "apply_cutoff": None}):
+        config = ModelConfig.model_validate(written)
+        assert config.apply_cutoff is resolved
+        assert ModelConfig.model_validate(config.model_dump(mode="json")) == config
+
+
+def test_the_resolved_export_holds_apply_cutoff_and_the_user_export_does_not():
+    root = ModelRoot.from_dict({"model": {"interaction": "nonlinear"}})
+    assert root.to_resolved_dict()["model"]["apply_cutoff"] is False
+    assert ModelRoot.from_dict(root.to_resolved_dict()) == root
+    assert root.to_user_dict() == {"model": {"interaction": "nonlinear"}}
+    written = ModelRoot.from_dict({"model": {"apply_cutoff": False}})
+    assert written.to_user_dict() == {"model": {"apply_cutoff": False}}
+
+
+def test_a_user_config_edited_to_a_nonlinear_layer_resolves_again():
+    """The user export of a config that never wrote `apply_cutoff` does not
+    carry the value it resolved to, so the edit is not refused."""
+    user = ModelRoot.from_dict({"model": {}}).to_user_dict()
+    user["model"]["interaction"] = "nonlinear"
+    assert ModelRoot.from_dict(user).model.apply_cutoff is False
+
+
+def test_a_copy_edited_to_a_nonlinear_layer_resolves_again():
+    """A copy passes on only the fields the section was given, so a value it
+    resolved is resolved again against the edit, and a written one is kept."""
+    edited = ModelConfig().model_copy(update={"interaction": "nonlinear"})
+    assert edited.apply_cutoff is False
+    assert "apply_cutoff" not in edited.model_fields_set
+    with pytest.raises(ValidationError, match="energy jumps"):
+        ModelConfig(apply_cutoff=True).model_copy(update={"interaction": "nonlinear"})
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"interaction": "nonlinear"},
+        {"interaction_first": "nonlinear"},
+        {"interaction_first": "nonlinear", "interaction": "residual"},
+    ],
+)
+def test_apply_cutoff_with_a_nonlinear_layer_is_refused(options):
+    with pytest.raises(ValidationError, match="energy jumps"):
+        ModelConfig.model_validate({**options, "apply_cutoff": True})
+    written = {**options, "apply_cutoff": False}
+    assert ModelConfig.model_validate(written).apply_cutoff is False
+
+
+def test_apply_cutoff_is_kept_as_written_without_a_nonlinear_layer():
+    assert ModelConfig(interaction="density", apply_cutoff=False).apply_cutoff is False
+    assert ModelConfig(interaction="density", apply_cutoff=True).apply_cutoff is True
+
+
+def test_an_invalid_model_section_reports_its_own_error_alone():
+    """Resolving `apply_cutoff` reads the layers, and a section whose layers do
+    not validate is reported as it would be without it."""
+    with pytest.raises(ValidationError) as excinfo:
+        ModelConfig.model_validate({"interaction": "attention"})
+    assert error_locations(excinfo) == ["interaction"]
+
+
 def test_custom_feature_storage_survives_model_serialization_without_schema_rows():
     model = ModelConfig.model_validate(
         {

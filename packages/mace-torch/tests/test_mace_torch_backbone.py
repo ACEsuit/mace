@@ -934,6 +934,13 @@ def test_the_span_request_states_every_option_of_the_radial_basis(options):
     assert spec.trainable == getattr(basis, "trainable", False)
 
 
+def test_a_config_built_without_validation_is_refused_unresolved():
+    """``apply_cutoff`` is resolved by validation, and a config that skipped
+    it does not say where the envelope goes."""
+    with pytest.raises(ValueError, match="apply_cutoff is None"):
+        MACEBackbone(ReferenceBackend(), ModelConfig.model_construct(), ELEMENTS)
+
+
 def test_the_radial_embedding_is_the_backends_op():
     backend = _Recording()
     model = _backbone(backend)

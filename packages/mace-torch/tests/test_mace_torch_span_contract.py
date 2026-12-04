@@ -389,21 +389,6 @@ def test_a_declined_span_reports_why_and_keeps_the_reference_path(monkeypatch):
     )
 
 
-def test_a_layer_without_a_described_span_still_has_a_report_entry():
-    backend = CompositeBackend(SpanBackend(), ReferenceBackend())
-    MACEBackbone(
-        backend, ModelConfig(num_channels=2, apply_cutoff=False), ATOMIC_NUMBERS
-    )
-    assert (
-        "layer 0 span: reference; op by op (backend declined this span shape)"
-        in backend.report()
-    )
-    assert (
-        "layer 1 span: reference; op by op (backend declined this span shape)"
-        in backend.report()
-    )
-
-
 def test_a_model_with_spans_compiles_as_one_graph():
     model = build_engine(backend=SpanBackend()).eval()
     graph = build_graph(

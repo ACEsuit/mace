@@ -311,6 +311,12 @@ class MACEBackbone(nn.Module):
         self.edge_features = backend.capabilities().edge_features
         self.receiver_runs = "receiver_runs" in self.edge_features
         self.sender_runs = "sender_runs" in self.edge_features
+        if config.apply_cutoff is None:
+            raise ValueError(
+                "config.apply_cutoff is None: build the ModelConfig by validation, "
+                "which resolves it from the interaction blocks, rather than by "
+                "model_construct."
+            )
 
         # Edges.
         harmonics = SphericalHarmonicsSpec(lmax=config.max_ell, precision=precision)

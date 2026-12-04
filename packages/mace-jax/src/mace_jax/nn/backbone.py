@@ -165,6 +165,12 @@ class MACEBackbone(nnx.Module):
 
         import ase.data
 
+        if config.apply_cutoff is None:
+            raise ValueError(
+                "config.apply_cutoff is None: build the ModelConfig by validation, "
+                "which resolves it from the interaction blocks, rather than by "
+                "model_construct."
+            )
         self.config = config
         self.embedding = backend.make_linear(
             LinearSpec(

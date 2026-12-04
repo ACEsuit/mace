@@ -203,14 +203,16 @@ class ConfigSection(BaseModel):
         Pydantic's default copy trusts updates. A config copy is another public
         construction path and must enforce the same constraints as its constructor.
         Existing nested sections retain their own explicit-field provenance.
+        Only the fields the section was given are passed on, so a field it
+        left unset is defaulted or resolved again against the update.
         """
         if not update:
             return super().model_copy(deep=deep)
         source = super().model_copy(deep=True) if deep else self
-        values = {name: getattr(source, name) for name in type(self).model_fields}
+        values = {name: getattr(source, name) for name in self.model_fields_set}
         values.update(update)
         result = type(self).model_validate(_validation_input(values))
-        for name in type(self).model_fields:
+        for name in values.keys() & type(self).model_fields.keys():
             _preserve_explicit_fields(getattr(result, name), values[name])
         object.__setattr__(
             result, "__pydantic_fields_set__", self.model_fields_set | update.keys()

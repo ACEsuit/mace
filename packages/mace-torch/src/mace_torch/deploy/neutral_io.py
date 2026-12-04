@@ -303,6 +303,19 @@ def resolved_config(artifact: NeutralArtifact) -> ResolvedConfig:
         # Neither builds anything, so the defaults stand in for them.
         model["interaction"] = "residual"
         model["readout"]["gate"] = "silu"
+    if model["apply_cutoff"] and (
+        model["interaction_first"] == "nonlinear"
+        or (model["num_interactions"] > 1 and model["interaction"] == "nonlinear")
+    ):
+        raise NeutralImportError(
+            "the artifact records a 'nonlinear' interaction with apply_cutoff="
+            "True. Its radial and density networks read the element embeddings "
+            "beside the radial basis, so with the envelope on the basis alone "
+            "they stay finite at r_max and the model's energy jumps when a "
+            "neighbour crosses the cutoff. v1 builds no discontinuous model, and "
+            "moving the envelope after the networks would change what the "
+            "weights compute; retrain the model with apply_cutoff=False."
+        )
     if family != "magnetic":
         # Older checkpoints can record edge irreps even when every interaction
         # ignores them. Keep that source declaration in the neutral artifact;

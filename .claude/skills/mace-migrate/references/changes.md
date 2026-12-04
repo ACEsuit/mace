@@ -45,7 +45,7 @@ Contents: [training destinations](#training-destinations) ·
 | `train.num_cutoff_basis` | KEEP | `--num_cutoff_basis` | Use `model.cutoff.polynomial_order`. The legacy flag is translated at the input boundary. |
 | `train.pair_repulsion` | KEEP | `--pair_repulsion` | Use `model.pair_repulsion`. The legacy flag is translated at the input boundary. |
 | `train.distance_transform` | KEEP | `--distance_transform` | Use `model.distance_transform.kind`: None / Agnesi / Soft become none / agnesi / soft. `none` is an explicit kind, not null. |
-| `train.apply_cutoff` | KEEP | `--apply_cutoff` | Use `model.apply_cutoff`. The legacy flag is translated at the input boundary. |
+| `train.apply_cutoff` | KEEP | `--apply_cutoff` | Use `model.apply_cutoff`. Unset, it is off when a layer is nonlinear and on otherwise, so a legacy nonlinear run that relied on the default now puts the envelope after its networks. On with a nonlinear layer is refused, and so is a legacy nonlinear checkpoint saved with it on: its energy steps at `r_max`, and it has to be retrained. |
 | `train.use_last_readout_only` | MERGE | `--use_last_readout_only` | Use `model.readout.last_only`; this selects which layers contribute readouts. |
 | `train.use_embedding_readout` | MERGE | `--use_embedding_readout` | Use `model.readout.from_embedding`; the embedding readout remains explicit. |
 | `train.interaction` | KEEP | `--interaction` | Use `model.interaction`. The legacy flag is translated at the input boundary. |
