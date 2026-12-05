@@ -833,11 +833,7 @@ class MACECalculator(Calculator):
                 "atomic_stresses",
                 self.energy_units_to_eV / self.length_units_to_A**3,
             ),
-            (
-                "virials",
-                "atomic_virials",
-                self.energy_units_to_eV / self.length_units_to_A**3,
-            ),
+            ("virials", "atomic_virials", self.energy_units_to_eV),
             ("dipole", "dipole", 1.0),
             ("charges", "charges", 1.0),
             ("polarizability", "polarizability", 1.0),

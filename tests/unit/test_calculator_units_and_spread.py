@@ -97,25 +97,38 @@ def _results(water, models, **kwargs):
 # ---------------------------------------------------------------------------
 
 
-def test_the_energy_conversion_scales_the_energy_and_the_forces(water):
-    """`energy_units_to_eV` is linear in the energy and in the force, since a
-    force is an energy over a length and only the energy is being converted."""
-    plain = _results(water, [_tiny_model(1)])
-    scaled = _results(water, [_tiny_model(1)], energy_units_to_eV=ENERGY_FACTOR)
+def test_the_energy_conversion_scales_every_energy_derived_result(water):
+    """`energy_units_to_eV` is linear in every energy-derived result (energy,
+    forces, atomic virials and stresses), since only the energy is converted."""
+    plain = _results(water, [_tiny_model(1)], compute_atomic_stresses=True)
+    scaled = _results(
+        water,
+        [_tiny_model(1)],
+        compute_atomic_stresses=True,
+        energy_units_to_eV=ENERGY_FACTOR,
+    )
 
-    assert scaled["energy"] == pytest.approx(plain["energy"] * ENERGY_FACTOR)
-    assert scaled["forces"] == pytest.approx(plain["forces"] * ENERGY_FACTOR)
+    for key in ("energy", "forces", "virials", "stresses"):
+        assert scaled[key] == pytest.approx(plain[key] * ENERGY_FACTOR)
 
 
 def test_the_length_conversion_divides_the_forces_and_cubes_for_the_stress(water):
     """A force is an energy per length and a stress an energy per volume, so the
-    length factor enters once and three times respectively -- and inversely."""
-    plain = _results(water, [_tiny_model(1)])
-    scaled = _results(water, [_tiny_model(1)], length_units_to_A=LENGTH_FACTOR)
+    length factor enters once and three times respectively -- and inversely. An
+    atomic virial (r * F) is an energy, so the length factor cancels."""
+    plain = _results(water, [_tiny_model(1)], compute_atomic_stresses=True)
+    scaled = _results(
+        water,
+        [_tiny_model(1)],
+        compute_atomic_stresses=True,
+        length_units_to_A=LENGTH_FACTOR,
+    )
 
     assert scaled["energy"] == pytest.approx(plain["energy"])
+    assert scaled["virials"] == pytest.approx(plain["virials"])
     assert scaled["forces"] == pytest.approx(plain["forces"] / LENGTH_FACTOR)
-    assert scaled["stress"] == pytest.approx(plain["stress"] / LENGTH_FACTOR**3)
+    for key in ("stress", "stresses"):
+        assert scaled[key] == pytest.approx(plain[key] / LENGTH_FACTOR**3)
 
 
 def test_the_default_conversions_change_nothing(water):

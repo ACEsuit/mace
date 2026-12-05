@@ -298,7 +298,7 @@ for _key, _reason in _COMMITTEE_SPREAD.items():
 
 
 # ---------------------------------------------------------------------------
-# Three divergences worth stating rather than encoding
+# Two divergences worth stating rather than encoding
 #
 # 1. MACECalculator writes results["energies"] as the per-atom energies before
 #    the E0 subtraction, which is the ase meaning of the property and what the
@@ -320,12 +320,4 @@ for _key, _reason in _COMMITTEE_SPREAD.items():
 #    metadata=...)`. The line between the two is whether the value enters the
 #    graph -- `external_field` does, which is why it has a probe and these do
 #    not.
-#
-# 3. results["virials"] is scaled by `energy_units_to_eV / length_units_to_A**3`
-#    (mace/calculators/mace.py:729-733) -- a *stress* conversion applied to a
-#    virial, which is an energy. It is the identity under the default units, so
-#    nothing in this repository sees it, and the harness declares the channel
-#    "eV" because that is what the quantity is. A calculator constructed with
-#    non-default units would hand this schema a mislabelled number; that is a
-#    defect in the calculator, not something to encode here.
 # ---------------------------------------------------------------------------
