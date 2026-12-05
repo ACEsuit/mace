@@ -25,11 +25,13 @@ try:
     import openequivariance as oeq
 
     OEQ_AVAILABLE = True
-# openequivariance refuses to import on a torch build without CUDA, HIP or XPU
-# (or one older than it supports): older releases assert, newer ones raise
-# RuntimeError. Either way it is unavailable here, so continue without it.
-except (ImportError, AssertionError, RuntimeError):
+    OEQ_UNAVAILABLE_REASON = ""
+except (ImportError, AssertionError, RuntimeError) as exc:
+    # openequivariance refuses to import on a torch build without CUDA, HIP or
+    # XPU, or one older than it supports (older releases assert, newer ones
+    # raise RuntimeError). Keep the reason for whoever asks for OEQ later.
     OEQ_AVAILABLE = False
+    OEQ_UNAVAILABLE_REASON = f"{type(exc).__name__}: {exc}"
 
 
 @dataclasses.dataclass

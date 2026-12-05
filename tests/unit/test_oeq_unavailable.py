@@ -27,5 +27,6 @@ def test_mace_imports_when_openequivariance_refuses_to(tmp_path, error):
         "from mace.modules import wrapper_ops\n"
         "assert not wrapper_ops.OEQ_AVAILABLE\n"
         "assert not convert_e3nn_hybrid.OEQ_AVAILABLE\n"
+        "assert not mace.calculators.mace.OEQ_AVAILABLE\n"
     )
     subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, check=True)

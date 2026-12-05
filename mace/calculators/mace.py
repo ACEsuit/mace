@@ -44,13 +44,8 @@ except (ImportError, ModuleNotFoundError):
     CUEQQ_AVAILABLE = False
     run_e3nn_to_cueq = None
 
-try:
-    from mace.cli.convert_e3nn_oeq import run as run_e3nn_to_oeq
-
-    OEQ_AVAILABLE = True
-except (ImportError, ModuleNotFoundError):
-    OEQ_AVAILABLE = False
-    run_e3nn_to_oeq = None
+from mace.cli.convert_e3nn_oeq import run as run_e3nn_to_oeq
+from mace.modules.wrapper_ops import OEQ_AVAILABLE, OEQ_UNAVAILABLE_REASON
 
 try:
     from mace.cli.convert_e3nn_hybrid import run as run_e3nn_to_hybrid
@@ -191,7 +186,8 @@ class MACECalculator(Calculator):
             )
         elif enable_oeq and not OEQ_AVAILABLE:
             raise ImportError(
-                "openequivariance is not installed so OEq acceleration cannot be used"
+                f"openequivariance is unavailable ({OEQ_UNAVAILABLE_REASON}), "
+                "so OEq acceleration cannot be used"
             )
         if "model_path" in kwargs:
             deprecation_message = (
@@ -1186,10 +1182,10 @@ class MagneticMACECalculator(Calculator):
         # TypeError on a NoneType instead of naming what is missing.
         for requested, available, lib in (
             (enable_cueq, CUEQQ_AVAILABLE, "cuequivariance"),
-            (enable_oeq, OEQ_AVAILABLE, "openequivariance"),
+            (enable_oeq, OEQ_AVAILABLE, f"openequivariance ({OEQ_UNAVAILABLE_REASON})"),
         ):
             if requested and not available:
-                raise ImportError(f"{lib} is not installed, cannot accelerate")
+                raise ImportError(f"{lib} is unavailable, cannot accelerate")
         if "model_path" in kwargs:
             deprecation_message = (
                 "'model_path' argument is deprecated, please use 'model_paths'"
