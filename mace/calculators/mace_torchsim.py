@@ -228,19 +228,16 @@ class MaceTorchSimModel(ModelInterface):
         else:
             configure_autograd_for_compile(allow_autograd=True)
 
-        if self._uses_accelerated:
+        # Rebuild e3nn models as MACECalculator does: the TorchScript submodules
+        # that e3nn generates by default break Dynamo. Accelerated models and
+        # classes extract_model cannot rebuild are simplified in place instead.
+        if self._uses_accelerated or "error" in extract_config_mace_model(self.model):
             with disable_e3nn_codegen():
                 self.model = simplify(self.model)
-        elif "error" not in extract_config_mace_model(self.model):
-            self.model = prepare(extract_model, allow_autograd=not self._enable_oeq)(
-                model=self.model, map_location=self._device
-            )
-            if self._dtype is not None:
-                self.model = self.model.to(dtype=self._dtype)
-            self.model = self.model.eval()
         else:
-            with disable_e3nn_codegen():
-                self.model = simplify(self.model)
+            self.model = prepare(extract_model)(
+                model=self.model, map_location=self._device
+            ).eval()
 
         self.model = torch.compile(
             self.model,

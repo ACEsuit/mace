@@ -295,11 +295,17 @@ def test_mace_torchsim_no_stress(trained_model_path, water_sim_state):
 
 
 def test_mace_torchsim_compiled_batched_and_shrinking_edges(
-    trained_model_path, mace_model, water_batched_sim_state
+    trained_model_path, mace_model, water_batched_sim_state, monkeypatch
 ):
     """Compiled padding path handles multi-system pbc + stress and shrinking edge counts."""
     from mace.calculators.mace_torchsim import MaceTorchSimModel
 
+    # aot_eager still traces with Dynamo, which used to fail on this model, but
+    # skips Inductor, which miscompiles the forces of scalar-only models.
+    real_compile = torch.compile
+    monkeypatch.setattr(
+        torch, "compile", lambda model, **_: real_compile(model, backend="aot_eager")
+    )
     compiled = MaceTorchSimModel(
         model=trained_model_path,
         device=DEVICE,
@@ -314,8 +320,8 @@ def test_mace_torchsim_compiled_batched_and_shrinking_edges(
         np.testing.assert_allclose(
             out1[key].detach().cpu().numpy(),
             ref1[key].detach().cpu().numpy(),
-            rtol=1e-5,
-            atol=1e-5,
+            rtol=0,
+            atol=1e-10,
         )
 
     # Expand the box and separate atoms so the neighbour count drops on the next step.
@@ -329,8 +335,8 @@ def test_mace_torchsim_compiled_batched_and_shrinking_edges(
         np.testing.assert_allclose(
             out2[key].detach().cpu().numpy(),
             ref2[key].detach().cpu().numpy(),
-            rtol=1e-5,
-            atol=1e-5,
+            rtol=0,
+            atol=1e-10,
         )
 
 

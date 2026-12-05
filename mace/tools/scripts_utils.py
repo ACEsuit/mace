@@ -559,7 +559,9 @@ def remove_pt_head(
 
 
 def extract_model(model: torch.nn.Module, map_location: str = "cpu") -> torch.nn.Module:
-    model_copy = model.__class__(**extract_config_mace_model(model))
+    # build in the model's own dtype, or loading its state rounds it to the default
+    with tools.torch_tools.default_dtype(next(model.parameters()).dtype):
+        model_copy = model.__class__(**extract_config_mace_model(model))
     model_copy.load_state_dict(model.state_dict(), strict=False)
     return model_copy.to(map_location)
 
