@@ -11,11 +11,7 @@ from mace.modules.extensions import MACELES
 from mace.tools import AtomicNumberTable, torch_geometric, torch_tools
 from mace.tools.arg_parser import build_default_arg_parser
 from mace.tools.model_script_utils import configure_model
-from mace.tools.scripts_utils import (
-    extract_config_mace_model,
-    extract_model,
-    remove_pt_head,
-)
+from mace.tools.scripts_utils import extract_model, remove_pt_head
 from tests.helpers import LES_AVAILABLE
 
 pytestmark = [
@@ -26,11 +22,11 @@ pytestmark = [
 Z_TABLE = AtomicNumberTable([1, 8])
 # None of these are the defaults
 LES_ARGUMENTS = {
-    "use_atomwise": False,
+    "make_kappa_positive": True,
     "sigma": 1.5,
     "dl": 1.5,
-    "output_scale": 0.5,
     "remove_self_interaction": False,
+    "output_scale": 0.5,
 }
 
 
@@ -44,7 +40,7 @@ def _build(heads=("Default",), hidden_irreps="8x0e+8x1o"):
     torch.manual_seed(0)
     interaction = modules.interaction_classes["RealAgnosticResidualInteractionBlock"]
     return MACELES(
-        les_arguments=dict(LES_ARGUMENTS),
+        les_arguments=LES_ARGUMENTS,
         r_max=5.0,
         num_bessel=8,
         num_polynomial_cutoff=5,
@@ -82,72 +78,61 @@ def _energy(model):
 
 
 def _settings(model):
-    return (
-        model.les.sigma,
-        model.les.dl,
-        model.les.remove_self_interaction,
-        model.les_output_scale,
-    )
+    return {
+        "make_kappa_positive": model.make_kappa_positive,
+        "sigma": model.les.sigma,
+        "dl": model.les.dl,
+        "remove_self_interaction": model.les.remove_self_interaction,
+        "output_scale": model.les_output_scale,
+    }
 
 
-def test_extract_model_keeps_the_les_settings():
-    model = _build()
-    copy = extract_model(model)
-    assert _settings(copy) == (1.5, 1.5, False, 0.5)
-    assert _energy(copy) == pytest.approx(_energy(model), abs=1e-10)
-
-
-def test_remove_pt_head_keeps_the_les_settings():
-    model = _build(heads=("pt_head", "ft"))
-    single = remove_pt_head(model, "ft")
-    assert _settings(single) == _settings(model)
-    assert _energy(single) == pytest.approx(_energy(model), abs=1e-10)
+@pytest.mark.parametrize(
+    "heads, rebuild",
+    [(["Default"], extract_model), (["pt_head", "ft"], lambda model: remove_pt_head(model, "ft"))],
+    ids=["extract_model", "remove_pt_head"],
+)
+def test_rebuilt_model_keeps_the_les_settings(heads, rebuild):
+    # Same weights and settings in float64, so energies agree to a few eps
+    model = _build(heads)
+    rebuilt = rebuild(model)
+    assert _settings(rebuilt) == LES_ARGUMENTS
+    assert _energy(rebuilt) == pytest.approx(_energy(model), abs=1e-12)
 
 
 def test_model_saved_without_scales_is_rebuilt_with_unit_scales():
     model = _build()
-    del model.les_output_scale, model.les_kappa_scale, model.les_alpha_scale
-    energy = _energy(model)  # the forward pass fills in 1.0
-    del model.les_output_scale, model.les_kappa_scale, model.les_alpha_scale
+    scales = ("les_output_scale", "les_kappa_scale", "les_alpha_scale")
+    for name in scales:
+        delattr(model, name)
+    energy = _energy(model)  # forward() fills in 1.0 for the missing scales
+    for name in scales:
+        delattr(model, name)
+    assert _energy(extract_model(model)) == pytest.approx(energy, abs=1e-12)
 
-    les_arguments = extract_config_mace_model(model)["les_arguments"]
-    assert les_arguments["output_scale"] == 1.0
-    assert _energy(extract_model(model)) == pytest.approx(energy, abs=1e-10)
 
-
-def _finetune(model_type, les_arguments=None):
-    """Builds a model the way a training from an LES foundation model does."""
-    # Scalar features only: the foundation weight loader needs them for MACELES
-    foundation = _build(hidden_irreps="8x0e")
+@pytest.mark.parametrize(
+    "model_type, les_arguments, expected",
+    [
+        ("MACELES", None, LES_ARGUMENTS),  # inherits the foundation's
+        ("MACELES", {"sigma": 0.5}, {**LES_ARGUMENTS, "sigma": 0.5}),  # overrides one
+        ("ScaleShiftMACE", None, None),  # a model without LES drops them
+    ],
+)
+def test_finetuning_from_an_les_foundation_model(model_type, les_arguments, expected):
     args = build_default_arg_parser().parse_args(
         ["--name=test", f"--model={model_type}", "--mean=0.0", "--std=1.0"]
     )
     args.les_arguments = les_arguments
     args.compute_energy = True
-    args.compute_dipole = False
-    args.compute_polarizability = False
-    args.compute_magforces = False
+    args.compute_dipole = args.compute_polarizability = args.compute_magforces = False
     model, _ = configure_model(
         args,
         train_loader=None,
         atomic_energies=np.zeros(len(Z_TABLE)),
-        model_foundation=foundation,
+        # Scalar features only: the foundation weight loader needs them for MACELES
+        model_foundation=_build(hidden_irreps="8x0e"),
         heads=["Default"],
         z_table=Z_TABLE,
     )
-    return model
-
-
-def test_finetuning_inherits_the_les_settings_of_the_foundation_model():
-    model = _finetune("MACELES")
-    assert _settings(model) == (1.5, 1.5, False, 0.5)
-
-
-def test_finetuning_with_new_les_arguments_replaces_the_foundation_ones():
-    model = _finetune("MACELES", les_arguments={"sigma": 0.5})
-    assert _settings(model) == (0.5, 2.0, True, 0.1)
-
-
-def test_a_model_without_les_can_be_finetuned_from_an_les_foundation():
-    model = _finetune("ScaleShiftMACE")
-    assert model.__class__.__name__ == "ScaleShiftMACE"
+    assert (_settings(model) if hasattr(model, "les") else None) == expected

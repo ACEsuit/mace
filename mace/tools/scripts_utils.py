@@ -10,7 +10,6 @@ import dataclasses
 import json
 import logging
 import os
-from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -229,18 +228,14 @@ def print_git_commit():
 
 
 def extract_les_arguments(model: torch.nn.Module) -> Dict[str, Any]:
-    """Recovers the ``les_arguments`` of a MACELES model from its attributes.
-
-    These settings are not part of the state dict, so a rebuilt model would
-    otherwise silently use the defaults.
-    """
-    # ``Les`` stores each of its settings under the name of the argument
+    """Recover a MACELES model's les_arguments, which its state dict doesn't hold."""
+    # Les stores each setting under its argument name
     les_arguments = {
         name: value
         for name, value in vars(model.les).items()
         if not name.startswith("_") and name != "training"
     }
-    # Older checkpoints may lack some of these attributes
+    # Older checkpoints lack some of these attributes
     for name, attribute in (
         ("compute_bec", "compute_bec"),
         ("bec_output_index", "bec_output_index"),
@@ -260,7 +255,7 @@ def extract_les_arguments(model: torch.nn.Module) -> Dict[str, Any]:
     # MACELES.forward uses 1.0 for models saved without these scales
     for name in ("output_scale", "kappa_scale", "alpha_scale"):
         les_arguments[name] = getattr(model, f"les_{name}", 1.0)
-    return deepcopy(les_arguments)
+    return les_arguments
 
 
 def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
