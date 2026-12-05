@@ -193,6 +193,25 @@ def test_training_reduces_the_validation_loss_and_writes_a_model(
 
 
 @pytest.mark.timeout(600)
+@pytest.mark.parametrize("loss", ["weighted", "l1l2energyforces"])
+def test_energy_only_training_runs_through_stage_two(tmp_path, regression_set, loss):
+    """`--compute_forces=False --forces_weight=0` fits energies alone."""
+    params = base_training_params(
+        tmp_path,
+        regression_set,
+        loss=loss,
+        forces_weight=0.0,
+        compute_forces=False,
+        max_num_epochs=3,
+        stage_two=None,
+        start_stage_two=2,
+        stage_two_forces_weight=0.0,
+    )
+    run_mace_train(params)
+    assert (tmp_path / "contract_stagetwo.model").exists()
+
+
+@pytest.mark.timeout(600)
 def test_the_end_of_training_error_table_is_printed_and_parseable(
     tmp_path, regression_set
 ):
