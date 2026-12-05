@@ -59,8 +59,8 @@ _GUIDE = "See the MACE v1.0 migration guide."
 #: Surfaces with no emission site, by decision rather than by oversight. MACE
 #: builds these itself on every ordinary run: a model class, an interaction
 #: block, a loss class, a symmetric-contraction helper, a data transform, a
-#: model or calculator output key, the foundation-model roster, and the
-#: unsafe-pickle escape hatch this package sets for itself. Warning on them
+#: model or calculator output key, the foundation-model roster, and standard
+#: environment variables that belong to torch or the launcher. Warning on them
 #: would tell every user about a decision none of them made. What a user does
 #: choose is the option that selects them, and those options warn: --model,
 #: --interaction, --loss. tests/unit/test_deprecation.py holds this list to
