@@ -50,7 +50,7 @@ def build_lora_irreps(
 
 
 class LoRAO3Linear(nn.Module):
-    """LoRA for equivariant o3.Linear-like layers (preserves O(3) equivariance).
+    """LoRA for equivariant o3.Linear and cuet.Linear layers (preserves O(3) equivariance).
 
     Uses fused weight computation: W_merged = W_base + scaling * (W_A @ W_B)
     with automatic caching during inference (when grad is disabled).
@@ -398,7 +398,7 @@ def merge_lora_weights(model: nn.Module, inplace: bool = True) -> nn.Module:
     adaptations directly into the original weight matrices. After merging:
     - LoRADenseLinear -> nn.Linear (with merged weights)
     - LoRAFCLayer -> e3nn _Layer (with merged weights)
-    - LoRAO3Linear -> o3.Linear (with merged weights)
+    - LoRAO3Linear -> o3.Linear or cuet.Linear (with merged weights)
 
     Args:
         model: Model containing LoRA layers to merge.

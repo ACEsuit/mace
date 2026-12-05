@@ -1345,7 +1345,9 @@ def fixture_mini_foundation_model(tmp_path_factory, pretraining_configs_3_elems)
     try:
         orig_dir = Path.cwd()
         os.chdir(tmp_path)
-        p = run_mace_train(foundation_params, env_extra={"XDG_CACHE_HOME": cache_home})
+        p = run_mace_train(
+            foundation_params, env_extra={"XDG_CACHE_HOME": cache_home}
+        )
         os.chdir(orig_dir)
     except Exception:
         os.chdir(orig_dir)
