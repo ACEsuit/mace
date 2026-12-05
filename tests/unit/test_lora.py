@@ -204,7 +204,7 @@ def test_lora_symmetry_equivariance(build_lora_model, random_configs) -> None:
     R = _rotation_matrix()
     rotated_cfg = _rotate_config(base_cfg, R)
     energy_rot, forces_rot = _forward_energy_forces(model, [rotated_cfg], table)
-    assert np.allclose(energy_rot.item(), energy_val, rtol=1e-6, atol=1e-6)
+    assert np.allclose(energy_rot.item(), energy_val, rtol=1e-10, atol=1e-10)
     assert np.allclose(
         forces_val @ R.T, forces_rot.squeeze(0).detach().numpy(), rtol=1e-5, atol=1e-5
     )
@@ -213,7 +213,7 @@ def test_lora_symmetry_equivariance(build_lora_model, random_configs) -> None:
     shift = np.array([0.17, -0.05, 0.08])
     translated_cfg = _translate_config(base_cfg, shift)
     energy_trans, forces_trans = _forward_energy_forces(model, [translated_cfg], table)
-    assert np.allclose(energy_trans.item(), energy_val, rtol=1e-6, atol=1e-6)
+    assert np.allclose(energy_trans.item(), energy_val, rtol=1e-10, atol=1e-10)
     assert np.allclose(
         forces_trans.squeeze(0).detach().numpy(), forces_val, rtol=1e-6, atol=1e-6
     )
@@ -221,7 +221,7 @@ def test_lora_symmetry_equivariance(build_lora_model, random_configs) -> None:
     # Reflection invariance / covariance
     reflected_cfg, R_reflect = _reflect_config(base_cfg, np.array([1.0, -2.0, 3.0]))
     energy_ref, forces_ref = _forward_energy_forces(model, [reflected_cfg], table)
-    assert np.allclose(energy_ref.item(), energy_val, rtol=1e-6, atol=1e-6)
+    assert np.allclose(energy_ref.item(), energy_val, rtol=1e-10, atol=1e-10)
     assert np.allclose(
         forces_val @ R_reflect.T,
         forces_ref.squeeze(0).detach().numpy(),
@@ -448,12 +448,13 @@ def test_lora_cueq_preserve_initial_and_merged_e3nn_parity(random_configs) -> No
 
         # Initial predictions at epoch 0 (lora_B == 0) must match e3nn
         e_init, f_init = _forward_energy_forces(cueq_model, configs, table)
-        torch.testing.assert_close(e_init, e_ref, rtol=1e-6, atol=1e-6)
-        torch.testing.assert_close(f_init, f_ref, rtol=1e-6, atol=1e-6)
+        torch.testing.assert_close(e_init, e_ref, rtol=1e-10, atol=1e-10)
+        torch.testing.assert_close(f_init, f_ref, rtol=1e-10, atol=1e-10)
 
         # Simulate trained LoRA weights, verify no_grad cache + merge + cueq->e3nn
         _randomize_lora_parameters(cueq_model)
         e_trained, f_trained = _forward_energy_forces(cueq_model, configs, table)
+        assert not torch.allclose(e_trained, e_ref, rtol=1e-6, atol=1e-6)
 
         dataset = [_atomic_data_from_config(cfg, table) for cfg in configs]
         batch = next(
@@ -465,10 +466,10 @@ def test_lora_cueq_preserve_initial_and_merged_e3nn_parity(random_configs) -> No
         )
         with torch.no_grad():
             e_nograd = cueq_model(batch.to_dict(), compute_force=False)["energy"]
-        torch.testing.assert_close(e_nograd, e_trained, rtol=1e-6, atol=1e-6)
+        torch.testing.assert_close(e_nograd, e_trained, rtol=1e-10, atol=1e-10)
 
         merge_lora_weights(cueq_model)
         exported_e3nn = run_cueq_to_e3nn(cueq_model, device="cpu")
         e_exp, f_exp = _forward_energy_forces(exported_e3nn, configs, table)
-        torch.testing.assert_close(e_exp, e_trained, rtol=1e-6, atol=1e-6)
-        torch.testing.assert_close(f_exp, f_trained, rtol=1e-6, atol=1e-6)
+        torch.testing.assert_close(e_exp, e_trained, rtol=1e-10, atol=1e-10)
+        torch.testing.assert_close(f_exp, f_trained, rtol=1e-10, atol=1e-10)
