@@ -10,6 +10,10 @@ import numpy as np
 import pytest
 from ase.atoms import Atoms
 
+# Allowlists slice for torch's safe unpickler, which e3nn needs on import, so
+# test modules can import e3nn before mace.
+import mace  # noqa: F401  # pylint: disable=unused-import
+
 # ---------------------------------------------------------------------------
 # Capability model
 #

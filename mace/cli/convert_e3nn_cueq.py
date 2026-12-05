@@ -4,7 +4,13 @@ import os
 from typing import Dict, List, Tuple, Union
 
 import torch
+
+# isort: off
+# run as a file, this must import mace (which allowlists slice) before e3nn
+import mace  # noqa: F401  # pylint: disable=unused-import
 from e3nn import o3
+
+# isort: on
 
 from mace.modules.wrapper_ops import CuEquivarianceConfig
 from mace.tools import deprecation

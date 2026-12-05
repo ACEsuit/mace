@@ -12,7 +12,13 @@ import ase.data
 import ase.io
 import numpy as np
 import torch
+
+# isort: off
+# run as a file, this must import mace (which allowlists slice) before e3nn
+import mace  # noqa: F401  # pylint: disable=unused-import
 from e3nn import o3
+
+# isort: on
 
 from mace import data
 from mace.calculators.mace import get_model_dtype

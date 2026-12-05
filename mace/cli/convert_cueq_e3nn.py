@@ -5,7 +5,13 @@ from typing import Dict, List, Tuple, Union
 
 import numpy as np
 import torch
+
+# isort: off
+# run as a file, this must import mace (which allowlists slice) before e3nn
+import mace  # noqa: F401  # pylint: disable=unused-import
 from e3nn import o3
+
+# isort: on
 
 from mace.tools import deprecation
 from mace.tools.cg import O3_e3nn
