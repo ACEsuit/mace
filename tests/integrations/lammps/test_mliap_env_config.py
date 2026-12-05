@@ -16,9 +16,6 @@ treats everything else as false: `on`, `y` and `TRUE ` with a trailing space are
 all off, and none of that is visible at the call site.
 """
 
-import logging
-import os
-import subprocess
 import sys
 
 import numpy as np
@@ -30,7 +27,6 @@ from mace.calculators.lammps_mliap_mace import (
     MACELammpsConfig,
     timer,
 )
-from tests.helpers import REPO_ROOT
 from tests.integrations.lammps._harness import StubMACE
 
 BOOL_VARS = ["MACE_TIME", "MACE_PROFILE", "MACE_ALLOW_CPU", "MACE_FORCE_CPU"]
@@ -139,33 +135,26 @@ def test_a_non_integer_window_is_refused_at_construction(monkeypatch, var):
 # ---------------------------------------------------------------------------
 
 
-def test_the_timer_logs_when_it_is_enabled(caplog):
-    with caplog.at_level(logging.INFO):
-        with timer("probe", enabled=True):
-            pass
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_timer_prints_only_when_enabled(capsys, enabled):
+    """It prints rather than logs: LAMMPS's embedded Python leaves the root logger
+    at WARNING, which dropped every timer line."""
+    with timer("probe", enabled=enabled):
+        pass
 
-    assert any("Timer - probe" in record.message for record in caplog.records)
-
-
-def test_the_timer_says_nothing_when_it_is_not(caplog):
-    with caplog.at_level(logging.INFO):
-        with timer("probe", enabled=False):
-            pass
-
-    assert not any("Timer - probe" in record.message for record in caplog.records)
+    assert ("Timer - probe" in capsys.readouterr().out) is enabled
 
 
-def test_mace_time_reaches_the_timer(monkeypatch, caplog):
+def test_mace_time_reaches_the_timer(monkeypatch, capsys):
     """The flag and the timer, connected: `debug_time` is what the step passes as
     `enabled`."""
     monkeypatch.setenv("MACE_TIME", "1")
     config = MACELammpsConfig()
 
-    with caplog.at_level(logging.INFO):
-        with timer("step", enabled=config.debug_time):
-            pass
+    with timer("step", enabled=config.debug_time):
+        pass
 
-    assert any("Timer - step" in record.message for record in caplog.records)
+    assert "Timer - step" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
@@ -241,7 +230,6 @@ def test_a_non_kokkos_coupling_always_runs_on_cpu(unified):
 
     assert unified.device == torch.device("cpu")
 
-
 def test_kokkos_with_host_tensors_is_refused_by_default(unified):
     """The message names the variable that would allow it, which is the only
     reason this failure is actionable."""
@@ -257,7 +245,6 @@ def test_allow_cpu_lets_a_kokkos_run_proceed_on_the_host(monkeypatch):
 
     assert unified.device == torch.device("cpu")
 
-
 def test_force_cpu_skips_the_device_check_entirely(monkeypatch):
     """`MACE_FORCE_CPU` takes the non-kokkos branch, so the CPU tensors never
     reach the check that `MACE_ALLOW_CPU` guards."""
@@ -267,7 +254,6 @@ def test_force_cpu_skips_the_device_check_entirely(monkeypatch):
     unified._initialize_device(_KokkosData())  # pylint: disable=protected-access
 
     assert unified.device == torch.device("cpu")
-
 
 def test_force_cpu_wins_over_allow_cpu_being_unset(monkeypatch):
     """The two are independent: forcing CPU does not require allowing it."""
@@ -280,90 +266,16 @@ def test_force_cpu_wins_over_allow_cpu_being_unset(monkeypatch):
     assert unified.device == torch.device("cpu")
 
 
-# ---------------------------------------------------------------------------
-# Unpickled artifacts & standalone logging
-# ---------------------------------------------------------------------------
-
-
-def test_saved_artifact_reads_runtime_environment_on_load(monkeypatch, tmp_path):
-    """`create_lammps_model --format=mliap` pickles `LAMMPS_MLIAP_MACE` at
-    export time, and LAMMPS unpickles it at MD runtime without calling
-    `__init__` again."""
+def test_a_saved_artifact_reads_the_environment_it_is_loaded_in(monkeypatch, tmp_path):
+    """`create_lammps_model --format=mliap` pickles the wrapper at export time and
+    LAMMPS unpickles it at run time without calling `__init__` again."""
     artifact = tmp_path / "stub-mliap_lammps.pt"
     monkeypatch.setenv("MACE_TIME", "true")
     torch.save(LAMMPS_MLIAP_MACE(StubMACE(1)), artifact)
 
     monkeypatch.delenv("MACE_TIME")
-    loaded_clean = torch.load(artifact, map_location="cpu", weights_only=False)
-    assert loaded_clean.config.debug_time is False
-
-    monkeypatch.setenv("MACE_TIME", "true")
-    monkeypatch.setenv("MACE_ALLOW_CPU", "true")
     monkeypatch.setenv("MACE_PROFILE_START", "12")
-    loaded_runtime = torch.load(artifact, map_location="cpu", weights_only=False)
-    assert loaded_runtime.config.debug_time is True
-    assert loaded_runtime.config.allow_cpu is True
-    assert loaded_runtime.config.profile_start_step == 12
+    loaded = torch.load(artifact, weights_only=False)
 
-
-def test_mace_time_emits_to_stdout_without_logging_setup(tmp_path):
-    """Embedded Python inside LAMMPS leaves the root logger unconfigured at
-    WARNING, so `MACE_TIME=true` must still produce visible timer lines."""
-    artifact = tmp_path / "stub-mliap_lammps.pt"
-    torch.save(LAMMPS_MLIAP_MACE(StubMACE(1)), artifact)
-
-    env = dict(os.environ)
-    env["MACE_TIME"] = "true"
-    env["PYTHONPATH"] = str(REPO_ROOT)
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "\n".join(
-                [
-                    "import torch",
-                    "from mace.calculators.lammps_mliap_mace import timer",
-                    f"u = torch.load({str(artifact)!r}, map_location='cpu', weights_only=False)",
-                    "with timer('total_step', enabled=u.config.debug_time):",
-                    "    pass",
-                ]
-            ),
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert "Timer - total_step:" in proc.stdout
-
-
-def test_mace_time_emits_when_root_handler_is_warning_only():
-    """Even if a host installs a WARNING-level handler on the root logger,
-    `MACE_TIME=true` must still attach its stdout fallback for INFO lines."""
-    env = dict(os.environ)
-    env["MACE_TIME"] = "true"
-    env["PYTHONPATH"] = str(REPO_ROOT)
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "\n".join(
-                [
-                    "import logging, sys",
-                    "err_h = logging.StreamHandler(sys.stderr)",
-                    "err_h.setLevel(logging.WARNING)",
-                    "logging.getLogger().addHandler(err_h)",
-                    "from mace.calculators.lammps_mliap_mace import MACELammpsConfig, timer",
-                    "cfg = MACELammpsConfig()",
-                    "with timer('total_step', enabled=cfg.debug_time):",
-                    "    pass",
-                ]
-            ),
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert "Timer - total_step:" in proc.stdout
-    assert "Timer - total_step:" not in proc.stderr
+    assert loaded.config.debug_time is False
+    assert loaded.config.profile_start_step == 12

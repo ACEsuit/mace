@@ -1,9 +1,8 @@
-import logging
 import os
 import sys
 import time
 from contextlib import contextmanager
-from typing import Dict, Optional, Tuple
+from typing import Dict, Tuple
 
 import numpy as np
 import torch
@@ -40,32 +39,6 @@ class MACELammpsConfig:
         )
 
 
-_LOGGER = logging.getLogger(__name__)
-_LOGGER.setLevel(logging.INFO)
-
-
-def _has_info_handler(logger: logging.Logger) -> bool:
-    current: Optional[logging.Logger] = logger
-    while current is not None:
-        if any(
-            not isinstance(h, logging.NullHandler) and h.level <= logging.INFO
-            for h in current.handlers
-        ):
-            return True
-        if not current.propagate:
-            break
-        current = current.parent
-    return False
-
-
-def _get_logger() -> logging.Logger:
-    if not _has_info_handler(_LOGGER):
-        handler = logging.StreamHandler(sys.stdout)
-        handler.setFormatter(logging.Formatter("%(message)s"))
-        _LOGGER.addHandler(handler)
-    return _LOGGER
-
-
 @contextmanager
 def timer(name: str, enabled: bool = True):
     """Context manager for timing code blocks."""
@@ -78,7 +51,9 @@ def timer(name: str, enabled: bool = True):
         yield
     finally:
         elapsed = time.perf_counter() - start
-        _get_logger().info(f"Timer - {name}: {elapsed*1000:.3f} ms")
+        # print, not logging: LAMMPS's embedded Python leaves the root logger
+        # at WARNING, which silently drops INFO records.
+        print(f"Timer - {name}: {elapsed*1000:.3f} ms", flush=True)
 
 
 @compile_mode("script")
@@ -166,6 +141,8 @@ class LAMMPS_MLIAP_MACE(MLIAPUnified):
         self.step = 0
 
     def __setstate__(self, state):
+        # LAMMPS unpickles the exported artifact without calling __init__, so
+        # read the MACE_* variables of the run, not those of the export.
         self.__dict__.update(state)
         self.config = MACELammpsConfig()
 
@@ -183,7 +160,7 @@ class LAMMPS_MLIAP_MACE(MLIAPUnified):
 
         self.device = device
         self.model = self.model.to(device)
-        _get_logger().info(f"MACE model initialized on device: {device}")
+        print(f"MACE model initialized on device: {device}", flush=True)
         self.initialized = True
 
     def _check_ghost_exchange_support(self, data):
@@ -303,13 +280,13 @@ class LAMMPS_MLIAP_MACE(MLIAPUnified):
             return
 
         if self.step == self.config.profile_start_step:
-            _get_logger().info(f"Starting CUDA profiler at step {self.step}")
+            print(f"Starting CUDA profiler at step {self.step}", flush=True)
             torch.cuda.profiler.start()
 
         if self.step == self.config.profile_end_step:
-            _get_logger().info(f"Stopping CUDA profiler at step {self.step}")
+            print(f"Stopping CUDA profiler at step {self.step}", flush=True)
             torch.cuda.profiler.stop()
-            _get_logger().info("Profiling complete. Exiting.")
+            print("Profiling complete. Exiting.", flush=True)
             sys.exit()
 
     def compute_descriptors(self, data):
