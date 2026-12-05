@@ -150,17 +150,18 @@ class MaceTorchSimModel(ModelInterface):
         available_heads = list(getattr(self.model, "heads", ["Default"]))
         self._head_index = self._resolve_head(head, available_heads)
 
-        if compile_mode is not None:
-            self._setup_compile(compile_mode)
-
-        for p in self.model.parameters():
-            p.requires_grad = False
-
+        # before compiling: torch.compile wraps the model, so isinstance fails after
         self._is_polar = isinstance(self.model, PolarMACE)
         if self._is_polar:
             self._density_dim = (
                 getattr(self.model, "atomic_multipoles_max_l", 0) + 1
             ) ** 2
+
+        if compile_mode is not None:
+            self._setup_compile(compile_mode)
+
+        for p in self.model.parameters():
+            p.requires_grad = False
 
         self.r_max = float(self.model.r_max)
         self.z_table = utils.AtomicNumberTable(
@@ -211,12 +212,15 @@ class MaceTorchSimModel(ModelInterface):
         import torch._dynamo as dynamo  # pylint: disable=unused-import  # noqa: F401
 
         from mace.tools.compile import (
+            check_inductor_cpu_scatter,
             configure_autograd_for_compile,
             disable_e3nn_codegen,
             prepare,
             simplify,
         )
         from mace.tools.scripts_utils import extract_config_mace_model, extract_model
+
+        check_inductor_cpu_scatter(self._device)
 
         if self._enable_oeq:
             # oeq ops are opaque to AOTAutograd; autograd.grad must run in eager

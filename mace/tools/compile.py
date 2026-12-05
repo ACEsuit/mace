@@ -1,17 +1,42 @@
 from contextlib import contextmanager
 from functools import wraps
-from typing import Callable, Tuple
+from typing import Callable, Tuple, Union
 
 try:
     import torch._dynamo as dynamo
 except ImportError:
     dynamo = None
+import torch
 from e3nn import get_optimization_defaults, set_optimization_defaults
 from torch import autograd, nn
 from torch.fx import symbolic_trace
 
 ModuleFactory = Callable[..., nn.Module]
 TypeTuple = Tuple[type, ...]
+
+
+def check_inductor_cpu_scatter(device: Union[str, torch.device]) -> None:
+    """Refuse Inductor compilation on CPU where it miscompiles MACE's forces.
+
+    Before torch 2.14, Inductor's multi-threaded CPU backend applies the inner loop
+    offset twice in vectorized 2D-tiled scatter-adds (pytorch/pytorch#191861). MACE
+    hits this in the backward of its edge gathers: forces come out wrong while
+    energies are exact (seen at 4e-2 eV/A for scalar-only models), and on x86 the
+    out-of-bounds writes can corrupt the heap. A single thread takes a non-atomic
+    path that is correct.
+    """
+    if torch.device(device).type != "cpu" or torch.get_num_threads() == 1:
+        return
+    version = tuple(
+        int(part) for part in torch.__version__.split("+")[0].split(".")[:2]
+    )
+    if version < (2, 14):
+        raise RuntimeError(
+            f"torch.compile on CPU with torch {torch.__version__} can give wrong "
+            "forces (pytorch/pytorch#191861, fixed in torch 2.14). Upgrade torch "
+            "to >= 2.14, call torch.set_num_threads(1) before building the model, "
+            "or run without compile_mode."
+        )
 
 
 def configure_autograd_for_compile(allow_autograd: bool = True) -> None:
