@@ -51,9 +51,13 @@ from typing import Any, Dict
 
 import numpy as np
 import torch
+
+# isort: off
+# run as a script, this must import mace (which allowlists slice) before e3nn
+from mace import modules
 from e3nn import o3
 
-from mace import modules
+# isort: on
 from mace.modules.extensions import MagneticScaleShiftMACE
 
 MODELS_DIR = Path(__file__).resolve().parent / "models"

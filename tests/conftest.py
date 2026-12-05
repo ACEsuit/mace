@@ -14,6 +14,11 @@ from ase.atoms import Atoms
 # test modules can import e3nn before mace.
 import mace  # noqa: F401  # pylint: disable=unused-import
 
+# torch's escape hatch would let every bare torch.load pass and hide load sites
+# that need weights_only=False
+if "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD" in os.environ:
+    raise RuntimeError("unset TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD to run the tests")
+
 # ---------------------------------------------------------------------------
 # Capability model
 #
