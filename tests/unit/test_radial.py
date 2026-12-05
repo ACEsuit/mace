@@ -169,7 +169,7 @@ def test_chebychev_reference_values_are_the_recurrence():
         assert_close(closed_form, expected, f"chebychev closed form at x={x}")
 
 
-def test_chebychev_basis_values_and_gradients(fp64):  # pylint: disable=unused-argument
+def test_chebychev_basis_values(fp64):  # pylint: disable=unused-argument
     basis = torch.jit.script(ChebychevBasis(r_max=BESSEL_R_MAX, num_basis=4))
     x = torch.tensor([[v] for v in CHEBYCHEV_REFERENCE], requires_grad=True)
     assert_close(basis(x), list(CHEBYCHEV_REFERENCE.values()), "chebychev")
