@@ -946,13 +946,9 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--amsgrad",
-        help=(
-            "Use the amsgrad variant of the optimizer (on by default). "
-            "Pass False to turn it off; the bare flag keeps it on."
-        ),
-        # `nargs="?"` so the bare `--amsgrad` of older scripts still parses,
-        # while `--amsgrad=False` and `amsgrad: false` in a YAML config can turn
-        # it off, which a `store_true` switch defaulting to True never could.
+        help="Use the amsgrad variant of the optimizer (default: True)",
+        # `nargs="?"` keeps the bare flag of older scripts meaning True, while
+        # `--amsgrad False` or `amsgrad: false` in a YAML config can turn it off.
         nargs="?",
         const=True,
         type=str2bool,
