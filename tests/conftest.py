@@ -59,7 +59,7 @@ def _lammps_available() -> bool:
 
 def _oeq_available() -> bool:
     # Real import: openequivariance refuses to import on a torch build without
-    # CUDA, HIP or XPU, which find_spec cannot see.
+    # CUDA, HIP or XPU, or one older than it supports, which find_spec can't see.
     try:
         import openequivariance  # noqa: F401  # pylint: disable=import-outside-toplevel,unused-import
 

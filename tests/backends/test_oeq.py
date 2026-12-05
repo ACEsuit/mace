@@ -17,7 +17,7 @@ from tests.helpers import OEQ_AVAILABLE
 
 @pytest.mark.oeq
 @pytest.mark.gpu
-@pytest.mark.skipif(not OEQ_AVAILABLE, reason="openequivariance not installed")
+@pytest.mark.skipif(not OEQ_AVAILABLE, reason="openequivariance unavailable")
 class TestOeq(BackendTestBase):
     @pytest.fixture
     def conversion_functions(self):

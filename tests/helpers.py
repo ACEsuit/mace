@@ -55,7 +55,7 @@ try:
 except (ImportError, ModuleNotFoundError):
     CUET_OPS_AVAILABLE = False
 
-from mace.modules.wrapper_ops import OEQ_AVAILABLE  # noqa: E402
+from mace.modules.wrapper_ops import OEQ_AVAILABLE
 
 try:
     import graph_longrange  # noqa: F401  # pylint: disable=unused-import

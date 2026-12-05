@@ -5,7 +5,6 @@ and checks forward (energy/forces/stress) and backward (all parameter grads)
 parity. Backend test classes (tests/backends/test_cueq.py, test_oeq.py)
 inherit from it and provide the conversion functions and device fixture.
 """
-
 # pylint: disable=wrong-import-position
 import os
 from typing import Any, Dict
@@ -31,7 +30,7 @@ try:
 except ImportError:
     CUET_AVAILABLE = False
 
-from mace.modules.wrapper_ops import OEQ_AVAILABLE  # noqa: E402
+from mace.modules.wrapper_ops import OEQ_AVAILABLE
 
 CUDA_AVAILABLE = torch.cuda.is_available()
 
@@ -217,3 +216,4 @@ class BackendTestBase:
             print_gradient_diff(
                 name_e3nn, p_e3nn, name_e3nn_back, p_e3nn_back, "Full circle"
             )
+

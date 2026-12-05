@@ -18,7 +18,10 @@ def run(
     return_model=True,
 ):
     if not OEQ_AVAILABLE:
-        raise ImportError(f"openequivariance is unavailable: {OEQ_UNAVAILABLE_REASON}")
+        raise ImportError(
+            "openequivariance is unavailable, so OEq acceleration cannot be used: "
+            f"{OEQ_UNAVAILABLE_REASON}"
+        )
     # Setup logging
 
     # Load original model
