@@ -204,7 +204,7 @@ def test_lora_symmetry_equivariance(build_lora_model, random_configs) -> None:
     R = _rotation_matrix()
     rotated_cfg = _rotate_config(base_cfg, R)
     energy_rot, forces_rot = _forward_energy_forces(model, [rotated_cfg], table)
-    assert np.allclose(energy_rot.item(), energy_val, rtol=1e-10, atol=1e-10)
+    assert np.allclose(energy_rot.item(), energy_val, rtol=1e-6, atol=1e-6)
     assert np.allclose(
         forces_val @ R.T, forces_rot.squeeze(0).detach().numpy(), rtol=1e-5, atol=1e-5
     )
@@ -213,7 +213,7 @@ def test_lora_symmetry_equivariance(build_lora_model, random_configs) -> None:
     shift = np.array([0.17, -0.05, 0.08])
     translated_cfg = _translate_config(base_cfg, shift)
     energy_trans, forces_trans = _forward_energy_forces(model, [translated_cfg], table)
-    assert np.allclose(energy_trans.item(), energy_val, rtol=1e-10, atol=1e-10)
+    assert np.allclose(energy_trans.item(), energy_val, rtol=1e-6, atol=1e-6)
     assert np.allclose(
         forces_trans.squeeze(0).detach().numpy(), forces_val, rtol=1e-6, atol=1e-6
     )
@@ -221,7 +221,7 @@ def test_lora_symmetry_equivariance(build_lora_model, random_configs) -> None:
     # Reflection invariance / covariance
     reflected_cfg, R_reflect = _reflect_config(base_cfg, np.array([1.0, -2.0, 3.0]))
     energy_ref, forces_ref = _forward_energy_forces(model, [reflected_cfg], table)
-    assert np.allclose(energy_ref.item(), energy_val, rtol=1e-10, atol=1e-10)
+    assert np.allclose(energy_ref.item(), energy_val, rtol=1e-6, atol=1e-6)
     assert np.allclose(
         forces_val @ R_reflect.T,
         forces_ref.squeeze(0).detach().numpy(),

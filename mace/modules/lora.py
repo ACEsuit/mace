@@ -66,41 +66,44 @@ class LoRAO3Linear(nn.Module):
 
         base_param = next(self.base.parameters())
         if _is_cuet_linear(self.base):
+            # match the base's layouts at the ends; the bottleneck stays mul_ir
             lora_irreps_cue = cue.Irreps(
                 self.base.irreps_in.irrep_class, str(self.lora_irreps)
             )
-            self.lora_A = cuet.Linear(
+
+            def cuet_linear(irreps_in, irreps_out, layout_in, layout_out):
+                return cuet.Linear(
+                    irreps_in,
+                    irreps_out,
+                    layout_in=layout_in,
+                    layout_out=layout_out,
+                    shared_weights=self.base.shared_weights,
+                    internal_weights=True,
+                    device=base_param.device,
+                    dtype=base_param.dtype,
+                    method=self.base.method,
+                )
+
+            self.lora_A = cuet_linear(
                 self.base.irreps_in,
                 lora_irreps_cue,
-                layout_in=self.base.transpose_in.source,
-                layout_out=cue.mul_ir,
-                shared_weights=self.base.shared_weights,
-                internal_weights=True,
-                device=base_param.device,
-                dtype=base_param.dtype,
-                method=self.base.method,
+                self.base.transpose_in.source,
+                cue.mul_ir,
             )
-            self.lora_B = cuet.Linear(
+            self.lora_B = cuet_linear(
                 lora_irreps_cue,
                 self.base.irreps_out,
-                layout_in=cue.mul_ir,
-                layout_out=self.base.transpose_out.target,
-                shared_weights=self.base.shared_weights,
-                internal_weights=True,
-                device=base_param.device,
-                dtype=base_param.dtype,
-                method=self.base.method,
+                cue.mul_ir,
+                self.base.transpose_out.target,
             )
         else:
             layer_type = type(self.base)
             self.lora_A = layer_type(
                 self.irreps_in, self.lora_irreps, internal_weights=True, biases=False
-            )
+            ).to(dtype=base_param.dtype, device=base_param.device)
             self.lora_B = layer_type(
                 self.lora_irreps, self.irreps_out, internal_weights=True, biases=False
-            )
-            self.lora_A.to(dtype=base_param.dtype, device=base_param.device)
-            self.lora_B.to(dtype=base_param.dtype, device=base_param.device)
+            ).to(dtype=base_param.dtype, device=base_param.device)
 
         # Cache for merged weight (used during inference)
         self._cached_merged_weight: torch.Tensor | None = None
@@ -205,7 +208,7 @@ class LoRAO3Linear(nn.Module):
         finally:
             self.base.weight.data = original_weight
 
-    def merge_into_base(self) -> o3.Linear:
+    def merge_into_base(self) -> nn.Module:
         """Permanently merge LoRA weights into base and return the base layer."""
         with torch.no_grad():
             self.base.weight.copy_(self.compute_merged_weight())
