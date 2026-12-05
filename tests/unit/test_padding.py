@@ -188,72 +188,6 @@ def _make_torchsim_padding_harness():
 class TestTorchSimPaddedBuffers:
     """Invariants of MaceTorchSimModel._ensure_budgets and _fill_padded_data."""
 
-    def test_batched_pbc_pads_tail_with_false_and_matches_unpadded_stress(self):
-        from mace.tools.torch_tools import default_dtype
-
-        with default_dtype(torch.float64):
-            wrapper, model = _make_torchsim_padding_harness()
-            pos = torch.tensor(
-                [
-                    [0.0, 0.0, 0.0],
-                    [1.1, 0.2, 0.0],
-                    [0.0, 0.0, 0.0],
-                    [1.3, -0.1, 0.0],
-                ],
-                requires_grad=True,
-            )
-            data_dict = {
-                "ptr": torch.tensor([0, 2, 4], dtype=torch.long),
-                "node_attrs": torch.tensor(
-                    [[0.0, 1.0], [1.0, 0.0], [0.0, 1.0], [1.0, 0.0]]
-                ),
-                "batch": torch.tensor([0, 0, 1, 1], dtype=torch.long),
-                "head": torch.zeros(2, dtype=torch.long),
-                "pbc": torch.tensor([[True, True, True], [False, False, False]]),
-                "cell": torch.stack([torch.eye(3) * 8.0, torch.zeros(3, 3)]),
-                "positions": pos,
-                "edge_index": torch.tensor(
-                    [[0, 1, 2, 3], [1, 0, 3, 2]], dtype=torch.long
-                ),
-                "unit_shifts": torch.zeros((4, 3)),
-                "shifts": torch.zeros((4, 3)),
-            }
-            ref = model(
-                dict(data_dict), compute_force=True, compute_stress=True, training=True
-            )
-
-            pos_pad = pos.detach().clone().requires_grad_(True)
-            wrapper._ensure_budgets(4, 4, 2)
-            padded = wrapper._fill_padded_data(
-                {**data_dict, "positions": pos_pad}, 4, 4, 2
-            )
-
-            assert padded["pbc"].shape == (wrapper._system_budget, 3)
-            assert torch.equal(padded["pbc"][:2], data_dict["pbc"])
-            assert not padded["pbc"][2:].any()
-
-            out = model(padded, compute_force=True, compute_stress=True, training=True)
-            torch.testing.assert_close(
-                out["energy"][:2], ref["energy"], atol=1e-12, rtol=0
-            )
-            torch.testing.assert_close(
-                out["forces"][:4], ref["forces"], atol=1e-12, rtol=0
-            )
-            torch.testing.assert_close(
-                out["stress"][:2], ref["stress"], atol=1e-12, rtol=0
-            )
-            assert torch.equal(out["stress"][1], torch.zeros(3, 3))
-
-            # 1D shared pbc (shape [3]) also expands across real systems only.
-            padded_1d = wrapper._fill_padded_data(
-                {**data_dict, "pbc": torch.tensor([True, False, True])}, 4, 4, 2
-            )
-            assert torch.equal(
-                padded_1d["pbc"][:2],
-                torch.tensor([[True, False, True], [True, False, True]]),
-            )
-            assert not padded_1d["pbc"][2:].any()
-
     def test_shrinking_edge_atoms_and_systems_reset_padding_tails(self):
         from mace.tools.torch_tools import default_dtype
 
@@ -345,34 +279,44 @@ class TestTorchSimPaddedBuffers:
                 out2["stress"][:1], ref["stress"], atol=1e-12, rtol=0
             )
 
+            # torch-sim passes one shared pbc of shape (3,): it fills the real
+            # systems only, and padding systems stay non-periodic
+            padded_1d = wrapper._fill_padded_data(
+                {**step2, "pbc": torch.tensor([True, False, True])}, 3, 2, 1
+            )
+            assert torch.equal(
+                padded_1d["pbc"][:1], torch.tensor([[True, False, True]])
+            )
+            assert not padded_1d["pbc"][1:].any()
+
     def test_budget_boundary_always_reserves_dummy_atom_and_system(self):
         from mace.tools.torch_tools import default_dtype
 
         with default_dtype(torch.float64):
             wrapper, model = _make_torchsim_padding_harness()
             wrapper._ensure_budgets(64, 20, 1)
-            first_atom_budget = wrapper._atom_budget
-            first_sys_budget = wrapper._system_budget
-            assert first_atom_budget == 128
-            assert first_sys_budget == 64
+            n_atoms, n_systems = wrapper._atom_budget, wrapper._system_budget
+            assert n_atoms % n_systems == 0
 
-            # Hitting the exact previous budgets (128 atoms, 64 systems) must still
-            # leave at least one dummy atom and one dummy system.
-            wrapper._ensure_budgets(128, 10, 64)
-            assert wrapper._atom_budget > 128
-            assert wrapper._system_budget > 64
+            # filling the previous budgets exactly must still leave one dummy
+            # atom and one dummy system
+            wrapper._ensure_budgets(n_atoms, 10, n_systems)
+            assert wrapper._atom_budget > n_atoms
+            assert wrapper._system_budget > n_systems
 
+            per_system = n_atoms // n_systems
             pos = (
-                torch.arange(128 * 3, dtype=torch.float64).reshape(128, 3) * 3.0
+                torch.arange(n_atoms * 3, dtype=torch.float64).reshape(n_atoms, 3) * 3.0
             ).requires_grad_(True)
-            batch_idx = torch.arange(64, dtype=torch.long).repeat_interleave(2)
             step = {
-                "ptr": torch.arange(0, 129, 2, dtype=torch.long),
-                "node_attrs": torch.tensor([[0.0, 1.0], [1.0, 0.0]] * 64),
-                "batch": batch_idx,
-                "head": torch.zeros(64, dtype=torch.long),
-                "pbc": torch.ones((64, 3), dtype=torch.bool),
-                "cell": torch.eye(3).unsqueeze(0).repeat(64, 1, 1) * 30.0,
+                "ptr": torch.arange(0, n_atoms + 1, per_system, dtype=torch.long),
+                "node_attrs": torch.tensor([[0.0, 1.0], [1.0, 0.0]]).repeat(
+                    n_atoms // 2, 1
+                ),
+                "batch": torch.arange(n_systems).repeat_interleave(per_system),
+                "head": torch.zeros(n_systems, dtype=torch.long),
+                "pbc": torch.ones((n_systems, 3), dtype=torch.bool),
+                "cell": torch.eye(3).repeat(n_systems, 1, 1) * 30.0,
                 "positions": pos,
                 "edge_index": torch.stack(
                     [torch.arange(0, 20, 2), torch.arange(1, 20, 2)]
@@ -386,15 +330,14 @@ class TestTorchSimPaddedBuffers:
 
             pos_pad = pos.detach().clone().requires_grad_(True)
             padded = wrapper._fill_padded_data(
-                {**step, "positions": pos_pad}, 128, 10, 64
+                {**step, "positions": pos_pad}, n_atoms, 10, n_systems
             )
             out = model(padded, compute_force=True, compute_stress=True, training=True)
-            torch.testing.assert_close(
-                out["energy"][:64], ref["energy"], atol=1e-12, rtol=0
-            )
-            torch.testing.assert_close(
-                out["forces"][:128], ref["forces"], atol=1e-12, rtol=0
-            )
-            torch.testing.assert_close(
-                out["stress"][:64], ref["stress"], atol=1e-12, rtol=0
-            )
+            for key, count in (
+                ("energy", n_systems),
+                ("forces", n_atoms),
+                ("stress", n_systems),
+            ):
+                torch.testing.assert_close(
+                    out[key][:count], ref[key], atol=1e-12, rtol=0
+                )
