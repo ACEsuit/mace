@@ -736,6 +736,19 @@ def test_use_edge_irreps_first_survives_the_checkpoint_config_round_trip():
     )
 
 
+@pytest.mark.parametrize("radial_type", ["bessel", "gaussian", "chebyshev"])
+def test_radial_basis_survives_the_checkpoint_config_round_trip(radial_type):
+    """`extract_config_mace_model` round-trips gaussian and chebyshev bases too."""
+    model = modules.ScaleShiftMACE(
+        **_energy_model_config(radial_type=radial_type, num_bessel=11)
+    )
+    extracted = tools.scripts_utils.extract_config_mace_model(model)
+    assert extracted["radial_type"] == radial_type
+    assert extracted["num_bessel"] == 11
+    # strict loading fails if any rebuilt weight has a different shape
+    modules.ScaleShiftMACE(**extracted).load_state_dict(model.state_dict())
+
+
 def test_non_linear_first_interaction_block_runs_and_is_equivariant():
     """`--interaction_first RealAgnosticResidualNonLinearInteractionBlock`:
     a gated non-linearity inside the first layer only."""
