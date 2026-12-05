@@ -25,6 +25,7 @@ from mace.tools.arg_parser import (
     read_yaml,
     str2bool,
 )
+from mace.tools.arg_parser_tools import check_args
 
 MINIMAL_ARGV = ["--name", "test_experiment"]
 
@@ -119,6 +120,26 @@ def test_stage_two_alias_maps_to_swa_dest():
         MINIMAL_ARGV + ["--swa_energy_weight", "88.0"]
     )
     assert args2.swa_energy_weight == 88.0
+
+
+@pytest.mark.parametrize(
+    "extra_argv, bad_flag",
+    [
+        ([], "--forces_weight=100.0"),
+        (["--forces_weight=0", "--stage_two"], "--stage_two_forces_weight=100.0"),
+        (["--forces_weight=0", "--stage_two", "--stage_two_forces_weight=0"], None),
+    ],
+)
+def test_disabled_forces_require_zero_force_weights(extra_argv, bad_flag):
+    """`--compute_forces=False` with a weighted force term fails before training."""
+    args = build_default_arg_parser().parse_args(
+        MINIMAL_ARGV + ["--compute_forces=False", *extra_argv]
+    )
+    if bad_flag is None:
+        check_args(args)
+    else:
+        with pytest.raises(ValueError, match=bad_flag):
+            check_args(args)
 
 
 # ---------------------------------------------------------------------------

@@ -196,9 +196,14 @@ def test_training_reduces_the_validation_loss_and_writes_a_model(
 @pytest.mark.parametrize("loss", ["weighted", "l1l2energyforces"])
 def test_energy_only_training_runs_through_stage_two(tmp_path, regression_set, loss):
     """`--compute_forces=False --forces_weight=0` fits energies alone."""
+    frames = ase.io.read(regression_set, index=":")
+    for atoms in frames:
+        del atoms.arrays["REF_forces"]
+    energies_only = tmp_path / "energies_only.xyz"
+    ase.io.write(energies_only, frames)
     params = base_training_params(
         tmp_path,
-        regression_set,
+        energies_only,
         loss=loss,
         forces_weight=0.0,
         compute_forces=False,
