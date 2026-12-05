@@ -57,10 +57,21 @@ def _lammps_available() -> bool:
         return False
 
 
+def _oeq_available() -> bool:
+    # Real import: openequivariance refuses to import on a torch build without
+    # CUDA, HIP or XPU, which find_spec cannot see.
+    try:
+        import openequivariance  # noqa: F401  # pylint: disable=import-outside-toplevel,unused-import
+
+        return True
+    except (ImportError, AssertionError, RuntimeError):
+        return False
+
+
 CAPABILITY_PROBES = {
     "gpu": _gpu_available,
     "cueq": lambda: _module_available("cuequivariance"),
-    "oeq": lambda: _module_available("openequivariance"),
+    "oeq": _oeq_available,
     "polar": lambda: _module_available("graph_longrange"),
     "les": lambda: _module_available("les"),
     "magnetic": lambda: _module_available("sphericart"),

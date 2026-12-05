@@ -6,7 +6,7 @@ import os
 
 import torch
 
-from mace.modules.wrapper_ops import CuEquivarianceConfig, OEQConfig
+from mace.modules.wrapper_ops import OEQ_AVAILABLE, CuEquivarianceConfig, OEQConfig
 from mace.tools import deprecation
 from mace.tools.scripts_utils import extract_config_mace_model
 from mace.tools.torch_tools import restores_default_dtype
@@ -17,19 +17,6 @@ try:
     CUEQ_AVAILABLE = True
 except (ImportError, ModuleNotFoundError):
     CUEQ_AVAILABLE = False
-
-try:
-    import openequivariance as _oeq  # noqa: F401
-
-    OEQ_AVAILABLE = True
-except ImportError:
-    OEQ_AVAILABLE = False
-except AssertionError as exc:
-    if "Only CUDA and HIP backends are supported" in str(exc):
-        # continue w/o if using CPU torch
-        OEQ_AVAILABLE = False
-    else:
-        raise
 
 
 @restores_default_dtype

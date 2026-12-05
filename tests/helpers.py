@@ -59,7 +59,7 @@ try:
     import openequivariance as oeq  # noqa: F401  # pylint: disable=unused-import
 
     OEQ_AVAILABLE = True
-except ImportError:
+except (ImportError, AssertionError, RuntimeError):  # see mace/modules/wrapper_ops.py
     OEQ_AVAILABLE = False
 
 try:
