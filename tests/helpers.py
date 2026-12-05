@@ -55,12 +55,7 @@ try:
 except (ImportError, ModuleNotFoundError):
     CUET_OPS_AVAILABLE = False
 
-try:
-    import openequivariance as oeq  # noqa: F401  # pylint: disable=unused-import
-
-    OEQ_AVAILABLE = True
-except ImportError:
-    OEQ_AVAILABLE = False
+from mace.modules.wrapper_ops import OEQ_AVAILABLE
 
 try:
     import graph_longrange  # noqa: F401  # pylint: disable=unused-import

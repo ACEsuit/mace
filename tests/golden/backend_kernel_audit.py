@@ -203,9 +203,7 @@ def _oeq_conv_site(index: int, interaction: Any) -> _SiteDraft:
     if not _from_package(conv, _PACKAGE_PREFIX[OEQ]):
         draft.complaints.append(
             f"conv_tp is {qualname(conv)}, not an OpenEquivariance module: "
-            "this model was never converted, or the conversion fell back to "
-            "e3nn because openequivariance was not importable (OEQConfig "
-            "silently sets enabled=False in that case)"
+            "this model was never converted to OpenEquivariance"
         )
         return draft
     if not hasattr(interaction, "conv_fusion"):

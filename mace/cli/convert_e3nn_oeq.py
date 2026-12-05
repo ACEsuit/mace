@@ -4,7 +4,7 @@ import os
 
 import torch
 
-from mace.modules.wrapper_ops import OEQConfig
+from mace.modules.wrapper_ops import OEQ_AVAILABLE, OEQ_UNAVAILABLE_REASON, OEQConfig
 from mace.tools import deprecation
 from mace.tools.scripts_utils import extract_config_mace_model
 from mace.tools.torch_tools import restores_default_dtype
@@ -17,6 +17,11 @@ def run(
     device="cpu",
     return_model=True,
 ):
+    if not OEQ_AVAILABLE:
+        raise ImportError(
+            "openequivariance is unavailable, so OEq acceleration cannot be used: "
+            f"{OEQ_UNAVAILABLE_REASON}"
+        )
     # Setup logging
 
     # Load original model

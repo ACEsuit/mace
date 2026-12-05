@@ -47,7 +47,7 @@ class TestCueq(BackendTestBase):
             marks=[
                 pytest.mark.oeq,
                 pytest.mark.skipif(
-                    not OEQ_AVAILABLE, reason="openequivariance not installed"
+                    not OEQ_AVAILABLE, reason="openequivariance unavailable"
                 ),
             ],
         ),

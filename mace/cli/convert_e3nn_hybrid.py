@@ -6,7 +6,12 @@ import os
 
 import torch
 
-from mace.modules.wrapper_ops import CuEquivarianceConfig, OEQConfig
+from mace.modules.wrapper_ops import (
+    OEQ_AVAILABLE,
+    OEQ_UNAVAILABLE_REASON,
+    CuEquivarianceConfig,
+    OEQConfig,
+)
 from mace.tools import deprecation
 from mace.tools.scripts_utils import extract_config_mace_model
 from mace.tools.torch_tools import restores_default_dtype
@@ -17,13 +22,6 @@ try:
     CUEQ_AVAILABLE = True
 except (ImportError, ModuleNotFoundError):
     CUEQ_AVAILABLE = False
-
-try:
-    import openequivariance as _oeq  # noqa: F401
-
-    OEQ_AVAILABLE = True
-except ImportError:
-    OEQ_AVAILABLE = False
 
 
 @restores_default_dtype
@@ -36,7 +34,9 @@ def run(
     if not CUEQ_AVAILABLE:
         raise ImportError("cuequivariance is required for hybrid conversion")
     if not OEQ_AVAILABLE:
-        raise ImportError("openequivariance is required for hybrid conversion")
+        raise ImportError(
+            f"openequivariance is required for hybrid conversion: {OEQ_UNAVAILABLE_REASON}"
+        )
 
     if isinstance(input_model, str):
         source_model = torch.load(input_model, map_location=device)
