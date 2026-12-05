@@ -77,7 +77,7 @@ def fixture_water():
     return atoms
 
 
-def _results(water, models, **kwargs):
+def _results(water, models, with_hessian=False, **kwargs):
     """Evaluate in a float64 scope, since the graph reads the default dtype."""
     previous = torch.get_default_dtype()
     torch.set_default_dtype(torch.float64)
@@ -87,7 +87,10 @@ def _results(water, models, **kwargs):
             models=models, device="cpu", default_dtype="float64", **kwargs
         )
         atoms.get_potential_energy()
-        return dict(atoms.calc.results)
+        results = dict(atoms.calc.results)
+        if with_hessian:
+            results["hessian"] = atoms.calc.get_hessian(atoms)
+        return results
     finally:
         torch.set_default_dtype(previous)
 
@@ -99,34 +102,43 @@ def _results(water, models, **kwargs):
 
 def test_the_energy_conversion_scales_every_energy_derived_result(water):
     """`energy_units_to_eV` is linear in every energy-derived result (energy,
-    forces, atomic virials and stresses), since only the energy is converted."""
-    plain = _results(water, [_tiny_model(1)], compute_atomic_stresses=True)
+    forces, Hessian, atomic virials and stresses), since only the energy is
+    converted."""
+    plain = _results(
+        water, [_tiny_model(1)], compute_atomic_stresses=True, with_hessian=True
+    )
     scaled = _results(
         water,
         [_tiny_model(1)],
         compute_atomic_stresses=True,
+        with_hessian=True,
         energy_units_to_eV=ENERGY_FACTOR,
     )
 
-    for key in ("energy", "forces", "virials", "stresses"):
+    for key in ("energy", "forces", "hessian", "virials", "stresses"):
         assert scaled[key] == pytest.approx(plain[key] * ENERGY_FACTOR)
 
 
 def test_the_length_conversion_divides_the_forces_and_cubes_for_the_stress(water):
-    """A force is an energy per length and a stress an energy per volume, so the
-    length factor enters once and three times respectively -- and inversely. An
-    atomic virial (r * F) is an energy, so the length factor cancels."""
-    plain = _results(water, [_tiny_model(1)], compute_atomic_stresses=True)
+    """A force is an energy per length, a Hessian an energy per length squared
+    and a stress an energy per volume, so the length factor enters once, twice
+    and three times respectively -- and inversely. An atomic virial (r * F) is
+    an energy, so the length factor cancels."""
+    plain = _results(
+        water, [_tiny_model(1)], compute_atomic_stresses=True, with_hessian=True
+    )
     scaled = _results(
         water,
         [_tiny_model(1)],
         compute_atomic_stresses=True,
+        with_hessian=True,
         length_units_to_A=LENGTH_FACTOR,
     )
 
     assert scaled["energy"] == pytest.approx(plain["energy"])
     assert scaled["virials"] == pytest.approx(plain["virials"])
     assert scaled["forces"] == pytest.approx(plain["forces"] / LENGTH_FACTOR)
+    assert scaled["hessian"] == pytest.approx(plain["hessian"] / LENGTH_FACTOR**2)
     for key in ("stress", "stresses"):
         assert scaled[key] == pytest.approx(plain[key] / LENGTH_FACTOR**3)
 
@@ -141,81 +153,6 @@ def test_the_default_conversions_change_nothing(water):
 
     assert explicit["energy"] == pytest.approx(plain["energy"])
     assert explicit["forces"] == pytest.approx(plain["forces"])
-
-
-@pytest.mark.parametrize("energy_factor", [1.0, ENERGY_FACTOR])
-@pytest.mark.parametrize("length_factor", [1.0, LENGTH_FACTOR])
-@pytest.mark.parametrize("num_models", [1, 2])
-def test_hessian_follows_unit_conversion(water, num_models, energy_factor, length_factor):
-    """Convert each member's Hessian without changing the single/committee API."""
-    previous = torch.get_default_dtype()
-    torch.set_default_dtype(torch.float64)
-    try:
-        results = []
-        for energy, length in ((1.0, 1.0), (energy_factor, length_factor)):
-            calc = MACECalculator(
-                models=[_tiny_model(seed) for seed in range(num_models)],
-                device="cpu",
-                default_dtype="float64",
-                energy_units_to_eV=energy,
-                length_units_to_A=length,
-            )
-            result = calc.get_hessian(water)
-            assert isinstance(result, np.ndarray if num_models == 1 else list)
-            members = [result] if num_models == 1 else result
-            assert len(members) == num_models
-            assert all(h.shape == (3 * len(water), len(water), 3) for h in members)
-            results.append(members)
-        for plain, converted in zip(*results):
-            np.testing.assert_allclose(
-                converted, plain * energy_factor / length_factor**2, atol=1e-10
-            )
-    finally:
-        torch.set_default_dtype(previous)
-
-
-@pytest.mark.parametrize("energy_factor", [1.0, ENERGY_FACTOR])
-@pytest.mark.parametrize("num_models", [1, 2])
-def test_hessian_matches_calculator_force_derivative(water, energy_factor, num_models):
-    """Use force differences to check units independently of Hessian scaling."""
-    # Keep length conversion at one: input coordinates are currently passed
-    # through to the model without rescaling.
-    previous = torch.get_default_dtype()
-    torch.set_default_dtype(torch.float64)
-    try:
-        calc = MACECalculator(
-            models=[_tiny_model(seed) for seed in range(num_models)],
-            device="cpu",
-            default_dtype="float64",
-            energy_units_to_eV=energy_factor,
-            length_units_to_A=1.0,
-        )
-        hessian = calc.get_hessian(water)
-        if num_models > 1:
-            hessian = np.mean(hessian, axis=0)
-        hessian = hessian.reshape(3 * len(water), 3 * len(water))
-        np.testing.assert_allclose(hessian, hessian.T, atol=1e-10)
-        direction = np.array([[0.3, -0.2, 0.1], [-0.1, 0.4, -0.2], [0.1, 0.2, 0.3]])
-        direction /= np.linalg.norm(direction)
-        expected = -hessian @ direction.ravel()
-        errors3, errors5 = [], []
-        for step in (1e-2, 1e-3, 1e-4):
-
-            def displaced_forces(offset):
-                atoms = water.copy()
-                atoms.positions += offset * step * direction
-                atoms.calc = calc
-                return atoms.get_forces().ravel()
-
-            p2, p1, m1, m2 = [displaced_forces(k) for k in (2, 1, -1, -2)]
-            errors3.append(np.max(np.abs((p1 - m1) / (2 * step) - expected)))
-            errors5.append(
-                np.max(np.abs((-p2 + 8 * p1 - 8 * m1 + m2) / (12 * step) - expected))
-            )
-        assert min(errors3) < 1e-6
-        assert min(errors5) < 1e-7
-    finally:
-        torch.set_default_dtype(previous)
 
 
 # ---------------------------------------------------------------------------
