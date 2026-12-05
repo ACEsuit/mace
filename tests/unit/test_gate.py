@@ -10,7 +10,7 @@ import torch
 from e3nn import nn as e3nn_nn
 from e3nn import o3
 
-from mace.modules.gate import GatedEquivariantBlock  # noqa: E402
+from mace.modules.gate import GatedEquivariantBlock
 
 # ---------------------------------------------------------------------------
 # Irreps configurations matching MACE usage patterns

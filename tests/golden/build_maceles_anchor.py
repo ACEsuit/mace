@@ -52,6 +52,7 @@ from mace import modules
 from e3nn import o3
 
 # isort: on
+
 from mace.tools.arg_parser import read_yaml
 
 GOLDEN_ROOT = Path(__file__).resolve().parent
