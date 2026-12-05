@@ -181,8 +181,14 @@ def test_dipole_mace():
     )
 
 
-def test_dipole_polar_mace():
-    # create dipole MACE model
+@pytest.mark.parametrize(
+    "use_polarizability,legacy_readout",
+    [(True, False), (False, False), (False, True)],
+    ids=["polar", "dipole-only", "legacy-dipole-only"],
+)
+def test_dipole_polar_mace(use_polarizability, legacy_readout):
+    """Dipoles must come from the l=1 channels with or without polarizability
+    (#1844), and from old 4-channel [charge, dipole] readouts."""
     model_config = dict(
         r_max=5,
         num_bessel=8,
@@ -204,8 +210,14 @@ def test_dipole_polar_mace():
         atomic_numbers=table.zs,
         correlation=3,
         radial_type="gaussian",
+        use_polarizability=use_polarizability,
     )
     model = modules.AtomicDielectricMACE(**model_config)
+    if legacy_readout:
+        model.readouts = torch.nn.ModuleList(
+            o3.Linear(model_config["hidden_irreps"], o3.Irreps("1x0e + 1x1o"))
+            for _ in model.readouts
+        )
 
     atomic_data = data.AtomicData.from_config(config, z_table=table, cutoff=3.0)
     atomic_data2 = data.AtomicData.from_config(
@@ -229,66 +241,21 @@ def test_dipole_polar_mace():
         np.array(rot @ output["dipole"][0].detach().numpy()),
         output["dipole"][1].detach().numpy(),
     )
-    # sanity check of polarizability being the right shape
-    assert (
-        output["polarizability"][0].unsqueeze(0).shape
-        == atomic_data.polarizability.shape
-    )
-    # test equivariance of output polarizability
-    assert np.allclose(
-        np.array(rot @ output["polarizability"][0].detach().numpy() @ rot.T),
-        output["polarizability"][1].detach().numpy(),
-        rtol=1e-5,
-        atol=1e-6,
-    )
-
-
-def test_dipole_polar_mace_without_polarizability():
-    """Regression test for #1844: dipole slice must preserve SO(3) equivariance
-    even when AtomicDielectricMACE is constructed with use_polarizability=False."""
-    model_config = dict(
-        r_max=5,
-        num_bessel=8,
-        num_polynomial_cutoff=5,
-        max_ell=2,
-        interaction_cls=modules.interaction_classes[
-            "RealAgnosticResidualInteractionBlock"
-        ],
-        interaction_cls_first=modules.interaction_classes[
-            "RealAgnosticResidualInteractionBlock"
-        ],
-        num_interactions=2,
-        num_elements=2,
-        hidden_irreps=o3.Irreps("16x0e + 16x1o + 16x2e"),
-        MLP_irreps=o3.Irreps("16x0e + 16x1o + 16x2e"),
-        gate=torch.nn.functional.silu,
-        atomic_energies=None,
-        avg_num_neighbors=3,
-        atomic_numbers=table.zs,
-        correlation=3,
-        radial_type="gaussian",
-        use_polarizability=False,
-    )
-    model = modules.AtomicDielectricMACE(**model_config)
-    atomic_data = data.AtomicData.from_config(config, z_table=table, cutoff=3.0)
-    atomic_data2 = data.AtomicData.from_config(
-        config_rotated, z_table=table, cutoff=3.0
-    )
-    data_loader = torch_geometric.dataloader.DataLoader(
-        dataset=[atomic_data, atomic_data2],
-        batch_size=2,
-        shuffle=False,
-        drop_last=False,
-    )
-    batch = next(iter(data_loader))
-    output = model(batch, training=False)
-    assert output["polarizability"] is None
-    assert np.allclose(
-        np.array(rot @ output["dipole"][0].detach().numpy()),
-        output["dipole"][1].detach().numpy(),
-        rtol=1e-5,
-        atol=1e-6,
-    )
+    if use_polarizability:
+        # sanity check of polarizability being the right shape
+        assert (
+            output["polarizability"][0].unsqueeze(0).shape
+            == atomic_data.polarizability.shape
+        )
+        # test equivariance of output polarizability
+        assert np.allclose(
+            np.array(rot @ output["polarizability"][0].detach().numpy() @ rot.T),
+            output["polarizability"][1].detach().numpy(),
+            rtol=1e-5,
+            atol=1e-6,
+        )
+    else:
+        assert output["polarizability"] is None
 
 
 def test_energy_dipole_mace():
