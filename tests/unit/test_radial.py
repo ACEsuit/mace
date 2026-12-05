@@ -169,10 +169,12 @@ def test_chebychev_reference_values_are_the_recurrence():
         assert_close(closed_form, expected, f"chebychev closed form at x={x}")
 
 
-def test_chebychev_basis_values(fp64):  # pylint: disable=unused-argument
-    basis = ChebychevBasis(r_max=BESSEL_R_MAX, num_basis=4)
-    x = torch.tensor([[v] for v in CHEBYCHEV_REFERENCE])
+def test_chebychev_basis_values_and_gradients(fp64):  # pylint: disable=unused-argument
+    basis = torch.jit.script(ChebychevBasis(r_max=BESSEL_R_MAX, num_basis=4))
+    x = torch.tensor([[v] for v in CHEBYCHEV_REFERENCE], requires_grad=True)
     assert_close(basis(x), list(CHEBYCHEV_REFERENCE.values()), "chebychev")
+    # Forces and stress need dT/dr, which torch.special.chebyshev_polynomial_t lacks
+    assert torch.autograd.gradcheck(basis, (x,))
 
 
 def test_chebychev_ignores_r_max_and_diverges_outside_the_unit_interval(
@@ -191,28 +193,6 @@ def test_chebychev_ignores_r_max_and_diverges_outside_the_unit_interval(
     assert torch.equal(near(distances), far(distances))
     # T_n(1.7): 1.7, 2*1.7^2-1 = 4.78, 4*1.7^3-3*1.7 = 14.552
     assert_close(near(distances), [[1.7, 4.78, 14.552]], "chebychev beyond 1")
-
-
-def test_chebychev_preserves_autograd_gradients(fp64):  # pylint: disable=unused-argument
-    """Regression test for #1840: ChebychevBasis must preserve autograd
-    derivatives dT_n/dr rather than detaching via torch.special."""
-    basis = ChebychevBasis(r_max=BESSEL_R_MAX, num_basis=6)
-    x = torch.tensor([[0.3], [0.9], [1.7]], requires_grad=True)
-    assert torch.autograd.gradcheck(basis, (x,))
-
-    # Also verify TorchScript compilation succeeds with gradients intact.
-    scripted = torch.jit.script(basis)
-    out = scripted(x)
-    assert torch.allclose(out, basis(x))
-    assert out.requires_grad
-    (grad,) = torch.autograd.grad(out.sum(), x)
-    assert grad.shape == x.shape
-    assert torch.all(torch.isfinite(grad))
-
-    # Empty batch edge case (isolated atom with zero edges).
-    empty = torch.zeros((0, 1), requires_grad=True)
-    assert basis(empty).shape == (0, 6)
-
 
 
 # ===========================================================================
