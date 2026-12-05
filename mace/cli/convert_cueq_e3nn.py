@@ -9,7 +9,7 @@ import torch
 # isort: off
 # run as a file, this must import mace (which allowlists slice) before e3nn
 import mace  # noqa: F401  # pylint: disable=unused-import
-from e3nn import o3
+from e3nn import o3  # pylint: disable=wrong-import-order
 
 # isort: on
 
