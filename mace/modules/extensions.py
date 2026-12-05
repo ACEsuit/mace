@@ -32,6 +32,7 @@ from mace.modules.blocks import (
 )
 from mace.modules.embeddings import GenericJointEmbedding
 from mace.modules.models import ScaleShiftMACE
+from mace.modules.utils import compute_polarizability as _compute_polarizability
 from mace.modules.utils import (
     compute_total_charge_dipole_permuted,
     get_atomic_virials_stresses,
@@ -43,6 +44,10 @@ from mace.modules.wrapper_ops import (
     CuEquivarianceConfig,
     OEQConfig,
     TransposeIrrepsLayoutWrapper,
+)
+from mace.tools.polar_conversion import (
+    ensure_polar_compatibility,
+    validate_pbc_handling,
 )
 from mace.tools.scatter import scatter_mean, scatter_sum
 from mace.tools.torch_tools import spherical_to_cartesian
@@ -275,7 +280,7 @@ class MACELES(ScaleShiftMACE):
                         _copy_mace_readout(readout, cueq_config=cueq_config)
                     )
 
-    def forward(
+    def forward(  # pylint: disable=arguments-renamed
         self,
         data: Dict[str, torch.Tensor],
         training: bool = False,
@@ -664,6 +669,12 @@ def _permute_to_e3nn_convention(x: torch.Tensor) -> torch.Tensor:
 
 @compile_mode("script")
 class PolarMACE(ScaleShiftMACE):
+    """Polarizable MACE with long-range electrostatics.
+
+    Optional pair repulsion contributes to the scaled short-range interaction
+    energy and its force and stress derivatives, as in ScaleShiftMACE.
+    """
+
     def __init__(
         self,
         kspace_cutoff_factor: float = 1.5,
@@ -681,12 +692,13 @@ class PolarMACE(ScaleShiftMACE):
         field_norm_factor: Optional[float] = 0.02,
         fixedpoint_update_config: Optional[Dict[str, Any]] = None,
         field_readout_config: Optional[Dict[str, Any]] = None,
+        pbc_handling: str = "auto",
         **kwargs,
     ):
         if not GRAPH_LONGRANGE_AVAILABLE:
             raise ImportError(
-                "Cannot import 'graph_longrange'. Please install graph_electrostatics "
-                "from https://github.com/WillBaldwin0/graph_electrostatics."
+                "Cannot import 'graph_longrange'. Install it with "
+                "`pip install mace-torch[polar]`."
             )
         try:
             hidden_irreps: o3.Irreps = kwargs["hidden_irreps"]
@@ -822,6 +834,7 @@ class PolarMACE(ScaleShiftMACE):
             include_self_interaction=field_si,
             quadrupole_feature_corrections=quadrupole_feature_corrections,
             integral_normalization="receiver",
+            pbc_handling=pbc_handling,
         )
         field_layout_target = (
             cueq_config.layout_str
@@ -940,7 +953,9 @@ class PolarMACE(ScaleShiftMACE):
             density_smearing_width=atomic_multipoles_smearing_width,
             kspace_cutoff=float(kspace_cutoff),
             include_self_interaction=include_electrostatic_self_interaction,
+            pbc_handling=pbc_handling,
         )
+        self.set_electrostatic_pbcs(pbc_handling)
         self.return_electrostatic_potentials = return_electrostatic_potentials
         self.layer_feature_mixer = MultiLayerFeatureMixer(
             node_feats_irreps=hidden_irreps,
@@ -948,7 +963,25 @@ class PolarMACE(ScaleShiftMACE):
             cueq_config=cueq_config,
         )
 
-    def forward(
+    def __setstate__(self, state):
+        """Restore whole-model pickles, repairing known legacy electrostatic state."""
+        super().__setstate__(state)
+        ensure_polar_compatibility(self)
+
+    def set_electrostatic_pbcs(self, pbc_handling: str) -> None:
+        """Select the same electrostatic evaluator for features and energy.
+
+        ``auto`` preserves legacy batch dispatch. Use ``realspace`` for open
+        molecules, ``pbc`` for bulk, and ``slab`` for z-normal TTF slabs.
+        Explicit modes must match the input geometry; callers validate PBCs.
+        """
+        validate_pbc_handling(pbc_handling)
+        self.electric_potential_descriptor.set_pbc_handling(pbc_handling)
+        self.coulomb_energy.set_pbc_handling(pbc_handling)
+        self.pbc_handling = pbc_handling
+        self.electric_potential_descriptor.static_quantities = None
+
+    def forward(  # pylint: disable=arguments-renamed
         self,
         data: Dict[str, torch.Tensor],
         training: bool = False,
@@ -960,14 +993,15 @@ class PolarMACE(ScaleShiftMACE):
         compute_edge_forces: bool = False,
         compute_atomic_stresses: bool = False,
         lammps_mliap: bool = False,
-        use_pbc_evaluator: bool = False,
         fermi_level: Optional[torch.Tensor] = None,
         external_field: Optional[torch.Tensor] = None,
+        compute_polarizability: bool = False,
+        polarizability_method: str = "dipole",
     ) -> Dict[str, Optional[torch.Tensor]]:
         if not GRAPH_LONGRANGE_AVAILABLE:
             raise ImportError(
-                "Cannot import 'graph_longrange'. Please install graph_electrostatics "
-                "from https://github.com/WillBaldwin0/graph_electrostatics."
+                "Cannot import 'graph_longrange'. Install it with "
+                "`pip install mace-torch[polar]`."
             )
         ctx = prepare_graph(
             data,
@@ -991,10 +1025,30 @@ class PolarMACE(ScaleShiftMACE):
         lammps_natoms = interaction_kwargs.lammps_natoms
         lammps_class = interaction_kwargs.lammps_class
 
+        # prepare_graph retains the original position leaf in ctx for forces,
+        # but puts affinely strained positions in data for the local graph.
+        # Use that same geometry for every long-range contribution. Deriving
+        # reciprocal cell and volume from the strained cell lets autograd add
+        # the cell virial through the existing displacement derivative.
+        long_range_positions = data["positions"]
+        long_range_cell = cell.view(-1, 3, 3)
+        long_range_rcell = data["rcell"].view(-1, 3, 3)
+        long_range_volume = data["volume"]
+        if compute_virials or compute_stress or compute_displacement:
+            assert displacement is not None
+            strain = 0.5 * (displacement + displacement.transpose(-1, -2))
+            long_range_cell = long_range_cell + torch.matmul(long_range_cell, strain)
+            long_range_rcell = (
+                2 * torch.pi * torch.linalg.inv_ex(long_range_cell.transpose(-1, -2))[0]
+            )
+            long_range_volume = torch.linalg.det(long_range_cell).abs()
+
         if fermi_level is None:
             fermi_level = data["fermi_level"]
         if external_field is None:
             external_field = data["external_field"]
+        if compute_polarizability and not external_field.requires_grad:
+            external_field = external_field.clone().requires_grad_(True)
         external_potential = torch.hstack(
             (torch.zeros_like(fermi_level).unsqueeze(-1), external_field)
         )
@@ -1021,7 +1075,7 @@ class PolarMACE(ScaleShiftMACE):
         else:
             pair_node_energy = torch.zeros_like(node_e0)
 
-        node_es_list: List[torch.Tensor] = []
+        node_es_list: List[torch.Tensor] = [pair_node_energy]
         node_feats_list: List[torch.Tensor] = []
         spin_charge_density = torch.zeros(
             (data["batch"].size(-1), self.charges_irreps.dim),
@@ -1067,27 +1121,36 @@ class PolarMACE(ScaleShiftMACE):
         node_inter_es = self.scale_shift(node_inter_es, node_heads)
         inter_e = scatter_sum(node_inter_es, data["batch"], dim=-1, dim_size=num_graphs)
 
-        # Build k-grid
-        (
-            k_vectors,
-            kv_norms_squared,
-            k_vectors_batch,
-            k_vectors_0mask,
-        ) = compute_k_vectors_flat(
-            self.kspace_cutoff, cell.view(-1, 3, 3), data["rcell"].view(-1, 3, 3)
-        )
+        # Only the compatibility mode inspects tensor PBCs for dispatch.
+        realspace = self.pbc_handling == "realspace"
+        if self.pbc_handling == "auto":
+            realspace = not bool(torch.any(pbc))
+        if realspace:
+            k_vectors = positions.new_empty((0, 3))
+            kv_norms_squared = positions.new_empty((0,))
+            k_vectors_batch = data["batch"].new_empty((0,))
+            k_vectors_0mask = positions.new_empty((0,))
+        else:
+            (
+                k_vectors,
+                kv_norms_squared,
+                k_vectors_batch,
+                k_vectors_0mask,
+            ) = compute_k_vectors_flat(
+                self.kspace_cutoff, long_range_cell, long_range_rcell
+            )
 
         field_feature_cache = self.electric_potential_descriptor.precompute_geometry(
             k_vectors=k_vectors,
             k_norm2=kv_norms_squared,
             k_vector_batch=k_vectors_batch,
             k0_mask=k_vectors_0mask,
-            node_positions=positions,
+            node_positions=long_range_positions,
             batch=data["batch"],
-            volume=data["volume"],
+            volume=long_range_volume,
             pbc=data["pbc"].view(-1, 3),
-            force_pbc_evaluator=use_pbc_evaluator,
         )
+        self.electric_potential_descriptor.static_quantities = None
 
         # SCF fixed point
         features_mixed = self.layer_feature_mixer(torch.stack(node_feats_list, dim=0))
@@ -1143,13 +1206,11 @@ class PolarMACE(ScaleShiftMACE):
                 source_feats_beta = charges_to_mul_ir(source_feats_beta)
             field_feats_alpha = self.electric_potential_descriptor.forward_dynamic(
                 cache=field_feature_cache,
-                source_feats=source_feats_alpha.unsqueeze(-2),
-                pbc=data["pbc"].view(-1, 3),
+                source_feats=source_feats_alpha,
             )
             field_feats_beta = self.electric_potential_descriptor.forward_dynamic(
                 cache=field_feature_cache,
-                source_feats=source_feats_beta.unsqueeze(-2),
-                pbc=data["pbc"].view(-1, 3),
+                source_feats=source_feats_beta,
             )
             field_from_mul_ir = getattr(self, "_field_from_mul_ir", None)
             if field_from_mul_ir is not None:
@@ -1159,14 +1220,14 @@ class PolarMACE(ScaleShiftMACE):
 
             # Add external field contribution and subtract barycenter for gauge invariance
             barycenter = scatter_mean(
-                src=safe_double(positions),
+                src=safe_double(long_range_positions),
                 index=data["batch"],
                 dim=0,
                 dim_size=num_graphs,
             ).to(positions.dtype)
             half_external_field = 0.5 * self.external_field_contribution(
                 data["batch"],
-                positions - barycenter[data["batch"], :],
+                long_range_positions - barycenter[data["batch"], :],
                 external_potential,
             )
             field_feats_alpha = (
@@ -1270,7 +1331,7 @@ class PolarMACE(ScaleShiftMACE):
             else spin_charge_density
         )
         total_charge, total_dipole = compute_total_charge_dipole_permuted(
-            charge_density_mul_ir, positions, data["batch"], num_graphs
+            charge_density_mul_ir, long_range_positions, data["batch"], num_graphs
         )
         electro_energy = self.coulomb_energy(
             k_vectors=k_vectors,
@@ -1278,17 +1339,30 @@ class PolarMACE(ScaleShiftMACE):
             k_vector_batch=k_vectors_batch,
             k0_mask=k_vectors_0mask,
             source_feats=charge_density_mul_ir,
-            node_positions=positions,
+            node_positions=long_range_positions,
             batch=data["batch"],
-            volume=data["volume"],
+            volume=long_range_volume,
             pbc=data["pbc"].view(-1, 3),
-            force_pbc_evaluator=use_pbc_evaluator,
         )
         total_energy = (
             total_energy
             + electro_energy
             + torch.sum(external_potential[:, 1:] * total_dipole, dim=-1)
         )
+
+        # Before get_outputs, which frees the graph unless training.
+        # "dipole": alpha = -d(dipole)/d(external_field), one autograd pass.
+        # "energy": alpha = -d2(energy)/d(external_field)2, two passes; also
+        # yields dipole_from_energy. See mace.modules.utils.compute_polarizability.
+        polarizability: Optional[torch.Tensor] = None
+        dipole_from_energy: Optional[torch.Tensor] = None
+        if compute_polarizability:
+            polarizability, dipole_from_energy = _compute_polarizability(
+                energy=total_energy,
+                dipole=total_dipole,
+                external_field=external_field,
+                method=polarizability_method,
+            )
 
         forces, virials, stress, hessian, edge_forces, _ = get_outputs(
             energy=total_energy,
@@ -1344,6 +1418,8 @@ class PolarMACE(ScaleShiftMACE):
             "charges": charge_density_mul_ir[:, 0],
             "spins": spin_density_mul_ir[:, 0],
             "dipole": total_dipole,
+            "polarizability": polarizability,
+            "dipole_from_energy": dipole_from_energy,
             "total_charge": total_charge,
             "electrostatic_energy": electro_energy,
             "electron_energy": le_total,
@@ -1453,7 +1529,7 @@ class MagneticMACE(torch.nn.Module):
         correlation: Union[int, List[int]],
         gate: Optional[Callable],
         pair_repulsion: bool = False,
-        apply_cutoff: bool = True,
+        apply_cutoff: bool = False,
         use_reduced_cg: bool = True,
         use_so3: bool = False,
         use_agnostic_product: bool = False,
@@ -1493,7 +1569,10 @@ class MagneticMACE(torch.nn.Module):
             correlation = [correlation] * num_interactions
 
         self.lammps_mliap = lammps_mliap
-        self.apply_cutoff = apply_cutoff
+        # Accepted because the shared model config passes it. The envelope is
+        # applied in the magnetic interaction blocks, never in the radial basis.
+        del apply_cutoff
+        self.apply_cutoff = False
         self.edge_irreps = edge_irreps
         self.use_reduced_cg = use_reduced_cg
         self.use_agnostic_product = use_agnostic_product
@@ -1532,6 +1611,7 @@ class MagneticMACE(torch.nn.Module):
             num_polynomial_cutoff=num_polynomial_cutoff,
             radial_type=radial_type,
             distance_transform=distance_transform,
+            apply_cutoff=self.apply_cutoff,  # applied in the magnetic interactions
         )
         edge_feats_irreps = o3.Irreps(f"{self.radial_embedding.out_dim}x0e")
         if pair_repulsion:
@@ -1806,9 +1886,12 @@ class MagneticScaleShiftMACE(MagneticMACE):
             shifts=data["shifts"],
         )
         edge_attrs = self.spherical_harmonics(vectors)
-        edge_feats, _ = self.radial_embedding(
+        edge_feats, cutoff = self.radial_embedding(
             lengths, data["node_attrs"], data["edge_index"], self.atomic_numbers
         )
+        # The radial basis is built with apply_cutoff=False, so it returns the
+        # envelope for the interaction blocks to apply.
+        assert cutoff is not None
         if hasattr(self, "pair_repulsion"):
             pair_node_energy = self.pair_repulsion_fn(
                 lengths, data["node_attrs"], data["edge_index"], self.atomic_numbers
@@ -1859,6 +1942,7 @@ class MagneticScaleShiftMACE(MagneticMACE):
                 edge_index=data["edge_index"],
                 magmom_node_inv_feats=magmom_node_feats,
                 magmom_node_attrs=magmom_node_attrs,
+                cutoff=cutoff,
             )
 
             node_feats = product(
