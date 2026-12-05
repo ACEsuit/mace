@@ -582,6 +582,20 @@ def test_weighted_energy_forces_l1l2_loss():
     assert loss_w(ref, pred).item() == pytest.approx(3.0 + 1.0)
 
 
+@pytest.mark.parametrize(
+    "loss_cls", [WeightedEnergyForcesLoss, WeightedEnergyForcesL1L2Loss]
+)
+def test_energy_only_losses_accept_missing_forces_only_at_zero_weight(loss_cls):
+    """With `--compute_forces=False` the force term is dropped, unless weighted."""
+    ref = make_ref(num_atoms_per_graph=(2,), energy=torch.tensor([10.0]))
+    pred = {**clone_pred(ref), "energy": torch.tensor([12.0]), "forces": None}
+    # energy: dev 2.0 over 2 atoms -> 1.0 in both the squared and the L1 form
+    loss = loss_cls(energy_weight=2.0, forces_weight=0.0)
+    assert loss(ref, pred).item() == pytest.approx(2.0)
+    with pytest.raises(ValueError, match="forces_weight must be zero"):
+        loss_cls(energy_weight=2.0, forces_weight=1.0)(ref, pred)
+
+
 # ---------------------------------------------------------------------------
 # repr smoke: weights render in __repr__ for logging
 # ---------------------------------------------------------------------------
