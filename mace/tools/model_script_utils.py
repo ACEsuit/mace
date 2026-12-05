@@ -137,6 +137,15 @@ def configure_model(
         elif args.model in ("MACE", "ScaleShiftMACE"):
             args.model = "FoundationMACE"
         model_config_foundation["heads"] = heads
+        # A MACELES model keeps the foundation's LES settings; --les_arguments
+        # overrides only the keys it sets
+        if args.model != "FoundationMACELES":
+            model_config_foundation.pop("les_arguments", None)
+        elif args.les_arguments is not None:
+            model_config_foundation["les_arguments"] = {
+                **model_config_foundation.get("les_arguments", {}),
+                **args.les_arguments,
+            }
         model_config = model_config_foundation
 
         logging.info("Model configuration extracted from foundation model")
@@ -377,10 +386,7 @@ def _build_model(
     if args.model == "FoundationMACELES":
         from mace.modules.extensions import MACELES
 
-        return MACELES(
-            les_arguments=args.les_arguments,
-            **model_config_foundation,
-        )
+        return MACELES(**model_config_foundation)
     if args.model == "ScaleShiftBOTNet":
         # say it is deprecated
         raise RuntimeError("ScaleShiftBOTNet is deprecated, use MACE instead")
