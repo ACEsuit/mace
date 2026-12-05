@@ -21,6 +21,7 @@ from tests.helpers import (
     GRAPH_LONGRANGE_AVAILABLE,
     TORCHSIM_AVAILABLE,
     run_mace_train,
+    safe_cpu_inductor,
 )
 
 if TORCHSIM_AVAILABLE:
@@ -295,21 +296,17 @@ def test_mace_torchsim_no_stress(trained_model_path, water_sim_state):
 
 
 @pytest.fixture
-def inductor_safe_threads():
-    """Run single-threaded where mace.tools.compile.check_inductor_cpu_scatter
-    would refuse to compile on CPU (torch < 2.14, pytorch/pytorch#191861)."""
-    from mace.tools.compile import check_inductor_cpu_scatter
-
-    threads = torch.get_num_threads()
-    try:
-        check_inductor_cpu_scatter(DEVICE)
-    except RuntimeError:
-        torch.set_num_threads(1)
-    yield
-    torch.set_num_threads(threads)
+def cpu_inductor(request):
+    """Make CPU Inductor tests safe to run, see tests.helpers.safe_cpu_inductor."""
+    callspec = getattr(request.node, "callspec", None)
+    if callspec is not None and callspec.params.get("compile_mode", "default") is None:
+        yield
+        return
+    with safe_cpu_inductor():
+        yield
 
 
-@pytest.mark.usefixtures("inductor_safe_threads")
+@pytest.mark.usefixtures("cpu_inductor")
 def test_mace_torchsim_compiled_batched_and_shrinking_edges(
     trained_model_path, mace_model, water_batched_sim_state
 ):
@@ -552,7 +549,7 @@ def test_polar_torchsim_batched_with_extras(
 @pytest.mark.polar
 @pytest.mark.skipif(not GRAPH_LONGRANGE_AVAILABLE, reason="graph_longrange missing")
 @pytest.mark.parametrize("compile_mode", [None, "default"])
-@pytest.mark.usefixtures("inductor_safe_threads")
+@pytest.mark.usefixtures("cpu_inductor")
 def test_polar_model_is_detected_with_and_without_compile(compile_mode):
     """PolarMACE is detected as polar even once torch.compile has wrapped it."""
     from mace.calculators.mace_torchsim import MaceTorchSimModel

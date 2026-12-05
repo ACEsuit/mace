@@ -13,6 +13,7 @@ from mace import data, modules, tools
 from mace.modules.wrapper_ops import CuEquivarianceConfig
 from mace.tools import compile as mace_compile
 from mace.tools import torch_geometric
+from tests.helpers import safe_cpu_inductor
 
 table = tools.AtomicNumberTable([6])
 atomic_energies = np.array([1.0], dtype=float)
@@ -107,17 +108,15 @@ def time_func(func: Callable):
     return wrapper
 
 
-@pytest.fixture(autouse=True)
-def single_thread_on_buggy_inductor():
-    """Run single-threaded where mace.tools.compile.check_inductor_cpu_scatter
-    would refuse to compile on CPU (torch < 2.14, pytorch/pytorch#191861)."""
-    threads = torch.get_num_threads()
-    try:
-        mace_compile.check_inductor_cpu_scatter("cpu")
-    except RuntimeError:
-        torch.set_num_threads(1)
-    yield
-    torch.set_num_threads(threads)
+@pytest.fixture
+def cpu_inductor(request):
+    """Make CPU Inductor tests safe to run, see tests.helpers.safe_cpu_inductor."""
+    callspec = getattr(request.node, "callspec", None)
+    if callspec is not None and callspec.params.get("device", "cpu") != "cpu":
+        yield
+        return
+    with safe_cpu_inductor():
+        yield
 
 
 @pytest.fixture(params=[torch.float32, torch.float64], ids=["fp32", "fp64"])
@@ -142,6 +141,7 @@ def run_compiled(model, *args, **kwargs):
 # skip if on windows
 @pytest.mark.skipif(os.name == "nt", reason="Not supported on Windows")
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+@pytest.mark.usefixtures("cpu_inductor")
 def test_mace(device, default_dtype):  # pylint: disable=W0621
     print(f"using default dtype = {default_dtype}")
     if device == "cuda" and not torch.cuda.is_available():
@@ -163,6 +163,7 @@ def test_mace(device, default_dtype):  # pylint: disable=W0621
 
 @pytest.mark.skipif(os.name == "nt", reason="Not supported on Windows")
 @pytest.mark.parametrize("hidden_irreps", ["32x0e", "32x0e + 32x1o"])
+@pytest.mark.usefixtures("cpu_inductor")
 def test_compiled_forces_match_eager(hidden_irreps):
     """Compiled forces match eager to fp64 precision, scalar-only models included."""
     with tools.torch_tools.default_dtype(torch.float64):
@@ -186,6 +187,7 @@ def test_compiled_forces_match_eager(hidden_irreps):
 
 @pytest.mark.skipif(os.name == "nt", reason="Not supported on Windows")
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+@pytest.mark.usefixtures("cpu_inductor")
 def test_mace_compile_stress(device, default_dtype):  # pylint: disable=W0621
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip(reason="cuda is not available")
@@ -283,21 +285,24 @@ def test_graph_breaks(device):
     [
         ("2.13.0", 2, "cpu", True),
         ("2.5.1+cpu", 4, torch.device("cpu"), True),
+        ("2.6.0", 1, "cpu", True),
         ("2.13.0", 1, "cpu", False),
+        ("2.7.0", 1, "cpu", False),
+        ("2.6.0", 4, "cuda", False),
         ("2.13.0", 2, "cuda:0", False),
         ("2.14.0", 2, "cpu", False),
         ("2.15.0.dev20261001", 2, "cpu", False),
     ],
 )
-def test_check_inductor_cpu_scatter(monkeypatch, version, threads, device, refuses):
-    """Multi-threaded CPU compile is refused only on torch < 2.14."""
+def test_check_inductor_cpu(monkeypatch, version, threads, device, refuses):
+    """CPU compile is refused below torch 2.7, and multi-threaded below 2.14."""
     monkeypatch.setattr(torch, "__version__", version)
     monkeypatch.setattr(torch, "get_num_threads", lambda: threads)
     if refuses:
-        with pytest.raises(RuntimeError, match="pytorch/pytorch#191861"):
-            mace_compile.check_inductor_cpu_scatter(device)
+        with pytest.raises(RuntimeError, match="torch.compile on CPU"):
+            mace_compile.check_inductor_cpu(device)
     else:
-        mace_compile.check_inductor_cpu_scatter(device)
+        mace_compile.check_inductor_cpu(device)
 
 
 def test_calculator_refuses_buggy_cpu_compile(monkeypatch):

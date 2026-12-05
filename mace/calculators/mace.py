@@ -26,7 +26,7 @@ from mace.modules.models import ScaleShiftMACE
 from mace.modules.utils import extract_invariant
 from mace.tools import torch_geometric, torch_tools, utils
 from mace.tools.compile import (
-    check_inductor_cpu_scatter,
+    check_inductor_cpu,
     configure_autograd_for_compile,
     disable_e3nn_codegen,
     prepare,
@@ -429,7 +429,7 @@ class MACECalculator(Calculator):
         self.use_compile = False
         if compile_mode is not None:
             logging.info(f"Torch compile is enabled with mode: {compile_mode}")
-            check_inductor_cpu_scatter(device)
+            check_inductor_cpu(device)
             try:
                 dynamo = torch._dynamo
             except AttributeError:
@@ -1289,7 +1289,7 @@ class MagneticMACECalculator(Calculator):
 
         if compile_mode is not None:
             logging.info(f"Torch compile is enabled with mode: {compile_mode}")
-            check_inductor_cpu_scatter(device)
+            check_inductor_cpu(device)
             self.models = [
                 torch.compile(
                     prepare(extract_model)(model=model, map_location=device),

@@ -15,22 +15,30 @@ ModuleFactory = Callable[..., nn.Module]
 TypeTuple = Tuple[type, ...]
 
 
-def check_inductor_cpu_scatter(device: Union[str, torch.device]) -> None:
-    """Refuse Inductor compilation on CPU where it miscompiles MACE's forces.
+def check_inductor_cpu(device: Union[str, torch.device]) -> None:
+    """Refuse Inductor compilation on CPU where it miscompiles MACE.
 
-    Before torch 2.14, Inductor's multi-threaded CPU backend applies the inner loop
-    offset twice in vectorized 2D-tiled scatter-adds (pytorch/pytorch#191861). MACE
-    hits this in the backward of its edge gathers: forces come out wrong while
-    energies are exact (seen at 4e-2 eV/A for scalar-only models), and on x86 the
-    out-of-bounds writes can corrupt the heap. A single thread takes a non-atomic
-    path that is correct.
+    Measured against eager on a rattled structure:
+    - torch < 2.7: energies off by ~10 eV even with one thread, and scalar-only
+      models fail to compile.
+    - torch < 2.14 with more than one thread: Inductor applies the inner loop
+      offset twice in vectorized 2D-tiled scatter-adds (pytorch/pytorch#191861),
+      which MACE hits in the backward of its edge gathers. Forces come out wrong
+      (4e-2 eV/A for scalar-only models) while energies stay exact, and on x86 the
+      out-of-bounds writes can corrupt the heap.
     """
-    if torch.device(device).type != "cpu" or torch.get_num_threads() == 1:
+    if torch.device(device).type != "cpu":
         return
     version = tuple(
         int(part) for part in torch.__version__.split("+")[0].split(".")[:2]
     )
-    if version < (2, 14):
+    if version < (2, 7):
+        raise RuntimeError(
+            f"torch.compile on CPU with torch {torch.__version__} gives wrong "
+            "energies and forces. Upgrade torch to >= 2.14, or run without "
+            "compile_mode."
+        )
+    if version < (2, 14) and torch.get_num_threads() > 1:
         raise RuntimeError(
             f"torch.compile on CPU with torch {torch.__version__} can give wrong "
             "forces (pytorch/pytorch#191861, fixed in torch 2.14). Upgrade torch "
