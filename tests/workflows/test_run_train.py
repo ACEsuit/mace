@@ -666,6 +666,52 @@ def test_run_train_multihead_replay_custom_finetuning(
 
 @pytest.mark.cueq
 @pytest.mark.skipif(not CUET_AVAILABLE, reason="cuequivariance not installed")
+def test_run_train_cueq_lora_saves_the_trained_adapters(tmp_path, fitting_configs):
+    """LoRA training with cueq exports a model that matches its last checkpoint."""
+    from mace.cli.convert_e3nn_cueq import run as run_e3nn_to_cueq
+    from mace.modules.lora import inject_LoRAs
+
+    torch.set_default_dtype(torch.float64)
+    ase.io.write(tmp_path / "fit.xyz", fitting_configs)
+    mace_params = base_mace_params()
+    mace_params.pop("swa", None)
+    mace_params.pop("start_swa", None)
+    mace_params.update(
+        checkpoints_dir=str(tmp_path),
+        model_dir=str(tmp_path),
+        train_file=tmp_path / "fit.xyz",
+        enable_cueq=True,
+        default_dtype="float64",
+        lora=True,
+        lora_rank=2,
+        lr=0.05,
+    )
+    run_mace_train(mace_params)
+
+    saved = torch.load(tmp_path / "MACE.model", weights_only=False)
+    (ckpt_path,) = tmp_path.glob("*.pt")
+    checkpoint = torch.load(ckpt_path, weights_only=False)["model"]
+    # the checkpoint holds the cueq model with unmerged adapters, so it must load
+    # strictly into the saved model converted back the same way
+    rebuilt = inject_LoRAs(run_e3nn_to_cueq(saved, device="cpu"), rank=2, alpha=1)
+    rebuilt.load_state_dict(checkpoint, strict=True)
+    lora_b = [val for key, val in checkpoint.items() if "lora_B" in key]
+    assert lora_b and any(val.abs().max() > 0 for val in lora_b)
+
+    energies = {}
+    for name, model in {"saved": saved, "rebuilt": rebuilt}.items():
+        calc = MACECalculator(models=model, device="cpu")
+        energies[name] = []
+        for atoms in fitting_configs[2:]:
+            atoms.calc = calc
+            energies[name].append(atoms.get_potential_energy())
+    np.testing.assert_allclose(
+        energies["saved"], energies["rebuilt"], rtol=1e-10, atol=1e-10
+    )
+
+
+@pytest.mark.cueq
+@pytest.mark.skipif(not CUET_AVAILABLE, reason="cuequivariance not installed")
 def test_run_train_cueq(tmp_path, fitting_configs):
     torch.set_default_dtype(torch.float64)
     ase.io.write(tmp_path / "fit.xyz", fitting_configs)
