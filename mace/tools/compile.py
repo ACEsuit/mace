@@ -1,17 +1,50 @@
 from contextlib import contextmanager
 from functools import wraps
-from typing import Callable, Tuple
+from typing import Callable, Tuple, Union
 
 try:
     import torch._dynamo as dynamo
 except ImportError:
     dynamo = None
+import torch
 from e3nn import get_optimization_defaults, set_optimization_defaults
 from torch import autograd, nn
 from torch.fx import symbolic_trace
 
 ModuleFactory = Callable[..., nn.Module]
 TypeTuple = Tuple[type, ...]
+
+
+def check_inductor_cpu(device: Union[str, torch.device]) -> None:
+    """Refuse Inductor compilation on CPU where it miscompiles MACE.
+
+    Measured against eager on a rattled structure:
+    - torch < 2.7: energies off by ~10 eV even with one thread, and scalar-only
+      models fail to compile.
+    - torch < 2.14 with more than one thread: Inductor applies the inner loop
+      offset twice in vectorized 2D-tiled scatter-adds (pytorch/pytorch#191861),
+      which MACE hits in the backward of its edge gathers. Forces come out wrong
+      (4e-2 eV/A for scalar-only models) while energies stay exact, and on x86 the
+      out-of-bounds writes can corrupt the heap.
+    """
+    if torch.device(device).type != "cpu":
+        return
+    version = tuple(
+        int(part) for part in torch.__version__.split("+")[0].split(".")[:2]
+    )
+    if version < (2, 7):
+        raise RuntimeError(
+            f"torch.compile on CPU with torch {torch.__version__} gives wrong "
+            "energies and forces. Upgrade torch to >= 2.14, or run without "
+            "compile_mode."
+        )
+    if version < (2, 14) and torch.get_num_threads() > 1:
+        raise RuntimeError(
+            f"torch.compile on CPU with torch {torch.__version__} can give wrong "
+            "forces (pytorch/pytorch#191861, fixed in torch 2.14). Upgrade torch "
+            "to >= 2.14, call torch.set_num_threads(1) before building the model, "
+            "or run without compile_mode."
+        )
 
 
 def configure_autograd_for_compile(allow_autograd: bool = True) -> None:

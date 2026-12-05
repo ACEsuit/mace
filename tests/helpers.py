@@ -20,6 +20,7 @@ in ``tests/conftest.py``.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 import subprocess
@@ -244,3 +245,30 @@ def destroy_process_group() -> None:
     del group
     torch.distributed.destroy_process_group()
     del backends
+
+
+@contextlib.contextmanager
+def safe_cpu_inductor():
+    """Drop to one thread where mace.tools.compile.check_inductor_cpu refuses
+    multi-threaded CPU compilation, and skip where it refuses CPU compilation
+    with any thread count (torch < 2.7)."""
+    import pytest  # pylint: disable=import-outside-toplevel
+
+    from mace.tools.compile import (  # pylint: disable=import-outside-toplevel
+        check_inductor_cpu,
+    )
+
+    threads = torch.get_num_threads()
+    try:
+        check_inductor_cpu("cpu")
+    except RuntimeError:
+        torch.set_num_threads(1)
+        try:
+            check_inductor_cpu("cpu")
+        except RuntimeError as exc:
+            torch.set_num_threads(threads)
+            pytest.skip(str(exc))
+    try:
+        yield
+    finally:
+        torch.set_num_threads(threads)
