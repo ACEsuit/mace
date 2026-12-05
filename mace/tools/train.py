@@ -213,9 +213,9 @@ def train(
         )
     valid_loss = valid_loss_head  # consider only the last head for the checkpoint
 
-    # variable used for broadcast by rank == 0 if epoch loop is exited early, e.g. patience
-    exit_now = torch.zeros(1, device=device) if distributed else None
-    epoch_tensor = (
+    # Rank 0 alone decides on early stopping and on jumping to Stage Two, by moving
+    # its epoch, and broadcasts the epoch so every rank follows it
+    rank0_epoch = (
         torch.zeros(1, dtype=torch.long, device=device) if distributed else None
     )
 
@@ -320,18 +320,6 @@ def train(
             if rank == 0:
                 if valid_loss >= lowest_loss:
                     patience_counter += 1
-                    if patience_counter >= patience:
-                        if swa is not None and epoch < swa.start:
-                            logging.info(
-                                f"Stopping optimization after {patience_counter} epochs without improvement and starting Stage Two"
-                            )
-                            epoch = swa.start
-                        else:
-                            logging.info(
-                                f"Stopping optimization after {patience_counter} epochs without improvement"
-                            )
-                            if exit_now is not None:
-                                exit_now.fill_(1)
                     if save_all_checkpoints:
                         param_context = (
                             ema.average_parameters()
@@ -344,6 +332,17 @@ def train(
                                 epochs=epoch,
                                 keep_last=True,
                             )
+                    if patience_counter >= patience:
+                        if swa is not None and epoch < swa.start:
+                            logging.info(
+                                f"Stopping optimization after {patience_counter} epochs without improvement and starting Stage Two"
+                            )
+                            epoch = swa.start
+                        else:
+                            logging.info(
+                                f"Stopping optimization after {patience_counter} epochs without improvement"
+                            )
+                            epoch = max_num_epochs
                 else:
                     lowest_loss = valid_loss
                     patience_counter = 0
@@ -357,16 +356,10 @@ def train(
                             keep_last=keep_last,
                         )
                         keep_last = False or save_all_checkpoints
-        if distributed:
-            torch.distributed.barrier()
-        if exit_now is not None:
-            torch.distributed.broadcast(exit_now, src=0)
-            if exit_now == 1:
-                break
-        if epoch_tensor is not None:
-            epoch_tensor.fill_(epoch)
-            torch.distributed.broadcast(epoch_tensor, src=0)
-            epoch = int(epoch_tensor.item())
+        if rank0_epoch is not None:
+            rank0_epoch.fill_(epoch)
+            torch.distributed.broadcast(rank0_epoch, src=0)
+            epoch = int(rank0_epoch)
 
         epoch += 1
 
