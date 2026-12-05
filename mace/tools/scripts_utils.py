@@ -227,6 +227,37 @@ def print_git_commit():
         return "None"
 
 
+def extract_les_arguments(model: torch.nn.Module) -> Dict[str, Any]:
+    """Recover a MACELES model's les_arguments, which its state dict doesn't hold."""
+    # Les stores each setting under its argument name
+    les_arguments = {
+        name: value
+        for name, value in vars(model.les).items()
+        if not name.startswith("_") and name != "training"
+    }
+    # Older checkpoints lack some of these attributes
+    for name, attribute in (
+        ("compute_bec", "compute_bec"),
+        ("bec_output_index", "bec_output_index"),
+        ("use_dipole", "use_dipoles"),
+        ("use_quad", "use_quads"),
+        ("use_induced_charge", "use_induced_charges"),
+        ("use_induced_dipole", "use_induced_dipoles"),
+        ("use_anisotropic_polarizability", "use_anisotropic_polarizability"),
+        ("alpha_irreps", "alpha_irreps"),
+        ("alpha_1o_nonlinear_readout", "alpha_1o_nonlinear_readout"),
+        ("alpha_1o_linear_w_pos", "alpha_1o_linear_w_pos"),
+        ("make_alpha_positive", "make_alpha_positive"),
+        ("make_kappa_positive", "make_kappa_positive"),
+    ):
+        if hasattr(model, attribute):
+            les_arguments[name] = getattr(model, attribute)
+    # MACELES.forward uses 1.0 for models saved without these scales
+    for name in ("output_scale", "kappa_scale", "alpha_scale"):
+        les_arguments[name] = getattr(model, f"les_{name}", 1.0)
+    return les_arguments
+
+
 def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
     if model.__class__.__name__ not in [
         "ScaleShiftMACE",
@@ -345,6 +376,8 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
         config["atomic_inter_shift"] = shift.cpu().numpy()
     if model.__class__.__name__ in ["ScaleShiftMACE", "MACELES"]:
         config["MLP_irreps"] = o3.Irreps(f"{mlp_scalars_per_head}x0e")
+    if model.__class__.__name__ == "MACELES":
+        config["les_arguments"] = extract_les_arguments(model)
     if model.__class__.__name__ == "AtomicDielectricMACE":
         config["use_polarizability"] = model.use_polarizability
         config["only_dipole"] = False  # model.only_dipole
