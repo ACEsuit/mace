@@ -664,7 +664,7 @@ class MACELoss(Metric):
             self.E_computed += filter_nonzero_weight(
                 batch, self.delta_es, batch.weight, batch.energy_weight
             )
-            _ = filter_nonzero_weight(
+            filter_nonzero_weight(
                 batch, self.delta_es_per_atom, batch.weight, batch.energy_weight
             )
         if output.get("forces") is not None and batch.forces is not None:
@@ -677,6 +677,9 @@ class MACELoss(Metric):
                 batch.forces_weight,
                 spread_atoms=True,
             )
+            filter_nonzero_weight(
+                batch, self.fs, batch.weight, batch.forces_weight, spread_atoms=True
+            )
 
         if output.get("magforces") is not None and batch.magforces is not None:
             self.MagFs.append(batch.magforces)
@@ -684,6 +687,13 @@ class MACELoss(Metric):
             self.MagFs_computed += filter_nonzero_weight(
                 batch,
                 self.delta_MagFs,
+                batch.weight,
+                batch.magforces_weight,
+                spread_atoms=True,
+            )
+            filter_nonzero_weight(
+                batch,
+                self.MagFs,
                 batch.weight,
                 batch.magforces_weight,
                 spread_atoms=True,
@@ -702,7 +712,7 @@ class MACELoss(Metric):
             self.virials_computed += filter_nonzero_weight(
                 batch, self.delta_virials, batch.weight, batch.virials_weight
             )
-            _ = filter_nonzero_weight(
+            filter_nonzero_weight(
                 batch, self.delta_virials_per_atom, batch.weight, batch.virials_weight
             )
         if output.get("dipole") is not None and batch.dipole is not None:
@@ -719,7 +729,14 @@ class MACELoss(Metric):
                 batch.dipole_weight,
                 spread_quantity_vector=False,
             )
-            _ = filter_nonzero_weight(
+            filter_nonzero_weight(
+                batch,
+                self.mus,
+                batch.weight,
+                batch.dipole_weight,
+                spread_quantity_vector=False,
+            )
+            filter_nonzero_weight(
                 batch,
                 self.delta_mus_per_atom,
                 batch.weight,
@@ -744,7 +761,7 @@ class MACELoss(Metric):
                 batch.polarizability_weight,
                 spread_quantity_vector=False,
             )
-            _ = filter_nonzero_weight(
+            filter_nonzero_weight(
                 batch,
                 self.delta_polarizability_per_atom,
                 batch.weight,
