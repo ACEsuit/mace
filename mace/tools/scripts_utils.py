@@ -310,7 +310,7 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
         correlation = model.products[0].symmetric_contractions.contraction_degree
     config = {
         "r_max": model.r_max.item(),
-        "num_bessel": len(model.radial_embedding.bessel_fn.bessel_weights),
+        "num_bessel": model.radial_embedding.out_dim,
         "num_polynomial_cutoff": model.radial_embedding.cutoff_fn.p.item(),
         "max_ell": model.spherical_harmonics._lmax,  # pylint: disable=protected-access
         "interaction_cls": model.interactions[-1].__class__,
@@ -424,7 +424,8 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
 
 def extract_load(f: str, map_location: str = "cpu") -> torch.nn.Module:
     return extract_model(
-        torch.load(f=f, map_location=map_location), map_location=map_location
+        torch.load(f=f, map_location=map_location, weights_only=False),
+        map_location=map_location,
     )
 
 
@@ -1043,6 +1044,13 @@ def get_params_options(
         "joint_embedding",
         "embedding_readout",
         "les_readouts",
+        "les_u_readouts",
+        "les_quad_1o_readouts",
+        "les_quad_2e_readouts",
+        "les_alpha_readouts",
+        "les_alpha_1o_readouts",
+        "les_alpha_2e_readouts",
+        "les_kappa_readouts",
         "les",
         "lr_source_maps",
         "fukui_source_map",
@@ -1050,6 +1058,12 @@ def get_params_options(
         "local_electron_energy",
         "layer_feature_mixer",
     ]
+    group_names = ["embedding", "interactions", "products", "readouts"]
+    known_factors = {
+        f"{name}_lr_factor" for name in group_names + optional_submodule_names
+    }
+    if unknown := sorted(set(lr_params_factors) - known_factors):
+        raise ValueError(f"unknown --lr_params_factors keys {unknown}")
     for submodule_name in optional_submodule_names:
         submodule = getattr(model, submodule_name, None)
         if submodule is None:
@@ -1062,6 +1076,8 @@ def get_params_options(
                 "name": submodule_name,
                 "params": submodule_parameters,
                 "weight_decay": 0.0,
+                "lr": lr_params_factors.get(f"{submodule_name}_lr_factor", 1.0)
+                * args.lr,
             }
         )
 

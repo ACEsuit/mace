@@ -711,29 +711,25 @@ def test_use_edge_irreps_first_narrows_the_first_interaction_block():
     plain_off = modules.ScaleShiftMACE(
         **_energy_model_config(use_edge_irreps_first=False)
     )
-    assert (
-        plain_on.interactions[0].edge_irreps == plain_off.interactions[0].edge_irreps
-    )
+    assert plain_on.interactions[0].edge_irreps == plain_off.interactions[0].edge_irreps
 
 
-def test_use_edge_irreps_first_survives_the_checkpoint_config_round_trip():
-    """The flag is stored on the model and re-emitted by
-    `extract_config_mace_model`, which is what every conversion CLI rebuilds
-    from. If it were dropped there, a converted model would silently get a
-    wider first layer and the weights would not fit."""
+@pytest.mark.parametrize("radial_type", ["bessel", "gaussian", "chebyshev"])
+def test_model_survives_the_checkpoint_config_round_trip(radial_type):
+    """Every conversion CLI rebuilds from `extract_config_mace_model`, so the
+    rebuilt model must take the original weights."""
     model = modules.ScaleShiftMACE(
         **_energy_model_config(
-            edge_irreps=o3.Irreps("8x0e + 8x1o"), use_edge_irreps_first=True
+            edge_irreps=o3.Irreps("8x0e + 8x1o"),
+            use_edge_irreps_first=True,
+            radial_type=radial_type,
+            num_bessel=11,
         )
     )
-    assert model.use_edge_irreps_first is True
-    extracted = tools.scripts_utils.extract_config_mace_model(model)
-    assert extracted["use_edge_irreps_first"] is True
-    rebuilt = modules.ScaleShiftMACE(**extracted)
-    assert rebuilt.interactions[0].edge_irreps == o3.Irreps("8x0e")
-    assert sum(p.numel() for p in rebuilt.parameters()) == sum(
-        p.numel() for p in model.parameters()
-    )
+    config = tools.scripts_utils.extract_config_mace_model(model)
+    # strict loading fails on a dropped use_edge_irreps_first (wider first
+    # layer), the wrong radial basis or the wrong number of basis functions
+    modules.ScaleShiftMACE(**config).load_state_dict(model.state_dict())
 
 
 def test_extract_model_rebuilds_in_the_model_dtype():
@@ -832,9 +828,7 @@ _TRANSLATION_SLAB_CELLS = {
     "tilted_out_of_plane": np.array(
         [[3.2, 0.0, 1.6], [0.0, 3.1, -1.6], [0.0, 0.0, 0.0]]
     ),
-    "acute_and_tilted": np.array(
-        [[3.0, 0.0, 0.0], [2.82, 1.03, 0.4], [0.0, 0.0, 0.0]]
-    ),
+    "acute_and_tilted": np.array([[3.0, 0.0, 0.0], [2.82, 1.03, 0.4], [0.0, 0.0, 0.0]]),
 }
 
 _TRANSLATIONS = [
