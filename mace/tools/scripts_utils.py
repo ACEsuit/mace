@@ -1056,21 +1056,12 @@ def get_params_options(
         "local_electron_energy",
         "layer_feature_mixer",
     ]
-    # les.yaml `lr_factors: {<LES readout>: factor}` scales the learning rate of
-    # individual LES readouts (e.g. les_alpha_1o_readouts); the rest keep args.lr.
-    les_arguments = getattr(args, "les_arguments", None) or {}
-    les_lr_factors = les_arguments.get("lr_factors") or {}
-    les_readout_names = [
-        name
-        for name in optional_submodule_names
-        if name.startswith("les_") and name.endswith("readouts")
-    ]
-    unknown = sorted(set(les_lr_factors) - set(les_readout_names))
-    if unknown:
-        raise ValueError(
-            f"les.yaml lr_factors: unknown LES readouts {unknown}; "
-            f"expected some of {les_readout_names}"
-        )
+    group_names = ["embedding", "interactions", "products", "readouts"]
+    known_factors = {
+        f"{name}_lr_factor" for name in group_names + optional_submodule_names
+    }
+    if unknown := sorted(set(lr_params_factors) - known_factors):
+        raise ValueError(f"unknown --lr_params_factors keys {unknown}")
     for submodule_name in optional_submodule_names:
         submodule = getattr(model, submodule_name, None)
         if submodule is None:
@@ -1083,10 +1074,10 @@ def get_params_options(
                 "name": submodule_name,
                 "params": submodule_parameters,
                 "weight_decay": 0.0,
+                "lr": lr_params_factors.get(f"{submodule_name}_lr_factor", 1.0)
+                * args.lr,
             }
         )
-        if submodule_name in les_lr_factors:
-            param_options["params"][-1]["lr"] = les_lr_factors[submodule_name] * args.lr
 
     if (
         hasattr(model, "onebody_magmombasis_coeffs")

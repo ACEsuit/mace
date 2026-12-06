@@ -146,6 +146,14 @@ def test_trainable_bessel_weights_get_their_own_group() -> None:
     assert id(bessel_module.bessel_weights) in registered_parameter_ids
 
 
+def test_unknown_lr_params_factors_key_raises() -> None:
+    """A misspelled `--lr_params_factors` key fails instead of being ignored."""
+    args = _training_args()
+    args.lr_params_factors = json.dumps({"les_alpha_lr_factor": 0.1})
+    with pytest.raises(ValueError, match="les_alpha_lr_factor"):
+        get_params_options(args, build_scale_shift_mace())
+
+
 def test_unregistered_submodule_raises() -> None:
     model = build_scale_shift_mace()
     model.unregistered_test_module = torch.nn.Linear(4, 4)
