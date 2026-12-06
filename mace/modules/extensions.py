@@ -142,14 +142,6 @@ def _copy_mace_readout_tp(
     raise TypeError("Unsupported readout type.")
 
 
-def _get_readout_input_dim(block: torch.nn.Module) -> int:
-    if isinstance(block, LinearReadoutBlock):
-        return block.linear.irreps_in.dim  # type: ignore
-    if isinstance(block, NonLinearReadoutBlock):  # type: ignore
-        return block.linear_1.irreps_in.dim  # type: ignore
-    raise TypeError("Unsupported readout type for input dimension retrieval.")
-
-
 def _get_readout_irreps_in(block: torch.nn.Module) -> o3.Irreps:
     if isinstance(block, LinearReadoutBlock):
         return block.linear.irreps_in  # type: ignore
@@ -187,18 +179,18 @@ class MACELES(ScaleShiftMACE):
             "alpha_1o_nonlinear_readout", False
         )
         self.alpha_1o_linear_w_pos = les_arguments.get("alpha_1o_linear_w_pos", True)
-        # default 1: alpha_1o = s v v^T (s^2 with alpha_1o_linear_w_pos)
+        # 1: alpha_1o = s v v^T from a 1x0e + 1x1o readout (s^2 with
+        # alpha_1o_linear_w_pos), null: the tensor-product readout
         self.alpha_1o_readout_channels = les_arguments.get(
-            "alpha_1o_readout_channels", 1
+            "alpha_1o_readout_channels", None if self.alpha_1o_nonlinear_readout else 1
         )
-        if self.alpha_1o_readout_channels not in (1, None):
-            raise ValueError("alpha_1o_readout_channels must be 1 or null")
-        if self.alpha_1o_nonlinear_readout:
-            if les_arguments.get("alpha_1o_readout_channels") is not None:
-                raise ValueError(
-                    "alpha_1o_readout_channels applies to the linear l=1 readout only"
-                )
-            self.alpha_1o_readout_channels = None
+        if self.alpha_1o_readout_channels not in (1, None) or (
+            self.alpha_1o_nonlinear_readout and self.alpha_1o_readout_channels
+        ):
+            raise ValueError(
+                "alpha_1o_readout_channels must be 1 or null, and null with "
+                "alpha_1o_nonlinear_readout"
+            )
         self.make_alpha_positive = les_arguments.get("make_alpha_positive", False)
         self.make_kappa_positive = les_arguments.get("make_kappa_positive", False)
 
@@ -220,7 +212,7 @@ class MACELES(ScaleShiftMACE):
         self.les_alpha_scale = les_arguments.get("alpha_scale", 0.01)
 
         self.readout_input_dims = [
-            _get_readout_input_dim(readout) for readout in self.readouts  # type: ignore
+            _get_readout_irreps_in(readout).dim for readout in self.readouts  # type: ignore
         ]
         cueq_config = kwargs.get("cueq_config", None)
         for readout in self.readouts:  # type: ignore
