@@ -11,10 +11,6 @@ from torchmetrics import Metric
 
 from mace.tools.utils import filter_nonzero_weight
 
-plt.rcParams.update({"font.size": 8})
-mpl_logger = logging.getLogger("matplotlib")
-mpl_logger.setLevel(logging.WARNING)  # Only show WARNING and above
-
 colors = [
     "#1f77b4",  # muted blue
     "#d62728",  # brick red
@@ -72,20 +68,19 @@ error_type = {
     "DipoleRMSE": (
         [
             ("rmse_mu_per_atom", "RMSE MU/atom [mDebye]"),
-            ("rel_rmse_f", "Relative MU RMSE [%]"),
+            ("rel_rmse_mu", "Relative MU RMSE [%]"),
         ],
         [("dipole", "Dipole per atom [Debye]")],
     ),
     "DipoleMAE": (
-        [("mae_mu", "MAE MU [mDebye]"), ("rel_mae_f", "Relative MU MAE [%]")],
+        [("mae_mu", "MAE MU [mDebye]"), ("rel_mae_mu", "Relative MU MAE [%]")],
         [("dipole", "Dipole per atom [Debye]")],
     ),
     "DipolePolarRMSE": (
         [
             ("rmse_mu_per_atom", "RMSE MU/atom [me AA]"),
-            ("rmse_alpha_per_atom", "RMSE ALPHA/atom [me AA^2/V]"),
-            ("rel_rmse_f", "Relative MU RMSE [%]"),
-            ("rmse_polarizability_per_atom", "Relative ALPHA RMSE [%]"),  # check that
+            ("rmse_polarizability_per_atom", "RMSE ALPHA/atom [me AA^2/V]"),
+            ("rel_rmse_mu", "Relative MU RMSE [%]"),
         ],
         [
             ("dipole", "Dipole per atom [me AA]]"),
@@ -134,7 +129,8 @@ class TrainingPlotter:
         self.swa_start = swa_start
         self.plot_interaction_e = plot_interaction_e
 
-    def plot(self, model_epoch: str, model: torch.nn.Module, rank: int) -> None:
+    @plt.rc_context({"font.size": 8})
+    def plot(self, model_epoch: int, model: torch.nn.Module, rank: int) -> None:
 
         # All ranks process data through model_inference
         train_valid_dict = model_inference(
@@ -190,7 +186,7 @@ class TrainingPlotter:
                         alpha=0.6,
                         label="Stage Two Starts",
                     )
-                stage = "stage_two" if self.swa_start < model_epoch else "stage_one"
+                stage = "stage_two" if model_epoch >= self.swa_start else "stage_one"
             else:
                 stage = "stage_one"
             axsTop[0].legend(loc="best")
@@ -226,8 +222,14 @@ def plot_epoch_dependence(
         .reset_index()
     )
     valid_data = valid_data[valid_data["head"] == head]
+
+    agg_columns = data[data["mode"] == "opt"].columns[
+        data[data["mode"] == "opt"].notna().any()
+    ]
     train_data = (
-        data[data["mode"] == "opt"]
+        data[data["mode"] == "opt"][
+            agg_columns
+        ]  # For Pandas > v1.5 compatibility, do not evaluate NaN-columns
         .groupby(["mode", "epoch"])
         .agg(["mean", "std"])
         .reset_index()
@@ -274,9 +276,14 @@ def plot_epoch_dependence(
 
         main_ax.plot(
             valid_data["epoch"],
-            valid_data[key]["mean"] * 1e3,
+            valid_data[key]["mean"] * (1.0 if key.startswith("rel_") else 1e3),
             color=color,
-            label=label,
+            # `label` is the (key, axis label) pair this loop unpacks two lines
+            # above; passing the pair itself gave matplotlib two labels for one
+            # dataset, which it refuses, and `run_train` swallowed the refusal at
+            # DEBUG. The axis label is the readable half and the one already used
+            # for `set_ylabel`.
+            label=axis_label,
             linewidth=1,
         )
         main_ax.set_yscale("log")
@@ -297,6 +304,19 @@ def plot_epoch_dependence(
 # INFERENCE=========
 
 
+def belongs_to_head(name: str, head: str, dataset_head: Optional[str] = None) -> bool:
+    """Whether a data-loader key belongs to `head`.
+
+    The two dicts are keyed differently: train and valid are `train_<head>`
+    and `valid_<head>`, test sets are `<head>_<set name>`. A plain `head in
+    name` substring test mis-assigns overlapping head names, giving every
+    H2O point to the H2 head as well.
+    """
+    if dataset_head is not None:
+        return dataset_head == head
+    return name in (f"train_{head}", f"valid_{head}") or name.startswith(f"{head}_")
+
+
 def plot_inference_from_results(
     axes: np.ndarray,
     train_valid_dict: dict,
@@ -306,7 +326,7 @@ def plot_inference_from_results(
     plot_interaction_e: bool = False,
 ) -> None:
 
-    for ax, quantity in zip(axes, quantities):
+    for ax, quantity in zip(np.atleast_1d(axes), quantities):
         key, label = quantity
 
         # Store legend handles to avoid duplicates
@@ -320,7 +340,7 @@ def plot_inference_from_results(
             else:
                 fixed_color_train_valid = colors[0]
                 marker = "+"
-            if head not in name:
+            if not belongs_to_head(name, head, result.get("head")):
                 continue
 
             # Initialize scatter to None
@@ -378,8 +398,10 @@ def plot_inference_from_results(
 
         fixed_color_test = colors[2]  # Color for test dataset
 
-        # Plot test data (single legend entry)
+        # Plot test data (single legend entry per head)
         for name, result in test_dict.items():
+            if not belongs_to_head(name, head, result.get("head")):
+                continue
             # Initialize scatter to None to avoid possibly used before assignment
             scatter = None
 
@@ -390,7 +412,6 @@ def plot_inference_from_results(
                     result[e_key]["predicted_per_atom"],
                     marker="o",
                     color=fixed_color_test,
-                    label="Test",
                 )
 
             elif key == "force" and "forces" in result:
@@ -399,7 +420,6 @@ def plot_inference_from_results(
                     result["forces"]["predicted"],
                     marker="o",
                     color=fixed_color_test,
-                    label="Test",
                 )
 
             elif key == "stress" and "stress" in result:
@@ -408,7 +428,6 @@ def plot_inference_from_results(
                     result["stress"]["predicted"],
                     marker="o",
                     color=fixed_color_test,
-                    label="Test",
                 )
 
             elif key == "virials" and "virials" in result:
@@ -417,7 +436,6 @@ def plot_inference_from_results(
                     result["virials"]["predicted_per_atom"],
                     marker="o",
                     color=fixed_color_test,
-                    label="Test",
                 )
 
             elif key == "dipole" and "dipole" in result:
@@ -426,12 +444,11 @@ def plot_inference_from_results(
                     result["dipole"]["predicted_per_atom"],
                     marker="o",
                     color=fixed_color_test,
-                    label="Test",
                 )
 
             # Only add to legend_labels if scatter was assigned
             if scatter is not None:
-                legend_labels["Test"] = scatter
+                legend_labels[f"Test {head}"] = scatter
 
         # Add diagonal line for guide
         min_val = min(ax.get_xlim()[0], ax.get_ylim()[0])
@@ -466,40 +483,51 @@ def model_inference(
     distributed: bool = False,
 ):
 
+    prev_requires_grad = [param.requires_grad for param in model.parameters()]
     for param in model.parameters():
         param.requires_grad = False
 
     results_dict = {}
+    try:
+        model_heads = getattr(getattr(model, "module", model), "heads", None)
 
-    for name in all_data_loaders:
-        data_loader = all_data_loaders[name]
-        logging.debug(f"Running inference on {name} dataset")
-        scatter_metric = InferenceMetric().to(device)
+        for name in all_data_loaders:
+            data_loader = all_data_loaders[name]
+            logging.debug(f"Running inference on {name} dataset")
+            scatter_metric = InferenceMetric().to(device)
+            head_indices = set()
 
-        for batch in data_loader:
-            batch = batch.to(device)
-            batch_dict = batch.to_dict()
-            output = model(
-                batch_dict,
-                training=False,
-                compute_force=output_args.get("forces", False),
-                compute_virials=output_args.get("virials", False),
-                compute_stress=output_args.get("stress", False),
-            )
+            for batch in data_loader:
+                if model_heads is not None and batch.head is not None:
+                    head_indices.update(batch.head.detach().cpu().reshape(-1).tolist())
+                batch = batch.to(device)
+                batch_dict = batch.to_dict()
+                output = model(
+                    batch_dict,
+                    training=False,
+                    compute_force=output_args.get("forces", False),
+                    compute_virials=output_args.get("virials", False),
+                    compute_stress=output_args.get("stress", False),
+                )
 
-            results = scatter_metric(batch, output)
+                results = scatter_metric(batch, output)
 
-        if distributed:
-            torch.distributed.barrier()
+            if distributed:
+                torch.distributed.barrier()
+                gathered_heads = [None] * torch.distributed.get_world_size()
+                torch.distributed.all_gather_object(gathered_heads, head_indices)
+                head_indices = set().union(*gathered_heads)
 
-        results = scatter_metric.compute()
-        results_dict[name] = results
-        scatter_metric.reset()
+            results = scatter_metric.compute()
+            if model_heads is not None and len(head_indices) == 1:
+                results["head"] = model_heads[int(next(iter(head_indices)))]
+            results_dict[name] = results
+            scatter_metric.reset()
 
-        del data_loader
-
-    for param in model.parameters():
-        param.requires_grad = True
+            del data_loader
+    finally:
+        for param, req_grad in zip(model.parameters(), prev_requires_grad):
+            param.requires_grad = req_grad
 
     return results_dict
 
@@ -713,10 +741,18 @@ class InferenceMetric(Metric):
             self.pred_dipole_per_atom.append(output["dipole"] / atoms_per_config_3d)
 
             self.n_dipole += filter_nonzero_weight(
-                batch, self.ref_dipole, batch.weight, batch.dipole_weight, "config"
+                batch,
+                self.ref_dipole,
+                batch.weight,
+                batch.dipole_weight,
+                spread_quantity_vector=False,
             )
             filter_nonzero_weight(
-                batch, self.pred_dipole, batch.weight, batch.dipole_weight, "config"
+                batch,
+                self.pred_dipole,
+                batch.weight,
+                batch.dipole_weight,
+                spread_quantity_vector=False,
             )
             filter_nonzero_weight(
                 batch,

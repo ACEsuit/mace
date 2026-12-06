@@ -39,6 +39,7 @@ from .utils import (
     get_outputs,
     get_symmetric_displacement,
     prepare_graph,
+    safe_double,
 )
 
 
@@ -79,6 +80,7 @@ class MACE(torch.nn.Module):
         oeq_config: Optional[Dict[str, Any]] = None,
         lammps_mliap: Optional[bool] = False,
         readout_cls: Optional[Type[NonLinearReadoutBlock]] = NonLinearReadoutBlock,
+        keep_last_layer_irreps: bool = False,
     ):
         super().__init__()
         self.register_buffer(
@@ -165,7 +167,7 @@ class MACE(torch.nn.Module):
             radial_MLP = [64, 64, 64]
         # Interactions and readout
         self.atomic_energies_fn = AtomicEnergiesBlock(atomic_energies)
-        if num_interactions == 1:
+        if num_interactions == 1 and not keep_last_layer_irreps:
             hidden_irreps_out = str(hidden_irreps[0])
         else:
             hidden_irreps_out = hidden_irreps
@@ -218,7 +220,7 @@ class MACE(torch.nn.Module):
             )
 
         for i in range(num_interactions - 1):
-            if i == num_interactions - 2:
+            if i == num_interactions - 2 and not keep_last_layer_irreps:
                 hidden_irreps_out = str(
                     hidden_irreps[0]
                 )  # Select only scalars for last layer
@@ -301,6 +303,7 @@ class MACE(torch.nn.Module):
         vectors = ctx.vectors
         lengths = ctx.lengths
         cell = ctx.cell
+        pbc = ctx.pbc
         node_heads = ctx.node_heads.to(torch.int64)
         interaction_kwargs = ctx.interaction_kwargs
         lammps_natoms = interaction_kwargs.lammps_natoms
@@ -397,12 +400,13 @@ class MACE(torch.nn.Module):
         node_energy = torch.sum(torch.stack(node_energies_list, dim=-1), dim=-1)
         node_feats_out = torch.cat(node_feats_concat, dim=-1)
 
-        forces, virials, stress, hessian, edge_forces = get_outputs(
+        forces, virials, stress, hessian, edge_forces, _ = get_outputs(
             energy=total_energy,
             positions=positions,
             displacement=displacement,
             vectors=vectors,
             cell=cell,
+            pbc=pbc,
             training=training,
             compute_force=compute_force,
             compute_virials=compute_virials,
@@ -421,6 +425,7 @@ class MACE(torch.nn.Module):
                 num_atoms=positions.shape[0],
                 batch=data["batch"],
                 cell=cell,
+                pbc=pbc,
             )
         return {
             "energy": total_energy,
@@ -463,7 +468,17 @@ class ScaleShiftMACE(MACE):
         compute_edge_forces: bool = False,
         compute_atomic_stresses: bool = False,
         lammps_mliap: bool = False,
+        energy_accumulation_dtype: Optional[str] = "float64",
     ) -> Dict[str, Optional[torch.Tensor]]:
+        # Widen only the reported graph-energy reductions. Keep the original
+        # interaction-energy path for force and stress differentiation. None
+        # keeps the reductions in the working dtype. MPS has no float64, so
+        # there the reductions stay in the working dtype either way.
+        use_float64_accumulation = False
+        if energy_accumulation_dtype is not None:
+            if energy_accumulation_dtype != "float64":
+                raise ValueError("energy_accumulation_dtype must be None or 'float64'")
+            use_float64_accumulation = data["node_attrs"].device.type != "mps"
         # Setup
         ctx = prepare_graph(
             data,
@@ -481,6 +496,7 @@ class ScaleShiftMACE(MACE):
         vectors = ctx.vectors
         lengths = ctx.lengths
         cell = ctx.cell
+        pbc = ctx.pbc
         node_heads = ctx.node_heads.to(torch.int64)
         interaction_kwargs = ctx.interaction_kwargs
         lammps_natoms = interaction_kwargs.lammps_natoms
@@ -495,6 +511,14 @@ class ScaleShiftMACE(MACE):
         ).to(
             vectors.dtype
         )  # [n_graphs, num_heads]
+        e0_accumulated = e0
+        if use_float64_accumulation:
+            e0_accumulated = scatter_sum(
+                src=node_e0.to(torch.float64),
+                index=data["batch"],
+                dim=0,
+                dim_size=num_graphs,
+            )
 
         # Embeddings
         node_feats = self.node_embedding(data["node_attrs"])
@@ -534,6 +558,13 @@ class ScaleShiftMACE(MACE):
                     dim_size=num_graphs,
                 )
                 e0 += embedding_energy
+                if use_float64_accumulation:
+                    e0_accumulated = e0_accumulated + scatter_sum(
+                        src=embedding_node_energy.to(torch.float64),
+                        index=data["batch"],
+                        dim=0,
+                        dim_size=num_graphs,
+                    )
 
         # Interactions
         node_es_list = [pair_node_energy]
@@ -577,14 +608,25 @@ class ScaleShiftMACE(MACE):
         inter_e = scatter_sum(node_inter_es, data["batch"], dim=-1, dim_size=num_graphs)
 
         total_energy = e0 + inter_e
-        node_energy = node_e0.clone().double() + node_inter_es.clone().double()
+        if use_float64_accumulation:
+            total_energy = (
+                e0_accumulated
+                + scatter_sum(
+                    src=node_inter_es.to(torch.float64),
+                    index=data["batch"],
+                    dim=-1,
+                    dim_size=num_graphs,
+                )
+            ).to(total_energy.dtype)
+        node_energy = safe_double(node_e0.clone()) + safe_double(node_inter_es.clone())
 
-        forces, virials, stress, hessian, edge_forces = get_outputs(
+        forces, virials, stress, hessian, edge_forces, _ = get_outputs(
             energy=inter_e,
             positions=positions,
             displacement=displacement,
             vectors=vectors,
             cell=cell,
+            pbc=pbc,
             training=training,
             compute_force=compute_force,
             compute_virials=compute_virials,
@@ -603,6 +645,7 @@ class ScaleShiftMACE(MACE):
                 num_atoms=positions.shape[0],
                 batch=data["batch"],
                 cell=cell,
+                pbc=pbc,
             )
         return {
             "energy": total_energy,
@@ -640,8 +683,9 @@ class AtomicDipolesMACE(torch.nn.Module):
         gate: Optional[Callable],
         atomic_energies: Optional[
             None
-        ],  # Just here to make it compatible with energy models, MUST be None
+        ] = None,  # Just here to make it compatible with energy models, MUST be None
         apply_cutoff: bool = True,  # pylint: disable=unused-argument
+        use_agnostic_product: bool = False,  # pylint: disable=unused-argument
         use_reduced_cg: bool = True,  # pylint: disable=unused-argument
         use_so3: bool = False,  # pylint: disable=unused-argument
         distance_transform: str = "None",  # pylint: disable=unused-argument
@@ -650,6 +694,7 @@ class AtomicDipolesMACE(torch.nn.Module):
         cueq_config: Optional[Dict[str, Any]] = None,  # pylint: disable=unused-argument
         oeq_config: Optional[Dict[str, Any]] = None,  # pylint: disable=unused-argument
         edge_irreps: Optional[o3.Irreps] = None,  # pylint: disable=unused-argument
+        use_edge_irreps_first: bool = False,  # pylint: disable=unused-argument
     ):
         super().__init__()
         self.register_buffer(
@@ -854,8 +899,9 @@ class AtomicDielectricMACE(torch.nn.Module):
         gate: Optional[Callable],
         atomic_energies: Optional[
             None
-        ],  # Just here to make it compatible with energy models, MUST be None
+        ] = None,  # Just here to make it compatible with energy models, MUST be None
         apply_cutoff: bool = True,  # pylint: disable=unused-argument
+        use_agnostic_product: bool = False,  # pylint: disable=unused-argument
         use_reduced_cg: bool = True,  # pylint: disable=unused-argument
         use_so3: bool = False,  # pylint: disable=unused-argument
         distance_transform: str = "None",  # pylint: disable=unused-argument
@@ -864,11 +910,21 @@ class AtomicDielectricMACE(torch.nn.Module):
         cueq_config: Optional[Dict[str, Any]] = None,  # pylint: disable=unused-argument
         oeq_config: Optional[Dict[str, Any]] = None,  # pylint: disable=unused-argument
         edge_irreps: Optional[o3.Irreps] = None,  # pylint: disable=unused-argument
+        use_edge_irreps_first: bool = False,  # pylint: disable=unused-argument
         dipole_only: Optional[bool] = True,  # pylint: disable=unused-argument
         use_polarizability: Optional[bool] = True,  # pylint: disable=unused-argument
         means_stds: Optional[Dict[str, torch.Tensor]] = None,  # pylint: disable=W0613
+        use_last_readout_only: bool = False,  # pylint: disable=unused-argument
+        use_embedding_readout: bool = False,  # pylint: disable=unused-argument
+        readout_cls: Optional[Callable] = None,  # pylint: disable=unused-argument
+        pair_repulsion: bool = False,  # pylint: disable=unused-argument
+        heads: Optional[List[str]] = None,  # pylint: disable=unused-argument
+        only_dipole: bool = False,  # pylint: disable=unused-argument
+        atomic_energies_fn: Optional[Callable] = None,
+        embedding_specs: Optional[Dict[str, Any]] = None,
     ):
         super().__init__()
+        _ = atomic_energies_fn, embedding_specs
         self.register_buffer(
             "atomic_numbers", torch.tensor(atomic_numbers, dtype=torch.int64)
         )
@@ -905,11 +961,17 @@ class AtomicDielectricMACE(torch.nn.Module):
         # self.use_polarizability = use_polarizability
         # self.use_dipole = use_dipole
 
+        if heads is None:
+            heads = ["Default"]
+        self.heads = heads
+
         # Embedding
         node_attr_irreps = o3.Irreps([(num_elements, (0, 1))])
         node_feats_irreps = o3.Irreps([(hidden_irreps.count(o3.Irrep(0, 1)), (0, 1))])
         self.node_embedding = LinearNodeEmbeddingBlock(
-            irreps_in=node_attr_irreps, irreps_out=node_feats_irreps
+            irreps_in=node_attr_irreps,
+            irreps_out=node_feats_irreps,
+            cueq_config=cueq_config,
         )
         self.radial_embedding = RadialEmbeddingBlock(
             r_max=r_max,
@@ -938,6 +1000,7 @@ class AtomicDielectricMACE(torch.nn.Module):
             hidden_irreps=hidden_irreps,
             avg_num_neighbors=avg_num_neighbors,
             radial_MLP=radial_MLP,
+            cueq_config=cueq_config,
         )
         self.interactions = torch.nn.ModuleList([inter])
 
@@ -953,12 +1016,17 @@ class AtomicDielectricMACE(torch.nn.Module):
             correlation=correlation,
             num_elements=num_elements,
             use_sc=use_sc_first,
+            cueq_config=cueq_config,
         )
         self.products = torch.nn.ModuleList([prod])
 
         self.readouts = torch.nn.ModuleList()
         self.readouts.append(
-            LinearDipolePolarReadoutBlock(hidden_irreps, use_polarizability=True)
+            LinearDipolePolarReadoutBlock(
+                hidden_irreps,
+                use_polarizability=True,
+                cueq_config=cueq_config,
+            )
         )
 
         for i in range(num_interactions - 1):
@@ -984,6 +1052,7 @@ class AtomicDielectricMACE(torch.nn.Module):
                 hidden_irreps=hidden_irreps_out,
                 avg_num_neighbors=avg_num_neighbors,
                 radial_MLP=radial_MLP,
+                cueq_config=cueq_config,
             )
             self.interactions.append(inter)
             prod = EquivariantProductBasisBlock(
@@ -992,6 +1061,7 @@ class AtomicDielectricMACE(torch.nn.Module):
                 correlation=correlation,
                 num_elements=num_elements,
                 use_sc=True,
+                cueq_config=cueq_config,
             )
             self.products.append(prod)
             if i == num_interactions - 2:
@@ -1001,6 +1071,7 @@ class AtomicDielectricMACE(torch.nn.Module):
                         MLP_irreps,
                         gate,
                         use_polarizability=True,
+                        cueq_config=cueq_config,
                     )
                 )
                 # print("Nonlinear irrpes: ", hidden_irreps_out, MLP_irreps)
@@ -1011,6 +1082,7 @@ class AtomicDielectricMACE(torch.nn.Module):
                         hidden_irreps,
                         # use_charge=True,
                         use_polarizability=True,
+                        cueq_config=cueq_config,
                     )
                 )
 
@@ -1070,22 +1142,18 @@ class AtomicDielectricMACE(torch.nn.Module):
                 node_attrs=data["node_attrs"],
             )
 
-            node_out = readout(node_feats).squeeze(-1)  # [n_nodes,3]
+            node_out = readout(node_feats).squeeze(-1)
             charges.append(node_out[:, 0])
 
+            # Readouts emit [charge, alpha_0, dipole (3), alpha_2 (5)], except those
+            # of old dipole-only checkpoints, which emit [charge, dipole (3)]
+            legacy_dipole_only = node_out.shape[-1] == 4
+            dipoles.append(node_out[:, 1:4] if legacy_dipole_only else node_out[:, 2:5])
             if self.use_polarizability:
-                node_dipoles = node_out[:, 2:5]
                 node_polarizability = torch.cat(
                     (node_out[:, 1].unsqueeze(-1), node_out[:, 5:]), dim=-1
                 )
                 polarizabilities.append(node_polarizability)
-                dipoles.append(node_dipoles)
-            else:
-                node_dipoles = node_out[:, 1:4]
-                dipoles.append(node_dipoles)
-                # raise ValueError(
-                #    "Polarizability is not used in this model, but it is required for the AtomicDielectricMACE."
-                # )
         contributions_dipoles = torch.stack(
             dipoles, dim=-1
         )  # [n_nodes,3,n_contributions]
@@ -1191,6 +1259,7 @@ class EnergyDipolesMACE(torch.nn.Module):
         cueq_config: Optional[Dict[str, Any]] = None,  # pylint: disable=unused-argument
         oeq_config: Optional[Dict[str, Any]] = None,  # pylint: disable=unused-argument
         edge_irreps: Optional[o3.Irreps] = None,  # pylint: disable=unused-argument
+        use_edge_irreps_first: bool = False,  # pylint: disable=unused-argument
     ):
         super().__init__()
         self.register_buffer(
@@ -1370,12 +1439,12 @@ class EnergyDipolesMACE(torch.nn.Module):
                 node_attrs=data["node_attrs"],
             )
             node_out = readout(node_feats).squeeze(-1)  # [n_nodes, ]
-            # node_energies = readout(node_feats).squeeze(-1)  # [n_nodes, ]
             node_energies = node_out[:, 0]
             energy = scatter_sum(
                 src=node_energies, index=data["batch"], dim=-1, dim_size=num_graphs
             )  # [n_graphs,]
             energies.append(energy)
+            node_energies_list.append(node_energies)
             node_dipoles = node_out[:, 1:]
             dipoles.append(node_dipoles)
 
@@ -1402,11 +1471,12 @@ class EnergyDipolesMACE(torch.nn.Module):
         )  # [n_graphs,3]
         total_dipole = total_dipole + baseline
 
-        forces, virials, stress, _, _ = get_outputs(
+        forces, virials, stress, _, _, _ = get_outputs(
             energy=total_energy,
             positions=data["positions"],
             displacement=displacement,
             cell=data["cell"],
+            pbc=data["pbc"] if "pbc" in data else None,
             training=training,
             compute_force=compute_force,
             compute_virials=compute_virials,
