@@ -123,23 +123,24 @@ def test_stage_two_alias_maps_to_swa_dest():
 
 
 @pytest.mark.parametrize(
-    "extra_argv, bad_flag",
+    "extra_argv, raises",
     [
-        ([], "--forces_weight=100.0"),
-        (["--forces_weight=0", "--stage_two"], "--stage_two_forces_weight=100.0"),
-        (["--forces_weight=0", "--stage_two", "--stage_two_forces_weight=0"], None),
+        ([], True),
+        (["--forces_weight=0", "--stage_two"], True),
+        (["--forces_weight=0", "--stage_two", "--stage_two_forces_weight=0"], False),
+        (["--forces_weight=0", "--stage_two_forces_weight=5"], False),
     ],
 )
-def test_disabled_forces_require_zero_force_weights(extra_argv, bad_flag):
+def test_disabled_forces_require_zero_force_weights(extra_argv, raises):
     """`--compute_forces=False` with a weighted force term fails before training."""
     args = build_default_arg_parser().parse_args(
         MINIMAL_ARGV + ["--compute_forces=False", *extra_argv]
     )
-    if bad_flag is None:
-        check_args(args)
-    else:
-        with pytest.raises(ValueError, match=bad_flag):
+    if raises:
+        with pytest.raises(ValueError, match="--compute_forces=False needs"):
             check_args(args)
+    else:
+        check_args(args)
 
 
 # ---------------------------------------------------------------------------

@@ -120,17 +120,17 @@ def check_args(args):
             )
             args.swa = False
 
-    # Fail now rather than at the first step (or at start_stage_two) of a run
-    # whose loss weights forces the model was told not to predict.
-    if not args.compute_forces and args.loss in ("weighted", "l1l2energyforces"):
-        weights = {"forces_weight": args.forces_weight}
-        if args.swa:
-            weights["stage_two_forces_weight"] = args.swa_forces_weight
-        nonzero = [f"--{name}={value}" for name, value in weights.items() if value]
-        if nonzero:
-            raise ValueError(
-                f"--compute_forces=False needs zero force weights, got {', '.join(nonzero)}"
-            )
+    # fail now rather than at the first step (or at stage two) of a run whose
+    # loss weights forces the model was told not to predict
+    if (
+        not args.compute_forces
+        and args.loss in ("weighted", "l1l2energyforces")
+        and (args.forces_weight or (args.swa and args.swa_forces_weight))
+    ):
+        raise ValueError(
+            "--compute_forces=False needs --forces_weight=0, and "
+            "--stage_two_forces_weight=0 with --stage_two"
+        )
 
     if args.embedding_specs:
         args.embedding_specs = ast.literal_eval(args.embedding_specs)
