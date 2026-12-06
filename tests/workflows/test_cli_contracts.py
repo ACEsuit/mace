@@ -770,7 +770,7 @@ def test_eval_descriptor_layer_and_invariant_flags_change_the_width(
     for label, flags in (
         ("all_layers_invariant", {}),
         ("one_layer_invariant", {"descriptor_num_layers": 1}),
-        ("all_layers_equivariant", {"descriptor_invariants_only": ""}),
+        ("all_layers_equivariant", {"descriptor_invariants_only": "False"}),
     ):
         written = tmp_path / f"desc_{label}.xyz"
         run_eval(
