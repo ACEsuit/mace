@@ -5,9 +5,12 @@ import os
 import torch
 
 from mace.modules.wrapper_ops import OEQConfig
+from mace.tools import deprecation
 from mace.tools.scripts_utils import extract_config_mace_model
+from mace.tools.torch_tools import restores_default_dtype
 
 
+@restores_default_dtype
 def run(
     input_model,
     output_model="_oeq.model",
@@ -20,7 +23,7 @@ def run(
     # logging.warning(f"Loading model")
     # check if input_model is a path or a model
     if isinstance(input_model, str):
-        source_model = torch.load(input_model, map_location=device)
+        source_model = torch.load(input_model, map_location=device, weights_only=False)
     else:
         source_model = input_model
     default_dtype = next(source_model.parameters()).dtype
@@ -30,7 +33,7 @@ def run(
 
     # Add OEQ config
     config["oeq_config"] = OEQConfig(
-        enabled=False, optimize_all=True, conv_fusion="atomic"
+        enabled=True, optimize_all=True, conv_fusion="atomic"
     )
 
     # Create new model with oeq config
@@ -41,14 +44,15 @@ def run(
 
     for key in target_dict:
         if ".conv_tp." not in key:
-            target_dict[key] = source_dict[key]
+            if key in source_dict:
+                target_dict[key] = source_dict[key]
 
     target_model.load_state_dict(target_dict)
 
     for i in range(2):
-        target_model.interactions[i].avg_num_neighbors = source_model.interactions[
-            i
-        ].avg_num_neighbors
+        target_model.interactions[i].set_avg_num_neighbors(
+            source_model.interactions[i].avg_num_neighbors
+        )
 
     if return_model:
         return target_model
@@ -62,6 +66,7 @@ def run(
 
 
 def main():
+    deprecation.warn("ep.convert_e3nn_oeq")
     parser = argparse.ArgumentParser()
     parser.add_argument("input_model", help="Path to input MACE model")
     parser.add_argument(

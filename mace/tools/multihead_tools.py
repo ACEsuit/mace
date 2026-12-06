@@ -18,7 +18,11 @@ from mace.cli.fine_tuning_select import (
 from mace.data import AtomicData, KeySpecification
 from mace.data.utils import Configuration
 from mace.tools import torch_geometric
-from mace.tools.scripts_utils import SubsetCollection, get_dataset_from_xyz
+from mace.tools.scripts_utils import (
+    SubsetCollection,
+    extract_config_mace_model,
+    get_dataset_from_xyz,
+)
 from mace.tools.utils import AtomicNumberTable, get_cache_dir
 
 
@@ -102,10 +106,12 @@ def prepare_pt_head(
     foundation_model_num_neighbours: float,
 ) -> Dict[str, Any]:
     """Prepare a pretraining head from args."""
-    if (
-        args.foundation_model in ["small", "medium", "large"]
-        or args.pt_train_file == "mp"
-    ):
+    if args.foundation_model in ["small", "medium", "large"] or args.pt_train_file in [
+        "mp",
+        "omat",
+        "matpes_pbe",
+        "matpes_r2scan",
+    ]:
         logging.info(
             "Using foundation model for multiheads finetuning with Materials Project data"
         )
@@ -151,6 +157,8 @@ def assemble_replay_data(
             checkpoint_url = "https://github.com/ACEsuit/mace-foundations/releases/download/mace_matpes_0/matpes-pbe-replay-data.xyz"
         elif name == "matpes_r2scan":
             checkpoint_url = "https://github.com/ACEsuit/mace-foundations/releases/download/mace_matpes_0/matpes-r2scan-replay-data.extxyz"
+        elif name == "omat":
+            checkpoint_url = "https://github.com/ACEsuit/mace-foundations/releases/download/mace_omat_0/mp_traj_combined_omat.xyz"
         else:
             raise ValueError(f"Unknown replay dataset name {name}")
 
@@ -180,7 +188,7 @@ def assemble_replay_data(
         settings = SelectionSettings(
             configs_pt=cached_dataset_path,
             output=f"mp_finetuning-{tag}.xyz",
-            atomic_numbers=atomic_numbers,
+            filter_atomic_numbers_pt=atomic_numbers,
             num_samples=args.num_samples_pt,
             seed=args.seed,
             head_pt="pbe_mp",
@@ -217,6 +225,24 @@ def assemble_replay_data(
         ) from exc
 
 
+def pseudolabel_weight(config: Configuration, name: str) -> float:
+    """The loss weight a freshly generated label should carry.
+
+    A pseudolabel is a label, so leaving the weight at whatever the file had
+    makes the work pointless exactly when it is most needed: an unlabelled
+    replay set arrives with every property weight at zero, and a head whose
+    weights are all zero contributes nothing to the gradient while reporting a
+    loss of precisely zero and no error metrics at all. That reads as a replay
+    head doing its job perfectly.
+
+    A weight the user set deliberately is kept, which is why this is a floor
+    rather than an assignment. `stress` was already handled this way; the other
+    properties were not.
+    """
+    existing = config.property_weights.get(name, 0.0)
+    return existing if existing > 0.0 else 1.0
+
+
 def generate_pseudolabels_for_configs(
     model: torch.nn.Module,
     configs: List[Configuration],
@@ -224,6 +250,7 @@ def generate_pseudolabels_for_configs(
     r_max: float,
     device: torch.device,
     batch_size: int,
+    force_stress: bool = False,
 ) -> List[Configuration]:
     """
     Generate pseudolabels for a list of Configuration objects.
@@ -250,86 +277,131 @@ def generate_pseudolabels_for_configs(
         param.requires_grad = False
 
     # Process configs in batches
-    for i in range(0, len(configs), batch_size):
-        batch_configs = configs[i : i + batch_size]
+    try:
+        for i in range(0, len(configs), batch_size):
+            batch_configs = configs[i : i + batch_size]
 
-        try:
-            # Create temporary AtomicData objects for this batch
-            batch_data = [
-                AtomicData.from_config(config, z_table=z_table, cutoff=r_max)
-                for config in batch_configs
-            ]
+            try:
+                # Create temporary AtomicData objects for this batch
+                batch_data = [
+                    AtomicData.from_config(config, z_table=z_table, cutoff=r_max)
+                    for config in batch_configs
+                ]
 
-            # Create a batch for model inference
-            batch = torch_geometric.Batch.from_data_list(batch_data).to(device)
-            batch_dict = batch.to_dict()
+                # Create a batch for model inference
+                batch = torch_geometric.Batch.from_data_list(batch_data).to(device)
+                batch_dict = batch.to_dict()
 
-            # Run model inference with computation of all properties
-            out = model(
-                batch_dict,
-                training=False,
-                compute_force=True,
-                compute_virials=True,
-                compute_stress=True,
-            )
+                # Run model inference with computation of all properties
+                out = model(
+                    batch_dict,
+                    training=False,
+                    compute_force=True,
+                    compute_virials=True,
+                    compute_stress=True,
+                )
 
-            # Process each configuration in the batch
-            for j, config in enumerate(batch_configs):
-                # Create a deepcopy to avoid modifying the original
-                config_copy = deepcopy(config)
+                # Process each configuration in the batch
+                for j, config in enumerate(batch_configs):
+                    # Create a deepcopy to avoid modifying the original
+                    config_copy = deepcopy(config)
 
-                # Ensure properties dict exists
-                if not hasattr(config_copy, "properties"):
-                    config_copy.properties = {}
+                    # Ensure properties dict exists
+                    if not hasattr(config_copy, "properties"):
+                        config_copy.properties = {}
 
-                # Update config properties with pseudolabels
-                if "energy" in out and out["energy"] is not None:
-                    config_copy.properties["energy"] = (
-                        out["energy"][j].detach().cpu().item()
-                    )
-                if "forces" in out and out["forces"] is not None:
-                    # Forces are per atom
-                    node_start = batch.ptr[j].item()
-                    node_end = batch.ptr[j + 1].item()
+                    if not hasattr(config_copy, "property_weights"):
+                        config_copy.property_weights = {}
 
-                    config_copy.properties["forces"] = (
-                        out["forces"][node_start:node_end].detach().cpu().numpy()
-                    )
-                if "stress" in out and out["stress"] is not None:
-                    config_copy.properties["stress"] = (
-                        out["stress"][j].detach().cpu().numpy()
-                    )
-                if "virials" in out and out["virials"] is not None:
-                    config_copy.properties["virials"] = (
-                        out["virials"][j].detach().cpu().numpy()
-                    )
-                if "dipole" in out and out["dipole"] is not None:
-                    config_copy.properties["dipole"] = (
-                        out["dipole"][j].detach().cpu().numpy()
-                    )
-                if "charges" in out and out["charges"] is not None:
-                    # Charges are per atom
-                    node_start = batch.ptr[j].item()
-                    node_end = batch.ptr[j + 1].item()
-
-                    config_copy.properties["charges"] = (
-                        out["charges"][node_start:node_end].detach().cpu().numpy()
+                    original_stress_weight = config.property_weights.get("stress", 0.0)
+                    had_stress = (
+                        config.properties.get("stress") is not None
+                        and original_stress_weight > 0.0
                     )
 
-                updated_configs.append(config_copy)
+                    # Update config properties with pseudolabels
+                    if "energy" in out and out["energy"] is not None:
+                        config_copy.properties["energy"] = (
+                            out["energy"][j].detach().cpu().item()
+                        )
+                        config_copy.property_weights["energy"] = pseudolabel_weight(
+                            config, "energy"
+                        )
+                    if "forces" in out and out["forces"] is not None:
+                        # Forces are per atom
+                        node_start = batch.ptr[j].item()
+                        node_end = batch.ptr[j + 1].item()
 
-        except Exception as e:  # pylint: disable=broad-except
-            logging.error(
-                f"Error generating pseudolabels for batch {i//batch_size + 1}: {str(e)}"
-            )
-            # On error, return the original configs for this batch
-            updated_configs.extend([deepcopy(config) for config in batch_configs])
+                        config_copy.properties["forces"] = (
+                            out["forces"][node_start:node_end].detach().cpu().numpy()
+                        )
+                        config_copy.property_weights["forces"] = pseudolabel_weight(
+                            config, "forces"
+                        )
+                    if (
+                        "stress" in out
+                        and out["stress"] is not None
+                        and (had_stress or force_stress)
+                    ):
+                        config_copy.properties["stress"] = (
+                            out["stress"][j].detach().cpu().numpy()
+                        )
+                        config_copy.property_weights["stress"] = pseudolabel_weight(
+                            config, "stress"
+                        )
+                    if "virials" in out and out["virials"] is not None:
+                        config_copy.properties["virials"] = (
+                            out["virials"][j].detach().cpu().numpy()
+                        )
+                        config_copy.property_weights["virials"] = pseudolabel_weight(
+                            config, "virials"
+                        )
+                    if "dipole" in out and out["dipole"] is not None:
+                        config_copy.properties["dipole"] = (
+                            out["dipole"][j].detach().cpu().numpy()
+                        )
+                        config_copy.property_weights["dipole"] = pseudolabel_weight(
+                            config, "dipole"
+                        )
+                    if "charges" in out and out["charges"] is not None:
+                        # Charges are per atom
+                        node_start = batch.ptr[j].item()
+                        node_end = batch.ptr[j + 1].item()
 
-    # Restore original requires_grad settings
-    for param, requires_grad in original_requires_grad.items():
-        param.requires_grad = requires_grad
+                        config_copy.properties["charges"] = (
+                            out["charges"][node_start:node_end].detach().cpu().numpy()
+                        )
+                        config_copy.property_weights["charges"] = pseudolabel_weight(
+                            config, "charges"
+                        )
 
-    logging.info(f"Generated pseudolabels for {len(updated_configs)} configurations")
+                    updated_configs.append(config_copy)
+
+            except Exception as exc:
+                # Substituting the file's own labels for a failed batch mixed two
+                # levels of theory inside one replay set and said so only in a log
+                # line, while the count below went on reporting every configuration
+                # as relabelled. A partly relabelled set is not a usable one -- the
+                # point of replay is to control which labels the head sees -- and
+                # the caller had no way to find out, so this raises instead.
+                raise RuntimeError(
+                    f"Pseudolabelling failed on batch {i // batch_size + 1} of "
+                    f"{(len(configs) + batch_size - 1) // batch_size} "
+                    f"(configurations {i}-{i + len(batch_configs) - 1}). Returning "
+                    f"the file's labels for that batch would mix them with the "
+                    f"generated ones, so the set is not relabelled at all."
+                ) from exc
+    finally:
+        # Restored in a `finally` because the loop can now leave early: the
+        # raise below is a non-local exit past this point, and the model
+        # belongs to the caller. Skipping it handed back a model with every
+        # parameter's `requires_grad` still cleared.
+        for param, requires_grad in original_requires_grad.items():
+            param.requires_grad = requires_grad
+
+    logging.info(
+        f"Generated pseudolabels for all {len(updated_configs)} configurations"
+    )
     return updated_configs
 
 
@@ -339,6 +411,7 @@ def apply_pseudolabels_to_pt_head_configs(
     r_max: float,
     device: torch.device,
     batch_size: int,
+    force_stress: bool = False,
 ) -> bool:
     """
     Apply pseudolabels to pt_head configurations using the foundation model.
@@ -376,6 +449,9 @@ def apply_pseudolabels_to_pt_head_configs(
             logging.warning("No atomic number table available for pseudolabeling")
             return False
 
+        updated_train_configs = None
+        updated_valid_configs = None
+
         # Process training configurations
         if (
             hasattr(pt_head_config.collections, "train")
@@ -391,12 +467,7 @@ def apply_pseudolabels_to_pt_head_configs(
                 r_max=r_max,
                 device=device,
                 batch_size=batch_size,
-            )
-
-            # Replace the original configurations with updated ones
-            pt_head_config.collections.train = updated_train_configs
-            logging.info(
-                f"Successfully applied pseudolabels to {len(updated_train_configs)} training configurations"
+                force_stress=force_stress,
             )
 
         # Process validation configurations if they exist
@@ -414,9 +485,20 @@ def apply_pseudolabels_to_pt_head_configs(
                 r_max=r_max,
                 device=device,
                 batch_size=batch_size,
+                force_stress=force_stress,
             )
 
-            # Replace the original configurations with updated ones
+        # Committed only once both splits are relabelled. Assigning train as soon
+        # as it succeeded meant a failure on valid left train on foundation labels
+        # and valid on the file's, while the caller was told nothing had changed --
+        # the same mixing of label sources this refuses inside a single split,
+        # moved up one level.
+        if updated_train_configs is not None:
+            pt_head_config.collections.train = updated_train_configs
+            logging.info(
+                f"Successfully applied pseudolabels to {len(updated_train_configs)} training configurations"
+            )
+        if updated_valid_configs is not None:
             pt_head_config.collections.valid = updated_valid_configs
             logging.info(
                 f"Successfully applied pseudolabels to {len(updated_valid_configs)} validation configurations"
@@ -427,3 +509,43 @@ def apply_pseudolabels_to_pt_head_configs(
     except Exception as e:  # pylint: disable=broad-except
         logging.error(f"Error applying pseudolabels: {str(e)}")
         return False
+
+
+def inherit_magnetic_hyperparameters_from_foundation(
+    args: argparse.Namespace, model_foundation: torch.nn.Module
+) -> Dict[str, Any]:
+    r"""Copy magnetic basis hyperparameters from the foundation checkpoint onto args."""
+    foundation_config = extract_config_mace_model(model_foundation)
+    inherited_magnetic_args: Dict[str, Any] = {}
+
+    foundation_m_max = foundation_config.get("m_max")
+    if foundation_m_max is not None:
+        if torch.is_tensor(foundation_m_max):
+            foundation_m_max = foundation_m_max.detach().cpu().tolist()
+        elif hasattr(foundation_m_max, "tolist"):
+            foundation_m_max = foundation_m_max.tolist()
+        args.m_max = foundation_m_max
+        inherited_magnetic_args["m_max_len"] = len(foundation_m_max)
+
+    foundation_max_m_ell = foundation_config.get("max_m_ell")
+    if foundation_max_m_ell is not None:
+        args.max_m_ell = int(foundation_max_m_ell)
+        inherited_magnetic_args["max_m_ell"] = args.max_m_ell
+
+    foundation_num_mag_radial_basis = foundation_config.get("num_mag_radial_basis")
+    if foundation_num_mag_radial_basis is not None:
+        args.num_mag_radial_basis = int(foundation_num_mag_radial_basis)
+        inherited_magnetic_args["num_mag_radial_basis"] = args.num_mag_radial_basis
+
+    foundation_num_mag_radial_basis_one_body = foundation_config.get(
+        "num_mag_radial_basis_one_body"
+    )
+    if foundation_num_mag_radial_basis_one_body is not None:
+        args.num_mag_radial_basis_one_body = int(
+            foundation_num_mag_radial_basis_one_body
+        )
+        inherited_magnetic_args["num_mag_radial_basis_one_body"] = (
+            args.num_mag_radial_basis_one_body
+        )
+
+    return inherited_magnetic_args
