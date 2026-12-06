@@ -360,13 +360,10 @@ class MACELES(ScaleShiftMACE):
             self.use_anisotropic_polarizability = False
 
         # Setting LES cell input to zero when boundary conditions are not periodic
-        cell_les = cell.clone()
         pbc_tensor = data["pbc"].to(device=data["cell"].device)
         no_pbc_mask_cfg = ~pbc_tensor.any(dim=-1)
         no_pbc_mask_rows = no_pbc_mask_cfg.repeat_interleave(3)
-        cell_les[no_pbc_mask_rows] = torch.zeros(
-            (int(no_pbc_mask_rows.sum()), 3), dtype=cell_les.dtype, device=cell_les.device
-        )
+        cell_les = cell.masked_fill(no_pbc_mask_rows[:, None], 0.0)
         if displacement is not None:
             symmetric_displacement = 0.5 * (
                 displacement + displacement.transpose(-1, -2)
