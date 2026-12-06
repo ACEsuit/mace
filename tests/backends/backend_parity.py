@@ -5,11 +5,7 @@ and checks forward (energy/forces/stress) and backward (all parameter grads)
 parity. Backend test classes (tests/backends/test_cueq.py, test_oeq.py)
 inherit from it and provide the conversion functions and device fixture.
 """
-# pylint: disable=wrong-import-position
-import os
 from typing import Any, Dict
-
-os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 
 import pytest
 import torch

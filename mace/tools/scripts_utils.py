@@ -310,7 +310,7 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
         correlation = model.products[0].symmetric_contractions.contraction_degree
     config = {
         "r_max": model.r_max.item(),
-        "num_bessel": len(model.radial_embedding.bessel_fn.bessel_weights),
+        "num_bessel": model.radial_embedding.out_dim,
         "num_polynomial_cutoff": model.radial_embedding.cutoff_fn.p.item(),
         "max_ell": model.spherical_harmonics._lmax,  # pylint: disable=protected-access
         "interaction_cls": model.interactions[-1].__class__,
@@ -424,7 +424,8 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
 
 def extract_load(f: str, map_location: str = "cpu") -> torch.nn.Module:
     return extract_model(
-        torch.load(f=f, map_location=map_location), map_location=map_location
+        torch.load(f=f, map_location=map_location, weights_only=False),
+        map_location=map_location,
     )
 
 

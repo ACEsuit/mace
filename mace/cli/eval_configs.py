@@ -12,7 +12,13 @@ import ase.data
 import ase.io
 import numpy as np
 import torch
-from e3nn import o3
+
+# isort: off
+# run as a file, this must import mace (which allowlists slice) before e3nn
+import mace  # noqa: F401  # pylint: disable=unused-import
+from e3nn import o3  # pylint: disable=wrong-import-order
+
+# isort: on
 
 from mace import data
 from mace.calculators.mace import get_model_dtype
@@ -161,7 +167,7 @@ def run(args: argparse.Namespace) -> None:
     device = torch_tools.init_device(args.device)
 
     # Load model
-    model = torch.load(f=args.model, map_location=args.device)
+    model = torch.load(f=args.model, map_location=args.device, weights_only=False)
 
     # Reconcile the requested dtype with the checkpoint's, as the ase
     # calculator already does. Without this, `--default_dtype float32` against a

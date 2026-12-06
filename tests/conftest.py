@@ -10,6 +10,15 @@ import numpy as np
 import pytest
 from ase.atoms import Atoms
 
+# Allowlists slice for torch's safe unpickler, which e3nn needs on import, so
+# test modules can import e3nn before mace.
+import mace  # noqa: F401  # pylint: disable=unused-import
+
+# torch's escape hatch would let every bare torch.load pass and hide load sites
+# that need weights_only=False
+if "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD" in os.environ:
+    raise RuntimeError("unset TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD to run the tests")
+
 # ---------------------------------------------------------------------------
 # Capability model
 #
@@ -57,21 +66,10 @@ def _lammps_available() -> bool:
         return False
 
 
-def _oeq_available() -> bool:
-    # Real import: openequivariance refuses to import on a torch build without
-    # CUDA, HIP or XPU, or one older than it supports, which find_spec can't see.
-    try:
-        import openequivariance  # noqa: F401  # pylint: disable=import-outside-toplevel,unused-import
-
-        return True
-    except (ImportError, AssertionError, RuntimeError):
-        return False
-
-
 CAPABILITY_PROBES = {
     "gpu": _gpu_available,
     "cueq": lambda: _module_available("cuequivariance"),
-    "oeq": _oeq_available,
+    "oeq": lambda: _module_available("openequivariance"),
     "polar": lambda: _module_available("graph_longrange"),
     "les": lambda: _module_available("les"),
     "magnetic": lambda: _module_available("sphericart"),

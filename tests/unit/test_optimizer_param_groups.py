@@ -17,12 +17,11 @@ import json
 import numpy as np
 import pytest
 import torch
+from e3nn import o3
 
 from mace import modules
 from mace.modules import interaction_classes
 from mace.tools.scripts_utils import get_optimizer, get_params_options
-from e3nn import o3  # isort: skip  (mace import must come first for torch.load)
-
 
 COMMON_MODEL_KWARGS = dict(
     r_max=4.0,

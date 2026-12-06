@@ -2,11 +2,6 @@
 regression (issue #1298). Capability: cueq; GPU cases carry the gpu marker.
 """
 
-# pylint: disable=wrong-import-position
-import os
-
-os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
-
 import pytest
 import torch
 import torch.nn.functional as F
@@ -47,7 +42,7 @@ class TestCueq(BackendTestBase):
             marks=[
                 pytest.mark.oeq,
                 pytest.mark.skipif(
-                    not OEQ_AVAILABLE, reason="openequivariance unavailable"
+                    not OEQ_AVAILABLE, reason="openequivariance not installed"
                 ),
             ],
         ),

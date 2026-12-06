@@ -1,11 +1,6 @@
 """OpenEquivariance backend: e3nn parity. OEQ JIT-compiles CUDA/HIP kernels,
 so execution requires a GPU (capability gpu); works on NVIDIA and AMD.
 """
-# pylint: disable=wrong-import-position
-import os
-
-os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
-
 import pytest
 
 from mace.cli.convert_e3nn_oeq import run as run_e3nn_to_oeq
@@ -17,7 +12,7 @@ from tests.helpers import OEQ_AVAILABLE
 
 @pytest.mark.oeq
 @pytest.mark.gpu
-@pytest.mark.skipif(not OEQ_AVAILABLE, reason="openequivariance unavailable")
+@pytest.mark.skipif(not OEQ_AVAILABLE, reason="openequivariance not installed")
 class TestOeq(BackendTestBase):
     @pytest.fixture
     def conversion_functions(self):

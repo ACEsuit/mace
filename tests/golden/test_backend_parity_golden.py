@@ -36,12 +36,6 @@ Three things about this file are not obvious and each was paid for once:
 
 This file commits no new reference and regenerates none.
 """
-
-# pylint: disable=wrong-import-position
-import os
-
-os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
-
 import pytest
 import torch
 
@@ -183,6 +177,7 @@ CASES = [
 ]
 
 
+
 def _fixtures_for(model):
     """The fixtures this model can evaluate at all.
 
@@ -193,8 +188,9 @@ def _fixtures_for(model):
     as a tolerance miss. The tiny anchor is H/C/O; a published foundation
     model covers far more, and both get exactly their own subset.
     """
-    return harness.load_fixtures(elements=[int(z) for z in model.atomic_numbers])
-
+    return harness.load_fixtures(
+        elements=[int(z) for z in model.atomic_numbers]
+    )
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("model_name,backend", CASES)
@@ -216,9 +212,9 @@ def test_converted_model_reproduces_the_committed_cpu_reference(model_name, back
         "the calculator did not keep the converted module, so the audit below "
         "would be watching an object that never runs"
     )
-    assert (
-        next(running.parameters()).device.type == "cuda"
-    ), "the evaluated model is not on the accelerator"
+    assert next(running.parameters()).device.type == "cuda", (
+        "the evaluated model is not on the accelerator"
+    )
 
     sites = audit.assert_vendor_kernels(running, backend)
     with audit.watch(sites) as counts:
@@ -484,18 +480,8 @@ def test_the_conversion_whitelist_refuses_the_plain_anchor_and_both_converters_s
     refused = extract_config_mace_model(plain)
     assert isinstance(refused, dict) and set(refused) == {"error"}
 
-    from mace.modules.wrapper_ops import (  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
-        OEQ_AVAILABLE,
-    )
-
     for backend in audit.BACKENDS:
-        # without openequivariance the OEQ converter refuses before the config
-        refusal = (
-            ImportError
-            if backend == audit.OEQ and not OEQ_AVAILABLE
-            else (TypeError, KeyError)
-        )
-        with pytest.raises(refusal):
+        with pytest.raises((TypeError, KeyError)):
             _convert(plain, backend, "cpu")
 
     accepted = extract_config_mace_model(_load_anchor())
