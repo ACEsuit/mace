@@ -20,7 +20,7 @@ python3 tests/golden/check_inventory.py     # prints "all sources covered"
 | id | stable identifier, namespaced by source (`train.`, `cli.`, `model.`, `out.calc.`, …). The checker keys on this. |
 | feature | the option strings / class / key, plus any gloss |
 | source | `file:line` of the declaration |
-| disposition | `KEEP` · `MERGE` · `DROP`, optionally followed by ` — reason`. `DROP` **must** carry one |
+| disposition | `KEEP` · `MERGE` · `DROP`, optionally followed by `— reason`. `DROP` **must** carry one |
 | pinned by | the test that protects the behaviour, or `⚠️ gap`. Must **resolve**: see below |
 
 **A pin has to resolve, and it has to discriminate.** "Not empty" is not a rule: it accepts the
@@ -32,12 +32,12 @@ renamed or never written is worse than a gap marker, because it reads as coverag
 Resolving is not sufficient either, and the two ways it can be hollow are worth naming because both
 were live in this file:
 
-* **a path that is true of everything.** `tests/` and `tests/unit` exist, so they pass "must
+- **a path that is true of everything.** `tests/` and `tests/unit` exist, so they pass "must
   resolve" while telling a reader nothing about which behaviour is protected. Directory pins stay
   legitimate — `tests/extensions/magnetic` *is* that family's coverage — so the rule is a floor, not
   a ban: a pinning directory sits at least two levels under `tests/`, which admits every per-family
   directory and rejects exactly the tier-level ones.
-* **a file every row in the group could name.** Twelve `marker.*` rows pinned `tests/conftest.py`,
+- **a file every row in the group could name.** Twelve `marker.*` rows pinned `tests/conftest.py`,
   and the only thing asserted was that the file exists; `marker.anything` would have passed. What
   enforces a capability marker is having an entry in `CAPABILITY_PROBES` — the dict
   `pytest_runtest_setup` iterates, so a marker missing from it is registered, usable, and silently
@@ -93,12 +93,8 @@ disposition, a reason on every `DROP`, a resolving pin or an explicit `⚠️ ga
 `REVIEW` disposition, and a row for a dest the source no longer declares — so a renamed flag cannot
 leave a stale row behind claiming coverage.
 
-**The `⚠️ gap` column is the open work.** Each gap is either a test still to be written or a
-conscious downgrade, and the cell says which and where the test would go. The authoritative count is
-the checker's `tally:` line, never a number written in prose. Read that count as rows, not as tasks:
-because the key is the dest, one missing test marks every dest it would have covered — the sixteen
-dests of `mace_finetuning_select` carry one gap between them, not sixteen — so the rows cluster into
-far fewer distinct pieces of work than the tally suggests.
+**The `⚠️ gap` column is the open work.** Each gap is either a test still to be written or a conscious downgrade, and the cell says which and where the test would go. The authoritative count is the checker's `tally:` line, never a number written in prose. Read that count as rows, not as tasks: because the key is the dest, one missing test marks every dest it would have covered — the sixteen dests of `mace_finetuning_select` carry one gap between them, not sixteen — so the rows cluster into far fewer distinct pieces of work than the tally suggests.
+
 ---
 
 ## 1. CLI entry points (12)
@@ -697,7 +693,6 @@ surface.
 | `reg.tanh` | `tanh` — gate_dict | `mace/modules/__init__.py:98` | KEEP | `tests/unit/test_gate.py::test_custom_activations` |
 | `reg.abs` | `abs` — gate_dict | `mace/modules/__init__.py:97` | KEEP | `tests/unit/test_gate_registry.py::test_the_registry_maps_every_cli_value_to_its_callable` |
 | `reg.None` | `None` — gate_dict | `mace/modules/__init__.py:100` | KEEP — the string `"None"`, meaning no gate | `tests/unit/test_gate_registry.py::test_a_model_builds_and_runs_with_every_gate` |
-
 
 ## 7b. Blocks, radial bases, contractions, transforms and calculator classes (46)
 

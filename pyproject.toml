@@ -83,3 +83,18 @@ ignore-paths = [
 [tool.pylint.FORMAT]
 # Mirrored in .pre-commit-config.yaml; change both together.
 max-module-lines = 1600
+
+[tool.typos.default.extend-words]
+arange = "arange"  # torch/numpy
+Collater = "Collater"  # vendored torch_geometric class
+datas = "datas"
+Devine = "Devine"  # surname in a test fixture
+meaned = "meaned"
+mis = "mis"  # as in mis-shape
+permut = "permut"
+raison = "raison"  # raison d'être
+unparseable = "unparseable"
+
+[tool.rumdl]
+disable = ["MD013", "MD033"]  # no hard wrapping; inline HTML is fine
+exclude = ["LICENSE.md"]
