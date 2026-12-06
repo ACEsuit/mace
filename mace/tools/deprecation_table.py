@@ -1433,9 +1433,8 @@ DISPOSITIONS: Tuple[Tuple[str, str, str, str], ...] = (
         "stdenv.TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD",
         DROP,
         "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD",
-        "v1 checkpoints are neutral-format (safetensors + manifest), so nothing "
-        "needs the unsafe-pickle escape hatch; the legacy loader keeps it until the "
-        "converter is the only reader",
+        "mace no longer sets it: each pickle load site passes weights_only=False "
+        "instead, and v1 checkpoints are neutral-format (safetensors + manifest)",
     ),
     (
         "kwarg.default_dtype",

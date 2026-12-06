@@ -13,8 +13,6 @@ from glob import glob
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
-os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
-
 import numpy as np
 import torch
 from ase.calculators.calculator import Calculator, all_changes
@@ -44,13 +42,8 @@ except (ImportError, ModuleNotFoundError):
     CUEQQ_AVAILABLE = False
     run_e3nn_to_cueq = None
 
-try:
-    from mace.cli.convert_e3nn_oeq import run as run_e3nn_to_oeq
-
-    OEQ_AVAILABLE = True
-except (ImportError, ModuleNotFoundError):
-    OEQ_AVAILABLE = False
-    run_e3nn_to_oeq = None
+from mace.cli.convert_e3nn_oeq import run as run_e3nn_to_oeq
+from mace.modules.wrapper_ops import OEQ_AVAILABLE
 
 try:
     from mace.cli.convert_e3nn_hybrid import run as run_e3nn_to_hybrid
@@ -292,7 +285,7 @@ class MACECalculator(Calculator):
                 raise ValueError("No mace file names supplied")
             self.num_models = len(model_paths)
             self.models = [
-                torch.load(f=model_path, map_location=device)
+                torch.load(f=model_path, map_location=device, weights_only=False)
                 for model_path in model_paths
             ]
         elif models is not None:
@@ -1035,7 +1028,8 @@ class MACECalculator(Calculator):
                 )["hessian"]
                 for model in self.models
             ]
-        hessians = [hessian.detach().cpu().numpy() for hessian in hessians]
+        unit_conv = self.energy_units_to_eV / self.length_units_to_A**2
+        hessians = [hessian.detach().cpu().numpy() * unit_conv for hessian in hessians]
         if self.num_models == 1:
             return hessians[0]
         return hessians
@@ -1261,7 +1255,7 @@ class MagneticMACECalculator(Calculator):
             # dtype change and for the `models=` branch too. Doing it twice
             # fed a converted model to a converter expecting e3nn layout.
             self.models = [
-                torch.load(f=model_path, map_location=device)
+                torch.load(f=model_path, map_location=device, weights_only=False)
                 for model_path in model_paths
             ]
 
@@ -1661,7 +1655,8 @@ class MagneticMACECalculator(Calculator):
                 )["hessian"]
                 for model in self.models
             ]
-        hessians = [hessian.detach().cpu().numpy() for hessian in hessians]
+        unit_conv = self.energy_units_to_eV / self.length_units_to_A**2
+        hessians = [hessian.detach().cpu().numpy() * unit_conv for hessian in hessians]
         if self.num_models == 1:
             return hessians[0]
         return hessians

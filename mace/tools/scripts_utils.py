@@ -310,7 +310,7 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
         correlation = model.products[0].symmetric_contractions.contraction_degree
     config = {
         "r_max": model.r_max.item(),
-        "num_bessel": len(model.radial_embedding.bessel_fn.bessel_weights),
+        "num_bessel": model.radial_embedding.out_dim,
         "num_polynomial_cutoff": model.radial_embedding.cutoff_fn.p.item(),
         "max_ell": model.spherical_harmonics._lmax,  # pylint: disable=protected-access
         "interaction_cls": model.interactions[-1].__class__,
@@ -424,7 +424,8 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
 
 def extract_load(f: str, map_location: str = "cpu") -> torch.nn.Module:
     return extract_model(
-        torch.load(f=f, map_location=map_location), map_location=map_location
+        torch.load(f=f, map_location=map_location, weights_only=False),
+        map_location=map_location,
     )
 
 
@@ -1041,6 +1042,13 @@ def get_params_options(
         "joint_embedding",
         "embedding_readout",
         "les_readouts",
+        "les_u_readouts",
+        "les_quad_1o_readouts",
+        "les_quad_2e_readouts",
+        "les_alpha_readouts",
+        "les_alpha_1o_readouts",
+        "les_alpha_2e_readouts",
+        "les_kappa_readouts",
         "les",
         "lr_source_maps",
         "fukui_source_map",
@@ -1048,6 +1056,21 @@ def get_params_options(
         "local_electron_energy",
         "layer_feature_mixer",
     ]
+    # les.yaml `lr_factors: {<LES readout>: factor}` scales the learning rate of
+    # individual LES readouts (e.g. les_alpha_1o_readouts); the rest keep args.lr.
+    les_arguments = getattr(args, "les_arguments", None) or {}
+    les_lr_factors = les_arguments.get("lr_factors") or {}
+    les_readout_names = [
+        name
+        for name in optional_submodule_names
+        if name.startswith("les_") and name.endswith("readouts")
+    ]
+    unknown = sorted(set(les_lr_factors) - set(les_readout_names))
+    if unknown:
+        raise ValueError(
+            f"les.yaml lr_factors: unknown LES readouts {unknown}; "
+            f"expected some of {les_readout_names}"
+        )
     for submodule_name in optional_submodule_names:
         submodule = getattr(model, submodule_name, None)
         if submodule is None:
@@ -1062,6 +1085,8 @@ def get_params_options(
                 "weight_decay": 0.0,
             }
         )
+        if submodule_name in les_lr_factors:
+            param_options["params"][-1]["lr"] = les_lr_factors[submodule_name] * args.lr
 
     if (
         hasattr(model, "onebody_magmombasis_coeffs")

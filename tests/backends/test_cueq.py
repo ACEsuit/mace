@@ -2,11 +2,6 @@
 regression (issue #1298). Capability: cueq; GPU cases carry the gpu marker.
 """
 
-# pylint: disable=wrong-import-position
-import os
-
-os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
-
 import pytest
 import torch
 import torch.nn.functional as F

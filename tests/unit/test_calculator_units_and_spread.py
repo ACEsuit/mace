@@ -77,7 +77,7 @@ def fixture_water():
     return atoms
 
 
-def _results(water, models, **kwargs):
+def _results(water, models, with_hessian=False, **kwargs):
     """Evaluate in a float64 scope, since the graph reads the default dtype."""
     previous = torch.get_default_dtype()
     torch.set_default_dtype(torch.float64)
@@ -87,7 +87,10 @@ def _results(water, models, **kwargs):
             models=models, device="cpu", default_dtype="float64", **kwargs
         )
         atoms.get_potential_energy()
-        return dict(atoms.calc.results)
+        results = dict(atoms.calc.results)
+        if with_hessian:
+            results["hessian"] = atoms.calc.get_hessian(atoms)
+        return results
     finally:
         torch.set_default_dtype(previous)
 
@@ -99,34 +102,43 @@ def _results(water, models, **kwargs):
 
 def test_the_energy_conversion_scales_every_energy_derived_result(water):
     """`energy_units_to_eV` is linear in every energy-derived result (energy,
-    forces, atomic virials and stresses), since only the energy is converted."""
-    plain = _results(water, [_tiny_model(1)], compute_atomic_stresses=True)
+    forces, Hessian, atomic virials and stresses), since only the energy is
+    converted."""
+    plain = _results(
+        water, [_tiny_model(1)], compute_atomic_stresses=True, with_hessian=True
+    )
     scaled = _results(
         water,
         [_tiny_model(1)],
         compute_atomic_stresses=True,
+        with_hessian=True,
         energy_units_to_eV=ENERGY_FACTOR,
     )
 
-    for key in ("energy", "forces", "virials", "stresses"):
+    for key in ("energy", "forces", "hessian", "virials", "stresses"):
         assert scaled[key] == pytest.approx(plain[key] * ENERGY_FACTOR)
 
 
 def test_the_length_conversion_divides_the_forces_and_cubes_for_the_stress(water):
-    """A force is an energy per length and a stress an energy per volume, so the
-    length factor enters once and three times respectively -- and inversely. An
-    atomic virial (r * F) is an energy, so the length factor cancels."""
-    plain = _results(water, [_tiny_model(1)], compute_atomic_stresses=True)
+    """A force is an energy per length, a Hessian an energy per length squared
+    and a stress an energy per volume, so the length factor enters once, twice
+    and three times respectively -- and inversely. An atomic virial (r * F) is
+    an energy, so the length factor cancels."""
+    plain = _results(
+        water, [_tiny_model(1)], compute_atomic_stresses=True, with_hessian=True
+    )
     scaled = _results(
         water,
         [_tiny_model(1)],
         compute_atomic_stresses=True,
+        with_hessian=True,
         length_units_to_A=LENGTH_FACTOR,
     )
 
     assert scaled["energy"] == pytest.approx(plain["energy"])
     assert scaled["virials"] == pytest.approx(plain["virials"])
     assert scaled["forces"] == pytest.approx(plain["forces"] / LENGTH_FACTOR)
+    assert scaled["hessian"] == pytest.approx(plain["hessian"] / LENGTH_FACTOR**2)
     for key in ("stress", "stresses"):
         assert scaled[key] == pytest.approx(plain[key] / LENGTH_FACTOR**3)
 
