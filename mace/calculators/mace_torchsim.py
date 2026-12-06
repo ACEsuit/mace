@@ -124,7 +124,11 @@ class MaceTorchSimModel(ModelInterface):
             from mace.cli.convert_e3nn_cueq import run as run_cueq
 
             try:
-                self.model = run_cueq(self.model, device=self._device.type)
+                self.model = run_cueq(
+                    self.model,
+                    device=self._device.type,
+                    conv_fusion=True,
+                )
             except (RuntimeError, ValueError):
                 from mace.cli.convert_e3nn_hybrid import run as run_hybrid
 
@@ -202,7 +206,8 @@ class MaceTorchSimModel(ModelInterface):
         return 0
 
     def _setup_compile(self, compile_mode: str) -> None:
-        import torch._dynamo as dynamo
+        # Side effect: ensure Dynamo is initialized before torch.compile.
+        import torch._dynamo as dynamo  # pylint: disable=unused-import  # noqa: F401
 
         from mace.tools.compile import configure_autograd_for_compile, simplify
 
@@ -279,9 +284,7 @@ class MaceTorchSimModel(ModelInterface):
             if has_volume.any():
                 mask = has_volume.nonzero(as_tuple=True)[0]
                 rcell[mask] = (
-                    2
-                    * torch.pi
-                    * torch.linalg.inv(cell_3x3[mask].transpose(-1, -2))
+                    2 * torch.pi * torch.linalg.inv(cell_3x3[mask].transpose(-1, -2))
                 )
 
         external_field = getattr(sim_state, "external_E_field", None)
@@ -453,7 +456,10 @@ class MaceTorchSimModel(ModelInterface):
                 ]
             )
             padded["external_field"] = torch.cat(
-                [data_dict["external_field"], torch.zeros(pad_sys, 3, device=dev, dtype=dt)]
+                [
+                    data_dict["external_field"],
+                    torch.zeros(pad_sys, 3, device=dev, dtype=dt),
+                ]
             )
             padded["fermi_level"] = torch.cat(
                 [data_dict["fermi_level"], torch.zeros(pad_sys, device=dev, dtype=dt)]
@@ -486,7 +492,7 @@ class MaceTorchSimModel(ModelInterface):
     def compute_stress(self) -> bool:
         return self._compute_stress
 
-    def forward(self, state: Any) -> Dict[str, torch.Tensor]:
+    def forward(self, state: Any, **_kwargs: Any) -> Dict[str, torch.Tensor]:
         if ts is None:
             raise RuntimeError(
                 "torch-sim is required to call MaceTorchSimModel.forward"
@@ -594,14 +600,20 @@ class MaceTorchSimModel(ModelInterface):
         )
         if total_charge is not None:
             data_dict["total_charge"] = total_charge
-        total_spin = getattr(
-            sim_state, "total_spin", getattr(sim_state, "spin", None)
-        )
+        total_spin = getattr(sim_state, "total_spin", getattr(sim_state, "spin", None))
         if total_spin is not None:
             data_dict["total_spin"] = total_spin
 
         if self._is_polar:
-            if total_spin is not None and (total_spin == 0).all():
+            if "total_charge" not in data_dict:
+                data_dict["total_charge"] = torch.zeros(
+                    self.n_systems, device=self._device, dtype=self._dtype
+                )
+            if "total_spin" not in data_dict:
+                data_dict["total_spin"] = torch.ones(
+                    self.n_systems, device=self._device, dtype=self._dtype
+                )
+            elif (data_dict["total_spin"] == 0).all():
                 log.warning(
                     "PolarMACE detected with total_spin=0 for all systems. "
                     "MACE's default total_spin is 1.0; if this is unintentional, "
