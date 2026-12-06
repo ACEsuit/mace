@@ -13,6 +13,7 @@ from ase.atoms import Atoms
 # Allowlists slice for torch's safe unpickler, which e3nn needs on import, so
 # test modules can import e3nn before mace.
 import mace  # noqa: F401  # pylint: disable=unused-import
+from mace.modules.wrapper_ops import OEQ_AVAILABLE
 
 # torch's escape hatch would let every bare torch.load pass and hide load sites
 # that need weights_only=False
@@ -69,7 +70,7 @@ def _lammps_available() -> bool:
 CAPABILITY_PROBES = {
     "gpu": _gpu_available,
     "cueq": lambda: _module_available("cuequivariance"),
-    "oeq": lambda: _module_available("openequivariance"),
+    "oeq": lambda: OEQ_AVAILABLE,
     "polar": lambda: _module_available("graph_longrange"),
     "les": lambda: _module_available("les"),
     "magnetic": lambda: _module_available("sphericart"),
