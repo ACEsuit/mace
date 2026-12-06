@@ -11,7 +11,7 @@ from torch import nn
 try:
     import cuequivariance as cue
     import cuequivariance_torch as cuet
-except (ImportError, ModuleNotFoundError):
+except ImportError:
     cue = None
     cuet = None
 
@@ -357,8 +357,8 @@ def inject_lora(
             isinstance(child, o3.Linear)
             or (
                 _is_cuet_linear(child)
-                and getattr(child, "internal_weights", False)
-                and getattr(child, "weight_classes", 1) == 1
+                and child.internal_weights
+                and child.weight_classes == 1
             )
         ):
             try:

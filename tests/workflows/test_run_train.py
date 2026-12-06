@@ -698,15 +698,12 @@ def test_run_train_cueq_lora_saves_the_trained_adapters(tmp_path, fitting_config
     lora_b = [val for key, val in checkpoint.items() if "lora_B" in key]
     assert lora_b and any(val.abs().max() > 0 for val in lora_b)
 
-    energies = {}
-    for name, model in {"saved": saved, "rebuilt": rebuilt}.items():
+    def energies(model):
         calc = MACECalculator(models=model, device="cpu")
-        energies[name] = []
-        for atoms in fitting_configs[2:]:
-            atoms.calc = calc
-            energies[name].append(atoms.get_potential_energy())
+        return [calc.get_potential_energy(atoms) for atoms in fitting_configs[2:]]
+
     np.testing.assert_allclose(
-        energies["saved"], energies["rebuilt"], rtol=1e-10, atol=1e-10
+        energies(saved), energies(rebuilt), rtol=1e-10, atol=1e-10
     )
 
 
