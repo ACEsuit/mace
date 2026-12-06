@@ -92,6 +92,12 @@ pip install mace-torch
 
 **Note:** The homonymous package on [PyPI](https://pypi.org/project/MACE/) has nothing to do with this one.
 
+For D3 dispersion corrections with `mace_mp(..., dispersion=True)`, install the optional `torch-dftd` dependency:
+
+```sh
+pip install "mace-torch[dftd]"
+```
+
 ### Installation from source
 
 ```sh
@@ -142,6 +148,8 @@ If the keyword `--stage_two` (previously called swa) is enabled, the energy weig
 The precision can be changed using the keyword `--default_dtype`, the default is `float64` but `float32` gives a significant speed-up (usually a factor of x2 in training).
 
 The keywords `--batch_size` and `--max_num_epochs` should be adapted based on the size of the training set. The batch size should be increased when the number of training data increases, and the number of epochs should be decreased. An heuristic for initial settings, is to consider the number of gradient update constant to 200 000, which can be computed as $\text{max-num-epochs}*\frac{\text{num-configs-training}}{\text{batch-size}}$.
+
+To train on energies only with `--loss=weighted` or `--loss=l1l2energyforces`, set `--compute_forces=False --forces_weight=0` (and `--stage_two_forces_weight=0` with `--stage_two`). Without force labels, the default `--scaling=rms_forces_scaling` falls back to no scaling, so consider `--scaling=std_scaling`.
 
 The code can handle training set with heterogeneous labels, for example containing both bulk structures with stress and isolated molecules. In this example, to make the code ignore stress on molecules, append to your molecules configuration a `config_stress_weight = 0.0`.
 
@@ -318,6 +326,32 @@ calc = mace_off(model="medium", device='cuda')
 atoms.calc = calc
 print(atoms.get_potential_energy())
 ```
+
+#### Optional FP64 total-energy accumulation
+
+For `ScaleShiftMACE` checkpoints, the ASE calculator can accumulate total-energy
+terms in FP64 while retaining the model's output dtype:
+
+```py
+from mace.calculators import MACECalculator
+
+calc = MACECalculator(
+    model_paths="model.model",
+    device="cuda",
+    default_dtype="float32",
+    energy_accumulation_dtype="float64",
+)
+```
+
+The default, `energy_accumulation_dtype=None`, preserves the existing reductions.
+The opt-in policy accumulates atomic reference, embedding-readout (when present),
+and scaled interaction energies per structure in FP64, then casts the total back
+to the original dtype. FP32 model weights, force/stress computation, and the
+other outputs retain their existing behavior; parameter quantization and final
+scalar rounding remain. Direct `ScaleShiftMACE.forward` calls accept the same
+keyword. The option requires a device with FP64 support; MPS is unsupported.
+Models that override `ScaleShiftMACE.forward`, including PolarMACE, are rejected
+by the ASE opt-in path because they define different total-energy expressions.
 
 ### MACE-Polar: Electrostatics foundation models
 

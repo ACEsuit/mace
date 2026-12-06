@@ -468,7 +468,17 @@ class ScaleShiftMACE(MACE):
         compute_edge_forces: bool = False,
         compute_atomic_stresses: bool = False,
         lammps_mliap: bool = False,
+        energy_accumulation_dtype: Optional[str] = "float64",
     ) -> Dict[str, Optional[torch.Tensor]]:
+        # Widen only the reported graph-energy reductions. Keep the original
+        # interaction-energy path for force and stress differentiation. None
+        # keeps the reductions in the working dtype. MPS has no float64, so
+        # there the reductions stay in the working dtype either way.
+        use_float64_accumulation = False
+        if energy_accumulation_dtype is not None:
+            if energy_accumulation_dtype != "float64":
+                raise ValueError("energy_accumulation_dtype must be None or 'float64'")
+            use_float64_accumulation = data["node_attrs"].device.type != "mps"
         # Setup
         ctx = prepare_graph(
             data,
@@ -501,6 +511,14 @@ class ScaleShiftMACE(MACE):
         ).to(
             vectors.dtype
         )  # [n_graphs, num_heads]
+        e0_accumulated = e0
+        if use_float64_accumulation:
+            e0_accumulated = scatter_sum(
+                src=node_e0.to(torch.float64),
+                index=data["batch"],
+                dim=0,
+                dim_size=num_graphs,
+            )
 
         # Embeddings
         node_feats = self.node_embedding(data["node_attrs"])
@@ -540,6 +558,13 @@ class ScaleShiftMACE(MACE):
                     dim_size=num_graphs,
                 )
                 e0 += embedding_energy
+                if use_float64_accumulation:
+                    e0_accumulated = e0_accumulated + scatter_sum(
+                        src=embedding_node_energy.to(torch.float64),
+                        index=data["batch"],
+                        dim=0,
+                        dim_size=num_graphs,
+                    )
 
         # Interactions
         node_es_list = [pair_node_energy]
@@ -583,6 +608,16 @@ class ScaleShiftMACE(MACE):
         inter_e = scatter_sum(node_inter_es, data["batch"], dim=-1, dim_size=num_graphs)
 
         total_energy = e0 + inter_e
+        if use_float64_accumulation:
+            total_energy = (
+                e0_accumulated
+                + scatter_sum(
+                    src=node_inter_es.to(torch.float64),
+                    index=data["batch"],
+                    dim=-1,
+                    dim_size=num_graphs,
+                )
+            ).to(total_energy.dtype)
         node_energy = safe_double(node_e0.clone()) + safe_double(node_inter_es.clone())
 
         forces, virials, stress, hessian, edge_forces, _ = get_outputs(
@@ -1107,22 +1142,18 @@ class AtomicDielectricMACE(torch.nn.Module):
                 node_attrs=data["node_attrs"],
             )
 
-            node_out = readout(node_feats).squeeze(-1)  # [n_nodes,3]
+            node_out = readout(node_feats).squeeze(-1)
             charges.append(node_out[:, 0])
 
+            # Readouts emit [charge, alpha_0, dipole (3), alpha_2 (5)], except those
+            # of old dipole-only checkpoints, which emit [charge, dipole (3)]
+            legacy_dipole_only = node_out.shape[-1] == 4
+            dipoles.append(node_out[:, 1:4] if legacy_dipole_only else node_out[:, 2:5])
             if self.use_polarizability:
-                node_dipoles = node_out[:, 2:5]
                 node_polarizability = torch.cat(
                     (node_out[:, 1].unsqueeze(-1), node_out[:, 5:]), dim=-1
                 )
                 polarizabilities.append(node_polarizability)
-                dipoles.append(node_dipoles)
-            else:
-                node_dipoles = node_out[:, 1:4]
-                dipoles.append(node_dipoles)
-                # raise ValueError(
-                #    "Polarizability is not used in this model, but it is required for the AtomicDielectricMACE."
-                # )
         contributions_dipoles = torch.stack(
             dipoles, dim=-1
         )  # [n_nodes,3,n_contributions]
@@ -1408,12 +1439,12 @@ class EnergyDipolesMACE(torch.nn.Module):
                 node_attrs=data["node_attrs"],
             )
             node_out = readout(node_feats).squeeze(-1)  # [n_nodes, ]
-            # node_energies = readout(node_feats).squeeze(-1)  # [n_nodes, ]
             node_energies = node_out[:, 0]
             energy = scatter_sum(
                 src=node_energies, index=data["batch"], dim=-1, dim_size=num_graphs
             )  # [n_graphs,]
             energies.append(energy)
+            node_energies_list.append(node_energies)
             node_dipoles = node_out[:, 1:]
             dipoles.append(node_dipoles)
 

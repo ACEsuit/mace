@@ -934,7 +934,8 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--lr_params_factors",
-        help="Learning rate factors to multiply on the original lr",
+        help="Learning rate factors to multiply on the original lr. Optional "
+        "submodules take '<name>_lr_factor', e.g. 'les_alpha_1o_readouts_lr_factor'",
         type=str,
         default='{"embedding_lr_factor": 1.0, "interactions_lr_factor": 1.0, "products_lr_factor": 1.0, "readouts_lr_factor": 1.0}',
     )
@@ -946,8 +947,12 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--amsgrad",
-        help="use amsgrad variant of optimizer",
-        action="store_true",
+        help="Use the amsgrad variant of the optimizer (default: True)",
+        # `nargs="?"` keeps the bare flag of older scripts meaning True, while
+        # `--amsgrad False` or `amsgrad: false` in a YAML config can turn it off.
+        nargs="?",
+        const=True,
+        type=str2bool,
         default=True,
     )
     parser.add_argument(

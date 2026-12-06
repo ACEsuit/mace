@@ -210,7 +210,7 @@ Group default: KEEP as the `model` config section; the defaults are pinned by th
 | `train.radial_MLP` | `--radial_MLP` | `mace/tools/arg_parser.py:267` | KEEP | `tests/unit/test_radial.py::test_radial_mlp_structure_and_shapes` |
 | `train.hidden_irreps` | `--hidden_irreps` | `mace/tools/arg_parser.py:273` | KEEP | `tests/golden/test_tiny_anchors.py::test_anchor_reproduces_its_reference` |
 | `train.edge_irreps` | `--edge_irreps` | `mace/tools/arg_parser.py:279` | KEEP — MACE-Polar S/M/L set it (`128x0e` → `128x0e+128x1o+128x2e`) | `tests/foundations/test_foundations.py::test_polar_extract_config_roundtrip` + `tests/golden/test_polar_foundation.py::test_the_reference_pins_the_electrostatics_and_not_only_the_energy` |
-| `train.use_edge_irreps_first` | `--use_edge_irreps_first` | `mace/tools/arg_parser.py:285` | KEEP — the first-layer variant of `edge_irreps`; splitting them would leave a half-supported knob, and no published checkpoint stores the attribute | `tests/unit/test_models.py::test_use_edge_irreps_first_narrows_the_first_interaction_block` + `tests/unit/test_models.py::test_use_edge_irreps_first_survives_the_checkpoint_config_round_trip` |
+| `train.use_edge_irreps_first` | `--use_edge_irreps_first` | `mace/tools/arg_parser.py:285` | KEEP — the first-layer variant of `edge_irreps`; splitting them would leave a half-supported knob, and no published checkpoint stores the attribute | `tests/unit/test_models.py::test_use_edge_irreps_first_narrows_the_first_interaction_block` + `tests/unit/test_models.py::test_model_survives_the_checkpoint_config_round_trip` |
 | `train.num_channels` | `--num_channels` | `mace/tools/arg_parser.py:292` | KEEP — shortcut for `hidden_irreps` | `tests/golden/test_tiny_anchors.py::test_anchor_reproduces_its_reference` |
 | `train.max_L` | `--max_L` | `mace/tools/arg_parser.py:298` | KEEP — idem | `tests/golden/test_tiny_anchors.py::test_anchor_reproduces_its_reference` |
 | `train.gate` | `--gate` | `mace/tools/arg_parser.py:304` | KEEP — see the gate rows in §7 | `tests/unit/test_gate.py::test_forward_matches_e3nn` + `tests/unit/test_gate.py::test_custom_activations` |
@@ -778,10 +778,10 @@ eleven `--loss` scheme names of §3.7 map onto these ten classes.
 
 ## 9. Calculator constructor and exports
 
-### 9.1 `__init__` parameters (27)
+### 9.1 `__init__` parameters (28)
 
-`MACECalculator.__init__` declares 23 parameters and reads three more out of `**kwargs`
-(`head`, `compute_atomic_stresses`, `model_path`); the 27th (`magmom_key`) is added by
+`MACECalculator.__init__` declares 24 parameters and reads three more out of `**kwargs`
+(`head`, `compute_atomic_stresses`, `model_path`); the 28th (`magmom_key`) is added by
 `MagneticMACECalculator`, a second `Calculator` subclass rather than a mode of the first, so its
 `__init__` is a second public surface. The set is the union of both signatures and both kwargs
 bags: a knob that exists on only one of the two calculators is still a knob, and so is one that
@@ -812,6 +812,7 @@ only the bag spells.
 | `calc.param.keep_neutral` | `keep_neutral` — MACECalculator | `mace/calculators/mace.py:126` | KEEP — charge-neutrality enforcement in the field path | `tests/golden/test_tiny_maceles.py::test_keep_neutral_removes_exactly_a_uniform_field_force` + `tests/golden/test_tiny_maceles.py::test_keep_neutral_leaves_the_reported_bec_alone_and_repeats_identically` |
 | `calc.param.pbc_handling` | `pbc_handling` — MACECalculator | `mace/calculators/mace.py:128` | KEEP — Polar electrostatic boundary treatment can be selected independently of the physical `atoms.pbc` flags | `tests/extensions/polar/test_polar_conversion.py::test_calculator_constructor_propagates_pbc_handling` |
 | `calc.param.compute_stress` | `compute_stress` — MACECalculator | `mace/calculators/mace.py:129` | KEEP — fixed-cell simulations can skip the strain derivative and remove stress from the ASE interface | `tests/extensions/polar/test_polar_conversion.py::test_calculator_constructor_disables_stress` |
+| `calc.param.energy_accumulation_dtype` | `energy_accumulation_dtype` — MACECalculator | `mace/calculators/mace.py:134` | MERGE — reduction precision in the precision policy, where float64 accumulation of graph energies is the default rather than an option | `tests/unit/energy_accumulation/test_energy_accumulation.py::test_ase_forwards_the_strategy_and_retains_values` |
 | `calc.param.head` | `head` — read from `**kwargs` on MACECalculator | `mace/calculators/mace.py:297` | KEEP — which head of a multihead model the calculator evaluates | `tests/workflows/test_run_train.py::test_run_train_multihead` |
 | `calc.param.compute_atomic_stresses` | `compute_atomic_stresses` — read from `**kwargs` on MACECalculator | `mace/calculators/mace.py:216` | KEEP — decides whether `stresses` and `virials` are implemented properties at all | `tests/golden/test_tiny_anchors.py::test_the_two_per_atom_stress_routes_land_on_one_channel` |
 | `calc.param.model_path` | `model_path` — read from `**kwargs` on MACECalculator | `mace/calculators/mace.py:162` | DROP — deprecated singular alias for `model_paths`; it warns and forwards, and refuses when both are given | — |
@@ -843,6 +844,7 @@ copy — so the tree depends on both at once (§19).
 |---|---|---|---|---|
 | `extra.wandb` | `[wandb]` | `setup.cfg` | KEEP | `tests/workflows/test_wandb_logging.py::test_a_training_run_with_wandb_writes_an_offline_run` (`wandb`-marked, and the ci-core workflows job installs the extra and names the capability, so the extra is what is being exercised) |
 | `extra.fpsample` | `[fpsample]` | `setup.cfg` | KEEP — fast farthest-point sampling for fine-tuning selection | `tests/workflows/test_finetuning_select_cli.py::test_fps_without_fpsample_falls_back_and_says_so` (the fallback, in whichever direction the extra is present) |
+| `extra.dftd` | `[dftd]` | `setup.cfg` | KEEP — `torch-dftd`, the D3 backend behind `mace_mp(dispersion=True)` (see `kwarg.dispersion`) | ⚠️ gap (the dispersion tests in `tests/unit/test_foundations_models.py` stub `torch_dftd`, and no CI job installs the extra) |
 | `extra.schedulefree` | `[schedulefree]` | `setup.cfg` | KEEP | `tests/extensions/schedulefree` |
 | `extra.torchsim` | `[torchsim]` | `setup.cfg` | KEEP — a first-class deployment path, not a secondary integration; the coupling to torch-sim's still-moving API becomes MACE's problem, so the version is pinned in `requirements/` | `tests/extensions/torchsim` |
 | `extra.magnetic` | `[magnetic]` | `setup.cfg` | KEEP — `sphericart-torch` + `torch-geometric` | `tests/extensions/magnetic` |
@@ -998,7 +1000,7 @@ set:
 | id | feature | source | disposition | pinned by |
 |---|---|---|---|---|
 | `stdenv.XDG_CACHE_HOME` | `XDG_CACHE_HOME` — foundation-model cache location | `mace/calculators/foundations_models.py` | KEEP — the standard cache convention | `tests/unit/test_download_urls.py` |
-| `stdenv.TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD` | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD` — set by `mace/__init__.py` so pickled checkpoints load under newer torch defaults | `mace/__init__.py` | DROP — v1 checkpoints are neutral-format (safetensors + manifest), so nothing needs the unsafe-pickle escape hatch; the legacy loader keeps it until the converter is the only reader | `tests/unit/test_scale_shift_dtype.py::test_a_full_pickle_round_trip_preserves_every_buffer_bit_for_bit` |
+| `stdenv.TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD` | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD` — formerly set by `mace/__init__.py` so pickled checkpoints load under newer torch defaults | `mace/__init__.py` | DROP — mace no longer sets it: each pickle load site passes `weights_only=False` instead, and v1 checkpoints are neutral-format (safetensors + manifest) | `tests/unit/test_scale_shift_dtype.py::test_a_full_pickle_round_trip_preserves_every_buffer_bit_for_bit` |
 | `stdenv.MASTER_PORT` | `MASTER_ADDR` / `MASTER_PORT` / `RANK` / `WORLD_SIZE` / `LOCAL_RANK` / `SLURM_*` / `OMPI_*` — standard DDP and launcher plumbing | `mace/tools/slurm_distributed.py`, `mace/tools/distributed_tools.py` | KEEP — the launcher contract is torch's and SLURM's, not MACE's, so v1 reads the same variables | `tests/workflows/test_distributed.py` |
 
 ## 14. Registered pytest markers (14)
