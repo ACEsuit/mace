@@ -101,7 +101,6 @@ class MaceTorchSimModel(ModelInterface):
         self._buf_unit_shifts = None
         self._buf_ptr = None
         self._buf_cell = None
-        self._buf_pbc = None
         self._buf_head = None
 
         if isinstance(model, (str, Path)):
@@ -218,7 +217,7 @@ class MaceTorchSimModel(ModelInterface):
             prepare,
             simplify,
         )
-        from mace.tools.scripts_utils import extract_config_mace_model, extract_model
+        from mace.tools.scripts_utils import extract_model
 
         check_inductor_cpu(self._device)
 
@@ -232,10 +231,9 @@ class MaceTorchSimModel(ModelInterface):
         else:
             configure_autograd_for_compile(allow_autograd=True)
 
-        # Rebuild e3nn models as MACECalculator does: the TorchScript submodules
-        # that e3nn generates by default break Dynamo. Accelerated models and
-        # classes extract_model cannot rebuild are simplified in place instead.
-        if self._uses_accelerated or "error" in extract_config_mace_model(self.model):
+        # Rebuild e3nn models as MACECalculator does: loaded models carry e3nn's
+        # TorchScript submodules, which Dynamo mishandles (zero forces or errors)
+        if self._uses_accelerated:
             with disable_e3nn_codegen():
                 self.model = simplify(self.model)
         else:
@@ -332,13 +330,11 @@ class MaceTorchSimModel(ModelInterface):
 
     def _ensure_budgets(self, n_atoms: int, n_edges: int, n_systems: int) -> None:
         changed = False
-        # Reserve at least one dummy atom (A - 1) and one dummy system (S - 1)
-        # so padding edges and atoms never attach to a real atom or system.
-        if n_atoms + 1 > self._atom_budget:
+        # >= keeps a dummy atom (A - 1) and system (S - 1) that padding edges
+        # and atoms attach to, so they never land on a real atom or system
+        if n_atoms >= self._atom_budget:
             old = self._atom_budget
-            self._atom_budget = _round_up(
-                int((n_atoms + 1) * _PAD_HEADROOM), _PAD_MULTIPLE
-            )
+            self._atom_budget = _round_up(int(n_atoms * _PAD_HEADROOM), _PAD_MULTIPLE)
             if old:
                 log.warning("Atom budget %d -> %d (recompile)", old, self._atom_budget)
             changed = True
@@ -348,10 +344,10 @@ class MaceTorchSimModel(ModelInterface):
             if old:
                 log.warning("Edge budget %d -> %d (recompile)", old, self._edge_budget)
             changed = True
-        if n_systems + 1 > self._system_budget:
+        if n_systems >= self._system_budget:
             old = self._system_budget
             self._system_budget = _round_up(
-                int((n_systems + 1) * _PAD_HEADROOM), _PAD_MULTIPLE
+                int(n_systems * _PAD_HEADROOM), _PAD_MULTIPLE
             )
             if old:
                 log.warning(
@@ -397,7 +393,6 @@ class MaceTorchSimModel(ModelInterface):
             torch.eye(3, device=dev, dtype=dt).unsqueeze(0).expand(S, -1, -1).clone()
             * cell_scale
         )
-        self._buf_pbc = torch.zeros(S, 3, dtype=torch.bool, device=dev)
         self._buf_head = torch.full(
             (S,), self._head_index, dtype=torch.long, device=dev
         )
@@ -415,8 +410,6 @@ class MaceTorchSimModel(ModelInterface):
         cell_scale = self.r_max * 2.0
 
         self._buf_node_attrs[:n_real_atoms] = data_dict["node_attrs"]
-        self._buf_node_attrs[n_real_atoms:] = 0.0
-        self._buf_node_attrs[n_real_atoms:, 0] = 1.0
         self._buf_batch[:n_real_atoms] = data_dict["batch"]
         self._buf_batch[n_real_atoms:] = S - 1
 
@@ -435,17 +428,6 @@ class MaceTorchSimModel(ModelInterface):
         self._buf_ptr[S] = A
 
         self._buf_cell[:n_real_systems] = data_dict["cell"]
-        self._buf_cell[n_real_systems:] = 0.0
-        self._buf_cell[n_real_systems:, 0, 0] = cell_scale
-        self._buf_cell[n_real_systems:, 1, 1] = cell_scale
-        self._buf_cell[n_real_systems:, 2, 2] = cell_scale
-
-        real_pbc = data_dict["pbc"]
-        if real_pbc.ndim == 1:
-            real_pbc = real_pbc.unsqueeze(0).expand(n_real_systems, -1)
-        self._buf_pbc[:n_real_systems] = real_pbc
-        self._buf_pbc[n_real_systems:] = False
-
         self._buf_head.fill_(self._head_index)
         self._buf_head[:n_real_systems] = data_dict["head"]
 
@@ -463,7 +445,9 @@ class MaceTorchSimModel(ModelInterface):
             "ptr": self._buf_ptr,
             "cell": self._buf_cell,
             "head": self._buf_head,
-            "pbc": self._buf_pbc,
+            "pbc": torch.cat(
+                [data_dict["pbc"], data_dict["pbc"].new_zeros(S - n_real_systems, 3)]
+            ),
         }
 
         if "displacement" in data_dict:
@@ -486,7 +470,6 @@ class MaceTorchSimModel(ModelInterface):
             )
 
         if "rcell" in data_dict:
-            cell_scale = self.r_max * 2.0
             rcell_pad = (
                 (2 * torch.pi * torch.eye(3, device=dev, dtype=dt) / cell_scale)
                 .unsqueeze(0)
@@ -628,7 +611,7 @@ class MaceTorchSimModel(ModelInterface):
                 dtype=torch.long,
                 device=self._device,
             ),
-            "pbc": sim_state.pbc,
+            "pbc": sim_state.pbc.expand(self.n_systems, 3),
             "cell": sim_state.row_vector_cell,
             "positions": wrapped_positions,
             "edge_index": edge_index,

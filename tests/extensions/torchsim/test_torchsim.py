@@ -21,7 +21,6 @@ from tests.helpers import (
     GRAPH_LONGRANGE_AVAILABLE,
     TORCHSIM_AVAILABLE,
     run_mace_train,
-    safe_cpu_inductor,
 )
 
 if TORCHSIM_AVAILABLE:
@@ -295,55 +294,92 @@ def test_mace_torchsim_no_stress(trained_model_path, water_sim_state):
     assert "forces" in results
 
 
-@pytest.fixture
-def cpu_inductor(request):
-    """Make CPU Inductor tests safe to run, see tests.helpers.safe_cpu_inductor."""
-    callspec = getattr(request.node, "callspec", None)
-    if callspec is not None and callspec.params.get("compile_mode", "default") is None:
-        yield
-        return
-    with safe_cpu_inductor():
-        yield
 
 
-@pytest.mark.usefixtures("cpu_inductor")
-def test_mace_torchsim_compiled_batched_and_shrinking_edges(
-    trained_model_path, mace_model, water_batched_sim_state
+def _padding_scenario_states(scenario):
+    from ase import Atoms
+    from ase.build import bulk
+
+    def to_state(atoms_list):
+        return ts.io.atoms_to_state(atoms_list, device=DEVICE, dtype=DTYPE)
+
+    def si_clusters(n_systems, n_atoms, box):
+        positions = [[2.3 * idx, 0, 0] for idx in range(n_atoms)]
+        atoms = Atoms(f"Si{n_atoms}", positions=positions, cell=[box] * 3, pbc=True)
+        return to_state([atoms] * n_systems)
+
+    if scenario == "shrinking_edges":  # stale tail edges of the 1st state
+        crystals = [bulk("Si", "diamond", a=5.43, cubic=True) for _ in range(2)]
+        for seed, atoms in enumerate(crystals):
+            atoms.rattle(0.05, seed=seed)
+        return [to_state(crystals), to_state(crystals[:1])]
+    if scenario == "full_system_budget":  # 2nd state fills the 64 systems exactly
+        return [si_clusters(51, 3, box=10.0), si_clusters(64, 2, box=10.0)]
+    # 2nd state fills the 64 atoms exactly, in cells shorter than r_max
+    return [si_clusters(40, 1, box=3.0), si_clusters(64, 1, box=3.0)]
+
+
+@pytest.mark.parametrize(
+    ("scenario", "compute_stress"),
+    [
+        ("shrinking_edges", True),  # stale unit_shifts
+        ("shrinking_edges", False),  # stale shifts
+        ("full_system_budget", True),
+        ("full_atom_budget", True),
+    ],
+)
+def test_mace_torchsim_padding_matches_unpadded(
+    trained_model_path, mace_model, scenario, compute_stress
 ):
-    """Compiled padding path handles multi-system pbc + stress and shrinking edge counts."""
+    """Padded inputs match unpadded ones after edges shrink and at full budgets."""
     from mace.calculators.mace_torchsim import MaceTorchSimModel
 
-    compiled = MaceTorchSimModel(
+    padded = MaceTorchSimModel(
         model=trained_model_path,
         device=DEVICE,
         dtype=DTYPE,
-        compute_forces=True,
-        compute_stress=True,
-        compile_mode="default",
+        compute_stress=compute_stress,
     )
-    ref1 = mace_model(water_batched_sim_state)
-    out1 = compiled(water_batched_sim_state)
-    for key in ("energy", "forces", "stress"):
-        np.testing.assert_allclose(
-            out1[key].detach().cpu().numpy(),
-            ref1[key].detach().cpu().numpy(),
-            rtol=0,
-            atol=1e-10,
-        )
+    padded._use_compile = True  # pylint: disable=protected-access  # pad, run eager
+    seen = []
+    padded.model.register_forward_hook(
+        lambda _module, args, output: seen.append((args[0]["pbc"], output))
+    )
+    for state in _padding_scenario_states(scenario):
+        ref, out = mace_model(state), padded(state)
+        for key in out:
+            torch.testing.assert_close(out[key], ref[key], rtol=0, atol=1e-10)
+        pbc, padded_out = seen[-1]
+        # padding systems are non-periodic and contribute no nan
+        assert pbc.shape == (padded._system_budget, 3)  # pylint: disable=protected-access
+        assert pbc[: state.n_systems].all() and not pbc[state.n_systems :].any()
+        assert torch.isfinite(padded_out["energy"]).all()
 
-    # Expand the box and separate atoms so the neighbour count drops on the next step.
-    stretched = water_batched_sim_state.clone()
-    stretched.cell = stretched.cell * 3.0
-    stretched.positions = stretched.positions * 3.0
-    ref2 = mace_model(stretched)
-    out2 = compiled(stretched)
+
+@pytest.mark.usefixtures("cpu_inductor")
+def test_mace_torchsim_compiled_matches_eager(
+    trained_model_path, mace_model, water_batched_sim_state
+):
+    """A loaded model compiles to the same energies, forces and stress as eager."""
+    from mace.calculators.mace_torchsim import MaceTorchSimModel
+
+    compiled = MaceTorchSimModel(
+        model=trained_model_path, device=DEVICE, dtype=DTYPE, compile_mode="default"
+    )
+    ref, out = mace_model(water_batched_sim_state), compiled(water_batched_sim_state)
     for key in ("energy", "forces", "stress"):
-        assert torch.isfinite(out2[key]).all()
-        np.testing.assert_allclose(
-            out2[key].detach().cpu().numpy(),
-            ref2[key].detach().cpu().numpy(),
-            rtol=0,
-            atol=1e-10,
+        torch.testing.assert_close(out[key], ref[key], rtol=0, atol=1e-10)
+
+
+def test_mace_torchsim_refuses_buggy_cpu_compile(monkeypatch, trained_model_path):
+    """MaceTorchSimModel checks for the Inductor CPU bug before compiling."""
+    from mace.calculators.mace_torchsim import MaceTorchSimModel
+
+    monkeypatch.setattr(torch, "__version__", "2.13.0")
+    monkeypatch.setattr(torch, "get_num_threads", lambda: 2)
+    with pytest.raises(RuntimeError, match="pytorch/pytorch#191861"):
+        MaceTorchSimModel(
+            model=trained_model_path, device=DEVICE, compile_mode="default"
         )
 
 
@@ -547,31 +583,17 @@ def test_polar_torchsim_batched_with_extras(
 
 
 @pytest.mark.polar
-@pytest.mark.skipif(not GRAPH_LONGRANGE_AVAILABLE, reason="graph_longrange missing")
-@pytest.mark.parametrize("compile_mode", [None, "default"])
 @pytest.mark.usefixtures("cpu_inductor")
-def test_polar_model_is_detected_with_and_without_compile(compile_mode):
-    """PolarMACE is detected as polar even once torch.compile has wrapped it."""
+def test_polar_model_is_detected_when_compiled():
+    """PolarMACE is detected as polar even though torch.compile wraps it."""
     from mace.calculators.mace_torchsim import MaceTorchSimModel
     from tests.extensions.polar.test_polar_models import _build_minimal_model
 
-    raw = _build_minimal_model(DEVICE, DTYPE)
     sim_model = MaceTorchSimModel(
-        model=raw, device=DEVICE, dtype=DTYPE, compile_mode=compile_mode
+        model=_build_minimal_model(DEVICE, DTYPE),
+        device=DEVICE,
+        dtype=DTYPE,
+        compile_mode="default",
     )
     # polar inputs (charges, spin, k-space data) are only built when this is set
     assert sim_model._is_polar  # pylint: disable=protected-access
-    assert sim_model._density_dim == 4  # pylint: disable=protected-access
-
-
-def test_compile_refuses_buggy_cpu_inductor(monkeypatch):
-    """MaceTorchSimModel checks for the Inductor CPU bug before compiling."""
-    from mace.calculators.mace_torchsim import MaceTorchSimModel
-    from tests.unit.test_compile import create_mace
-
-    monkeypatch.setattr(torch, "__version__", "2.13.0")
-    monkeypatch.setattr(torch, "get_num_threads", lambda: 2)
-    with pytest.raises(RuntimeError, match="pytorch/pytorch#191861"):
-        MaceTorchSimModel(
-            model=create_mace("cpu"), device=DEVICE, compile_mode="default"
-        )

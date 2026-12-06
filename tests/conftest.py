@@ -311,6 +311,30 @@ def fixture_pretraining_configs():
     return configs
 
 
+@pytest.fixture(name="cpu_inductor")
+def fixture_cpu_inductor(request):
+    """Compile on CPU only as far as check_inductor_cpu allows: drop to one thread
+    where it refuses more, skip where it refuses any. A non-cpu `device` param opts out."""
+    import torch
+
+    from mace.tools.compile import check_inductor_cpu
+
+    callspec = getattr(request.node, "callspec", None)
+    device = callspec.params.get("device", "cpu") if callspec else "cpu"
+    threads = torch.get_num_threads()
+    try:
+        check_inductor_cpu(device)
+    except RuntimeError:
+        torch.set_num_threads(1)
+        try:
+            check_inductor_cpu(device)
+        except RuntimeError as exc:
+            torch.set_num_threads(threads)
+            pytest.skip(str(exc))
+    yield
+    torch.set_num_threads(threads)
+
+
 # ru_maxrss is in bytes on macOS and in kilobytes on Linux.
 _MAXRSS_TO_BYTES = 1 if sys.platform == "darwin" else 2**10
 
