@@ -32,9 +32,11 @@ def _random_config() -> Configuration:
     )
 
 
-def _build_model() -> Tuple[modules.MACE, tools.AtomicNumberTable]:
+def _build_model(
+    model_cls=modules.MACE, **kwargs
+) -> Tuple[modules.MACE, tools.AtomicNumberTable]:
     table = tools.AtomicNumberTable([1, 6])
-    model = modules.MACE(
+    model = model_cls(
         r_max=4.5,
         num_bessel=4,
         num_polynomial_cutoff=3,
@@ -55,6 +57,7 @@ def _build_model() -> Tuple[modules.MACE, tools.AtomicNumberTable]:
         atomic_numbers=table.zs,
         correlation=2,
         radial_type="bessel",
+        **kwargs,
     )
     return model, table
 
@@ -395,3 +398,50 @@ def test_lora_evaluate_preserves_frozen_state(build_lora_model, random_configs) 
         assert not lora_params_after[
             name
         ], f"Base param {name} should still be frozen after evaluate()"
+
+
+@pytest.mark.cueq
+def test_lora_on_cueq_matches_e3nn_and_merges_back(random_configs) -> None:
+    """LoRA wraps cuet.Linear: zero adapters match e3nn, and trained ones survive
+    the no_grad cache, merging and export back to e3nn (#1540)."""
+    import cuequivariance_torch as cuet
+
+    from mace.cli.convert_cueq_e3nn import run as run_cueq_to_e3nn
+    from mace.cli.convert_e3nn_cueq import run as run_e3nn_to_cueq
+    from mace.modules.lora import LoRAO3Linear
+
+    tolerances = {"rtol": 1e-10, "atol": 1e-10}
+    configs = list(random_configs)
+    with tools.torch_tools.default_dtype(torch.float64):
+        # the backend converters only accept ScaleShiftMACE
+        e3nn_model, table = _build_model(
+            modules.ScaleShiftMACE, atomic_inter_scale=0.8, atomic_inter_shift=0.1
+        )
+        e_ref, f_ref = _forward_energy_forces(e3nn_model, configs, table)
+
+        cueq_model = run_e3nn_to_cueq(e3nn_model, device="cpu")
+        inject_lora(cueq_model, rank=2, alpha=0.5)
+        assert any(
+            isinstance(mod, LoRAO3Linear) and isinstance(mod.base, cuet.Linear)
+            for mod in cueq_model.modules()
+        )
+        # lora_B starts at zero, so the wrapped model still matches e3nn
+        e_init, f_init = _forward_energy_forces(cueq_model, configs, table)
+        torch.testing.assert_close(e_init, e_ref, **tolerances)
+        torch.testing.assert_close(f_init, f_ref, **tolerances)
+
+        _randomize_lora_parameters(cueq_model)
+        e_trained, f_trained = _forward_energy_forces(cueq_model, configs, table)
+        assert not torch.allclose(e_trained, e_ref, rtol=1e-6, atol=1e-6)
+        dataset = [_atomic_data_from_config(cfg, table) for cfg in configs]
+        loader = torch_geometric.dataloader.DataLoader(dataset, batch_size=len(dataset))
+        with torch.no_grad():  # evaluates through the cached merged weight
+            e_nograd = cueq_model(next(iter(loader)).to_dict(), compute_force=False)
+        torch.testing.assert_close(e_nograd["energy"], e_trained, **tolerances)
+
+        merge_lora_weights(cueq_model)
+        e_exp, f_exp = _forward_energy_forces(
+            run_cueq_to_e3nn(cueq_model, device="cpu"), configs, table
+        )
+        torch.testing.assert_close(e_exp, e_trained, **tolerances)
+        torch.testing.assert_close(f_exp, f_trained, **tolerances)

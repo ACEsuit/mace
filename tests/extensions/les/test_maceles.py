@@ -17,6 +17,7 @@ from mace.modules.blocks import LinearLesReadoutBlock, NonLinearLesReadoutBlock
 from mace.modules.extensions import MACELES
 from mace.modules.models import ScaleShiftMACE
 from mace.tools.arg_parser import build_default_arg_parser
+from mace.tools.scripts_utils import get_params_options
 from mace.tools.torch_tools import default_dtype
 from tests.helpers import (
     CUDA_AVAILABLE,
@@ -465,3 +466,84 @@ def test_keep_neutral_does_not_mutate_stored_bec(
 
     assert bec_neutral.ndim == 3, "this guards the aliasing-prone 3-D layout"
     assert np.allclose(bec_neutral, bec_raw)
+
+
+MULTIPOLAR_LES_ARGUMENTS = {
+    "use_atomwise": False,
+    "use_dipole": True,
+    "use_quad": True,
+    "use_induced_charge": True,
+    "use_induced_dipole": True,
+    "use_anisotropic_polarizability": True,
+    "alpha_irreps": "0e+1o+2e",
+}
+LES_READOUTS = [
+    "les_readouts",
+    "les_u_readouts",
+    "les_quad_1o_readouts",
+    "les_quad_2e_readouts",
+    "les_alpha_readouts",
+    "les_alpha_1o_readouts",
+    "les_alpha_2e_readouts",
+    "les_kappa_readouts",
+]
+
+
+@pytest.mark.les
+@pytest.mark.skipif(not LES_AVAILABLE, reason="LES library is not available")
+def test_maceles_multipolar_readouts_get_their_own_optimizer_groups():
+    """Every LES readout gets an optimizer group whose lr `--lr_params_factors` can scale."""
+    config = dict(MODEL_CONFIG, hidden_irreps=o3.Irreps("32x0e + 32x1o + 32x2e"))
+    with default_dtype(torch.float32):
+        model = MACELES(les_arguments=MULTIPOLAR_LES_ARGUMENTS, **config)
+    args = argparse.Namespace(
+        lr=0.01,
+        weight_decay=5e-7,
+        amsgrad=True,
+        beta=0.9,
+        freeze=None,
+        lr_params_factors='{"les_alpha_1o_readouts_lr_factor": 0.1}',
+    )
+    lrs = {
+        group["name"]: group["lr"]
+        for group in get_params_options(args, model)["params"]
+    }
+    for container in LES_READOUTS:
+        assert list(getattr(model, container).parameters()), f"{container} is empty"
+        expected = 0.001 if container == "les_alpha_1o_readouts" else 0.01
+        assert lrs[container] == pytest.approx(expected), container
+
+
+@pytest.mark.les
+@pytest.mark.skipif(not LES_AVAILABLE, reason="LES library is not available")
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"alpha_1o_readout_channels": 2},
+        {"alpha_1o_nonlinear_readout": True, "alpha_1o_readout_channels": 1},
+    ],
+)
+def test_maceles_rejects_unsupported_alpha_1o_readout_channels(extra):
+    """`alpha_1o_readout_channels` is 1 or null, and null with the nonlinear readout."""
+    with pytest.raises(ValueError, match="alpha_1o_readout_channels must be"):
+        MACELES(les_arguments=dict(MULTIPOLAR_LES_ARGUMENTS, **extra), **MODEL_CONFIG)
+
+
+@pytest.mark.les
+@pytest.mark.skipif(not LES_AVAILABLE, reason="LES library is not available")
+def test_maceles_use_last_readout_only_multipolar_readouts():
+    hidden_irreps = o3.Irreps("32x0e + 32x1o + 32x2e")
+    config = dict(MODEL_CONFIG, hidden_irreps=hidden_irreps, use_last_readout_only=True)
+    with default_dtype(torch.float32):
+        model = MACELES(les_arguments=MULTIPOLAR_LES_ARGUMENTS, **config)
+        node_feats = torch.randn(4, hidden_irreps.dim)
+        # l>0 readouts must not be built from the scalar MLP of the nonlinear readout
+        for container in [
+            "les_u_readouts",
+            "les_quad_1o_readouts",
+            "les_quad_2e_readouts",
+            "les_alpha_1o_readouts",
+            "les_alpha_2e_readouts",
+        ]:
+            readout = getattr(model, container)[0]
+            assert readout(node_feats).abs().max() > 0, container

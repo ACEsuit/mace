@@ -32,6 +32,7 @@ from mace.modules.blocks import (
 )
 from mace.modules.embeddings import GenericJointEmbedding
 from mace.modules.models import ScaleShiftMACE
+from mace.modules.utils import compute_polarizability as _compute_polarizability
 from mace.modules.utils import (
     compute_total_charge_dipole_permuted,
     get_atomic_virials_stresses,
@@ -86,6 +87,13 @@ def _copy_mace_readout(
             cueq_config=cueq_config,
         )
     if isinstance(mace_readout, NonLinearReadoutBlock):  # type: ignore
+        # The scalar MLP has no path to l>0 outputs, so read them out linearly.
+        if change_irrep_out is not None and o3.Irreps(change_irrep_out).lmax > 0:
+            return LinearReadoutBlock(
+                irreps_in=mace_readout.linear_1.irreps_in,  # type: ignore
+                irrep_out=o3.Irreps(change_irrep_out),
+                cueq_config=cueq_config,
+            )
         return NonLinearReadoutBlock(
             irreps_in=mace_readout.linear_1.irreps_in,  # type: ignore
             MLP_irreps=mace_readout.hidden_irreps,
@@ -134,12 +142,12 @@ def _copy_mace_readout_tp(
     raise TypeError("Unsupported readout type.")
 
 
-def _get_readout_input_dim(block: torch.nn.Module) -> int:
+def _get_readout_irreps_in(block: torch.nn.Module) -> o3.Irreps:
     if isinstance(block, LinearReadoutBlock):
-        return block.linear.irreps_in.dim  # type: ignore
+        return block.linear.irreps_in  # type: ignore
     if isinstance(block, NonLinearReadoutBlock):  # type: ignore
-        return block.linear_1.irreps_in.dim  # type: ignore
-    raise TypeError("Unsupported readout type for input dimension retrieval.")
+        return block.linear_1.irreps_in  # type: ignore
+    raise TypeError("Unsupported readout type for input irreps retrieval.")
 
 
 @compile_mode("script")
@@ -171,6 +179,18 @@ class MACELES(ScaleShiftMACE):
             "alpha_1o_nonlinear_readout", False
         )
         self.alpha_1o_linear_w_pos = les_arguments.get("alpha_1o_linear_w_pos", True)
+        # 1: alpha_1o = s v v^T from a 1x0e + 1x1o readout (s^2 with
+        # alpha_1o_linear_w_pos), null: the tensor-product readout
+        self.alpha_1o_readout_channels = les_arguments.get(
+            "alpha_1o_readout_channels", None if self.alpha_1o_nonlinear_readout else 1
+        )
+        if self.alpha_1o_readout_channels not in (1, None) or (
+            self.alpha_1o_nonlinear_readout and self.alpha_1o_readout_channels
+        ):
+            raise ValueError(
+                "alpha_1o_readout_channels must be 1 or null, and null with "
+                "alpha_1o_nonlinear_readout"
+            )
         self.make_alpha_positive = les_arguments.get("make_alpha_positive", False)
         self.make_kappa_positive = les_arguments.get("make_kappa_positive", False)
 
@@ -192,7 +212,7 @@ class MACELES(ScaleShiftMACE):
         self.les_alpha_scale = les_arguments.get("alpha_scale", 0.01)
 
         self.readout_input_dims = [
-            _get_readout_input_dim(readout) for readout in self.readouts  # type: ignore
+            _get_readout_irreps_in(readout).dim for readout in self.readouts  # type: ignore
         ]
         cueq_config = kwargs.get("cueq_config", None)
         for readout in self.readouts:  # type: ignore
@@ -209,7 +229,7 @@ class MACELES(ScaleShiftMACE):
                     )
                 )
             if self.use_quads:
-                mace_irreps = str(self.readouts[0].linear.irreps_in)
+                mace_irreps = str(_get_readout_irreps_in(self.readouts[0]))
                 if "2e" in mace_irreps:
                     logging.info("Using l=2 readout to predict quadrupoles.")
                     change_of_basis_quads = ReducedTensorProducts(
@@ -239,7 +259,7 @@ class MACELES(ScaleShiftMACE):
                 )
             if self.use_induced_dipoles:
                 if self.use_anisotropic_polarizability:
-                    mace_irreps = str(self.readouts[0].linear.irreps_in)
+                    mace_irreps = str(_get_readout_irreps_in(self.readouts[0]))
                     if "2e" in mace_irreps and "2e" in self.alpha_irreps:
                         logging.info(
                             "Using l=2 readout to predict anisotropic polarizability."
@@ -262,14 +282,23 @@ class MACELES(ScaleShiftMACE):
                         logging.info(
                             "Using l=1 readout to predict anisotropic polarizability."
                         )
-                        self.les_alpha_1o_readouts.append(
-                            _copy_mace_readout_tp(
-                                self.readouts[0],
-                                use_nonlinear_readout=self.alpha_1o_nonlinear_readout,
-                                make_w_pos=self.alpha_1o_linear_w_pos,
-                                cueq_config=cueq_config,
+                        if self.alpha_1o_readout_channels == 1:
+                            self.les_alpha_1o_readouts.append(
+                                _copy_mace_readout(
+                                    self.readouts[0],
+                                    change_irrep_out="1x0e + 1x1o",
+                                    cueq_config=cueq_config,
+                                )
                             )
-                        )
+                        else:
+                            self.les_alpha_1o_readouts.append(
+                                _copy_mace_readout_tp(
+                                    self.readouts[0],
+                                    use_nonlinear_readout=self.alpha_1o_nonlinear_readout,
+                                    make_w_pos=self.alpha_1o_linear_w_pos,
+                                    cueq_config=cueq_config,
+                                )
+                            )
                     if not ("1o" in mace_irreps or "2e" in mace_irreps):
                         raise ValueError(
                             "Unsupported irreps for anisotropic polarizability. Expected '1o' or '2e' in the readout irreps."
@@ -279,7 +308,7 @@ class MACELES(ScaleShiftMACE):
                         _copy_mace_readout(readout, cueq_config=cueq_config)
                     )
 
-    def forward(
+    def forward(  # pylint: disable=arguments-renamed
         self,
         data: Dict[str, torch.Tensor],
         training: bool = False,
@@ -331,13 +360,10 @@ class MACELES(ScaleShiftMACE):
             self.use_anisotropic_polarizability = False
 
         # Setting LES cell input to zero when boundary conditions are not periodic
-        cell_les = cell.clone()
         pbc_tensor = data["pbc"].to(device=data["cell"].device)
         no_pbc_mask_cfg = ~pbc_tensor.any(dim=-1)
         no_pbc_mask_rows = no_pbc_mask_cfg.repeat_interleave(3)
-        cell_les[no_pbc_mask_rows] = torch.zeros(
-            (no_pbc_mask_rows.sum(), 3), dtype=cell_les.dtype, device=cell_les.device
-        )
+        cell_les = cell.masked_fill(no_pbc_mask_rows[:, None], 0.0)
         if displacement is not None:
             symmetric_displacement = 0.5 * (
                 displacement + displacement.transpose(-1, -2)
@@ -484,6 +510,16 @@ class MACELES(ScaleShiftMACE):
                     node_alphas = les_alpha_readout(node_feats_list[feat_idx])[
                         num_atoms_arange
                     ]  # type: ignore
+                    # 1x0e + 1x1o readout (alpha_1o_readout_channels: 1): s v v^T
+                    if node_alphas.dim() == 2:
+                        s = node_alphas[:, 0]
+                        v = node_alphas[:, 1:4]
+                        if (
+                            hasattr(self, "alpha_1o_linear_w_pos")
+                            and self.alpha_1o_linear_w_pos
+                        ):
+                            s = s**2
+                        node_alphas = s[:, None, None] * v[:, :, None] * v[:, None, :]
                     node_alphas_list.append(node_alphas)
                 if (
                     hasattr(self, "les_alpha_2e_readouts")
@@ -668,6 +704,12 @@ def _permute_to_e3nn_convention(x: torch.Tensor) -> torch.Tensor:
 
 @compile_mode("script")
 class PolarMACE(ScaleShiftMACE):
+    """Polarizable MACE with long-range electrostatics.
+
+    Optional pair repulsion contributes to the scaled short-range interaction
+    energy and its force and stress derivatives, as in ScaleShiftMACE.
+    """
+
     def __init__(
         self,
         kspace_cutoff_factor: float = 1.5,
@@ -690,8 +732,8 @@ class PolarMACE(ScaleShiftMACE):
     ):
         if not GRAPH_LONGRANGE_AVAILABLE:
             raise ImportError(
-                "Cannot import 'graph_longrange'. Please install graph_electrostatics "
-                "from https://github.com/WillBaldwin0/graph_electrostatics."
+                "Cannot import 'graph_longrange'. Install it with "
+                "`pip install mace-torch[polar]`."
             )
         try:
             hidden_irreps: o3.Irreps = kwargs["hidden_irreps"]
@@ -974,7 +1016,7 @@ class PolarMACE(ScaleShiftMACE):
         self.pbc_handling = pbc_handling
         self.electric_potential_descriptor.static_quantities = None
 
-    def forward(
+    def forward(  # pylint: disable=arguments-renamed
         self,
         data: Dict[str, torch.Tensor],
         training: bool = False,
@@ -988,11 +1030,13 @@ class PolarMACE(ScaleShiftMACE):
         lammps_mliap: bool = False,
         fermi_level: Optional[torch.Tensor] = None,
         external_field: Optional[torch.Tensor] = None,
+        compute_polarizability: bool = False,
+        polarizability_method: str = "dipole",
     ) -> Dict[str, Optional[torch.Tensor]]:
         if not GRAPH_LONGRANGE_AVAILABLE:
             raise ImportError(
-                "Cannot import 'graph_longrange'. Please install graph_electrostatics "
-                "from https://github.com/WillBaldwin0/graph_electrostatics."
+                "Cannot import 'graph_longrange'. Install it with "
+                "`pip install mace-torch[polar]`."
             )
         ctx = prepare_graph(
             data,
@@ -1038,6 +1082,8 @@ class PolarMACE(ScaleShiftMACE):
             fermi_level = data["fermi_level"]
         if external_field is None:
             external_field = data["external_field"]
+        if compute_polarizability and not external_field.requires_grad:
+            external_field = external_field.clone().requires_grad_(True)
         external_potential = torch.hstack(
             (torch.zeros_like(fermi_level).unsqueeze(-1), external_field)
         )
@@ -1064,7 +1110,7 @@ class PolarMACE(ScaleShiftMACE):
         else:
             pair_node_energy = torch.zeros_like(node_e0)
 
-        node_es_list: List[torch.Tensor] = []
+        node_es_list: List[torch.Tensor] = [pair_node_energy]
         node_feats_list: List[torch.Tensor] = []
         spin_charge_density = torch.zeros(
             (data["batch"].size(-1), self.charges_irreps.dim),
@@ -1360,6 +1406,20 @@ class PolarMACE(ScaleShiftMACE):
             + torch.sum(external_potential[:, 1:] * total_dipole, dim=-1)
         )
 
+        # Before get_outputs, which frees the graph unless training.
+        # "dipole": alpha = -d(dipole)/d(external_field), one autograd pass.
+        # "energy": alpha = -d2(energy)/d(external_field)2, two passes; also
+        # yields dipole_from_energy. See mace.modules.utils.compute_polarizability.
+        polarizability: Optional[torch.Tensor] = None
+        dipole_from_energy: Optional[torch.Tensor] = None
+        if compute_polarizability:
+            polarizability, dipole_from_energy = _compute_polarizability(
+                energy=total_energy,
+                dipole=total_dipole,
+                external_field=external_field,
+                method=polarizability_method,
+            )
+
         forces, virials, stress, hessian, edge_forces, _ = get_outputs(
             energy=total_energy,
             positions=positions,
@@ -1414,6 +1474,8 @@ class PolarMACE(ScaleShiftMACE):
             "charges": charge_density_mul_ir[:, 0],
             "spins": spin_density_mul_ir[:, 0],
             "dipole": total_dipole,
+            "polarizability": polarizability,
+            "dipole_from_energy": dipole_from_energy,
             "total_charge": total_charge,
             "electrostatic_energy": electro_energy,
             "electron_energy": le_total,
@@ -1660,7 +1722,7 @@ class MagneticMACE(torch.nn.Module):
         correlation: Union[int, List[int]],
         gate: Optional[Callable],
         pair_repulsion: bool = False,
-        apply_cutoff: bool = True,
+        apply_cutoff: bool = False,
         use_reduced_cg: bool = True,
         use_so3: bool = False,
         use_agnostic_product: bool = False,
@@ -1700,7 +1762,10 @@ class MagneticMACE(torch.nn.Module):
             correlation = [correlation] * num_interactions
 
         self.lammps_mliap = lammps_mliap
-        self.apply_cutoff = apply_cutoff
+        # Accepted because the shared model config passes it. The envelope is
+        # applied in the magnetic interaction blocks, never in the radial basis.
+        del apply_cutoff
+        self.apply_cutoff = False
         self.edge_irreps = edge_irreps
         self.use_reduced_cg = use_reduced_cg
         self.use_agnostic_product = use_agnostic_product
@@ -1739,6 +1804,7 @@ class MagneticMACE(torch.nn.Module):
             num_polynomial_cutoff=num_polynomial_cutoff,
             radial_type=radial_type,
             distance_transform=distance_transform,
+            apply_cutoff=self.apply_cutoff,  # applied in the magnetic interactions
         )
         edge_feats_irreps = o3.Irreps(f"{self.radial_embedding.out_dim}x0e")
         if pair_repulsion:
@@ -2013,9 +2079,12 @@ class MagneticScaleShiftMACE(MagneticMACE):
             shifts=data["shifts"],
         )
         edge_attrs = self.spherical_harmonics(vectors)
-        edge_feats, _ = self.radial_embedding(
+        edge_feats, cutoff = self.radial_embedding(
             lengths, data["node_attrs"], data["edge_index"], self.atomic_numbers
         )
+        # The radial basis is built with apply_cutoff=False, so it returns the
+        # envelope for the interaction blocks to apply.
+        assert cutoff is not None
         if hasattr(self, "pair_repulsion"):
             pair_node_energy = self.pair_repulsion_fn(
                 lengths, data["node_attrs"], data["edge_index"], self.atomic_numbers
@@ -2066,6 +2135,7 @@ class MagneticScaleShiftMACE(MagneticMACE):
                 edge_index=data["edge_index"],
                 magmom_node_inv_feats=magmom_node_feats,
                 magmom_node_attrs=magmom_node_attrs,
+                cutoff=cutoff,
             )
 
             node_feats = product(

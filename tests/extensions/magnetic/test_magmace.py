@@ -709,7 +709,7 @@ def test_eval_configs_unwraps_scf_wrapped_models(tmp_path, magnetic_configs):
 
     # reachable after a save/load round trip, which is where a __getattr__ that
     # touched self.magmom_mace instead of __dict__ would recurse
-    loaded = torch.load(model_path, map_location="cpu")
+    loaded = torch.load(model_path, map_location="cpu", weights_only=False)
     assert float(loaded.r_max) == float(loaded.magmom_mace.r_max)
 
     ase.io.write(tmp_path / "fit.xyz", magnetic_configs[1:3])
@@ -949,7 +949,8 @@ def test_hessian_refused_for_scf_wrapped_models():
 
 
 def test_hessian_still_works_for_plain_magnetic_models():
-    """The refusal must be scoped to wrappers, not to magnetic models at large."""
+    """The refusal must be scoped to wrappers, not to magnetic models at large,
+    and the Hessian follows the calculator's unit conversions."""
     with default_dtype(torch.float32):
         model = _tiny_magnetic_model()
 
@@ -960,13 +961,21 @@ def test_hessian_still_works_for_plain_magnetic_models():
         pbc=True,
     )
     atoms.arrays["REF_magmom"] = np.tile([[0.0, 0.0, 2.2]], (2, 1))
-    calc = MagneticMACECalculator(
-        models=[model], device="cpu", default_dtype="float32", magmom_key="REF_magmom"
+    hessian, scaled = (
+        MagneticMACECalculator(
+            models=[model],
+            device="cpu",
+            default_dtype="float32",
+            magmom_key="REF_magmom",
+            energy_units_to_eV=energy_factor,
+            length_units_to_A=length_factor,
+        ).get_hessian(atoms=atoms)
+        for energy_factor, length_factor in ((1.0, 1.0), (2.5, 1.25))
     )
-
-    hessian = calc.get_hessian(atoms=atoms)
     assert hessian.shape == (3 * len(atoms), len(atoms), 3)
     assert np.isfinite(hessian).all()
+    # a Hessian is an energy per length squared
+    np.testing.assert_allclose(scaled, hessian * 2.5 / 1.25**2, rtol=1e-6)
 
 
 def _fe_dimer():

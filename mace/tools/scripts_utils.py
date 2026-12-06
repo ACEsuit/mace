@@ -227,6 +227,37 @@ def print_git_commit():
         return "None"
 
 
+def extract_les_arguments(model: torch.nn.Module) -> Dict[str, Any]:
+    """Recover a MACELES model's les_arguments, which its state dict doesn't hold."""
+    # Les stores each setting under its argument name
+    les_arguments = {
+        name: value
+        for name, value in vars(model.les).items()
+        if not name.startswith("_") and name != "training"
+    }
+    # Older checkpoints lack some of these attributes
+    for name, attribute in (
+        ("compute_bec", "compute_bec"),
+        ("bec_output_index", "bec_output_index"),
+        ("use_dipole", "use_dipoles"),
+        ("use_quad", "use_quads"),
+        ("use_induced_charge", "use_induced_charges"),
+        ("use_induced_dipole", "use_induced_dipoles"),
+        ("use_anisotropic_polarizability", "use_anisotropic_polarizability"),
+        ("alpha_irreps", "alpha_irreps"),
+        ("alpha_1o_nonlinear_readout", "alpha_1o_nonlinear_readout"),
+        ("alpha_1o_linear_w_pos", "alpha_1o_linear_w_pos"),
+        ("make_alpha_positive", "make_alpha_positive"),
+        ("make_kappa_positive", "make_kappa_positive"),
+    ):
+        if hasattr(model, attribute):
+            les_arguments[name] = getattr(model, attribute)
+    # MACELES.forward uses 1.0 for models saved without these scales
+    for name in ("output_scale", "kappa_scale", "alpha_scale"):
+        les_arguments[name] = getattr(model, f"les_{name}", 1.0)
+    return les_arguments
+
+
 def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
     if model.__class__.__name__ not in [
         "ScaleShiftMACE",
@@ -279,7 +310,7 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
         correlation = model.products[0].symmetric_contractions.contraction_degree
     config = {
         "r_max": model.r_max.item(),
-        "num_bessel": len(model.radial_embedding.bessel_fn.bessel_weights),
+        "num_bessel": model.radial_embedding.out_dim,
         "num_polynomial_cutoff": model.radial_embedding.cutoff_fn.p.item(),
         "max_ell": model.spherical_harmonics._lmax,  # pylint: disable=protected-access
         "interaction_cls": model.interactions[-1].__class__,
@@ -345,6 +376,8 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
         config["atomic_inter_shift"] = shift.cpu().numpy()
     if model.__class__.__name__ in ["ScaleShiftMACE", "MACELES"]:
         config["MLP_irreps"] = o3.Irreps(f"{mlp_scalars_per_head}x0e")
+    if model.__class__.__name__ == "MACELES":
+        config["les_arguments"] = extract_les_arguments(model)
     if model.__class__.__name__ == "AtomicDielectricMACE":
         config["use_polarizability"] = model.use_polarizability
         config["only_dipole"] = False  # model.only_dipole
@@ -391,7 +424,8 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
 
 def extract_load(f: str, map_location: str = "cpu") -> torch.nn.Module:
     return extract_model(
-        torch.load(f=f, map_location=map_location), map_location=map_location
+        torch.load(f=f, map_location=map_location, weights_only=False),
+        map_location=map_location,
     )
 
 
@@ -1008,6 +1042,13 @@ def get_params_options(
         "joint_embedding",
         "embedding_readout",
         "les_readouts",
+        "les_u_readouts",
+        "les_quad_1o_readouts",
+        "les_quad_2e_readouts",
+        "les_alpha_readouts",
+        "les_alpha_1o_readouts",
+        "les_alpha_2e_readouts",
+        "les_kappa_readouts",
         "les",
         "lr_source_maps",
         "fukui_source_map",
@@ -1015,6 +1056,12 @@ def get_params_options(
         "local_electron_energy",
         "layer_feature_mixer",
     ]
+    group_names = ["embedding", "interactions", "products", "readouts"]
+    known_factors = {
+        f"{name}_lr_factor" for name in group_names + optional_submodule_names
+    }
+    if unknown := sorted(set(lr_params_factors) - known_factors):
+        raise ValueError(f"unknown --lr_params_factors keys {unknown}")
     for submodule_name in optional_submodule_names:
         submodule = getattr(model, submodule_name, None)
         if submodule is None:
@@ -1027,6 +1074,8 @@ def get_params_options(
                 "name": submodule_name,
                 "params": submodule_parameters,
                 "weight_decay": 0.0,
+                "lr": lr_params_factors.get(f"{submodule_name}_lr_factor", 1.0)
+                * args.lr,
             }
         )
 
