@@ -27,6 +27,7 @@ from mace.tools.scripts_utils import get_optimizer, get_params_options
 # ----------------------------------------------------------
 CUDA_AVAILABLE = torch.cuda.is_available()
 
+
 # ----------------------------------------------------------
 # Fixtures
 # ----------------------------------------------------------
@@ -35,10 +36,12 @@ def fixture_magnetic_configs():
     """Generate a small synthetic magnetic dataset."""
 
     # A simple 2-atom Fe dimer with random perturbations
-    base = Atoms(numbers=[26, 26],
-                 positions=[[0, 0, 0], [0, 0, 2.0]],
-                 cell=[6.0] * 3,
-                 pbc=[True] * 3)
+    base = Atoms(
+        numbers=[26, 26],
+        positions=[[0, 0, 0], [0, 0, 2.0]],
+        cell=[6.0] * 3,
+        pbc=[True] * 3,
+    )
     fit_configs = [
         Atoms(numbers=[26], positions=[[0, 0, 0]], cell=[6] * 3),
     ]
@@ -104,7 +107,7 @@ def test_run_train_magnetic_mace(tmp_path, magnetic_configs):
     mace_params["checkpoints_dir"] = str(tmp_path)
     mace_params["model_dir"] = str(tmp_path)
     mace_params["train_file"] = tmp_path / "fit.xyz"
-    
+
     args = build_default_arg_parser().parse_args(
         [f"--{k}={v}" if v is not None else f"--{k}" for k, v in mace_params.items()]
     )
@@ -136,8 +139,12 @@ def test_run_eval_magnetic_mace(tmp_path, magnetic_configs):
             num_bessel=4,
             num_polynomial_cutoff=4,
             max_ell=2,
-            interaction_cls=interaction_classes["MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"],
-            interaction_cls_first=interaction_classes["MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"],
+            interaction_cls=interaction_classes[
+                "MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"
+            ],
+            interaction_cls_first=interaction_classes[
+                "MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"
+            ],
             num_interactions=1,
             num_elements=1,
             hidden_irreps=o3.Irreps("8x0e"),
@@ -151,9 +158,9 @@ def test_run_eval_magnetic_mace(tmp_path, magnetic_configs):
             atomic_inter_scale=1.0,
             # == magmoms ===
             m_max=[3.0],
-            num_mag_radial_basis = 8,
-            num_mag_radial_basis_one_body = 10,
-            max_m_ell = 1,
+            num_mag_radial_basis=8,
+            num_mag_radial_basis_one_body=10,
+            max_m_ell=1,
             use_magmom_one_body=False,
         )
         model_path = tmp_path / "magmace.model"
@@ -186,7 +193,7 @@ def test_run_eval_magnetic_mace(tmp_path, magnetic_configs):
     assert output_path.exists(), "Output file missing after evaluation."
     output_atoms = ase.io.read(str(output_path), index=":")
     assert len(output_atoms) == len(magnetic_configs)
-    
+
     for at in output_atoms:
         assert "MACE_energy" in at.info
         assert "MACE_forces" in at.arrays
@@ -208,8 +215,12 @@ def test_run_magnetic_scf(tmp_path, magnetic_configs):
             m_max=[3.0],
             num_mag_radial_basis=4,
             max_m_ell=1,
-            interaction_cls=interaction_classes["MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"],
-            interaction_cls_first=interaction_classes["MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"],
+            interaction_cls=interaction_classes[
+                "MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"
+            ],
+            interaction_cls_first=interaction_classes[
+                "MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"
+            ],
             num_interactions=1,
             num_elements=1,
             hidden_irreps=o3.Irreps("8x0e"),
@@ -233,7 +244,9 @@ def test_run_magnetic_scf(tmp_path, magnetic_configs):
         "cell": torch.tensor(at.cell.array, dtype=torch.float32).unsqueeze(0),
         "batch": torch.zeros(len(at), dtype=torch.int64),
         "ptr": torch.tensor([0, len(at)], dtype=torch.int64),
-        "node_attrs": torch.nn.functional.one_hot(torch.tensor([0, 0]), num_classes=1).float(),
+        "node_attrs": torch.nn.functional.one_hot(
+            torch.tensor([0, 0]), num_classes=1
+        ).float(),
         "magmom": torch.tensor(at.arrays["REF_magmom"], dtype=torch.float32),
         "edge_index": torch.tensor([[0], [1]], dtype=torch.int64),
         "unit_shifts": torch.zeros((1, 3), dtype=torch.float32),
@@ -408,12 +421,8 @@ def _random_rotation(seed, dtype=torch.float32):
 
 def _make_magnetic_cluster_data(dtype=torch.float32):
     """Non-collinear 2-Fe cluster with a hand-built neighbor list (no PBC edges)."""
-    positions = torch.tensor(
-        [[0.0, 0.0, 0.0], [1.6, 0.4, -0.3]], dtype=dtype
-    )
-    magmom = torch.tensor(
-        [[0.5, 1.7, 0.9], [-1.1, 0.8, -0.6]], dtype=dtype
-    )
+    positions = torch.tensor([[0.0, 0.0, 0.0], [1.6, 0.4, -0.3]], dtype=dtype)
+    magmom = torch.tensor([[0.5, 1.7, 0.9], [-1.1, 0.8, -0.6]], dtype=dtype)
     n = positions.shape[0]
     edge_index = torch.tensor([[0, 1], [1, 0]], dtype=torch.long)
     shifts = torch.zeros((edge_index.shape[1], 3), dtype=dtype)
@@ -626,14 +635,15 @@ def test_magnetic_calculator_reports_missing_backend(
         )
 
 
-def test_magnetic_calculator_refuses_buggy_cpu_compile(monkeypatch):
-    """MagneticMACECalculator checks for the Inductor CPU bug before compiling."""
+def test_magnetic_calculator_pins_buggy_cpu_compile(monkeypatch):
+    """MagneticMACECalculator compiles with the Inductor thread pin on affected torch versions."""
+    calls = []
     monkeypatch.setattr(torch, "__version__", "2.13.0")
-    monkeypatch.setattr(torch, "get_num_threads", lambda: 2)
-    with pytest.raises(RuntimeError, match="pytorch/pytorch#191861"):
-        MagneticMACECalculator(
-            models=[_tiny_magnetic_model()], device="cpu", compile_mode="default"
-        )
+    monkeypatch.setattr(torch, "compile", lambda model, **kw: calls.append(kw) or model)
+    MagneticMACECalculator(
+        models=[_tiny_magnetic_model()], device="cpu", compile_mode="default"
+    )
+    assert calls[0]["options"]["cpp.threads"] == 1
 
 
 def test_magnetic_calculator_converts_to_cueq_once(monkeypatch, tmp_path):
@@ -867,17 +877,13 @@ def test_scf_wrapper_delegates_inner_model_attributes(attr):
     create_lammps_model and select_head read model.heads, and fine-tuning
     reads model_foundation.interactions and .atomic_energies_fn.
     """
-    scf = MagneticSCFMACE(
-        model=_tiny_magnetic_model(), n_scf_step=2, scf_logging=False
-    )
+    scf = MagneticSCFMACE(model=_tiny_magnetic_model(), n_scf_step=2, scf_logging=False)
     assert getattr(scf, attr) is getattr(scf.magmom_mace, attr)
 
 
 def test_scf_wrapper_keeps_its_own_forward_and_still_raises():
     """Delegation must not swallow real mistakes or shadow the wrapper itself."""
-    scf = MagneticSCFMACE(
-        model=_tiny_magnetic_model(), n_scf_step=2, scf_logging=False
-    )
+    scf = MagneticSCFMACE(model=_tiny_magnetic_model(), n_scf_step=2, scf_logging=False)
     # forward is the wrapper's, not the inner model's
     assert scf.forward.__func__ is MagneticSCFMACE.forward
     # compute_magforces is still absent, which is why eval refuses it

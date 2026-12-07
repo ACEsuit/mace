@@ -1,6 +1,6 @@
 from contextlib import contextmanager
 from functools import wraps
-from typing import Callable, Tuple, Union
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 try:
     import torch._dynamo as dynamo
@@ -16,29 +16,30 @@ ModuleFactory = Callable[..., nn.Module]
 TypeTuple = Tuple[type, ...]
 
 
-def check_inductor_cpu(device: Union[str, torch.device]) -> None:
-    """Refuse Inductor on CPU where it miscompiles MACE (measured against eager):
+def compile_kwargs(
+    device: Union[str, torch.device], mode: Optional[str]
+) -> Dict[str, Any]:
+    """torch.compile kwargs that keep Inductor from miscompiling MACE on CPU
+    (measured against eager):
 
-    - torch < 2.7: wrong energies even with one thread.
-    - torch < 2.14 with more than one thread: vectorized scatter-adds apply an
-      index offset twice (pytorch/pytorch#191861), giving wrong forces for
-      scalar-only models and out-of-bounds writes.
+    - torch < 2.7: wrong energies even with one thread, so CPU compile is refused.
+    - torch < 2.14: multi-threaded C++ kernels apply an atomic-add offset twice
+      (pytorch/pytorch#191861), giving wrong forces for scalar-only models. Pin
+      this model's Inductor kernels to one thread; eager ops keep all threads.
     """
-    if torch.device(device).type != "cpu":
-        return
     version = TorchVersion(torch.__version__)
+    if torch.device(device).type != "cpu" or version >= "2.14":
+        return {"mode": mode}
     if version < "2.7":
         raise RuntimeError(
             f"torch.compile on CPU with torch {version} gives wrong energies and "
-            "forces. Upgrade torch to >= 2.14, or run without compile_mode."
+            "forces. Upgrade torch to >= 2.7, or run without compile_mode."
         )
-    if version < "2.14" and torch.get_num_threads() > 1:
-        raise RuntimeError(
-            f"torch.compile on CPU with torch {version} can give wrong forces "
-            "(pytorch/pytorch#191861, fixed in torch 2.14). Upgrade torch to "
-            ">= 2.14, call torch.set_num_threads(1) before building the model, "
-            "or run without compile_mode."
-        )
+    from torch._inductor import list_mode_options
+
+    # torch.compile takes mode or options, not both. Options stay with this
+    # model and apply to every (re)compile, whatever the thread count then is.
+    return {"options": {**list_mode_options(mode), "cpp.threads": 1}}
 
 
 def configure_autograd_for_compile(allow_autograd: bool = True) -> None:

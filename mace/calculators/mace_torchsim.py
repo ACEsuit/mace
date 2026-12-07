@@ -211,15 +211,13 @@ class MaceTorchSimModel(ModelInterface):
         import torch._dynamo as dynamo  # pylint: disable=unused-import  # noqa: F401
 
         from mace.tools.compile import (
-            check_inductor_cpu,
+            compile_kwargs,
             configure_autograd_for_compile,
             disable_e3nn_codegen,
             prepare,
             simplify,
         )
         from mace.tools.scripts_utils import extract_model
-
-        check_inductor_cpu(self._device)
 
         if self._enable_oeq:
             # oeq ops are opaque to AOTAutograd; autograd.grad must run in eager
@@ -242,9 +240,7 @@ class MaceTorchSimModel(ModelInterface):
             ).eval()
 
         self.model = torch.compile(
-            self.model,
-            mode=compile_mode,
-            fullgraph=False,
+            self.model, **compile_kwargs(self._device, compile_mode), fullgraph=False
         )
 
     def setup_from_system_idx(

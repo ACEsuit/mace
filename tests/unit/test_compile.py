@@ -112,7 +112,6 @@ def default_dtype(request):
         yield torch.get_default_dtype()
 
 
-
 def run_compiled(model, *args, **kwargs):
     """Execute a torch.compile'd model, converting a broken-toolchain Inductor
     failure into a skip. Some GitHub runner images intermittently ship a g++
@@ -128,9 +127,7 @@ def run_compiled(model, *args, **kwargs):
 
 # skip if on windows
 @pytest.mark.skipif(os.name == "nt", reason="Not supported on Windows")
-@pytest.mark.parametrize(
-    "device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)]
-)
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
 @pytest.mark.usefixtures("cpu_inductor")
 def test_mace(device, default_dtype):  # pylint: disable=W0621
     print(f"using default dtype = {default_dtype}")
@@ -139,7 +136,9 @@ def test_mace(device, default_dtype):  # pylint: disable=W0621
 
     model_defaults = create_mace(device)
     tmp_model = mace_compile.prepare(create_mace)(device)
-    model_compiled = torch.compile(tmp_model, mode="default", fullgraph=True)
+    model_compiled = torch.compile(
+        tmp_model, **mace_compile.compile_kwargs(device, "default"), fullgraph=True
+    )
 
     batch1 = create_batch(device)
     output1 = model_defaults(batch1, training=True)
@@ -161,7 +160,7 @@ def test_compiled_scalar_only_forces_match_eager():
         )
         model_compiled = torch.compile(
             mace_compile.prepare(create_mace)("cpu", hidden_irreps="32x0e"),
-            mode="default",
+            **mace_compile.compile_kwargs("cpu", "default"),
             fullgraph=True,
         )
         batch = create_batch("cpu")
@@ -174,9 +173,7 @@ def test_compiled_scalar_only_forces_match_eager():
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Not supported on Windows")
-@pytest.mark.parametrize(
-    "device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)]
-)
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
 @pytest.mark.usefixtures("cpu_inductor")
 def test_mace_compile_stress(device, default_dtype):  # pylint: disable=W0621
     if device == "cuda" and not torch.cuda.is_available():
@@ -187,7 +184,9 @@ def test_mace_compile_stress(device, default_dtype):  # pylint: disable=W0621
     output_eager = model_eager(batch_eager, compute_stress=True)
 
     tmp_model = mace_compile.prepare(create_mace)(device)
-    model_compiled = torch.compile(tmp_model, mode="default", fullgraph=True)
+    model_compiled = torch.compile(
+        tmp_model, **mace_compile.compile_kwargs(device, "default"), fullgraph=True
+    )
     batch_compiled = create_batch(device)
     batch_compiled["positions"].requires_grad_(True)
     output_compiled = run_compiled(
@@ -251,9 +250,7 @@ def test_compile_benchmark(benchmark, compile_mode, enable_amp, enable_cueq):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Not supported on Windows")
-@pytest.mark.parametrize(
-    "device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)]
-)
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
 def test_graph_breaks(device):
     import torch._dynamo as dynamo
 
@@ -273,34 +270,39 @@ def test_graph_breaks(device):
 
 
 @pytest.mark.parametrize(
-    ("version", "threads", "device", "refuses"),
+    ("version", "device", "pinned"),
     [
-        ("2.6.0", 1, "cpu", True),
-        ("2.5.1+cpu", 4, torch.device("cpu"), True),
-        ("2.7.0", 1, "cpu", False),
-        ("2.13.0", 2, "cpu", True),
-        ("2.13.0", 2, "cuda:0", False),
-        ("2.14.0.dev20260801", 2, "cpu", True),
-        ("2.14.0", 2, "cpu", False),
-        ("2.15.0.dev20261001", 2, "cpu", False),
+        ("2.5.1+cpu", torch.device("cpu"), None),
+        ("2.6.0", "cpu", None),
+        ("2.7.0", "cpu", True),
+        ("2.13.0", "cpu", True),
+        ("2.13.0", "cuda:0", False),
+        ("2.14.0.dev20260801", "cpu", True),
+        ("2.14.0", "cpu", False),
+        ("2.15.0.dev20261001", "cpu", False),
     ],
 )
-def test_check_inductor_cpu(monkeypatch, version, threads, device, refuses):
-    """CPU compile is refused below torch 2.7, and multi-threaded below 2.14."""
+def test_compile_kwargs(monkeypatch, version, device, pinned):
+    """CPU compile is refused below torch 2.7 and pinned to one Inductor thread below 2.14."""
     monkeypatch.setattr(torch, "__version__", version)
-    monkeypatch.setattr(torch, "get_num_threads", lambda: threads)
-    if refuses:
+    if pinned is None:
         with pytest.raises(RuntimeError, match="torch.compile on CPU"):
-            mace_compile.check_inductor_cpu(device)
+            mace_compile.compile_kwargs(device, "default")
+    elif pinned:
+        kwargs = mace_compile.compile_kwargs(device, "max-autotune")
+        assert "mode" not in kwargs
+        assert kwargs["options"]["cpp.threads"] == 1
+        assert kwargs["options"]["max_autotune"]
     else:
-        mace_compile.check_inductor_cpu(device)
+        assert mace_compile.compile_kwargs(device, "default") == {"mode": "default"}
 
 
-def test_calculator_refuses_buggy_cpu_compile(monkeypatch):
-    """MACECalculator checks for the Inductor CPU bug before compiling."""
+def test_calculator_pins_buggy_cpu_compile(monkeypatch):
+    """MACECalculator compiles with the Inductor thread pin on affected torch versions."""
     from mace.calculators import MACECalculator
 
+    calls = []
     monkeypatch.setattr(torch, "__version__", "2.13.0")
-    monkeypatch.setattr(torch, "get_num_threads", lambda: 2)
-    with pytest.raises(RuntimeError, match="pytorch/pytorch#191861"):
-        MACECalculator(models=create_mace("cpu"), device="cpu", compile_mode="default")
+    monkeypatch.setattr(torch, "compile", lambda model, **kw: calls.append(kw) or model)
+    MACECalculator(models=create_mace("cpu"), device="cpu", compile_mode="default")
+    assert calls[0]["options"]["cpp.threads"] == 1

@@ -313,26 +313,16 @@ def fixture_pretraining_configs():
 
 @pytest.fixture(name="cpu_inductor")
 def fixture_cpu_inductor(request):
-    """Compile on CPU only as far as check_inductor_cpu allows: drop to one thread
-    where it refuses more, skip where it refuses any. A non-cpu `device` param opts out."""
-    import torch
-
-    from mace.tools.compile import check_inductor_cpu
+    """Skip CPU compile tests on torch versions where compile_kwargs refuses CPU.
+    A non-cpu `device` param opts out."""
+    from mace.tools.compile import compile_kwargs
 
     callspec = getattr(request.node, "callspec", None)
     device = callspec.params.get("device", "cpu") if callspec else "cpu"
-    threads = torch.get_num_threads()
     try:
-        check_inductor_cpu(device)
-    except RuntimeError:
-        torch.set_num_threads(1)
-        try:
-            check_inductor_cpu(device)
-        except RuntimeError as exc:
-            torch.set_num_threads(threads)
-            pytest.skip(str(exc))
-    yield
-    torch.set_num_threads(threads)
+        compile_kwargs(device, "default")
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
 
 
 # ru_maxrss is in bytes on macOS and in kilobytes on Linux.

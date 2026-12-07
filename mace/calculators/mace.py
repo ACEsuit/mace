@@ -24,7 +24,7 @@ from mace.modules.models import ScaleShiftMACE
 from mace.modules.utils import extract_invariant
 from mace.tools import torch_geometric, torch_tools, utils
 from mace.tools.compile import (
-    check_inductor_cpu,
+    compile_kwargs,
     configure_autograd_for_compile,
     disable_e3nn_codegen,
     prepare,
@@ -422,7 +422,6 @@ class MACECalculator(Calculator):
         self.use_compile = False
         if compile_mode is not None:
             logging.info(f"Torch compile is enabled with mode: {compile_mode}")
-            check_inductor_cpu(device)
             try:
                 dynamo = torch._dynamo
             except AttributeError:
@@ -440,14 +439,16 @@ class MACECalculator(Calculator):
                 with disable_e3nn_codegen():
                     self.models = [simplify(m) for m in self.models]
                 self.models = [
-                    torch.compile(m, mode=compile_mode, fullgraph=False)
+                    torch.compile(
+                        m, **compile_kwargs(device, compile_mode), fullgraph=False
+                    )
                     for m in self.models
                 ]
             else:
                 self.models = [
                     torch.compile(
                         prepare(extract_model)(model=model, map_location=device),
-                        mode=compile_mode,
+                        **compile_kwargs(device, compile_mode),
                         fullgraph=fullgraph,
                     )
                     for model in self.models
@@ -1283,11 +1284,10 @@ class MagneticMACECalculator(Calculator):
 
         if compile_mode is not None:
             logging.info(f"Torch compile is enabled with mode: {compile_mode}")
-            check_inductor_cpu(device)
             self.models = [
                 torch.compile(
                     prepare(extract_model)(model=model, map_location=device),
-                    mode=compile_mode,
+                    **compile_kwargs(device, compile_mode),
                     fullgraph=fullgraph,
                 )
                 for model in self.models

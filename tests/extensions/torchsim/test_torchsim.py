@@ -294,8 +294,6 @@ def test_mace_torchsim_no_stress(trained_model_path, water_sim_state):
     assert "forces" in results
 
 
-
-
 def _padding_scenario_states(scenario):
     from ase import Atoms
     from ase.build import bulk
@@ -351,7 +349,10 @@ def test_mace_torchsim_padding_matches_unpadded(
             torch.testing.assert_close(out[key], ref[key], rtol=0, atol=1e-10)
         pbc, padded_out = seen[-1]
         # padding systems are non-periodic and contribute no nan
-        assert pbc.shape == (padded._system_budget, 3)  # pylint: disable=protected-access
+        assert pbc.shape == (
+            padded._system_budget,
+            3,
+        )  # pylint: disable=protected-access
         assert pbc[: state.n_systems].all() and not pbc[state.n_systems :].any()
         assert torch.isfinite(padded_out["energy"]).all()
 
@@ -371,16 +372,15 @@ def test_mace_torchsim_compiled_matches_eager(
         torch.testing.assert_close(out[key], ref[key], rtol=0, atol=1e-10)
 
 
-def test_mace_torchsim_refuses_buggy_cpu_compile(monkeypatch, trained_model_path):
-    """MaceTorchSimModel checks for the Inductor CPU bug before compiling."""
+def test_mace_torchsim_pins_buggy_cpu_compile(monkeypatch, trained_model_path):
+    """MaceTorchSimModel compiles with the Inductor thread pin on affected torch versions."""
     from mace.calculators.mace_torchsim import MaceTorchSimModel
 
+    calls = []
     monkeypatch.setattr(torch, "__version__", "2.13.0")
-    monkeypatch.setattr(torch, "get_num_threads", lambda: 2)
-    with pytest.raises(RuntimeError, match="pytorch/pytorch#191861"):
-        MaceTorchSimModel(
-            model=trained_model_path, device=DEVICE, compile_mode="default"
-        )
+    monkeypatch.setattr(torch, "compile", lambda model, **kw: calls.append(kw) or model)
+    MaceTorchSimModel(model=trained_model_path, device="cpu", compile_mode="default")
+    assert calls[0]["options"]["cpp.threads"] == 1
 
 
 @pytest.fixture(scope="module")
