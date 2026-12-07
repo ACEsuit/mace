@@ -21,6 +21,7 @@ from torch.optim.swa_utils import SWALR, AveragedModel
 
 from mace import data, modules, tools
 from mace.data import KeySpecification
+from mace.tools.checkpoint import load_model_state
 from mace.tools.train import SWAContainer
 
 
@@ -491,12 +492,17 @@ def remove_pt_head(
     model_config["atomic_inter_shift"] = model.scale_shift.shift[head_idx].item()
     mlp_count_irreps = model_config["MLP_irreps"].count((0, 1))
 
-    new_model = model.__class__(**model_config)
+    # build in the model's own dtype, or loading its state rounds it to the default
+    with tools.torch_tools.default_dtype(next(model.parameters()).dtype):
+        new_model = model.__class__(**model_config)
     state_dict = model.state_dict()
     new_state_dict = {}
 
     for name, param in state_dict.items():
-        if "atomic_energies" in name:
+        if param.numel() == 0:
+            # bias-free readouts keep empty biases, with no head to slice
+            new_state_dict[name] = param
+        elif "atomic_energies" in name:
             new_state_dict[name] = param[head_idx : head_idx + 1]
         elif "scale" in name or "shift" in name:
             new_state_dict[name] = param[head_idx : head_idx + 1]
@@ -520,8 +526,6 @@ def remove_pt_head(
                     -1, len(model.heads), mlp_count_irreps
                 )[:, head_idx, :].flatten()
             elif "linear_1.bias" in name:
-                if param.shape == torch.Size([0]):
-                    continue
                 new_state_dict[name] = param.reshape(
                     len(model.heads), mlp_count_irreps
                 )[head_idx, :].flatten()
@@ -533,8 +537,6 @@ def remove_pt_head(
                     mlp_count_irreps,
                 )[head_idx, :, head_idx, :].flatten() / (len(model.heads) ** 0.5)
             elif "linear_mid.bias" in name:
-                if param.shape == torch.Size([0]):
-                    continue
                 new_state_dict[name] = param.reshape(
                     len(model.heads),
                     mlp_count_irreps,
@@ -544,8 +546,6 @@ def remove_pt_head(
                     len(model.heads), -1, len(model.heads)
                 )[head_idx, :, head_idx].flatten() / (len(model.heads) ** 0.5)
             elif "linear_2.bias" in name:
-                if param.shape == torch.Size([0]):
-                    continue
                 new_state_dict[name] = param[head_idx].flatten()
             else:
                 new_state_dict[name] = param[start_idx:end_idx]
@@ -553,8 +553,7 @@ def remove_pt_head(
         else:
             new_state_dict[name] = param
 
-    # Load state dict into new model
-    new_model.load_state_dict(new_state_dict, strict=False)
+    load_model_state(new_model, new_state_dict)
 
     return new_model
 
@@ -566,7 +565,7 @@ def extract_model(model: torch.nn.Module, map_location: str = "cpu") -> torch.nn
     # build in the model's own dtype, or loading its state rounds it to the default
     with tools.torch_tools.default_dtype(next(model.parameters()).dtype):
         model_copy = model.__class__(**config)
-    model_copy.load_state_dict(model.state_dict(), strict=False)
+    load_model_state(model_copy, model.state_dict())
     return model_copy.to(map_location)
 
 

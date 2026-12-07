@@ -16,6 +16,42 @@ from .torch_tools import TensorDict
 
 Checkpoint = Dict[str, TensorDict]
 
+# Keys that checkpoints of older MACE / e3nn versions lack or still carry, which
+# a rebuilt model does without: symmetric-contraction flags it derives from its
+# config, and buffers that ZBL pair repulsion and e3nn's elementwise tensor
+# product no longer store.
+_LEGACY_MISSING_KEYS = re.compile(
+    r"products\.\d+\.symmetric_contractions\.contractions\.\d+\.weights_(\d+|max)_zeroed"
+)
+_LEGACY_UNEXPECTED_KEYS = re.compile(
+    r"pair_repulsion_fn\.(r_max|cutoff\.p|cutoff\.r_max)"
+    r"|interactions\.\d+\.equivariant_nonlin\.mul\.(output_mask|weight)"
+)
+
+
+def load_model_state(
+    model: torch.nn.Module, state_dict: Dict[str, torch.Tensor]
+) -> None:
+    """Load a model's state into ``model``, built from that model's config.
+
+    Raises on every missing or unexpected key besides the legacy ones above, so
+    weights a rebuild lost (e.g. an embedding layer) cannot vanish silently.
+    """
+    result = model.load_state_dict(state_dict, strict=False)
+    missing = [
+        key for key in result.missing_keys if not _LEGACY_MISSING_KEYS.fullmatch(key)
+    ]
+    unexpected = [
+        key
+        for key in result.unexpected_keys
+        if not _LEGACY_UNEXPECTED_KEYS.fullmatch(key)
+    ]
+    if missing or unexpected:
+        raise RuntimeError(
+            f"{type(model).__name__} does not match the state it loads: "
+            f"missing keys {missing}, unexpected keys {unexpected}"
+        )
+
 
 @dataclasses.dataclass
 class CheckpointState:
@@ -34,10 +70,8 @@ class CheckpointBuilder:
         }
 
     @staticmethod
-    def load_checkpoint(
-        state: CheckpointState, checkpoint: Checkpoint, strict: bool
-    ) -> None:
-        state.model.load_state_dict(checkpoint["model"], strict=strict)  # type: ignore
+    def load_checkpoint(state: CheckpointState, checkpoint: Checkpoint) -> None:
+        load_model_state(state.model, checkpoint["model"])  # type: ignore
         try:
             state.optimizer.load_state_dict(checkpoint["optimizer"])
             state.lr_scheduler.load_state_dict(checkpoint["lr_scheduler"])
@@ -213,23 +247,21 @@ class CheckpointHandler:
         state: CheckpointState,
         swa: Optional[bool] = False,
         device: Optional[torch.device] = None,
-        strict=False,
     ) -> Optional[int]:
         result = self.io.load_latest(swa=swa, device=device)
         if result is None:
             return None
 
         checkpoint, epochs = result
-        self.builder.load_checkpoint(state=state, checkpoint=checkpoint, strict=strict)
+        self.builder.load_checkpoint(state=state, checkpoint=checkpoint)
         return epochs
 
     def load(
         self,
         state: CheckpointState,
         path: str,
-        strict=False,
         device: Optional[torch.device] = None,
     ) -> int:
         checkpoint, epochs = self.io.load(path, device=device)
-        self.builder.load_checkpoint(state=state, checkpoint=checkpoint, strict=strict)
+        self.builder.load_checkpoint(state=state, checkpoint=checkpoint)
         return epochs

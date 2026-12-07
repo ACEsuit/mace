@@ -766,7 +766,6 @@ def test_extract_model_keeps_the_embedding_depth(num_hidden_layers):
     model_config = tools.scripts_utils.extract_config_mace_model(model)
     site_spec = model_config["embedding_specs"]["site"]
     assert site_spec["num_hidden_layers"] == num_hidden_layers
-    # extract_model loads with strict=False, so a lost layer only shows as missing keys
     rebuilt = tools.scripts_utils.extract_model(model)
     state, rebuilt_state = model.state_dict(), rebuilt.state_dict()
     assert list(rebuilt_state) == list(state)
@@ -785,6 +784,105 @@ def test_extract_model_keeps_the_embedding_depth(num_hidden_layers):
     ]
     for key in ("energy", "node_feats"):
         assert torch.equal(outputs[0][key], outputs[1][key]), key
+
+
+MULTIHEAD_OVERRIDES = dict(
+    heads=["pt_head", "ft"],
+    atomic_energies=np.array([[1.0, 3.0], [2.0, 4.0]]),
+    atomic_inter_scale=[1.0, 2.0],
+    atomic_inter_shift=[0.0, 0.5],
+)
+SITE_SPEC = {
+    "type": "continuous",
+    "per": "atom",
+    "in_dim": 1,
+    "emb_dim": 4,
+    "num_hidden_layers": 3,
+}
+
+
+@pytest.mark.parametrize(
+    "rebuild, overrides",
+    [
+        (tools.scripts_utils.extract_model, {}),
+        (tools.scripts_utils.remove_pt_head, MULTIHEAD_OVERRIDES),
+    ],
+    ids=["extract_model", "remove_pt_head"],
+)
+def test_rebuild_loads_every_key_in_the_model_dtype(rebuild, overrides, monkeypatch):
+    """Rebuilds load every key in the model's dtype; one that lost embedding layers raises instead of dropping their weights."""
+    model = modules.ScaleShiftMACE(
+        **_energy_model_config(
+            embedding_specs={"site": SITE_SPEC},
+            use_embedding_readout=True,
+            **overrides,
+        )
+    )
+    # every key loads, the empty biases of the bias-free readouts included,
+    # and a float64 model is not rounded to a float32 default
+    with tools.torch_tools.default_dtype(torch.float32):
+        rebuilt_state = rebuild(model).state_dict()
+    assert list(rebuilt_state) == list(model.state_dict())
+    float_dtypes = {
+        tensor.dtype for tensor in rebuilt_state.values() if tensor.is_floating_point()
+    }
+    assert float_dtypes == {torch.float64}
+
+    extract_config = tools.scripts_utils.extract_config_mace_model
+
+    def config_without_depth(model):
+        config = extract_config(model)
+        site_spec = dict(config["embedding_specs"]["site"])
+        del site_spec["num_hidden_layers"]
+        return {**config, "embedding_specs": {"site": site_spec}}
+
+    monkeypatch.setattr(
+        tools.scripts_utils, "extract_config_mace_model", config_without_depth
+    )
+    with pytest.raises(RuntimeError, match=r"unexpected keys \['joint_embedding"):
+        rebuild(model)
+
+
+@pytest.mark.parametrize(
+    "dropped, added, match",
+    [
+        ([], {}, None),
+        # flags newer models derive from their config, and buffers older
+        # MACE / e3nn versions stored that current modules no longer have
+        (
+            ["products.0.symmetric_contractions.contractions.0.weights_max_zeroed"],
+            {
+                "pair_repulsion_fn.cutoff.p": torch.tensor(6),
+                "interactions.0.equivariant_nonlin.mul.output_mask": torch.ones(3),
+            },
+            None,
+        ),
+        (["readouts.0.linear.weight"], {}, r"missing keys \['readouts.0.linear.weight'\]"),
+        (
+            [],
+            {"interactions.0.linear.extra": torch.zeros(1)},
+            r"unexpected keys \['interactions.0.linear.extra'\]",
+        ),
+    ],
+)
+def test_load_model_state_allows_only_legacy_key_mismatches(dropped, added, match):
+    """Only keys of older MACE / e3nn versions may be missing or unexpected; any other mismatch raises."""
+    model = modules.ScaleShiftMACE(**_energy_model_config())
+    state = {
+        name: tensor
+        for name, tensor in model.state_dict().items()
+        if name not in dropped
+    }
+    state.update(added)
+    target = modules.ScaleShiftMACE(**_energy_model_config())
+    if match is None:
+        tools.checkpoint.load_model_state(target, state)
+        for name, tensor in state.items():
+            if name not in added:
+                assert torch.equal(target.state_dict()[name], tensor), name
+    else:
+        with pytest.raises(RuntimeError, match=match):
+            tools.checkpoint.load_model_state(target, state)
 
 
 @pytest.mark.parametrize("pad_num_atoms", [0, 10])
