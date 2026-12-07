@@ -71,10 +71,9 @@ def test_operator_matches_get_hessian_and_force_differences(name, dtype):
 @pytest.mark.parametrize(
     "dtypes", [(torch.float64, torch.float64), (torch.float64, torch.float32)]
 )
-def test_committee_operator_is_the_member_mean(dtypes):
-    """A committee, mixed precision included, averages its members' Hessians."""
+def test_committee_hessians_are_the_members_and_the_operator_their_mean(dtypes):
+    """A committee, mixed precision included, returns each member's Hessian."""
     atoms = read(FIXTURES_DIR / "water_cluster.xyz")
-    field = [0.1, -0.2, 0.3]
     models = [
         load_anchor(name, dtype=dtype)
         for name, dtype in zip(("tiny_mace", "tiny_scaleshift"), dtypes)
@@ -83,20 +82,18 @@ def test_committee_operator_is_the_member_mean(dtypes):
         MACECalculator(models=model, device="cpu").get_hessian(atoms).reshape(27, 27)
         for model in models
     ]
-
-    def check_inputs(model, args):
-        data = args[0]
-        assert data["positions"].dtype == next(model.parameters()).dtype
-        torch.testing.assert_close(
-            data["external_field"], data["positions"].new_tensor(field)
-        )
-
-    committee = MACECalculator(models=models, device="cpu", external_field=field)
-    handles = [model.register_forward_pre_hook(check_inputs) for model in models]
+    committee = MACECalculator(models=models, device="cpu")
+    hessians = committee.get_hessian(atoms)
     dense = _dense(committee.get_hessian_operator(atoms))
-    for handle in handles:
-        handle.remove()
-    # 1e3 eps of the least precise member, relative to max|H|
+    # 1e3 eps of the member's dtype, relative to max|H|. A float32 member
+    # measured 122 eps off its standalone Hessian (water_cluster): the committee
+    # runs it under the float64 default dtype, the standalone under float32
+    for hessian, member, dtype in zip(hessians, members, dtypes):
+        assert hessian.dtype == member.dtype
+        atol = 1e3 * torch.finfo(dtype).eps * np.abs(member).max()
+        np.testing.assert_allclose(
+            hessian.reshape(27, 27), member, rtol=0, atol=atol
+        )
     eps = max(torch.finfo(dtype).eps for dtype in dtypes)
     reference = np.mean(members, axis=0)
     np.testing.assert_allclose(
@@ -126,19 +123,25 @@ def test_operator_is_a_snapshot_usable_without_grad(grad_mode):
 
 
 @pytest.mark.parametrize(
-    "model, kwargs, compiled",
+    "model, kwargs, compiled, getters",
     [
-        ("tiny_dipoles", {"model_type": "DipoleMACE"}, False),
+        ("tiny_dipoles", {"model_type": "DipoleMACE"}, False, ["get_hessian"]),
         # Flagged rather than compiled: CPU compile raises on torch < 2.7
-        ("tiny_scaleshift", {}, True),
-        ("tiny_scaleshift", {"compute_bec": True, "external_field": [0, 0, 0.1]}, False),
+        ("tiny_scaleshift", {}, True, []),
+        (
+            "tiny_scaleshift",
+            {"compute_bec": True, "external_field": [0, 0, 0.1]},
+            False,
+            ["get_hessian"],
+        ),
     ],
 )
-def test_unsupported_calculators_raise(model, kwargs, compiled):
+def test_unsupported_calculators_raise(model, kwargs, compiled, getters):
     """Non-energy models, compiled models and non-conservative forces raise."""
     calc = MACECalculator(
         model_paths=f"{MODELS_DIR}/{model}.model", device="cpu", **kwargs
     )
     calc.use_compile = compiled
-    with pytest.raises(NotImplementedError):
-        calc.get_hessian_operator(read(FIXTURES_DIR / "dimer_short.xyz"))
+    for getter in ["get_hessian_operator", *getters]:
+        with pytest.raises(NotImplementedError):
+            getattr(calc, getter)(read(FIXTURES_DIR / "dimer_short.xyz"))

@@ -704,6 +704,23 @@ class MACECalculator(Calculator):
             batch_clone["positions"].requires_grad_(True)
         return batch_clone
 
+    def _model_inputs(self, model, batch) -> Dict[str, Any]:
+        """``batch`` as every entry point hands it to ``model``: a clone with its
+        floating tensors in the model's dtype, so a committee can mix precisions,
+        and the calculator's external_field, if set, in place of atoms.info's."""
+        model_dtype = next(model.parameters()).dtype
+        data = {
+            key: (
+                value.to(model_dtype)
+                if torch.is_tensor(value) and torch.is_floating_point(value)
+                else value
+            )
+            for key, value in self._clone_batch(batch).to_dict().items()
+        }
+        if self.external_field is not None:
+            data["external_field"] = data["positions"].new_tensor(self.external_field)
+        return data
+
     def set_electrostatic_pbcs(self, pbc_handling: str) -> None:
         """Set every Polar model's evaluator and invalidate cached ASE results.
 
@@ -770,13 +787,7 @@ class MACECalculator(Calculator):
         ret_tensors = None
         node_e0 = None
         for i, model in enumerate(self.models):
-            batch = self._clone_batch(batch_base)
-            model_dtype = next(model.parameters()).dtype
-            for key in batch.keys:
-                value = batch[key]
-                if torch.is_tensor(value) and torch.is_floating_point(value):
-                    batch[key] = value.to(dtype=model_dtype)
-            batch_dict = batch.to_dict()
+            batch_dict = self._model_inputs(model, batch_base)
 
             if oeq_compile and compute_stress:
                 positions = batch_dict["positions"]
@@ -788,13 +799,6 @@ class MACECalculator(Calculator):
                 )
                 displacement = displacement + positions.sum() * 0.0
                 batch_dict["displacement"] = displacement
-
-            if getattr(self, "external_field", None) is not None:
-                batch_dict["external_field"] = torch.tensor(
-                    self.external_field,
-                    device=batch_dict["positions"].device,
-                    dtype=batch_dict["positions"].dtype,
-                )
 
             model_kwargs: Dict[str, Any] = {
                 "compute_stress": compute_stress,
@@ -819,7 +823,7 @@ class MACECalculator(Calculator):
                 out = self._slice_real_outputs(out, num_real_atoms)
             if i == 0:
                 ret_tensors, node_e0 = self._create_result_tensors(
-                    self.num_models, num_real_atoms, batch, out
+                    self.num_models, num_real_atoms, batch_dict, out
                 )
             for key, val in ret_tensors.items():
                 if out.get(key) is not None:
@@ -997,21 +1001,24 @@ class MACECalculator(Calculator):
                 "Only implemented for DipoleMACE or DipolePolarizabilityMACE models"
             )
         batch = self._atoms_to_batch(atoms)
+        num_atoms = len(atoms)
         with torch_tools.default_dtype(self.default_dtype):
             outputs = [
                 model(
-                    self._clone_batch(batch).to_dict(),
+                    self._model_inputs(model, batch),
                     compute_dielectric_derivatives=True,
                     training=self.use_compile,
                 )
                 for model in self.models
             ]
+        # [component, atom, direction], without the atoms of a padding graph
         dipole_derivatives = [
-            output["dmu_dr"].clone().detach().cpu().numpy() for output in outputs
+            output["dmu_dr"][:, :num_atoms].detach().cpu().numpy() for output in outputs
         ]
         if self.models[0].use_polarizability:
             polarizability_derivatives = [
-                output["dalpha_dr"].clone().detach().cpu().numpy() for output in outputs
+                output["dalpha_dr"][:, :num_atoms].detach().cpu().numpy()
+                for output in outputs
             ]
             if self.num_models == 1:
                 dipole_derivatives = dipole_derivatives[0]
@@ -1030,11 +1037,18 @@ class MACECalculator(Calculator):
             atoms = self.atoms
         if self.model_type not in ["MACE", "PolarMACE"]:
             raise NotImplementedError("Only implemented for MACE/PolarMACE models")
+        if self.compute_bec and self.external_field is not None:
+            raise NotImplementedError(
+                "The Born effective charge force correction under an external "
+                "field is not an energy gradient, so it has no Hessian"
+            )
         batch = self._atoms_to_batch(atoms)
+        num_atoms = len(atoms)
+        num_nodes = batch["positions"].shape[0]
         with torch_tools.default_dtype(self.default_dtype):
             hessians = [
                 model(
-                    self._clone_batch(batch).to_dict(),
+                    self._model_inputs(model, batch),
                     compute_hessian=True,
                     compute_stress=False,
                     training=self.use_compile,
@@ -1042,7 +1056,17 @@ class MACECalculator(Calculator):
                 for model in self.models
             ]
         unit_conv = self.energy_units_to_eV / self.length_units_to_A**2
-        hessians = [hessian.detach().cpu().numpy() * unit_conv for hessian in hessians]
+        # (3 N, N, 3) over the real atoms, without the rows and columns of a
+        # padding graph
+        hessians = [
+            hessian.reshape(num_nodes, 3, num_nodes, 3)[:num_atoms, :, :num_atoms]
+            .reshape(3 * num_atoms, num_atoms, 3)
+            .detach()
+            .cpu()
+            .numpy()
+            * unit_conv
+            for hessian in hessians
+        ]
         if self.num_models == 1:
             return hessians[0]
         return hessians
@@ -1077,20 +1101,7 @@ class MACECalculator(Calculator):
             positions = batch["positions"].requires_grad_(True)
             forces = 0
             for model in self.models:
-                # Same per-model inputs as calculate()
-                model_dtype = next(model.parameters()).dtype
-                data = {
-                    key: (
-                        value.to(model_dtype)
-                        if torch.is_tensor(value) and torch.is_floating_point(value)
-                        else value
-                    )
-                    for key, value in batch.to_dict().items()
-                }
-                if self.external_field is not None:
-                    data["external_field"] = data["positions"].new_tensor(
-                        self.external_field
-                    )
+                data = self._model_inputs(model, batch)
                 with torch_tools.default_dtype(self.default_dtype):
                     out = model(data, training=True, compute_stress=False)
                 forces = forces + out["forces"][:num_atoms]
@@ -1118,7 +1129,8 @@ class MACECalculator(Calculator):
 
     def get_polarizability(self, atoms=None, method: str = "dipole"):
         """Polarizability tensor alpha_ij = d(dipole_i)/d(field_j), shape (3, 3),
-        evaluated at the field in atoms.info["external_field"] (zero if unset).
+        evaluated at the field calculate() uses: the calculator's external_field
+        if set, else atoms.info["external_field"] (zero if unset).
 
         :param method: "dipole" (default) differentiates the model's dipole
             readout once with respect to the field. "energy" differentiates the
@@ -1147,7 +1159,7 @@ class MACECalculator(Calculator):
         with torch_tools.default_dtype(self.default_dtype):
             outputs = [
                 model(
-                    self._clone_batch(batch).to_dict(),
+                    self._model_inputs(model, batch),
                     compute_polarizability=True,
                     polarizability_method=method,
                     compute_force=False,
@@ -1183,7 +1195,8 @@ class MACECalculator(Calculator):
         batch = self._atoms_to_batch(atoms)
         with torch_tools.default_dtype(self.default_dtype):
             descriptors = [
-                model(batch.to_dict())["node_feats"] for model in self.models
+                model(self._model_inputs(model, batch))["node_feats"][: len(atoms)]
+                for model in self.models
             ]
 
         irreps_out = o3.Irreps(str(self.models[0].products[0].linear.irreps_out))

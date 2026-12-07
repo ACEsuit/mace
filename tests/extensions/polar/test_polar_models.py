@@ -1047,6 +1047,25 @@ def test_polar_calculator_polarizability_energy_method_is_symmetric():
         calc.get_polarizability(atoms, method="hessian")
 
 
+@pytest.mark.parametrize("method", ["dipole", "energy"])
+def test_polar_committee_polarizability_is_each_member_s_in_its_dtype(method):
+    """A mixed-precision committee returns what each member returns alone."""
+    torch.manual_seed(0)
+    model = _build_minimal_model(torch.device("cpu"), torch.float64).eval()
+    models = [model, copy.deepcopy(model).float()]
+    atoms = _water_atoms()
+    atoms.info["external_field"] = np.array([0.02, -0.01, 0.03])
+    committee = MACECalculator(models=models, device="cpu", model_type="PolarMACE")
+    for alpha, member in zip(committee.get_polarizability(atoms, method), models):
+        alone = MACECalculator(models=member, device="cpu", model_type="PolarMACE")
+        expected = alone.get_polarizability(atoms, method)
+        assert alpha.dtype == expected.dtype
+        # Measured bit-identical; 10 eps of the member's dtype allows for
+        # summation order
+        atol = 10 * np.finfo(expected.dtype).eps * np.abs(expected).max()
+        np.testing.assert_allclose(alpha, expected, rtol=0, atol=atol)
+
+
 def test_polar_model_polarizability_is_opt_in():
     """A plain forward leaves the field alone and returns no polarizability."""
     calc, atoms = _polar_calc_and_atoms()

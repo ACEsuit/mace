@@ -19,6 +19,7 @@ from mace.modules.models import ScaleShiftMACE
 from mace.tools.arg_parser import build_default_arg_parser
 from mace.tools.scripts_utils import get_params_options
 from mace.tools.torch_tools import default_dtype
+from tests.golden import harness, maceles_surfaces
 from tests.helpers import (
     CUDA_AVAILABLE,
     CUET_AVAILABLE,
@@ -547,3 +548,41 @@ def test_maceles_use_last_readout_only_multipolar_readouts():
         ]:
             readout = getattr(model, container)[0]
             assert readout(node_feats).abs().max() > 0, container
+
+
+@pytest.mark.les
+@pytest.mark.skipif(not LES_AVAILABLE, reason="LES library is not available")
+@pytest.mark.parametrize("name", maceles_surfaces.FIELD_FIXTURES)
+def test_the_hessians_differentiate_the_forces_of_the_field(name):
+    """get_hessian and the operator see the calculator's field, as calculate() does."""
+    atoms = harness.load_fixtures([name])[name]
+    num_dof = 3 * len(atoms)
+    calc = MACECalculator(
+        models=[maceles_surfaces.load_anchor()],
+        device="cpu",
+        default_dtype="float64",
+        external_field=maceles_surfaces.FIELD_SETTINGS["external_field"],
+    )
+    dense = calc.get_hessian(atoms).reshape(num_dof, num_dof)
+    operator = calc.get_hessian_operator(atoms)
+    # Measured up to 4.6 eps * max|H|, while dropping the field moves entries
+    # by 2e-6 (slab_vacuum) to 2e-5 (triclinic_bulk)
+    atol = 1e3 * np.finfo(float).eps * np.abs(dense).max()
+    np.testing.assert_allclose(
+        operator @ np.eye(num_dof), dense, rtol=0, atol=atol
+    )
+
+    # Central differences of calculate()'s forces along one direction, whose
+    # truncation error measured at most 8e-10 at this step, against 2e-6 to
+    # 7e-6 from dropping the field
+    direction = np.linspace(-0.4, 0.7, num_dof)
+    step = 1e-5
+    forces = []
+    for sign in (1, -1):
+        displaced = atoms.copy()
+        displaced.positions += sign * step * direction.reshape(-1, 3)
+        forces.append(calc.get_forces(displaced).ravel())
+    finite_difference = (forces[1] - forces[0]) / (2 * step)
+    np.testing.assert_allclose(
+        dense @ direction, finite_difference, rtol=0, atol=1e-8
+    )

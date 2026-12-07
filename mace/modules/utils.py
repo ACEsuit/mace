@@ -713,11 +713,13 @@ def compute_dielectric_gradients(
     dielectric: torch.Tensor,
     positions: torch.Tensor,
 ) -> Tuple[torch.tensor, torch.tensor]:
-    dielectric_flatten = dielectric.view(-1)
+    # Summed over graphs, so a batch of several (a padded one included) works:
+    # an atom belongs to one graph, so its entries stay that graph's derivatives
+    dielectric_summed = dielectric.sum(dim=0)
 
     def get_vjp(v):
         return torch.autograd.grad(
-            dielectric_flatten,
+            dielectric_summed,
             positions,
             v,
             retain_graph=True,
@@ -729,7 +731,9 @@ def compute_dielectric_gradients(
         I_N = torch.eye(dielectric.shape[-1]).to(dielectric.device)
         gradient = torch.vmap(get_vjp, in_dims=0, out_dims=0)(I_N)[0]
     except RuntimeError:
-        gradient = compute_dielectric_gradients_loop(dielectric, positions).detach()
+        gradient = compute_dielectric_gradients_loop(
+            dielectric_summed, positions
+        ).detach()
     if gradient is None:
         return torch.zeros((positions.shape[0], dielectric.shape[-1], 3))
     return gradient
@@ -740,8 +744,7 @@ def compute_dielectric_gradients_loop(
     positions: torch.Tensor,
 ) -> torch.Tensor:
     gradients = []
-    for i in range(dielectric.shape[-1]):
-        grad_elem = dielectric[:, i]
+    for grad_elem in dielectric:
         hess_row = torch.autograd.grad(
             grad_elem,
             positions,
