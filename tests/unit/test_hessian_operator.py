@@ -120,17 +120,19 @@ def test_operator_is_a_snapshot_usable_without_grad(grad_mode):
 
 
 @pytest.mark.parametrize(
-    "model, kwargs",
+    "model, kwargs, compiled",
     [
-        ("tiny_dipoles", {"model_type": "DipoleMACE"}),
-        ("tiny_scaleshift", {"compile_mode": "default"}),
-        ("tiny_scaleshift", {"compute_bec": True, "external_field": [0, 0, 0.1]}),
+        ("tiny_dipoles", {"model_type": "DipoleMACE"}, False),
+        # Flagged rather than compiled: CPU compile raises on torch < 2.7
+        ("tiny_scaleshift", {}, True),
+        ("tiny_scaleshift", {"compute_bec": True, "external_field": [0, 0, 0.1]}, False),
     ],
 )
-def test_unsupported_calculators_raise(model, kwargs):
+def test_unsupported_calculators_raise(model, kwargs, compiled):
     """Non-energy models, compiled models and non-conservative forces raise."""
     calc = MACECalculator(
         model_paths=f"{MODELS_DIR}/{model}.model", device="cpu", **kwargs
     )
+    calc.use_compile = compiled
     with pytest.raises(NotImplementedError):
         calc.get_hessian_operator(read(FIXTURES_DIR / "dimer_short.xyz"))
