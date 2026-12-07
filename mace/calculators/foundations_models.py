@@ -1,4 +1,5 @@
 import os
+import tempfile
 import urllib.parse
 import urllib.request
 import warnings
@@ -58,8 +59,13 @@ def _urlretrieve_with_timeout(url, filename, timeout=_DOWNLOAD_TIMEOUT):
     Streams to a ``.part`` sibling and atomically renames on success so
     interrupted downloads never leave a truncated file at *filename* (which
     would later make ``torch.load`` fail with a confusing zip-archive error).
+    The sibling is unique per call, so concurrent downloads of the same file,
+    e.g. by every rank of a distributed run, do not write into each other.
     """
-    tmp = filename + ".part"
+    fd, tmp = tempfile.mkstemp(
+        dir=os.path.dirname(filename), prefix=os.path.basename(filename), suffix=".part"
+    )
+    os.close(fd)
     success = False
     try:
         with urllib.request.urlopen(
