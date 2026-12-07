@@ -99,6 +99,33 @@ def test_update_keyspec_from_kwargs_embedding_specs():
         )
 
 
+@pytest.mark.parametrize(
+    "spec, present, match",
+    [
+        ({"per": "graph"}, True, None),
+        ({"per": "graph"}, False, r"lacks embedding feature 'field' \(atoms.info\['field'\]\)"),
+        ({"per": "atom", "key": "site"}, False, r"lacks embedding feature 'field' \(atoms.arrays\['site'\]\)"),
+    ],
+)
+def test_config_from_atoms_requires_embedding_features(spec, present, match):
+    """A structure without a custom-named embedding feature fails at loading; known properties keep their defaults."""
+    keyspec = update_keyspec_from_kwargs(
+        KeySpecification(),
+        {"embedding_specs": {"field": spec, "total_charge": {"per": "graph"}}},
+    )
+    # total_charge has a documented AtomicData default of 0, so it may be absent
+    atoms = make_water(config_type="solvated")
+    if present:
+        atoms.info["field"] = [1.0, 2.0]
+    if match is None:
+        config = config_from_atoms(atoms, key_specification=keyspec)
+        assert config.properties["field"] == [1.0, 2.0]
+        assert config.properties["total_charge"] is None
+    else:
+        with pytest.raises(ValueError, match=r"H2O \(config_type solvated\) " + match):
+            config_from_atoms(atoms, key_specification=keyspec)
+
+
 # ---------------------------------------------------------------------------
 # config_from_atoms
 # ---------------------------------------------------------------------------

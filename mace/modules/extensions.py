@@ -2019,6 +2019,27 @@ class MagneticScaleShiftMACE(MagneticMACE):
         # node embedding on species
         node_feats = self.node_embedding(data["node_attrs"])
 
+        # Embeddings of additional features, as in ScaleShiftMACE
+        if hasattr(self, "joint_embedding"):
+            embedding_features: Dict[str, torch.Tensor] = {}
+            for name, _ in self.embedding_specs.items():
+                embedding_features[name] = data[name]
+            node_feats += self.joint_embedding(
+                data["batch"],
+                embedding_features,
+                num_graphs,
+            )
+            if hasattr(self, "embedding_readout"):
+                embedding_node_energy = self.embedding_readout(node_feats, node_heads)[
+                    num_atoms_arange, node_heads
+                ]
+                e0 += scatter_sum(
+                    src=embedding_node_energy,
+                    index=data["batch"],
+                    dim=0,
+                    dim_size=num_graphs,
+                )
+
         # prepare the Rnl and Ylm
         vectors, lengths = get_edge_vectors_and_lengths(
             positions=data["positions"],

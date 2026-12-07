@@ -38,9 +38,7 @@ def _same_embedding_spec(spec: dict, other: dict) -> bool:
         spec = embedding_spec_with_defaults(spec)
         return {name: value for name, value in spec.items() if name != "key"}
 
-    return spec["type"] == other.get("type") and (
-        embedder_fields(spec) == embedder_fields(other)
-    )
+    return embedder_fields(spec) == embedder_fields(other)
 
 
 def load_foundations_elements(
@@ -140,8 +138,8 @@ def load_foundations_elements_default(
             for spec_name, spec in model_specs.items():
 
                 # embedding spec is the same as that in foundation model (ideal)
-                matches = _same_embedding_spec(
-                    spec, foundation_specs.get(spec_name, {})
+                matches = spec_name in foundation_specs and _same_embedding_spec(
+                    spec, foundation_specs[spec_name]
                 )
                 submodule = model.joint_embedding.embedders[spec_name]
                 model_params = dict(submodule.named_parameters())

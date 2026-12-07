@@ -45,6 +45,7 @@ def fixture_magnetic_configs():
 
     fit_configs[0].info["REF_energy"] = 0.0
     fit_configs[0].info["config_type"] = "IsolatedAtom"
+    fit_configs[0].info["temp"] = 300.0
     fit_configs[0].arrays["REF_magmom"] = np.array([[0.0, 0.0, 2.2]])
 
     np.random.seed(5)
@@ -55,6 +56,7 @@ def fixture_magnetic_configs():
         c.new_array("REF_forces", np.random.normal(0, 0.01, size=c.positions.shape))
         c.new_array("REF_magforces", np.random.normal(0, 0.01, size=c.positions.shape))
         c.new_array("REF_magmom", np.tile([[0.0, 0.0, 2.2]], (len(c), 1)))
+        c.info["temp"] = np.random.uniform(100.0, 1000.0)
         fit_configs.append(c)
 
     return fit_configs
@@ -97,10 +99,13 @@ _magnetic_mace_params = {
 # Training tests
 # ----------------------------------------------------------
 def test_run_train_magnetic_mace(tmp_path, magnetic_configs):
-    """Train a tiny magnetic MACE model on synthetic data and check energies."""
+    """Train a tiny magnetic MACE model with a temperature embedding and check its energies follow the temperature."""
     ase.io.write(tmp_path / "fit.xyz", magnetic_configs)
 
     mace_params = _magnetic_mace_params.copy()
+    mace_params["embedding_specs"] = str(
+        {"temp": {"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 8}}
+    )
     mace_params["checkpoints_dir"] = str(tmp_path)
     mace_params["model_dir"] = str(tmp_path)
     mace_params["train_file"] = tmp_path / "fit.xyz"
@@ -125,6 +130,16 @@ def test_run_train_magnetic_mace(tmp_path, magnetic_configs):
         Es.append(at.get_potential_energy())
 
     assert all(np.isfinite(Es)), "Non-finite energies in magnetic MACE output."
+
+    # the calculator reads the embedding feature from atoms.info by itself
+    dimer = magnetic_configs[1].copy()
+    temp_energies = []
+    for temp in (300.0, 900.0):
+        dimer.info["temp"] = temp
+        dimer.calc = calc
+        temp_energies.append(dimer.get_potential_energy())
+        calc.reset()
+    assert temp_energies[0] != temp_energies[1]
 
 
 def test_run_eval_magnetic_mace(tmp_path, magnetic_configs):
@@ -433,7 +448,7 @@ def _make_magnetic_cluster_data(dtype=torch.float32):
     }
 
 
-def _build_small_magnetic_model(seed=42):
+def _build_small_magnetic_model(seed=42, **overrides):
     torch.manual_seed(seed)
     with default_dtype(torch.float32):
         return MagneticScaleShiftMACE(
@@ -463,7 +478,30 @@ def _build_small_magnetic_model(seed=42):
             num_mag_radial_basis_one_body=10,
             max_m_ell=1,
             use_magmom_one_body=False,
+            **overrides,
         )
+
+
+@pytest.mark.parametrize("use_embedding_readout", [False, True])
+def test_magnetic_mace_applies_embeddings(use_embedding_readout):
+    """A per-graph embedding feature changes the energy, and the embedding readout, if any, contributes to it."""
+    model = _build_small_magnetic_model(
+        embedding_specs={
+            "temp": {"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4}
+        },
+        use_embedding_readout=use_embedding_readout,
+    ).eval()
+    assert hasattr(model, "embedding_readout") == use_embedding_readout
+    energies = []
+    for temp in (1.0, 2.0):
+        data = _make_magnetic_cluster_data()
+        data["temp"] = torch.tensor([temp])
+        energies.append(model(data, compute_force=False)["energy"])
+    assert energies[0].item() != energies[1].item()
+    if use_embedding_readout:
+        energies[1].sum().backward()
+        for param in model.embedding_readout.parameters():
+            assert param.grad is not None and param.grad.abs().sum() > 0
 
 
 def test_magnetic_mace_rotation_equivariance():

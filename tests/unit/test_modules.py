@@ -376,6 +376,11 @@ CATEGORICAL_SPEC = {"type": "categorical", "per": "graph", "num_classes": 3, "em
         ({**CATEGORICAL_SPEC, "num_classes": 0}, "num_classes .* >= 1, got 0"),
         ({"type": "continuous", "per": "atom", "emb_dim": 4}, r"missing \['in_dim'\]"),
         ({"type": "ordinal", "per": "atom"}, "Unknown type 'ordinal'"),
+        (continuous_spec("graph", use_bias="false"), "use_bias .* must be a bool, got 'false'"),
+        (continuous_spec("graph", use_bias=0), "use_bias .* must be a bool, got 0"),
+        ({**CATEGORICAL_SPEC, "offset": 1.5}, "offset .* must be an integer, got 1.5"),
+        ({**CATEGORICAL_SPEC, "offset": True}, "offset .* must be an integer, got True"),
+        ({**CATEGORICAL_SPEC, "key": 3}, "key .* must be a string, got 3"),
     ],
 )
 def test_generic_joint_embedding_rejects_bad_specs(spec, match):

@@ -58,6 +58,16 @@ def validate_embedding_spec(name: str, spec: Dict[str, Any]) -> Dict[str, Any]:
             )
     if spec["in_dim"] != 1 and feature_type == "categorical":
         raise ValueError(f"categorical feature {name} takes in_dim 1")
+    # a JSON/YAML "false" or 1.5 would otherwise pass as a truthy flag or a shift
+    for key, valid, expected in (
+        ("use_bias", lambda value: isinstance(value, bool), "a bool"),
+        ("offset", lambda value: type(value) is int, "an integer"),
+        ("key", lambda value: isinstance(value, str), "a string"),
+    ):
+        if key in spec and not valid(spec[key]):
+            raise ValueError(
+                f"{key} of feature {name} must be {expected}, got {spec[key]!r}"
+            )
     return spec
 
 

@@ -102,6 +102,18 @@ def _info_equal(a: Any, b: Any) -> bool:
     return bool(a == b)
 
 
+def _embedding_key_specification(
+    model: torch.nn.Module, info_keys: Dict[str, str], arrays_keys: Dict[str, str]
+) -> mace_data.KeySpecification:
+    """The keys to read: those ``model``'s embedding features were trained on,
+    overridden by ``info_keys`` / ``arrays_keys`` where both map a feature."""
+    key_specification = mace_data.update_keyspec_from_kwargs(
+        mace_data.KeySpecification(),
+        {"embedding_specs": getattr(model, "embedding_specs", None)},
+    )
+    return key_specification.update(info_keys=info_keys, arrays_keys=arrays_keys)
+
+
 class MACECalculator(Calculator):
     """MACE ASE Calculator
     args:
@@ -356,14 +368,12 @@ class MACECalculator(Calculator):
         self.z_table = utils.AtomicNumberTable(
             [int(z) for z in self.models[0].atomic_numbers]
         )
-        # Read each embedding feature from the key it was trained on, unless
-        # info_keys / arrays_keys (or their defaults) map it elsewhere.
-        embedding_keys = mace_data.update_keyspec_from_kwargs(
-            mace_data.KeySpecification(),
-            {"embedding_specs": getattr(self.models[0], "embedding_specs", None)},
+        key_specification = _embedding_key_specification(
+            self.models[0], self.info_keys, self.arrays_keys
         )
-        self.info_keys = {**embedding_keys.info_keys, **self.info_keys}
-        self.arrays_keys = {**embedding_keys.arrays_keys, **self.arrays_keys}
+        self.info_keys = key_specification.info_keys
+        self.arrays_keys = key_specification.arrays_keys
+        self.required_keys = key_specification.required_keys
         self.charges_key = charges_key
         # Only ScaleShiftMACE.forward takes the option. Overridden forwards
         # define their own energy terms and keep their own reductions.
@@ -649,7 +659,9 @@ class MACECalculator(Calculator):
         # config_from_atoms reads atoms.arrays[value] into properties[key].
         self.arrays_keys.update({"charges": self.charges_key})
         keyspec = mace_data.KeySpecification(
-            info_keys=self.info_keys, arrays_keys=self.arrays_keys
+            info_keys=self.info_keys,
+            arrays_keys=self.arrays_keys,
+            required_keys=self.required_keys,
         )
         with torch_tools.default_dtype(self.default_dtype):
             config = mace_data.config_from_atoms(
@@ -1325,6 +1337,14 @@ class MagneticMACECalculator(Calculator):
         if not np.all(r_maxs == r_maxs[0]):
             raise ValueError(f"committee r_max are not all the same {r_maxs.tolist()}")
         self.r_max = float(r_maxs[0])
+        key_specification = _embedding_key_specification(
+            getattr(self.models[0], "magmom_mace", self.models[0]),
+            self.info_keys,
+            self.arrays_keys,
+        )
+        self.info_keys = key_specification.info_keys
+        self.arrays_keys = key_specification.arrays_keys
+        self.required_keys = key_specification.required_keys
 
         self.device = torch_tools.init_device(device)
         self.energy_units_to_eV = energy_units_to_eV
@@ -1479,7 +1499,9 @@ class MagneticMACECalculator(Calculator):
             }
         )
         keyspec = mace_data.KeySpecification(
-            info_keys=self.info_keys, arrays_keys=self.arrays_keys
+            info_keys=self.info_keys,
+            arrays_keys=self.arrays_keys,
+            required_keys=self.required_keys,
         )
         # The scope has to cover AtomicData.from_config too, not just the
         # config: that is where the tensors are built, and it reads the

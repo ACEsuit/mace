@@ -887,12 +887,14 @@ def test_load_model_state_allows_only_legacy_key_mismatches(dropped, added, matc
 
 @pytest.mark.parametrize("pad_num_atoms", [0, 10])
 def test_calculator_reads_embedding_features_of_any_in_dim(pad_num_atoms):
-    """The calculator reads every embedding feature from the key it was trained on, padded or not."""
+    """The calculator reads every embedding feature from the key it was trained on, padded or not, and names a missing one."""
     from mace.calculators import MACECalculator
 
     embedding_specs = {
         # a known property, which AtomicData defaults to 0 when not read
         "elec_temp": {"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4},
+        # read from the calculator's default info key "charge", not the spec key
+        "total_charge": {"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4},
         "field": {"type": "continuous", "per": "graph", "in_dim": 3, "emb_dim": 4},
         "site": {
             "type": "continuous",
@@ -908,6 +910,7 @@ def test_calculator_reads_embedding_features_of_any_in_dim(pad_num_atoms):
     )
     water = build.molecule("H2O")
     water.info["elec_temp"] = 3000.0
+    water.info["charge"], water.info["total_charge"] = 1.0, 5.0
     water.info["field"] = np.array([0.5, -1.0, 2.0])
     water.new_array("site_values", np.arange(6.0).reshape(3, 2))
 
@@ -916,6 +919,7 @@ def test_calculator_reads_embedding_features_of_any_in_dim(pad_num_atoms):
     )
     batch = next(iter(torch_geometric.dataloader.DataLoader([atomic_data]))).to_dict()
     batch["elec_temp"] = torch.tensor([3000.0])
+    batch["total_charge"] = torch.tensor([1.0])
     batch["field"] = torch.tensor([[0.5, -1.0, 2.0]])
     batch["site"] = torch.arange(6.0).reshape(3, 2)
     expected = model(batch, training=False)["energy"].item()
@@ -928,6 +932,10 @@ def test_calculator_reads_embedding_features_of_any_in_dim(pad_num_atoms):
         pad_num_edges=128 if pad_num_atoms else 0,
     )
     np.testing.assert_allclose(calc.get_potential_energy(water), expected, rtol=1e-12, atol=0)
+    # a structure without a custom-named feature fails with its name, not a KeyError
+    del water.info["field"]
+    with pytest.raises(ValueError, match=r"lacks embedding feature 'field'"):
+        calc.get_potential_energy(water)
 
 
 def test_non_linear_first_interaction_block_runs_and_is_equivariant():

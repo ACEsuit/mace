@@ -7,7 +7,7 @@
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import ase.data
 import ase.io
@@ -28,6 +28,9 @@ DEFAULT_CONFIG_TYPE_WEIGHTS = {DEFAULT_CONFIG_TYPE: 1.0}
 class KeySpecification:
     info_keys: Dict[str, str] = field(default_factory=dict)
     arrays_keys: Dict[str, str] = field(default_factory=dict)
+    # properties every structure must carry: the embedding features that, unlike
+    # known properties such as total_charge, AtomicData has no default for
+    required_keys: Set[str] = field(default_factory=set)
 
     def update(
         self,
@@ -73,6 +76,7 @@ def update_keyspec_from_kwargs(
 
     # automagically add properties for embeddings
     if keydict.get("embedding_specs") is not None:
+        known_properties = {key[:-4] for key in infos + arrays}
         for embed_name, embed_spec in keydict["embedding_specs"].items():
             key = embed_spec.get("key", embed_name)
             if embed_spec["per"] == "atom":
@@ -83,6 +87,8 @@ def update_keyspec_from_kwargs(
                 raise ValueError(
                     f"Unsupported embedding_specs per {embed_spec['per']} for {embed_name}"
                 )
+            if embed_name not in known_properties:
+                keyspec.required_keys.add(embed_name)
 
     keyspec.update(info_keys=info_keys, arrays_keys=arrays_keys)
     return keyspec
@@ -203,6 +209,18 @@ def config_from_atoms(
         properties[name] = atoms.arrays.get(atoms_key, None)
         if not atoms_key in atoms.arrays:
             property_weights[name] = 0.0
+
+    for name in sorted(key_specification.required_keys):
+        if properties[name] is None:
+            source = (
+                f"atoms.info[{key_specification.info_keys[name]!r}]"
+                if name in key_specification.info_keys
+                else f"atoms.arrays[{key_specification.arrays_keys[name]!r}]"
+            )
+            raise ValueError(
+                f"Structure {atoms.get_chemical_formula()} (config_type "
+                f"{config_type}) lacks embedding feature {name!r} ({source})"
+            )
 
     return Configuration(
         atomic_numbers=atomic_numbers,
