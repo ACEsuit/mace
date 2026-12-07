@@ -641,3 +641,26 @@ def test_long_range_padding_matches_unpadded(case):
         # Measured up to 13 eps * max|value|: padding only reorders scatter sums
         atol = 100 * torch.finfo(DTYPE).eps * value.abs().max().item()
         torch.testing.assert_close(padded[key], value, rtol=0, atol=atol, msg=key)
+
+
+def test_float64_results_ignore_a_float32_process_default():
+    """A float64 model gives the calculator's results under a float32 default dtype."""
+    from mace.calculators import MACECalculator
+    from mace.calculators.mace_torchsim import MaceTorchSimModel
+    from mace.tools import torch_tools
+    from tests.golden import harness
+    from tests.golden.anchors import load_anchor
+
+    atoms = harness.load_fixtures(["dimer_short"])["dimer_short"]
+    model = load_anchor("tiny_scaleshift")
+    calc = MACECalculator(models=model, device="cpu", default_dtype="float64")
+    calc.calculate(atoms)
+    sim_model = MaceTorchSimModel(model=model, device=DEVICE, dtype=DTYPE)
+    with torch_tools.default_dtype(torch.float32):
+        out = sim_model(ts.io.atoms_to_state(atoms, device=DEVICE, dtype=DTYPE))
+    # Measured identical; unscoped, the energy was 1e-7 off (float32 constants)
+    eps = np.finfo(np.float64).eps
+    for key, value in (("energy", out["energy"][0]), ("forces", out["forces"])):
+        expected = calc.results[key]
+        atol = 100 * eps * np.abs(expected).max()
+        np.testing.assert_allclose(value.numpy(), expected, rtol=0, atol=atol)

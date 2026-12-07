@@ -10,7 +10,7 @@ import torch
 
 from mace.data.padding_tools import fake_atom_positions
 from mace.modules.extensions import PolarMACE
-from mace.tools import atomic_numbers_to_indices, utils
+from mace.tools import atomic_numbers_to_indices, torch_tools, utils
 
 log = logging.getLogger(__name__)
 
@@ -676,12 +676,15 @@ class MaceTorchSimModel(ModelInterface):
         if self._use_cudagraphs:
             torch.compiler.cudagraph_mark_step_begin()
 
-        out = self.model(
-            data_dict,
-            compute_force=self._compute_forces,
-            compute_stress=self._compute_stress,
-            training=training,
-        )
+        # Scoped like MACECalculator's forward: tensors the model creates
+        # mid-forward without a dtype would follow the process default
+        with torch_tools.default_dtype(self._dtype):
+            out = self.model(
+                data_dict,
+                compute_force=self._compute_forces,
+                compute_stress=self._compute_stress,
+                training=training,
+            )
 
         n_systems = self.n_systems
         results: Dict[str, torch.Tensor] = {}
