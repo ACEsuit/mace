@@ -72,9 +72,10 @@ def _urlretrieve_with_timeout(url, filename, timeout=_DOWNLOAD_TIMEOUT):
             info = response.info()
             content_type = info.get("Content-Type", "").split(";", 1)[0].strip().lower()
             if content_type == "text/html":
-                raise RuntimeError(f"Model download failed, please check the URL {url}")
+                raise RuntimeError(f"Download failed, please check the URL {url}")
             total = int(response.headers.get("Content-Length", 0))
             downloaded = 0
+            printed_pct = -1  # print on whole-percent changes, not every block
             block_size = 256 * 1024  # 256 KB
             with open(tmp, "wb") as out:
                 while True:
@@ -83,8 +84,9 @@ def _urlretrieve_with_timeout(url, filename, timeout=_DOWNLOAD_TIMEOUT):
                         break
                     out.write(block)
                     downloaded += len(block)
-                    if total > 0:
+                    if total > 0 and int(downloaded * 100 / total) > printed_pct:
                         pct = min(100, downloaded * 100 / total)
+                        printed_pct = int(pct)
                         print(
                             f"\rDownloading: {pct:.1f}% "
                             f"({downloaded / 1024 / 1024:.1f} MB / "

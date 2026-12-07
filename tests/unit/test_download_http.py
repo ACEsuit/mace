@@ -44,7 +44,7 @@ def test_html_is_rejected_before_reading_or_replacing_checkpoint(
     monkeypatch.setattr(fm.urllib.request, "urlopen", urlopen)
     url = "https://example.test/model.model"
 
-    with pytest.raises(RuntimeError, match="Model download failed") as error:
+    with pytest.raises(RuntimeError, match="Download failed") as error:
         fm._urlretrieve_with_timeout(url, str(destination))
 
     assert url in str(error.value)
@@ -126,6 +126,16 @@ def test_binary_download_preserves_bytes_headers_timeout_and_progress(
         "https://raw.githubusercontent.com/example/models/main/model.model", timeout=17
     )
     assert "Downloading: 100.0%" in capsys.readouterr().out
+
+
+def test_progress_is_printed_once_per_whole_percent(tmp_path, monkeypatch, capsys):
+    """A multi-GB download prints about a hundred progress updates, not one per block."""
+    body = bytes(64 * 1024 * 1024)  # 256 blocks of 256 KB
+    monkeypatch.setattr(fm.urllib.request, "urlopen", Mock(return_value=Response(body)))
+
+    fm._urlretrieve_with_timeout("https://example.test/m", str(tmp_path / "m"))
+
+    assert capsys.readouterr().out.count("Downloading:") == 101  # 0% to 100%
 
 
 def test_interrupted_binary_download_is_cleaned_up_and_can_retry(tmp_path, monkeypatch):
