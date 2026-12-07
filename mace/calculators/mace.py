@@ -18,6 +18,7 @@ import torch
 from ase.calculators.calculator import Calculator, all_changes
 from ase.stress import full_3x3_to_voigt_6_stress
 from e3nn import o3
+from scipy.sparse.linalg import LinearOperator
 
 from mace import data as mace_data
 from mace.modules.models import ScaleShiftMACE
@@ -1045,6 +1046,75 @@ class MACECalculator(Calculator):
         if self.num_models == 1:
             return hessians[0]
         return hessians
+
+    def get_hessian_operator(self, atoms=None) -> LinearOperator:
+        """The energy Hessian H of ``atoms`` as a matrix-free scipy LinearOperator.
+
+        Same units and conventions as ``get_hessian`` (eV/A^2, constraints
+        ignored), averaged over a committee, without forming the 3N x 3N matrix:
+        each product is a single backward pass. For the lowest curvatures, use
+        ``scipy.sparse.linalg.eigsh(operator, k=6, which="SA")``. Displacing the
+        atoms by ``dx`` changes the forces by ``-(H @ dx)`` to first order.
+
+        The operator holds the force graph of the geometry ``atoms`` had at this
+        call until it is garbage collected, and ignores later changes to ``atoms``.
+        """
+        if atoms is None and self.atoms is None:
+            raise ValueError("atoms not set")
+        if atoms is None:
+            atoms = self.atoms
+        if self.model_type != "MACE" or self.use_compile:
+            raise NotImplementedError("Only implemented for uncompiled MACE models")
+        if self.compute_bec and self.external_field is not None:
+            raise NotImplementedError(
+                "The Born effective charge force correction under an external "
+                "field is not an energy gradient, so it has no Hessian"
+            )
+        num_atoms = len(atoms)
+        # Also enables grad, so callers in inference or no_grad mode get a graph
+        with torch.inference_mode(False):
+            batch = self._atoms_to_batch(atoms)
+            positions = batch["positions"].requires_grad_(True)
+            forces = 0
+            for model in self.models:
+                # Same per-model inputs as calculate()
+                model_dtype = next(model.parameters()).dtype
+                data = {
+                    key: (
+                        value.to(model_dtype)
+                        if torch.is_tensor(value) and torch.is_floating_point(value)
+                        else value
+                    )
+                    for key, value in batch.to_dict().items()
+                }
+                if self.external_field is not None:
+                    data["external_field"] = data["positions"].new_tensor(
+                        self.external_field
+                    )
+                with torch_tools.default_dtype(self.default_dtype):
+                    out = model(data, training=True, compute_stress=False)
+                forces = forces + out["forces"][:num_atoms]
+        unit_conv = (
+            self.energy_units_to_eV / self.length_units_to_A**2 / self.num_models
+        )
+        dtype = np.dtype(self.default_dtype)
+
+        def matvec(vector):
+            if np.iscomplexobj(vector):  # torch.as_tensor drops imaginary parts
+                return matvec(vector.real) + 1j * matvec(vector.imag)
+            direction = torch.as_tensor(
+                np.ascontiguousarray(vector),
+                dtype=positions.dtype,
+                device=positions.device,
+            ).reshape(num_atoms, 3)
+            (gradient,) = torch.autograd.grad(
+                forces, positions, direction, retain_graph=True
+            )
+            return -unit_conv * gradient[:num_atoms].cpu().numpy().ravel()
+
+        return LinearOperator(
+            (3 * num_atoms, 3 * num_atoms), matvec=matvec, rmatvec=matvec, dtype=dtype
+        )
 
     def get_polarizability(self, atoms=None, method: str = "dipole"):
         """Polarizability tensor alpha_ij = d(dipole_i)/d(field_j), shape (3, 3),

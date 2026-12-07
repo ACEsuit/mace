@@ -90,6 +90,8 @@ def _results(water, models, with_hessian=False, **kwargs):
         results = dict(atoms.calc.results)
         if with_hessian:
             results["hessian"] = atoms.calc.get_hessian(atoms)
+            operator = atoms.calc.get_hessian_operator(atoms)
+            results["hessian_operator"] = operator @ np.eye(operator.shape[0])
         return results
     finally:
         torch.set_default_dtype(previous)
@@ -115,7 +117,14 @@ def test_the_energy_conversion_scales_every_energy_derived_result(water):
         energy_units_to_eV=ENERGY_FACTOR,
     )
 
-    for key in ("energy", "forces", "hessian", "virials", "stresses"):
+    for key in (
+        "energy",
+        "forces",
+        "hessian",
+        "hessian_operator",
+        "virials",
+        "stresses",
+    ):
         assert scaled[key] == pytest.approx(plain[key] * ENERGY_FACTOR)
 
 
@@ -138,7 +147,8 @@ def test_the_length_conversion_divides_the_forces_and_cubes_for_the_stress(water
     assert scaled["energy"] == pytest.approx(plain["energy"])
     assert scaled["virials"] == pytest.approx(plain["virials"])
     assert scaled["forces"] == pytest.approx(plain["forces"] / LENGTH_FACTOR)
-    assert scaled["hessian"] == pytest.approx(plain["hessian"] / LENGTH_FACTOR**2)
+    for key in ("hessian", "hessian_operator"):
+        assert scaled[key] == pytest.approx(plain[key] / LENGTH_FACTOR**2)
     for key in ("stress", "stresses"):
         assert scaled[key] == pytest.approx(plain[key] / LENGTH_FACTOR**3)
 
