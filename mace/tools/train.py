@@ -59,14 +59,14 @@ def valid_err_log(
     eval_metrics["head"] = valid_loader_name
     logger.log(eval_metrics)
     if epoch is None:
-        inintial_phrase = "Initial"
+        initial_phrase = "Initial"
     else:
-        inintial_phrase = f"Epoch {epoch}"
+        initial_phrase = f"Epoch {epoch}"
     if log_errors == "PerAtomRMSE":
         error_e = eval_metrics["rmse_e_per_atom"] * 1e3
         error_f = eval_metrics["rmse_f"] * 1e3
         logging.info(
-            f"{inintial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, RMSE_E_per_atom={error_e:8.2f} meV, RMSE_F={error_f:8.2f} meV / A"
+            f"{initial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, RMSE_E_per_atom={error_e:8.2f} meV, RMSE_F={error_f:8.2f} meV / A"
         )
     elif (
         log_errors == "PerAtomRMSEstressvirials"
@@ -78,7 +78,7 @@ def valid_err_log(
         errors_magforces = None
         if "rmse_magf" in eval_metrics.keys():
             errors_magforces = eval_metrics["rmse_magf"] * 1e3
-        msg = f"{inintial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, RMSE_E_per_atom={error_e:8.2f} meV, RMSE_F={error_f:8.2f} meV / A, RMSE_stress={error_stress:8.2f} meV / A^3"
+        msg = f"{initial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, RMSE_E_per_atom={error_e:8.2f} meV, RMSE_F={error_f:8.2f} meV / A, RMSE_stress={error_stress:8.2f} meV / A^3"
         msg += (
             f", RMSE_magforces={errors_magforces:8.2f} meV / μB"
             if errors_magforces is not None
@@ -93,7 +93,7 @@ def valid_err_log(
         error_f = eval_metrics["rmse_f"] * 1e3
         error_virials = eval_metrics["rmse_virials_per_atom"] * 1e3
         logging.info(
-            f"{inintial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, RMSE_E_per_atom={error_e:8.2f} meV, RMSE_F={error_f:8.2f} meV / A, RMSE_virials_per_atom={error_virials:8.2f} meV",
+            f"{initial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, RMSE_E_per_atom={error_e:8.2f} meV, RMSE_F={error_f:8.2f} meV / A, RMSE_virials_per_atom={error_virials:8.2f} meV",
         )
     elif (
         log_errors == "PerAtomMAEstressvirials"
@@ -103,7 +103,7 @@ def valid_err_log(
         error_f = eval_metrics["mae_f"] * 1e3
         error_stress = eval_metrics["mae_stress"] * 1e3
         logging.info(
-            f"{inintial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, MAE_E_per_atom={error_e:8.2f} meV, MAE_F={error_f:8.2f} meV / A, MAE_stress={error_stress:8.2f} meV / A^3"
+            f"{initial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, MAE_E_per_atom={error_e:8.2f} meV, MAE_F={error_f:8.2f} meV / A, MAE_stress={error_stress:8.2f} meV / A^3"
         )
     elif (
         log_errors == "PerAtomMAEstressvirials"
@@ -113,43 +113,43 @@ def valid_err_log(
         error_f = eval_metrics["mae_f"] * 1e3
         error_virials = eval_metrics["mae_virials"] * 1e3
         logging.info(
-            f"{inintial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, MAE_E_per_atom={error_e:8.2f} meV, MAE_F={error_f:8.2f} meV / A, MAE_virials={error_virials:8.2f} meV"
+            f"{initial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, MAE_E_per_atom={error_e:8.2f} meV, MAE_F={error_f:8.2f} meV / A, MAE_virials={error_virials:8.2f} meV"
         )
     elif log_errors == "TotalRMSE":
         error_e = eval_metrics["rmse_e"] * 1e3
         error_f = eval_metrics["rmse_f"] * 1e3
         logging.info(
-            f"{inintial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, RMSE_E={error_e:8.2f} meV, RMSE_F={error_f:8.2f} meV / A",
+            f"{initial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, RMSE_E={error_e:8.2f} meV, RMSE_F={error_f:8.2f} meV / A",
         )
     elif log_errors == "PerAtomMAE":
         error_e = eval_metrics["mae_e_per_atom"] * 1e3
         error_f = eval_metrics["mae_f"] * 1e3
         logging.info(
-            f"{inintial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, MAE_E_per_atom={error_e:8.2f} meV, MAE_F={error_f:8.2f} meV / A",
+            f"{initial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, MAE_E_per_atom={error_e:8.2f} meV, MAE_F={error_f:8.2f} meV / A",
         )
     elif log_errors == "TotalMAE":
         error_e = eval_metrics["mae_e"] * 1e3
         error_f = eval_metrics["mae_f"] * 1e3
         logging.info(
-            f"{inintial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, MAE_E={error_e:8.2f} meV, MAE_F={error_f:8.2f} meV / A",
+            f"{initial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, MAE_E={error_e:8.2f} meV, MAE_F={error_f:8.2f} meV / A",
         )
     elif log_errors == "DipoleRMSE":
         error_mu = eval_metrics["rmse_mu_per_atom"] * 1e3
         logging.info(
-            f"{inintial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, RMSE_MU_per_atom={error_mu:8.2f} mDebye",
+            f"{initial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, RMSE_MU_per_atom={error_mu:8.2f} mDebye",
         )
     elif log_errors == "DipolePolarRMSE":
         error_mu = eval_metrics["rmse_mu_per_atom"] * 1e3
         error_polarizability = eval_metrics["rmse_polarizability_per_atom"] * 1e3
         logging.info(
-            f"{inintial_phrase}: head: {valid_loader_name}, loss={valid_loss:.4f}, RMSE_MU_per_atom={error_mu:.2f} me A, RMSE_polarizability_per_atom={error_polarizability:.2f} me A^2 / V",
+            f"{initial_phrase}: head: {valid_loader_name}, loss={valid_loss:.4f}, RMSE_MU_per_atom={error_mu:.2f} me A, RMSE_polarizability_per_atom={error_polarizability:.2f} me A^2 / V",
         )
     elif log_errors == "EnergyDipoleRMSE":
         error_e = eval_metrics["rmse_e_per_atom"] * 1e3
         error_f = eval_metrics["rmse_f"] * 1e3
         error_mu = eval_metrics["rmse_mu_per_atom"] * 1e3
         logging.info(
-            f"{inintial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, RMSE_E_per_atom={error_e:8.2f} meV, RMSE_F={error_f:8.2f} meV / A, RMSE_Mu_per_atom={error_mu:8.2f} mDebye",
+            f"{initial_phrase}: head: {valid_loader_name}, loss={valid_loss:8.8f}, RMSE_E_per_atom={error_e:8.2f} meV, RMSE_F={error_f:8.2f} meV / A, RMSE_Mu_per_atom={error_mu:8.2f} mDebye",
         )
 
 
@@ -662,23 +662,20 @@ class MACELoss(Metric):
                 (batch.energy - output["energy"]) / (batch.ptr[1:] - batch.ptr[:-1])
             )
             self.E_computed += filter_nonzero_weight(
-                batch, self.delta_es, batch.weight, batch.energy_weight
-            )
-            filter_nonzero_weight(
-                batch, self.delta_es_per_atom, batch.weight, batch.energy_weight
+                batch,
+                [self.delta_es, self.delta_es_per_atom],
+                batch.weight,
+                batch.energy_weight,
             )
         if output.get("forces") is not None and batch.forces is not None:
             self.fs.append(batch.forces)
             self.delta_fs.append(batch.forces - output["forces"])
             self.Fs_computed += filter_nonzero_weight(
                 batch,
-                self.delta_fs,
+                [self.delta_fs, self.fs],
                 batch.weight,
                 batch.forces_weight,
                 spread_atoms=True,
-            )
-            filter_nonzero_weight(
-                batch, self.fs, batch.weight, batch.forces_weight, spread_atoms=True
             )
 
         if output.get("magforces") is not None and batch.magforces is not None:
@@ -686,14 +683,7 @@ class MACELoss(Metric):
             self.delta_MagFs.append(batch.magforces - output["magforces"])
             self.MagFs_computed += filter_nonzero_weight(
                 batch,
-                self.delta_MagFs,
-                batch.weight,
-                batch.magforces_weight,
-                spread_atoms=True,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.MagFs,
+                [self.delta_MagFs, self.MagFs],
                 batch.weight,
                 batch.magforces_weight,
                 spread_atoms=True,
@@ -701,7 +691,7 @@ class MACELoss(Metric):
         if output.get("stress") is not None and batch.stress is not None:
             self.delta_stress.append(batch.stress - output["stress"])
             self.stress_computed += filter_nonzero_weight(
-                batch, self.delta_stress, batch.weight, batch.stress_weight
+                batch, [self.delta_stress], batch.weight, batch.stress_weight
             )
         if output.get("virials") is not None and batch.virials is not None:
             self.delta_virials.append(batch.virials - output["virials"])
@@ -710,10 +700,10 @@ class MACELoss(Metric):
                 / (batch.ptr[1:] - batch.ptr[:-1]).view(-1, 1, 1)
             )
             self.virials_computed += filter_nonzero_weight(
-                batch, self.delta_virials, batch.weight, batch.virials_weight
-            )
-            filter_nonzero_weight(
-                batch, self.delta_virials_per_atom, batch.weight, batch.virials_weight
+                batch,
+                [self.delta_virials, self.delta_virials_per_atom],
+                batch.weight,
+                batch.virials_weight,
             )
         if output.get("dipole") is not None and batch.dipole is not None:
             self.mus.append(batch.dipole)
@@ -724,21 +714,7 @@ class MACELoss(Metric):
             )
             self.Mus_computed += filter_nonzero_weight(
                 batch,
-                self.delta_mus,
-                batch.weight,
-                batch.dipole_weight,
-                spread_quantity_vector=False,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.mus,
-                batch.weight,
-                batch.dipole_weight,
-                spread_quantity_vector=False,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.delta_mus_per_atom,
+                [self.delta_mus, self.mus, self.delta_mus_per_atom],
                 batch.weight,
                 batch.dipole_weight,
                 spread_quantity_vector=False,
@@ -756,14 +732,7 @@ class MACELoss(Metric):
             )
             self.polarizability_computed += filter_nonzero_weight(
                 batch,
-                self.delta_polarizability,
-                batch.weight,
-                batch.polarizability_weight,
-                spread_quantity_vector=False,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.delta_polarizability_per_atom,
+                [self.delta_polarizability, self.delta_polarizability_per_atom],
                 batch.weight,
                 batch.polarizability_weight,
                 spread_quantity_vector=False,
