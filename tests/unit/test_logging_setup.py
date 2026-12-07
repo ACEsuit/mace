@@ -28,9 +28,9 @@ def fixture_clean_root():
     root.handlers, root.filters, root.level = handlers, filters, level
 
 
-def logs(clean_root, tmp_path, level, rank=0):
+def logs(clean_root, tmp_path, level):
     """Set up logging, emit one record per level, and read back both files."""
-    setup_logger(level=level, tag="run", directory=str(tmp_path), rank=rank)
+    setup_logger(level=level, tag="run", directory=str(tmp_path))
     logging.info("an info line")
     logging.debug("a debug line")
     for handler in clean_root.handlers:
