@@ -1170,6 +1170,8 @@ def setup_wandb(args: argparse.Namespace):
         def default(self, o):
             if isinstance(o, KeySpecification):
                 return o.__dict__
+            if isinstance(o, set):  # KeySpecification.required_keys
+                return sorted(o)
             return super().default(o)
 
     args_dict_json = json.dumps(args_dict, cls=CustomEncoder)

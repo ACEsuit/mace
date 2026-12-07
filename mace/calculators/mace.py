@@ -11,10 +11,11 @@ import logging
 import os
 from glob import glob
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, Iterable, List, Optional, Union
 
 import numpy as np
 import torch
+from ase import Atoms
 from ase.calculators.calculator import Calculator, all_changes
 from ase.stress import full_3x3_to_voigt_6_stress
 from e3nn import o3
@@ -100,6 +101,14 @@ def _info_equal(a: Any, b: Any) -> bool:
         nan_able = a.dtype.kind in "fc" and b.dtype.kind in "fc"
         return a.shape == b.shape and bool(np.array_equal(a, b, equal_nan=nan_able))
     return bool(a == b)
+
+
+def _arrays_equal(atoms: Atoms, other: Atoms, keys: Iterable[str]) -> bool:
+    """Whether the ``atoms.arrays`` entries a model reads are unchanged, which
+    ASE's check_state does not compare beyond positions, numbers and the like."""
+    return all(
+        _info_equal(atoms.arrays.get(key), other.arrays.get(key)) for key in keys
+    )
 
 
 def _embedding_key_specification(
@@ -526,6 +535,10 @@ class MACECalculator(Calculator):
         state = super().check_state(atoms, tol=tol)
         if (not state) and (not _info_equal(self.atoms.info, atoms.info)):
             state.append("info")
+        if (not state) and not _arrays_equal(
+            self.atoms, atoms, self.arrays_keys.values()
+        ):
+            state.append("arrays")
         return state
 
     @staticmethod
@@ -1460,6 +1473,10 @@ class MagneticMACECalculator(Calculator):
             )
         ):
             state.append(self.magmom_key)
+        if (not state) and not _arrays_equal(
+            self.atoms, atoms, self.arrays_keys.values()
+        ):
+            state.append("arrays")
         return state
 
     def _create_result_tensors(

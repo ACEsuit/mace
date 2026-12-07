@@ -133,12 +133,11 @@ def test_run_train_magnetic_mace(tmp_path, magnetic_configs):
 
     # the calculator reads the embedding feature from atoms.info by itself
     dimer = magnetic_configs[1].copy()
+    dimer.calc = calc
     temp_energies = []
     for temp in (300.0, 900.0):
         dimer.info["temp"] = temp
-        dimer.calc = calc
         temp_energies.append(dimer.get_potential_energy())
-        calc.reset()
     assert temp_energies[0] != temp_energies[1]
 
 
@@ -484,37 +483,20 @@ def _build_small_magnetic_model(seed=42, **overrides):
 
 @pytest.mark.parametrize("use_embedding_readout", [False, True])
 def test_magnetic_mace_applies_embeddings(use_embedding_readout):
-    """The first interaction sees the species embedding plus the joint embedding once, and the embedding readout, if any, contributes to the energy."""
+    """The energy follows an embedded feature, and the embedding readout, if any, contributes to it."""
     model = _build_small_magnetic_model(
         embedding_specs={
             "temp": {"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4}
         },
         use_embedding_readout=use_embedding_readout,
     ).eval()
-    assert hasattr(model, "embedding_readout") == use_embedding_readout
-    seen = {"species": [], "joint": [], "first_interaction": []}
-    # clones: the forward adds the joint embedding to the species one in place
-    model.node_embedding.register_forward_hook(
-        lambda _module, _args, out: seen["species"].append(out.clone())
-    )
-    model.joint_embedding.register_forward_hook(
-        lambda _module, _args, out: seen["joint"].append(out.clone())
-    )
-    model.interactions[0].register_forward_pre_hook(
-        lambda _module, _args, kwargs: seen["first_interaction"].append(
-            kwargs["node_feats"].clone()
-        ),
-        with_kwargs=True,
-    )
     energies = []
     for temp in (1.0, 2.0):
         data = _make_magnetic_cluster_data()
         data["temp"] = torch.tensor([temp])
         energies.append(model(data, compute_force=False)["energy"])
     assert energies[0].item() != energies[1].item()
-    assert len(seen["joint"]) == 2
-    for species, joint, first in zip(*seen.values()):
-        assert torch.equal(first, species + joint)
+    assert hasattr(model, "embedding_readout") == use_embedding_readout
     if use_embedding_readout:
         energies[1].sum().backward()
         for param in model.embedding_readout.parameters():

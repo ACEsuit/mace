@@ -1165,18 +1165,16 @@ def run(args) -> None:
             swa=swa_eval,
             device=device,
         )
-        any_checkpoint = checkpoint_handler.has_checkpoint()
-        if args.distributed:
-            # DDP below copies rank 0's weights to every rank, so rank 0's
-            # checkpoints decide on all of them, also on ranks that cannot see them
-            root_view = [epoch, any_checkpoint]
-            torch.distributed.broadcast_object_list(root_view, src=0)
-            epoch, any_checkpoint = root_view
         # a run that wrote no checkpoint at all (e.g. --max_num_epochs 0) evaluates
         # the model as it is; one that wrote some, but none of this stage, would
         # save whatever weights the model last held (raw rather than EMA, or the
         # other stage's) as this stage's model
-        if epoch is None and any_checkpoint:
+        stage_missing = [epoch is None and checkpoint_handler.has_checkpoint()]
+        if args.distributed:
+            # DDP below copies rank 0's weights to every rank, so rank 0 decides,
+            # also for ranks that cannot see its checkpoints, and all stop together
+            torch.distributed.broadcast_object_list(stage_missing, src=0)
+        if stage_missing[0]:
             stage = "stage-two" if swa_eval else "stage-one"
             raise RuntimeError(
                 f"No {stage} checkpoint in {args.checkpoints_dir} to evaluate"

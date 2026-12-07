@@ -37,33 +37,22 @@ def load_model_state(
     Raises on every missing or unexpected key besides the legacy ones above, so
     weights a rebuild lost (e.g. an embedding layer) cannot vanish silently. Keys
     are counted by torch, so modules that accept older layouts (e.g. interactions
-    without an avg_num_neighbors buffer) still load; on any failure, a wrong
-    shape included, ``model`` is restored to its previous state.
+    without an avg_num_neighbors buffer) still load.
     """
-    snapshot = {
-        key: tensor.detach().to("cpu", copy=True)
-        for key, tensor in model.state_dict().items()
-    }
-    try:
-        result = model.load_state_dict(state_dict, strict=False)
-        missing = [
-            key
-            for key in result.missing_keys
-            if not _LEGACY_MISSING_KEYS.fullmatch(key)
-        ]
-        unexpected = [
-            key
-            for key in result.unexpected_keys
-            if not _LEGACY_UNEXPECTED_KEYS.fullmatch(key)
-        ]
-        if missing or unexpected:
-            raise RuntimeError(
-                f"{type(model).__name__} does not match the state it loads: "
-                f"missing keys {missing}, unexpected keys {unexpected}"
-            )
-    except Exception:
-        model.load_state_dict(snapshot)
-        raise
+    result = model.load_state_dict(state_dict, strict=False)
+    missing = [
+        key for key in result.missing_keys if not _LEGACY_MISSING_KEYS.fullmatch(key)
+    ]
+    unexpected = [
+        key
+        for key in result.unexpected_keys
+        if not _LEGACY_UNEXPECTED_KEYS.fullmatch(key)
+    ]
+    if missing or unexpected:
+        raise RuntimeError(
+            f"{type(model).__name__} does not match the state it loads: "
+            f"missing keys {missing}, unexpected keys {unexpected}"
+        )
 
 
 @dataclasses.dataclass
@@ -187,7 +176,7 @@ class CheckpointIO:
         ]
         if not checkpoint_infos:
             stage = "stage-two" if swa else "stage-one"
-            logging.warning(
+            logging.info(
                 f"Cannot find {stage} checkpoint with tag '{self.tag}' in "
                 f"'{self.directory}'"
             )

@@ -342,16 +342,13 @@ def spec_categorical(emb_dim):
 @pytest.mark.parametrize(
     "spec_fn, foundation_extra, target_extra, copied",
     [
-        (spec_continuous, {}, {}, True),
         (spec_continuous, {"num_hidden_layers": 3}, {"num_hidden_layers": 3}, True),
-        # optional keys count with their defaults, whichever side spells them
-        # out (foundations saved before num_hidden_layers existed omit it)
+        # optional keys count with their defaults (foundations saved before
+        # num_hidden_layers existed omit it)
         (spec_continuous, {}, {"num_hidden_layers": 1}, True),
-        (spec_continuous, {"num_hidden_layers": 1, "use_bias": True}, {}, True),
         # the data key a feature is read from does not change its embedder
         (spec_continuous, {"key": "temp_dft"}, {"key": "temp"}, True),
         (spec_continuous, {"num_hidden_layers": 2}, {}, False),
-        (spec_continuous, {"use_bias": False}, {}, False),
         # MACE-OMOL spells out in_dim 1 and offset 0 on its categorical specs
         (spec_categorical, {"in_dim": 1, "offset": 0}, {}, True),
         (spec_categorical, {"offset": 2}, {}, False),

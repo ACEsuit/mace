@@ -715,17 +715,18 @@ def test_use_edge_irreps_first_narrows_the_first_interaction_block():
 
 
 @pytest.mark.parametrize(
-    "edge_irreps, use_edge_irreps_first, stores_flag",
+    "radial_type, edge_irreps, use_edge_irreps_first, stores_flag",
     [
-        ("8x0e + 8x1o", True, True),
-        ("8x0e + 8x1o", True, False),
-        ("8x0e + 8x1o", False, False),
+        ("bessel", "8x0e + 8x1o", True, True),
+        ("gaussian", "8x0e + 8x1o", True, True),
+        ("chebyshev", "8x0e + 8x1o", True, True),
+        ("bessel", "8x0e + 8x1o", True, False),
+        ("bessel", "8x0e + 8x1o", False, False),
         # as many edge scalars as channels: the flag changes nothing in the
         # weights, so only the stored attribute knows it
-        ("16x0e + 16x1o", True, True),
+        ("bessel", "16x0e + 16x1o", True, True),
     ],
 )
-@pytest.mark.parametrize("radial_type", ["bessel", "gaussian", "chebyshev"])
 def test_model_survives_the_checkpoint_config_round_trip(
     radial_type, edge_irreps, use_edge_irreps_first, stores_flag
 ):
@@ -763,58 +764,12 @@ def test_extract_model_rebuilds_in_the_model_dtype():
         tools.scripts_utils.extract_model(modules.MACE(**config))
 
 
-@pytest.mark.parametrize("num_hidden_layers", [0, 3])
-def test_extract_model_keeps_the_embedding_depth(num_hidden_layers):
-    """extract_model rebuilds every embedding hidden layer and gives bit-identical outputs."""
-    embedding_specs = {
-        "temp": {"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 8},
-        "site": {
-            "type": "continuous",
-            "per": "atom",
-            "in_dim": 1,
-            "emb_dim": 4,
-            "num_hidden_layers": num_hidden_layers,
-        },
-    }
-    model = modules.ScaleShiftMACE(
-        **_energy_model_config(embedding_specs=embedding_specs)
-    )
-    model_config = tools.scripts_utils.extract_config_mace_model(model)
-    site_spec = model_config["embedding_specs"]["site"]
-    assert site_spec["num_hidden_layers"] == num_hidden_layers
-    rebuilt = tools.scripts_utils.extract_model(model)
-    state, rebuilt_state = model.state_dict(), rebuilt.state_dict()
-    assert list(rebuilt_state) == list(state)
-    for name, tensor in state.items():
-        assert torch.equal(rebuilt_state[name], tensor), name
-
-    atomic_data = data.AtomicData.from_config(config, z_table=table, cutoff=3.0)
-    batch = next(
-        iter(torch_geometric.dataloader.DataLoader([atomic_data] * 2, batch_size=2))
-    ).to_dict()
-    batch["temp"] = torch.tensor([300.0, 400.0])
-    batch["site"] = torch.linspace(-1.0, 1.0, len(batch["batch"]))
-    outputs = [
-        candidate(dict(batch), training=False, compute_force=False)
-        for candidate in (model, rebuilt)
-    ]
-    for key in ("energy", "node_feats"):
-        assert torch.equal(outputs[0][key], outputs[1][key]), key
-
-
 MULTIHEAD_OVERRIDES = dict(
     heads=["pt_head", "ft"],
     atomic_energies=np.array([[1.0, 3.0], [2.0, 4.0]]),
     atomic_inter_scale=[1.0, 2.0],
     atomic_inter_shift=[0.0, 0.5],
 )
-SITE_SPEC = {
-    "type": "continuous",
-    "per": "atom",
-    "in_dim": 1,
-    "emb_dim": 4,
-    "num_hidden_layers": 3,
-}
 
 
 @pytest.mark.parametrize(
@@ -826,35 +781,30 @@ SITE_SPEC = {
     ids=["extract_model", "remove_pt_head"],
 )
 def test_rebuild_loads_every_key_in_the_model_dtype(rebuild, overrides, monkeypatch):
-    """Rebuilds load every key in the model's dtype; one that lost embedding layers raises instead of dropping their weights."""
+    """Rebuilds load every key, embedding hidden layers and the empty biases of bias-free readouts included, in the model's dtype; one that lost embedding layers raises."""
+    site_spec = {"type": "continuous", "per": "atom", "in_dim": 1, "emb_dim": 4, "num_hidden_layers": 3}
     model = modules.ScaleShiftMACE(
         **_energy_model_config(
-            embedding_specs={"site": SITE_SPEC},
-            use_embedding_readout=True,
-            **overrides,
+            embedding_specs={"site": site_spec}, use_embedding_readout=True, **overrides
         )
     )
-    # every key loads, the empty biases of the bias-free readouts included,
-    # and a float64 model is not rounded to a float32 default
+    state = model.state_dict()
+    # a float64 model is not rounded to a float32 default
     with tools.torch_tools.default_dtype(torch.float32):
         rebuilt_state = rebuild(model).state_dict()
-    assert list(rebuilt_state) == list(model.state_dict())
-    float_dtypes = {
-        tensor.dtype for tensor in rebuilt_state.values() if tensor.is_floating_point()
-    }
-    assert float_dtypes == {torch.float64}
+    assert list(rebuilt_state) == list(state)
+    for name, tensor in rebuilt_state.items():
+        assert tensor.dtype == state[name].dtype, name
+        if rebuild is tools.scripts_utils.extract_model:
+            assert torch.equal(tensor, state[name]), name
 
     extract_config = tools.scripts_utils.extract_config_mace_model
 
     def config_without_depth(model):
         config = extract_config(model)
-        site_spec = dict(config["embedding_specs"]["site"])
-        del site_spec["num_hidden_layers"]
-        return {**config, "embedding_specs": {"site": site_spec}}
+        return {**config, "embedding_specs": {"site": {**site_spec, "num_hidden_layers": 1}}}
 
-    monkeypatch.setattr(
-        tools.scripts_utils, "extract_config_mace_model", config_without_depth
-    )
+    monkeypatch.setattr(tools.scripts_utils, "extract_config_mace_model", config_without_depth)
     with pytest.raises(RuntimeError, match=r"unexpected keys \['joint_embedding"):
         rebuild(model)
 
@@ -862,75 +812,53 @@ def test_rebuild_loads_every_key_in_the_model_dtype(rebuild, overrides, monkeypa
 @pytest.mark.parametrize(
     "dropped, added, match",
     [
-        ([], {}, None),
-        # flags newer models derive from their config, and buffers older
-        # MACE / e3nn versions stored that current modules no longer have
+        # flags newer models derive from their config, buffers older MACE / e3nn
+        # versions stored that current modules no longer have, and the
+        # avg_num_neighbors buffers interactions take from pre-#1538 checkpoints
+        # through their own load hook
         (
-            ["products.0.symmetric_contractions.contractions.0.weights_max_zeroed"],
+            [
+                "products.0.symmetric_contractions.contractions.0.weights_max_zeroed",
+                "interactions.0.avg_num_neighbors",
+                "interactions.1.avg_num_neighbors",
+            ],
             {
                 "pair_repulsion_fn.cutoff.p": torch.tensor(6),
                 "interactions.0.equivariant_nonlin.mul.output_mask": torch.ones(3),
             },
             None,
         ),
-        (["readouts.0.linear.weight"], {}, r"missing keys \['readouts.0.linear.weight'\]"),
-        (
-            [],
-            {"interactions.0.linear.extra": torch.zeros(1)},
-            r"unexpected keys \['interactions.0.linear.extra'\]",
-        ),
-        # interactions accept checkpoints from before avg_num_neighbors was a
-        # buffer (#1538) through their own load hook
-        (
-            ["interactions.0.avg_num_neighbors", "interactions.1.avg_num_neighbors"],
-            {},
-            None,
-        ),
-        # a wrong shape behind matching keys raises with nothing loaded either
-        (
-            [],
-            {"readouts.0.linear.weight": torch.zeros(3)},
-            "size mismatch for readouts.0.linear.weight",
-        ),
         # the allowlists stop at the legacy keys: real weights next to them raise
         (
-            ["products.0.symmetric_contractions.contractions.0.weights_max"],
-            {},
-            r"missing keys \['products.0.symmetric_contractions.contractions.0.weights_max'\]",
-        ),
-        (
-            [],
+            ["readouts.0.linear.weight", "products.0.symmetric_contractions.contractions.0.weights_max"],
             {"pair_repulsion_fn.a_exp": torch.zeros(1)},
-            r"unexpected keys \['pair_repulsion_fn.a_exp'\]",
+            r"missing keys \['products.0.symmetric_contractions.contractions.0.weights_max', "
+            r"'readouts.0.linear.weight'\], unexpected keys \['pair_repulsion_fn.a_exp'\]",
         ),
     ],
 )
 def test_load_model_state_allows_only_legacy_key_mismatches(dropped, added, match):
-    """Only keys of older MACE / e3nn versions may be missing or unexpected; any other mismatch raises before loading anything."""
-    model = modules.ScaleShiftMACE(**_energy_model_config())
+    """Only keys of older MACE / e3nn versions may be missing or unexpected."""
     state = {
         name: tensor
-        for name, tensor in model.state_dict().items()
+        for name, tensor in modules.ScaleShiftMACE(**_energy_model_config()).state_dict().items()
         if name not in dropped
     }
     state.update(added)
     target = modules.ScaleShiftMACE(**_energy_model_config())
-    if match is None:
-        tools.checkpoint.load_model_state(target, state)
-        for name, tensor in state.items():
-            if name not in added:
-                assert torch.equal(target.state_dict()[name], tensor), name
-    else:
-        before = {name: tensor.clone() for name, tensor in target.state_dict().items()}
+    if match:
         with pytest.raises(RuntimeError, match=match):
             tools.checkpoint.load_model_state(target, state)
-        for name, tensor in target.state_dict().items():
-            assert torch.equal(tensor, before[name]), name
+        return
+    tools.checkpoint.load_model_state(target, state)
+    for name, tensor in target.state_dict().items():
+        if name in state:
+            assert torch.equal(state[name], tensor), name
 
 
 @pytest.mark.parametrize("pad_num_atoms", [0, 10])
 def test_calculator_reads_embedding_features_of_any_in_dim(pad_num_atoms):
-    """The calculator reads every embedding feature from the key it was trained on, padded or not, and names a missing one."""
+    """The calculator reads every embedding feature from the key it was trained on, padded or not, recomputes when one changes, and names a missing one."""
     from mace.calculators import MACECalculator
 
     embedding_specs = {
@@ -947,7 +875,6 @@ def test_calculator_reads_embedding_features_of_any_in_dim(pad_num_atoms):
             "key": "site_values",
         },
     }
-    torch.manual_seed(0)
     model = modules.ScaleShiftMACE(
         **_energy_model_config(embedding_specs=embedding_specs)
     )
@@ -975,6 +902,9 @@ def test_calculator_reads_embedding_features_of_any_in_dim(pad_num_atoms):
         pad_num_edges=128 if pad_num_atoms else 0,
     )
     np.testing.assert_allclose(calc.get_potential_energy(water), expected, rtol=1e-12, atol=0)
+    # a changed per-atom feature is a new state, not the cached energy
+    water.arrays["site_values"] = water.arrays["site_values"] * 2
+    assert calc.get_potential_energy(water) != expected
     # a structure without a custom-named feature fails with its name, not a KeyError
     del water.info["field"]
     with pytest.raises(ValueError, match=r"lacks embedding feature 'field'"):

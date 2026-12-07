@@ -1,4 +1,5 @@
 import numbers
+import re
 from typing import Any, Dict, Optional
 
 import torch
@@ -42,6 +43,9 @@ def validate_embedding_spec(name: str, spec: Dict[str, Any]) -> Dict[str, Any]:
     ``key`` (the atoms.info/atoms.arrays key to read, default ``name``) is
     passed through untouched since it does not change the embedder.
     """
+    # batching would shift such features by the atom count, as it does edge_index
+    if re.search("index|face", name):
+        raise ValueError(f"feature name {name} must not contain 'index' or 'face'")
     feature_type = spec.get("type")
     if feature_type not in _SPEC_DEFAULTS:
         raise ValueError(f"Unknown type {feature_type!r} for feature {name}")
@@ -64,20 +68,10 @@ def validate_embedding_spec(name: str, spec: Dict[str, Any]) -> Dict[str, Any]:
     if spec["in_dim"] != 1 and feature_type == "categorical":
         raise ValueError(f"categorical feature {name} takes in_dim 1")
     # a JSON/YAML "false" or 1.5 would otherwise pass as a truthy flag or a shift
-    for key, valid, expected in (
-        (
-            "use_bias",
-            lambda value: isinstance(value, bool)
-            or (_is_integer(value) and value in (0, 1)),
-            "a bool or 0/1",
-        ),
-        ("offset", _is_integer, "an integer"),
-        ("key", lambda value: isinstance(value, str), "a string"),
-    ):
-        if key in spec and not valid(spec[key]):
-            raise ValueError(
-                f"{key} of feature {name} must be {expected}, got {spec[key]!r}"
-            )
+    if spec.get("use_bias", True) not in (0, 1):
+        raise ValueError(f"use_bias of feature {name} must be a bool or 0/1")
+    if not _is_integer(spec.get("offset", 0)):
+        raise ValueError(f"offset of feature {name} must be an integer")
     return spec
 
 

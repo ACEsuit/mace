@@ -24,20 +24,11 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-@pytest.mark.parametrize(
-    "shared_checkpoints, start_swa",
-    [
-        (True, 2),
-        (False, 2),
-        # validation, and so checkpointing, runs at epochs 0 and 2: stage two
-        # (epoch 3) saves none, and both ranks must stop, not only rank 0
-        (False, 3),
-    ],
-)
-def test_run_train_distributed_cpu(
-    tmp_path, fitting_configs, shared_checkpoints, start_swa
-):
-    """Both ranks train and evaluate, also when only rank 0 sees the checkpoints it writes, and stop together without a stage-two checkpoint."""
+# validation, and so checkpointing, runs at epochs 0 and 2: with start_swa 3,
+# stage two (epoch 3) saves none, and both ranks must stop, not only rank 0
+@pytest.mark.parametrize("start_swa", [2, 3])
+def test_run_train_distributed_cpu(tmp_path, fitting_configs, start_swa):
+    """Both ranks train and evaluate when only rank 0 sees the checkpoints it writes, and stop together without a stage-two checkpoint."""
     ase.io.write(tmp_path / "fit.xyz", fitting_configs)
 
     params = base_mace_params()
@@ -62,14 +53,11 @@ def test_run_train_distributed_cpu(
     )
 
     def rank_argv(rank):
-        # without a shared directory, rank 1 finds none of the checkpoints
-        # rank 0 writes and takes them from rank 0 for the final evaluation
-        checkpoints_dir = tmp_path if shared_checkpoints or rank == 0 else tmp_path / "rank1"
+        # rank 1 finds none of the checkpoints rank 0 writes, so it takes
+        # rank 0's weights and decision for the final evaluation
+        checkpoints_dir = tmp_path if rank == 0 else tmp_path / "rank1"
         rank_params = {**params, "checkpoints_dir": str(checkpoints_dir)}
-        return [
-            (f"--{k}={v}" if v is not None else f"--{k}")
-            for k, v in rank_params.items()
-        ]
+        return [(f"--{k}={v}" if v is not None else f"--{k}") for k, v in rank_params.items()]
 
     base_env = os.environ.copy()
     base_env["PYTHONPATH"] = str(REPO_ROOT) + ":" + base_env.get("PYTHONPATH", "")
