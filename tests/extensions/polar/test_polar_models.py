@@ -511,20 +511,36 @@ def _polar_slab_atoms(vacuum: float) -> Atoms:
     )
 
 
-def _run_polar_slab(model, dtype, vacuum: float) -> dict:
-    """Build a slab config through get_neighborhood -> AtomicData and run PolarMACE."""
+def _polar_batch(model, atoms_list, dtype) -> dict:
+    """Batch configs through get_neighborhood -> AtomicData -> DataLoader."""
     z_table = utils.AtomicNumberTable([int(z) for z in model.atomic_numbers])
-    config = data.config_from_atoms(_polar_slab_atoms(vacuum), head_name="Default")
-    atomic_data = data.AtomicData.from_config(
-        config, z_table=z_table, cutoff=float(model.r_max), heads=model.heads
+    keyspec = data.KeySpecification(
+        info_keys={"total_charge": "charge", "total_spin": "spin"}
     )
+    dataset = [
+        data.AtomicData.from_config(
+            data.config_from_atoms(
+                atoms, key_specification=keyspec, head_name="Default"
+            ),
+            z_table=z_table,
+            cutoff=float(model.r_max),
+            heads=model.heads,
+        )
+        for atoms in atoms_list
+    ]
     loader = torch_geometric.dataloader.DataLoader(
-        dataset=[atomic_data], batch_size=1, shuffle=False, drop_last=False
+        dataset=dataset, batch_size=len(dataset), shuffle=False, drop_last=False
     )
     batch = next(iter(loader)).to("cpu").to_dict()
     for key, value in batch.items():
         if torch.is_tensor(value) and value.dtype.is_floating_point:
             batch[key] = value.to(dtype)
+    return batch
+
+
+def _run_polar_slab(model, dtype, vacuum: float) -> dict:
+    """Build a slab config through get_neighborhood -> AtomicData and run PolarMACE."""
+    batch = _polar_batch(model, [_polar_slab_atoms(vacuum)], dtype)
     with torch_tools.default_dtype(dtype):
         out = model(batch, training=False, compute_force=True, compute_stress=True)
     return {
@@ -615,6 +631,91 @@ def test_polar_slab_electrostatics_converge_with_vacuum(dtype):
         f"(d(30->45)={d1!r}, d(45->60)={d2!r}); with the Yeh-Berkowitz slab "
         "correction active a dipole-free slab must converge"
     )
+
+
+def _charged_atoms(symbols, positions, charge, **kwargs) -> Atoms:
+    atoms = Atoms(symbols, positions=positions, **kwargs)
+    atoms.info["charge"] = charge
+    atoms.info["spin"] = 1
+    return atoms
+
+
+MIXED_PBC_STRUCTURES = {
+    "hydronium": lambda: _charged_atoms(
+        "OHHH",
+        [[0, 0, 0], [0.97, 0.05, 0.1], [-0.3, 0.92, -0.05], [-0.25, -0.4, 0.88]],
+        charge=1.0,
+    ),
+    "lone_anion": lambda: _charged_atoms("O", [[0, 0, 0]], charge=-1.0),
+    "crystal": lambda: _periodic_water(np.diag([4.6, 4.4, 4.8])),
+    "slab": lambda: _polar_slab_atoms(vacuum=18.0),
+    "periodic_along_x": lambda: _charged_atoms(
+        "OHH",
+        [[0.1, 0.2, 0.3], [1.05, -0.11, 0.05], [-0.2, 0.95, 0.12]],
+        charge=0.0,
+        cell=np.diag([4.6, 4.4, 4.8]),
+        pbc=(True, False, False),
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("hydronium", "crystal"),
+        ("crystal", "hydronium", "slab", "lone_anion"),
+        ("periodic_along_x", "lone_anion", "hydronium"),
+        ("hydronium", "lone_anion"),
+        ("crystal", "slab", "periodic_along_x"),
+    ],
+    ids="+".join,
+)
+def test_polar_auto_batch_matches_single_structures(names):
+    """An auto-mode batch gives every graph the electrostatics it gets alone."""
+    torch.manual_seed(0)
+    model = _build_minimal_model(torch.device("cpu"), torch.float64).eval()
+    atoms_list = [MIXED_PBC_STRUCTURES[name]() for name in names]
+    field = torch.linspace(-0.05, 0.05, 3 * len(names), dtype=torch.float64)
+    kwargs = {
+        "compute_stress": True,
+        "compute_atomic_stresses": True,
+        "compute_polarizability": True,
+    }
+
+    def evaluate(atoms_sublist, field_rows):
+        batch = _polar_batch(model, atoms_sublist, torch.float64)
+        with torch_tools.default_dtype(torch.float64):
+            out = model(batch, external_field=field_rows.reshape(-1, 3), **kwargs)
+        return {key: value.detach() for key, value in out.items() if value is not None}
+
+    batched = evaluate(atoms_list, field)
+    singles = [
+        evaluate([atoms], field[3 * idx : 3 * idx + 3])
+        for idx, atoms in enumerate(atoms_list)
+    ]
+    assert batched.keys() == singles[0].keys()
+    for key, value in batched.items():
+        # 1e-11 is ~15x the largest batched-vs-single gap of the open-boundary
+        # electrostatics gradient, which all-open batches already show
+        expected = torch.cat([single[key] for single in singles])
+        torch.testing.assert_close(
+            value, expected, rtol=1e-12, atol=1e-11, msg=lambda msg: f"{key}: {msg}"
+        )
+
+    # callers can differentiate the energy w.r.t. the inputs and the displacement
+    batch = _polar_batch(model, atoms_list, torch.float64)
+    with torch_tools.default_dtype(torch.float64):
+        out = model(batch, training=True, compute_stress=True)
+    grads = torch.autograd.grad(
+        out["energy"].sum(), [batch["positions"], out["displacement"]]
+    )
+    for grad, key in zip(grads, ("forces", "virials")):
+        torch.testing.assert_close(-grad, out[key], rtol=1e-12, atol=1e-12)
+
+    periodic = [any(atoms.pbc) for atoms in atoms_list]
+    if any(periodic) and not all(periodic):
+        with pytest.raises(NotImplementedError, match="compute_hessian"):
+            model(_polar_batch(model, atoms_list, torch.float64), compute_hessian=True)
 
 
 # ---------------------------------------------------------------------------

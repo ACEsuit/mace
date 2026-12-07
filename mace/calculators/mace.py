@@ -13,8 +13,6 @@ from glob import glob
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
-os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
-
 import numpy as np
 import torch
 from ase.calculators.calculator import Calculator, all_changes
@@ -26,6 +24,7 @@ from mace.modules.models import ScaleShiftMACE
 from mace.modules.utils import extract_invariant
 from mace.tools import torch_geometric, torch_tools, utils
 from mace.tools.compile import (
+    compile_kwargs,
     configure_autograd_for_compile,
     disable_e3nn_codegen,
     prepare,
@@ -44,13 +43,8 @@ except (ImportError, ModuleNotFoundError):
     CUEQQ_AVAILABLE = False
     run_e3nn_to_cueq = None
 
-try:
-    from mace.cli.convert_e3nn_oeq import run as run_e3nn_to_oeq
-
-    OEQ_AVAILABLE = True
-except (ImportError, ModuleNotFoundError):
-    OEQ_AVAILABLE = False
-    run_e3nn_to_oeq = None
+from mace.cli.convert_e3nn_oeq import run as run_e3nn_to_oeq
+from mace.modules.wrapper_ops import OEQ_AVAILABLE
 
 try:
     from mace.cli.convert_e3nn_hybrid import run as run_e3nn_to_hybrid
@@ -86,6 +80,26 @@ def _uses_scale_shift_forward(model: torch.nn.Module) -> bool:
     if isinstance(model, torch.jit.ScriptModule):
         return model.original_name == "ScaleShiftMACE"
     return type(model).forward is ScaleShiftMACE.forward
+
+
+def _info_equal(a: Any, b: Any) -> bool:
+    """Equality of `Atoms.info` values, numpy arrays included at any depth.
+
+    `a != b` on two arrays, or on dicts and lists holding them, returns an array
+    whose truth value raises, so containers are compared item by item and arrays
+    and floats by shape and value, with NaN equal to NaN (an unchanged NaN entry
+    is no change).
+    """
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_info_equal(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(map(_info_equal, a, b))
+    numeric = (np.ndarray, np.generic, float)
+    if isinstance(a, numeric) or isinstance(b, numeric):
+        a, b = np.asarray(a), np.asarray(b)
+        nan_able = a.dtype.kind in "fc" and b.dtype.kind in "fc"
+        return a.shape == b.shape and bool(np.array_equal(a, b, equal_nan=nan_able))
+    return bool(a == b)
 
 
 class MACECalculator(Calculator):
@@ -292,7 +306,7 @@ class MACECalculator(Calculator):
                 raise ValueError("No mace file names supplied")
             self.num_models = len(model_paths)
             self.models = [
-                torch.load(f=model_path, map_location=device)
+                torch.load(f=model_path, map_location=device, weights_only=False)
                 for model_path in model_paths
             ]
         elif models is not None:
@@ -445,14 +459,16 @@ class MACECalculator(Calculator):
                 with disable_e3nn_codegen():
                     self.models = [simplify(m) for m in self.models]
                 self.models = [
-                    torch.compile(m, mode=compile_mode, fullgraph=False)
+                    torch.compile(
+                        m, **compile_kwargs(device, compile_mode), fullgraph=False
+                    )
                     for m in self.models
                 ]
             else:
                 self.models = [
                     torch.compile(
                         prepare(extract_model)(model=model, map_location=device),
-                        mode=compile_mode,
+                        **compile_kwargs(device, compile_mode),
                         fullgraph=fullgraph,
                     )
                     for model in self.models
@@ -489,19 +505,8 @@ class MACECalculator(Calculator):
             list: A list of changes detected in the system.
         """
 
-        def _infos_equal(a: dict, b: dict) -> bool:
-            if a.keys() != b.keys():
-                return False
-            for k in a:
-                va, vb = a[k], b[k]
-                if isinstance(va, np.ndarray) or isinstance(vb, np.ndarray):
-                    continue
-                if va != vb:
-                    return False
-            return True
-
         state = super().check_state(atoms, tol=tol)
-        if (not state) and (not _infos_equal(self.atoms.info, atoms.info)):
+        if (not state) and (not _info_equal(self.atoms.info, atoms.info)):
             state.append("info")
         return state
 
@@ -712,7 +717,7 @@ class MACECalculator(Calculator):
 
     def _validate_electrostatic_pbcs(self, atoms) -> None:
         """Check compatibility of geometry and pbc_handling. For pbc_handling in
-        [realspace, slab, molecule_in_box], checks that atoms.pbc is as exepected."""
+        [realspace, slab, molecule_in_box], checks that atoms.pbc is as expected."""
         flags = tuple(bool(flag) for flag in atoms.pbc)
         supported_flags = (
             (False, False, False),
@@ -833,11 +838,7 @@ class MACECalculator(Calculator):
                 "atomic_stresses",
                 self.energy_units_to_eV / self.length_units_to_A**3,
             ),
-            (
-                "virials",
-                "atomic_virials",
-                self.energy_units_to_eV / self.length_units_to_A**3,
-            ),
+            ("virials", "atomic_virials", self.energy_units_to_eV),
             ("dipole", "dipole", 1.0),
             ("charges", "charges", 1.0),
             ("polarizability", "polarizability", 1.0),
@@ -1039,7 +1040,8 @@ class MACECalculator(Calculator):
                 )["hessian"]
                 for model in self.models
             ]
-        hessians = [hessian.detach().cpu().numpy() for hessian in hessians]
+        unit_conv = self.energy_units_to_eV / self.length_units_to_A**2
+        hessians = [hessian.detach().cpu().numpy() * unit_conv for hessian in hessians]
         if self.num_models == 1:
             return hessians[0]
         return hessians
@@ -1265,7 +1267,7 @@ class MagneticMACECalculator(Calculator):
             # dtype change and for the `models=` branch too. Doing it twice
             # fed a converted model to a converter expecting e3nn layout.
             self.models = [
-                torch.load(f=model_path, map_location=device)
+                torch.load(f=model_path, map_location=device, weights_only=False)
                 for model_path in model_paths
             ]
 
@@ -1294,7 +1296,7 @@ class MagneticMACECalculator(Calculator):
             self.models = [
                 torch.compile(
                     prepare(extract_model)(model=model, map_location=device),
-                    mode=compile_mode,
+                    **compile_kwargs(device, compile_mode),
                     fullgraph=fullgraph,
                 )
                 for model in self.models
@@ -1410,20 +1412,6 @@ class MagneticMACECalculator(Calculator):
             list: A list of changes detected in the system.
         """
 
-        def _infos_equal(a: dict, b: dict) -> bool:
-            # Raw dict `!=` on `Atoms.info` raises when a value is a numpy
-            # array (arr != arr returns an array, not a bool). Skip ndarray
-            # values — matches the safe pattern used by MACECalculator above.
-            if a.keys() != b.keys():
-                return False
-            for k in a:
-                va, vb = a[k], b[k]
-                if isinstance(va, np.ndarray) or isinstance(vb, np.ndarray):
-                    continue
-                if va != vb:
-                    return False
-            return True
-
         def _magmoms_equal(a, b) -> bool:
             if a is None or b is None:
                 return a is None and b is None
@@ -1431,7 +1419,7 @@ class MagneticMACECalculator(Calculator):
             return a.shape == b.shape and bool(np.allclose(a, b, atol=tol, rtol=0.0))
 
         state = super().check_state(atoms, tol=tol)
-        if (not state) and (not _infos_equal(self.atoms.info, atoms.info)):
+        if (not state) and (not _info_equal(self.atoms.info, atoms.info)):
             state.append("info")
         # Magmoms are a primary input here, but they live under magmom_key
         # (REF_magmom by default), which is not one of ASE's all_changes. Left
@@ -1665,7 +1653,8 @@ class MagneticMACECalculator(Calculator):
                 )["hessian"]
                 for model in self.models
             ]
-        hessians = [hessian.detach().cpu().numpy() for hessian in hessians]
+        unit_conv = self.energy_units_to_eV / self.length_units_to_A**2
+        hessians = [hessian.detach().cpu().numpy() * unit_conv for hessian in hessians]
         if self.num_models == 1:
             return hessians[0]
         return hessians

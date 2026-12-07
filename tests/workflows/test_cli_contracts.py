@@ -193,6 +193,30 @@ def test_training_reduces_the_validation_loss_and_writes_a_model(
 
 
 @pytest.mark.timeout(600)
+@pytest.mark.parametrize("loss", ["weighted", "l1l2energyforces"])
+def test_energy_only_training_runs_through_stage_two(tmp_path, regression_set, loss):
+    """`--compute_forces=False --forces_weight=0` fits energies alone."""
+    frames = ase.io.read(regression_set, index=":")
+    for atoms in frames:
+        del atoms.arrays["REF_forces"]
+    energies_only = tmp_path / "energies_only.xyz"
+    ase.io.write(energies_only, frames)
+    params = base_training_params(
+        tmp_path,
+        energies_only,
+        loss=loss,
+        forces_weight=0.0,
+        compute_forces=False,
+        max_num_epochs=3,
+        stage_two=None,
+        start_stage_two=2,
+        stage_two_forces_weight=0.0,
+    )
+    run_mace_train(params)
+    assert (tmp_path / "contract_stagetwo.model").exists()
+
+
+@pytest.mark.timeout(600)
 def test_the_end_of_training_error_table_is_printed_and_parseable(
     tmp_path, regression_set
 ):
@@ -746,7 +770,7 @@ def test_eval_descriptor_layer_and_invariant_flags_change_the_width(
     for label, flags in (
         ("all_layers_invariant", {}),
         ("one_layer_invariant", {"descriptor_num_layers": 1}),
-        ("all_layers_equivariant", {"descriptor_invariants_only": ""}),
+        ("all_layers_equivariant", {"descriptor_invariants_only": "False"}),
     ):
         written = tmp_path / f"desc_{label}.xyz"
         run_eval(

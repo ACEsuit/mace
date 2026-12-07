@@ -1192,22 +1192,18 @@ class AtomicDielectricMACE(torch.nn.Module):
                 node_attrs=data["node_attrs"],
             )
 
-            node_out = readout(node_feats).squeeze(-1)  # [n_nodes,3]
+            node_out = readout(node_feats).squeeze(-1)
             charges.append(node_out[:, 0])
 
+            # Readouts emit [charge, alpha_0, dipole (3), alpha_2 (5)], except those
+            # of old dipole-only checkpoints, which emit [charge, dipole (3)]
+            legacy_dipole_only = node_out.shape[-1] == 4
+            dipoles.append(node_out[:, 1:4] if legacy_dipole_only else node_out[:, 2:5])
             if self.use_polarizability:
-                node_dipoles = node_out[:, 2:5]
                 node_polarizability = torch.cat(
                     (node_out[:, 1].unsqueeze(-1), node_out[:, 5:]), dim=-1
                 )
                 polarizabilities.append(node_polarizability)
-                dipoles.append(node_dipoles)
-            else:
-                node_dipoles = node_out[:, 1:4]
-                dipoles.append(node_dipoles)
-                # raise ValueError(
-                #    "Polarizability is not used in this model, but it is required for the AtomicDielectricMACE."
-                # )
         contributions_dipoles = torch.stack(
             dipoles, dim=-1
         )  # [n_nodes,3,n_contributions]

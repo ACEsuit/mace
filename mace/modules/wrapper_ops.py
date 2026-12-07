@@ -25,7 +25,9 @@ try:
     import openequivariance as oeq
 
     OEQ_AVAILABLE = True
-except ImportError:
+except (ImportError, AssertionError, RuntimeError):
+    # openequivariance refuses to import on a torch build without GPU support
+    # (older releases assert, newer ones raise RuntimeError)
     OEQ_AVAILABLE = False
 
 
