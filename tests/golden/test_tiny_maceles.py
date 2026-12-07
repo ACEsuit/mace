@@ -511,9 +511,9 @@ def test_a_float32_member_of_a_float64_committee_gives_its_own_energy(
     alone.calculate(atoms.copy())
     # the member's les energy comes out float64 under the committee's default
     # dtype, which index_put used to refuse; measured 8e-8 eV apart
-    energy = alone.results["energy"]
-    atol = 10 * float(np.finfo(np.float32).eps) * abs(energy)
-    assert committee.results["energy_comm"][1] == pytest.approx(energy, abs=atol)
+    assert committee.results["energy_comm"][1] == pytest.approx(
+        alone.results["energy"], rel=harness.FP32.rtol, abs=harness.FP32.atol
+    )
 
 
 # ---------------------------------------------------------------------------
