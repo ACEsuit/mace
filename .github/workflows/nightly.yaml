@@ -29,12 +29,6 @@ jobs:
           extras: dev
           # graph_longrange so the polar foundation loaders run too.
           pip-packages: -r requirements/polar.txt
-      - name: Cache foundation model downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/mace
-          # URLs live in foundations_models.py: new URLs -> new cache.
-          key: mace-foundations-${{ hashFiles('mace/calculators/foundations_models.py') }}
       # Downloads are allowed and REQUIRED here: a broken download host
       # must turn this job red, never a PR.
       #
@@ -59,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: [ '3.10', '3.11', '3.12', '3.13' ]
+        python-version: [ '3.11', '3.12', '3.13', '3.14' ]
         split-group: [ 1, 2 ]
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -69,11 +63,6 @@ jobs:
           # wandb for the same reason as the PR-time workflows job: the flags
           # are only tested where the client is installed.
           extras: dev, wandb
-      - name: Free up disk space
-        run: |
-          sudo rm -rf /usr/lib/jvm /usr/share/dotnet /usr/share/swift \
-            /usr/local/.ghcup /usr/local/lib/android \
-            /usr/local/share/chromium /opt/microsoft /opt/google
       # The e2e suite INCLUDING its network-marked tests (the PR path
       # runs this suite without network).
       - uses: ./.github/actions/run-tests
@@ -230,8 +219,8 @@ jobs:
 
   coverage-full:
     # THE project coverage number: full fixed CPU scope (network, cueq, polar,
-    # les, torchsim, schedulefree), comparable night to night. The per-PR
-    # coverage job measures only the deterministic PR slice by design.
+    # les, torchsim, schedulefree), comparable night to night. ci-core's
+    # push-only coverage job measures only tests/unit + tests/workflows.
     #
     # Sharded, one xdist worker per shard, because this is the ONLY job that
     # installs every extra at once: extensions-refresh runs polar, les,
@@ -257,16 +246,6 @@ jobs:
           python-version: "3.12"
           extras: dev, cueq, torchsim, schedulefree, magnetic, wandb
           pip-packages: -r requirements/polar.txt -r requirements/les.txt
-      - name: Cache foundation model downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/mace
-          key: mace-foundations-${{ hashFiles('mace/calculators/foundations_models.py') }}
-      - name: Free up disk space
-        run: |
-          sudo rm -rf /usr/lib/jvm /usr/share/dotnet /usr/share/swift \
-            /usr/local/.ghcup /usr/local/lib/android \
-            /usr/local/share/chromium /opt/microsoft /opt/google
       - uses: ./.github/actions/run-tests
         with:
           tests: tests
@@ -330,7 +309,7 @@ jobs:
           format: cobertura
           fail-on-error: false
       # THE coverage gate. The overall percentage above stays informative in
-      # both this job and the per-PR one; only the files listed below are
+      # both this job and ci-core's coverage job; only the files listed below are
       # enforced.
       #
       # WHY ONLY THESE FILES. The rewrite's test-prerequisite bar is golden
@@ -441,11 +420,6 @@ jobs:
         with:
           python-version: "3.11"
           extras: dev
-      - name: Free up disk space
-        run: |
-          sudo rm -rf /usr/lib/jvm /usr/share/dotnet /usr/share/swift \
-            /usr/local/.ghcup /usr/local/lib/android \
-            /usr/local/share/chromium /opt/microsoft /opt/google
       - uses: ./.github/actions/run-tests
         with:
           tests: tests

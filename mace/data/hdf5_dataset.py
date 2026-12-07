@@ -68,9 +68,8 @@ class HDF5Dataset(Dataset):
             config_type=unpack_value(subgrp["config_type"][()]),
             pbc=unpack_value(subgrp["pbc"][()]),
             cell=unpack_value(subgrp["cell"][()]),
+            head=self.kwargs.get("head") or "Default",
         )
-        if config.head is None:
-            config.head = self.kwargs.get("head")
         atomic_data = self.atomic_dataclass.from_config(
             config,
             z_table=self.z_table,

@@ -20,7 +20,7 @@ python3 tests/golden/check_inventory.py     # prints "all sources covered"
 | id | stable identifier, namespaced by source (`train.`, `cli.`, `model.`, `out.calc.`, …). The checker keys on this. |
 | feature | the option strings / class / key, plus any gloss |
 | source | `file:line` of the declaration |
-| disposition | `KEEP` · `MERGE` · `DROP`, optionally followed by ` — reason`. `DROP` **must** carry one |
+| disposition | `KEEP` · `MERGE` · `DROP`, optionally followed by `— reason`. `DROP` **must** carry one |
 | pinned by | the test that protects the behaviour, or `⚠️ gap`. Must **resolve**: see below |
 
 **A pin has to resolve, and it has to discriminate.** "Not empty" is not a rule: it accepts the
@@ -32,12 +32,12 @@ renamed or never written is worse than a gap marker, because it reads as coverag
 Resolving is not sufficient either, and the two ways it can be hollow are worth naming because both
 were live in this file:
 
-* **a path that is true of everything.** `tests/` and `tests/unit` exist, so they pass "must
+- **a path that is true of everything.** `tests/` and `tests/unit` exist, so they pass "must
   resolve" while telling a reader nothing about which behaviour is protected. Directory pins stay
   legitimate — `tests/extensions/magnetic` *is* that family's coverage — so the rule is a floor, not
   a ban: a pinning directory sits at least two levels under `tests/`, which admits every per-family
   directory and rejects exactly the tier-level ones.
-* **a file every row in the group could name.** Twelve `marker.*` rows pinned `tests/conftest.py`,
+- **a file every row in the group could name.** Twelve `marker.*` rows pinned `tests/conftest.py`,
   and the only thing asserted was that the file exists; `marker.anything` would have passed. What
   enforces a capability marker is having an entry in `CAPABILITY_PROBES` — the dict
   `pytest_runtest_setup` iterates, so a marker missing from it is registered, usable, and silently
@@ -93,12 +93,8 @@ disposition, a reason on every `DROP`, a resolving pin or an explicit `⚠️ ga
 `REVIEW` disposition, and a row for a dest the source no longer declares — so a renamed flag cannot
 leave a stale row behind claiming coverage.
 
-**The `⚠️ gap` column is the open work.** Each gap is either a test still to be written or a
-conscious downgrade, and the cell says which and where the test would go. The authoritative count is
-the checker's `tally:` line, never a number written in prose. Read that count as rows, not as tasks:
-because the key is the dest, one missing test marks every dest it would have covered — the sixteen
-dests of `mace_finetuning_select` carry one gap between them, not sixteen — so the rows cluster into
-far fewer distinct pieces of work than the tally suggests.
+**The `⚠️ gap` column is the open work.** Each gap is either a test still to be written or a conscious downgrade, and the cell says which and where the test would go. The authoritative count is the checker's `tally:` line, never a number written in prose. Read that count as rows, not as tasks: because the key is the dest, one missing test marks every dest it would have covered — the sixteen dests of `mace_finetuning_select` carry one gap between them, not sixteen — so the rows cluster into far fewer distinct pieces of work than the tally suggests.
+
 ---
 
 ## 1. CLI entry points (12)
@@ -210,7 +206,7 @@ Group default: KEEP as the `model` config section; the defaults are pinned by th
 | `train.radial_MLP` | `--radial_MLP` | `mace/tools/arg_parser.py:267` | KEEP | `tests/unit/test_radial.py::test_radial_mlp_structure_and_shapes` |
 | `train.hidden_irreps` | `--hidden_irreps` | `mace/tools/arg_parser.py:273` | KEEP | `tests/golden/test_tiny_anchors.py::test_anchor_reproduces_its_reference` |
 | `train.edge_irreps` | `--edge_irreps` | `mace/tools/arg_parser.py:279` | KEEP — MACE-Polar S/M/L set it (`128x0e` → `128x0e+128x1o+128x2e`) | `tests/foundations/test_foundations.py::test_polar_extract_config_roundtrip` + `tests/golden/test_polar_foundation.py::test_the_reference_pins_the_electrostatics_and_not_only_the_energy` |
-| `train.use_edge_irreps_first` | `--use_edge_irreps_first` | `mace/tools/arg_parser.py:285` | KEEP — the first-layer variant of `edge_irreps`; splitting them would leave a half-supported knob, and no published checkpoint stores the attribute | `tests/unit/test_models.py::test_use_edge_irreps_first_narrows_the_first_interaction_block` + `tests/unit/test_models.py::test_use_edge_irreps_first_survives_the_checkpoint_config_round_trip` |
+| `train.use_edge_irreps_first` | `--use_edge_irreps_first` | `mace/tools/arg_parser.py:285` | KEEP — the first-layer variant of `edge_irreps`; splitting them would leave a half-supported knob, and no published checkpoint stores the attribute | `tests/unit/test_models.py::test_use_edge_irreps_first_narrows_the_first_interaction_block` + `tests/unit/test_models.py::test_model_survives_the_checkpoint_config_round_trip` |
 | `train.num_channels` | `--num_channels` | `mace/tools/arg_parser.py:292` | KEEP — shortcut for `hidden_irreps` | `tests/golden/test_tiny_anchors.py::test_anchor_reproduces_its_reference` |
 | `train.max_L` | `--max_L` | `mace/tools/arg_parser.py:298` | KEEP — idem | `tests/golden/test_tiny_anchors.py::test_anchor_reproduces_its_reference` |
 | `train.gate` | `--gate` | `mace/tools/arg_parser.py:304` | KEEP — see the gate rows in §7 | `tests/unit/test_gate.py::test_forward_matches_e3nn` + `tests/unit/test_gate.py::test_custom_activations` |
@@ -698,7 +694,6 @@ surface.
 | `reg.abs` | `abs` — gate_dict | `mace/modules/__init__.py:97` | KEEP | `tests/unit/test_gate_registry.py::test_the_registry_maps_every_cli_value_to_its_callable` |
 | `reg.None` | `None` — gate_dict | `mace/modules/__init__.py:100` | KEEP — the string `"None"`, meaning no gate | `tests/unit/test_gate_registry.py::test_a_model_builds_and_runs_with_every_gate` |
 
-
 ## 7b. Blocks, radial bases, contractions, transforms and calculator classes (46)
 
 The classes the registries do not account for. A registry entry is the *string* a
@@ -778,10 +773,10 @@ eleven `--loss` scheme names of §3.7 map onto these ten classes.
 
 ## 9. Calculator constructor and exports
 
-### 9.1 `__init__` parameters (27)
+### 9.1 `__init__` parameters (28)
 
-`MACECalculator.__init__` declares 23 parameters and reads three more out of `**kwargs`
-(`head`, `compute_atomic_stresses`, `model_path`); the 27th (`magmom_key`) is added by
+`MACECalculator.__init__` declares 24 parameters and reads three more out of `**kwargs`
+(`head`, `compute_atomic_stresses`, `model_path`); the 28th (`magmom_key`) is added by
 `MagneticMACECalculator`, a second `Calculator` subclass rather than a mode of the first, so its
 `__init__` is a second public surface. The set is the union of both signatures and both kwargs
 bags: a knob that exists on only one of the two calculators is still a knob, and so is one that
@@ -812,6 +807,7 @@ only the bag spells.
 | `calc.param.keep_neutral` | `keep_neutral` — MACECalculator | `mace/calculators/mace.py:126` | KEEP — charge-neutrality enforcement in the field path | `tests/golden/test_tiny_maceles.py::test_keep_neutral_removes_exactly_a_uniform_field_force` + `tests/golden/test_tiny_maceles.py::test_keep_neutral_leaves_the_reported_bec_alone_and_repeats_identically` |
 | `calc.param.pbc_handling` | `pbc_handling` — MACECalculator | `mace/calculators/mace.py:128` | KEEP — Polar electrostatic boundary treatment can be selected independently of the physical `atoms.pbc` flags | `tests/extensions/polar/test_polar_conversion.py::test_calculator_constructor_propagates_pbc_handling` |
 | `calc.param.compute_stress` | `compute_stress` — MACECalculator | `mace/calculators/mace.py:129` | KEEP — fixed-cell simulations can skip the strain derivative and remove stress from the ASE interface | `tests/extensions/polar/test_polar_conversion.py::test_calculator_constructor_disables_stress` |
+| `calc.param.energy_accumulation_dtype` | `energy_accumulation_dtype` — MACECalculator | `mace/calculators/mace.py:134` | MERGE — reduction precision in the precision policy, where float64 accumulation of graph energies is the default rather than an option | `tests/unit/energy_accumulation/test_energy_accumulation.py::test_ase_forwards_the_strategy_and_retains_values` |
 | `calc.param.head` | `head` — read from `**kwargs` on MACECalculator | `mace/calculators/mace.py:297` | KEEP — which head of a multihead model the calculator evaluates | `tests/workflows/test_run_train.py::test_run_train_multihead` |
 | `calc.param.compute_atomic_stresses` | `compute_atomic_stresses` — read from `**kwargs` on MACECalculator | `mace/calculators/mace.py:216` | KEEP — decides whether `stresses` and `virials` are implemented properties at all | `tests/golden/test_tiny_anchors.py::test_the_two_per_atom_stress_routes_land_on_one_channel` |
 | `calc.param.model_path` | `model_path` — read from `**kwargs` on MACECalculator | `mace/calculators/mace.py:162` | DROP — deprecated singular alias for `model_paths`; it warns and forwards, and refuses when both are given | — |
@@ -831,7 +827,7 @@ only the bag spells.
 | `calc.export.mace_omol` | `mace_omol` | `mace/calculators/__init__.py:12` | KEEP — a recent, large, published multi-head model; converts with heads intact | `tests/foundations/test_foundations.py::test_mace_omol_elements_subset_reproduces_energy_forces` |
 | `calc.export.mace_anicc` | `mace_anicc` | `mace/calculators/__init__.py:12` | DROP — a 2023 organic-chemistry model superseded by MACE-OFF, and the only loader with a divergent signature (`model_path` instead of `model`): an API exception for an obsolete artifact. Its tracked checkpoint `mace/calculators/foundations_models/ani500k_large_CC.model` goes with it; the release notes say "use MACE-OFF" | — |
 
-## 10. Optional-dependency extras (12)
+## 10. Optional-dependency extras (13)
 
 From `setup.cfg` `[options.extras_require]`. Two facts here feed design decisions rather than
 packaging: `magnetic` pins **`sphericart-torch`**, a shipped dependency on a non-e3nn
@@ -843,17 +839,19 @@ copy — so the tree depends on both at once (§19).
 |---|---|---|---|---|
 | `extra.wandb` | `[wandb]` | `setup.cfg` | KEEP | `tests/workflows/test_wandb_logging.py::test_a_training_run_with_wandb_writes_an_offline_run` (`wandb`-marked, and the ci-core workflows job installs the extra and names the capability, so the extra is what is being exercised) |
 | `extra.fpsample` | `[fpsample]` | `setup.cfg` | KEEP — fast farthest-point sampling for fine-tuning selection | `tests/workflows/test_finetuning_select_cli.py::test_fps_without_fpsample_falls_back_and_says_so` (the fallback, in whichever direction the extra is present) |
+| `extra.dftd` | `[dftd]` | `setup.cfg` | KEEP — `torch-dftd`, the D3 backend behind `mace_mp(dispersion=True)` (see `kwarg.dispersion`) | ⚠️ gap (the dispersion tests in `tests/unit/test_foundations_models.py` stub `torch_dftd`, and no CI job installs the extra) |
 | `extra.schedulefree` | `[schedulefree]` | `setup.cfg` | KEEP | `tests/extensions/schedulefree` |
 | `extra.torchsim` | `[torchsim]` | `setup.cfg` | KEEP — a first-class deployment path, not a secondary integration; the coupling to torch-sim's still-moving API becomes MACE's problem, so the version is pinned in `requirements/` | `tests/extensions/torchsim` |
 | `extra.magnetic` | `[magnetic]` | `setup.cfg` | KEEP — `sphericart-torch` + `torch-geometric` | `tests/extensions/magnetic` |
+| `extra.polar` | `[polar]` | `setup.cfg` | KEEP | `tests/extensions/polar` |
 | `extra.cueq` | `[cueq]` | `setup.cfg` | KEEP — the backend extra naming is worth revisiting | `tests/golden/test_backend_parity_golden.py::test_the_audits_verdict_tracks_whether_the_fused_ops_are_installed` |
-| `extra.cueq-cuda-12` | `[cueq-cuda-12]` | `setup.cfg` | KEEP — idem; the ops major must match `torch.version.cuda`, not the newest available, and a CUDA 11 host wants this one | `tests/unit/test_ci_gates.py::test_the_job_reads_the_extras_out_of_setup_cfg` (the `cueq-wheel-extras` PR job resolves each one; this keeps setup.cfg and that job in step) |
-| `extra.cueq-cuda-13` | `[cueq-cuda-13]` | `setup.cfg` | KEEP — idem; cu13 ops start at cuequivariance 0.7.0 | `tests/unit/test_ci_gates.py::test_the_job_reads_the_extras_out_of_setup_cfg` (the `cueq-wheel-extras` PR job resolves each one; this keeps setup.cfg and that job in step) |
+| `extra.cueq-cuda-12` | `[cueq-cuda-12]` | `setup.cfg` | KEEP — idem; the ops major must match `torch.version.cuda`, not the newest available, and a CUDA 11 host wants this one | `tests/unit/test_ci_gates.py::test_the_job_reads_the_extras_out_of_setup_cfg` (the lint job's cueq extras step resolves each one; this keeps setup.cfg and that step in step) |
+| `extra.cueq-cuda-13` | `[cueq-cuda-13]` | `setup.cfg` | KEEP — idem; cu13 ops start at cuequivariance 0.7.0 | `tests/unit/test_ci_gates.py::test_the_job_reads_the_extras_out_of_setup_cfg` (the lint job's cueq extras step resolves each one; this keeps setup.cfg and that step in step) |
 | `extra.oeq` | `[oeq]` | `setup.cfg` | KEEP — OpenEquivariance, the AMD-capable accelerated backend | `tests/golden/test_backend_parity_golden.py::test_the_audit_accepts_a_well_formed_oeq_conversion_and_only_that` |
 | `extra.dev` | `[dev]` | `setup.cfg` | KEEP — the lint/format toolchain | the lint job itself |
 | `extra.test` | `[test]` | `setup.cfg` | KEEP — pytest and its plugins, split out of `dev` so a test job need not install the linters | the suite itself |
 
-## 11. Model output keys (43)
+## 11. Model output keys (44)
 
 The keys of the dicts the model `forward`s return. This is the contract every consumer reads —
 the ASE calculator, `mace_eval_configs`, the LAMMPS runtimes, the training loop — so a renamed
@@ -901,6 +899,7 @@ move and which is absorbed into a declared observable.
 | `out.model.fermi_level` | `fermi_level` — first declared by `PolarMACE` | `mace/modules/extensions.py:1336` | KEEP — idem | `tests/extensions/polar/test_polar_output_keys.py::test_the_electrostatic_keys_are_present_with_the_right_extent` |
 | `out.model.external_field` | `external_field` — first declared by `PolarMACE` | `mace/modules/extensions.py:1337` | KEEP — idem | `tests/extensions/polar/test_polar_output_keys.py::test_the_electrostatic_keys_are_present_with_the_right_extent` |
 | `out.model.fukui_functions` | `fukui_functions` — first declared by `PolarMACE` | `mace/modules/extensions.py:1346` | KEEP — the fukui reactivity output | `tests/extensions/polar/test_polar_models.py::test_polar_calculator_returns_fukui_functions_by_default` |
+| `out.model.dipole_from_energy` | `dipole_from_energy` — first declared by `PolarMACE` | `mace/modules/extensions.py:1416` | KEEP — `d(energy)/d(external_field)`, returned only by the opt-in `energy` polarizability route; distinct from `dipole` because the model is not variational | `tests/extensions/polar/test_polar_models.py::test_polar_calculator_polarizability_energy_method_matches_finite_difference` |
 | `out.model.charges_history` | `charges_history` — first declared by `PolarMACE` | `mace/modules/extensions.py:1333` | MERGE — the per-iteration trace of the fixed-point solve; a solver diagnostic, so it belongs to the solver-dispatch layer rather than the model's outputs | `tests/extensions/polar/test_polar_output_keys.py::test_the_density_keys_keep_their_rank` |
 | `out.model.magforces` | `magforces` — first declared by `MagneticScaleShiftMACE` | `mace/modules/extensions.py:1951` | KEEP — `dE/dm`, a declared derivative exactly like forces | `tests/extensions/magnetic` + `tests/golden/test_tiny_magnetic.py::test_anchor_reproduces_its_reference` |
 | `out.model.scf_steps` | `scf_steps` — first declared by `MagneticSCFMACE` | `mace/modules/extensions.py:2102` | MERGE — SCF solver diagnostics belong to the model-transform hook, not to the model's output contract | `tests/extensions/magnetic::test_run_magnetic_scf` |
@@ -996,7 +995,7 @@ set:
 | id | feature | source | disposition | pinned by |
 |---|---|---|---|---|
 | `stdenv.XDG_CACHE_HOME` | `XDG_CACHE_HOME` — foundation-model cache location | `mace/calculators/foundations_models.py` | KEEP — the standard cache convention | `tests/unit/test_download_urls.py` |
-| `stdenv.TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD` | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD` — set by `mace/__init__.py` so pickled checkpoints load under newer torch defaults | `mace/__init__.py` | DROP — v1 checkpoints are neutral-format (safetensors + manifest), so nothing needs the unsafe-pickle escape hatch; the legacy loader keeps it until the converter is the only reader | `tests/unit/test_scale_shift_dtype.py::test_a_full_pickle_round_trip_preserves_every_buffer_bit_for_bit` |
+| `stdenv.TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD` | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD` — formerly set by `mace/__init__.py` so pickled checkpoints load under newer torch defaults | `mace/__init__.py` | DROP — mace no longer sets it: each pickle load site passes `weights_only=False` instead, and v1 checkpoints are neutral-format (safetensors + manifest) | `tests/unit/test_scale_shift_dtype.py::test_a_full_pickle_round_trip_preserves_every_buffer_bit_for_bit` |
 | `stdenv.MASTER_PORT` | `MASTER_ADDR` / `MASTER_PORT` / `RANK` / `WORLD_SIZE` / `LOCAL_RANK` / `SLURM_*` / `OMPI_*` — standard DDP and launcher plumbing | `mace/tools/slurm_distributed.py`, `mace/tools/distributed_tools.py` | KEEP — the launcher contract is torch's and SLURM's, not MACE's, so v1 reads the same variables | `tests/workflows/test_distributed.py` |
 
 ## 14. Registered pytest markers (14)
@@ -1019,7 +1018,7 @@ than left to be inferred.
 | `marker.wandb` | `@pytest.mark.wandb` | `pyproject.toml:32` | KEEP — a capability probe in `tests/conftest.py`; the `wandb` extra, needed for the `--wandb` flags of §3.11 | `tests/conftest.py::CAPABILITY_PROBES[wandb]` |
 | `marker.bin_lammps` | `@pytest.mark.bin_lammps` | `pyproject.toml:34` | KEEP — a capability probe in `tests/conftest.py` (an external binary rather than an import) | `tests/conftest.py::CAPABILITY_PROBES[bin_lammps]` |
 | `marker.network` | `@pytest.mark.network` | `pyproject.toml:24` | KEEP — a capability probe in `tests/conftest.py`; never autodetected, opt-in via `MACE_CI_ALLOW_NETWORK=1` | `tests/conftest.py::CAPABILITY_PROBES[network]` |
-| `marker.slow` | `@pytest.mark.slow` | `pyproject.toml:22` | KEEP — a cost marker, not a capability: applied by directory to `tests/workflows` | `tests/conftest.py::pytest_collection_modifyitems` |
+| `marker.slow` | `@pytest.mark.slow` | `pyproject.toml:22` | KEEP — a cost marker, not a capability: applied by directory to `tests/workflows` and `tests/benchmarks`, and by hand to a few expensive cases that pull requests skip | `tests/conftest.py::pytest_collection_modifyitems` |
 | `marker.benchmark` | `@pytest.mark.benchmark` | `pyproject.toml:33` | KEEP — a cost marker: performance measurement, never part of a correctness gate | `tests/conftest.py::pytest_collection_modifyitems` |
 | `marker.timeout` | `@pytest.mark.timeout` | `pyproject.toml:35` | KEEP — test infrastructure, and explicitly **not** a capability: it is registered only so collection works when `pytest-timeout` is absent (the plugin ships in the `test`/`dev` extras). It has no `CAPABILITY_PROBES` entry and must not be absorbed into the capabilities manifest. Three tests use it today (`tests/workflows/test_finetuning_pseudolabels.py:97,133,169`) | `tests/workflows/test_finetuning_pseudolabels.py` |
 
@@ -1223,8 +1222,8 @@ file on every run.
 | 7. Registries | 21 | registry key |
 | 8. Loss classes | 10 | class name |
 | 9. Calculator constructor + exports | 27 + 9 | parameter name, `__all__` |
-| 10. Optional extras | 12 | extra name |
-| 11. Model output keys | 43 | dict key |
+| 10. Optional extras | 13 | extra name |
+| 11. Model output keys | 44 | dict key |
 | 12. Calculator + eval output keys | 31 + 13 | results key, written key |
 | 13. Environment variables | 9 + 3 | variable name |
 | 14. Pytest markers | 13 | marker name |

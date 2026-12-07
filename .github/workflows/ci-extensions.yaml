@@ -108,15 +108,9 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: ./.github/actions/setup-mace
         with:
-          python-version: "3.10"
+          python-version: "3.11"
           extras: dev
           pip-packages: -r requirements/polar.txt
-      - name: Cache foundation model downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/mace
-          # URLs live in foundations_models.py: new URLs -> new cache.
-          key: mace-foundations-${{ hashFiles('mace/calculators/foundations_models.py') }}
       # Polar regression tests compare against released foundation models.
       # tests/golden rides along because this is the only PR-time job with
       # graph_longrange installed, and so the only one where the MACE-Polar
@@ -141,13 +135,14 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: ./.github/actions/setup-mace
         with:
-          python-version: "3.10"
+          python-version: "3.11"
           extras: dev, cueq
           pip-packages: -r requirements/polar.txt
       - uses: ./.github/actions/run-tests
         with:
           tests: tests/extensions/polar
-          markers: cueq and not gpu
+          # `slow` holds the polar-1-l cases, 240 s each on this runner.
+          markers: cueq and not gpu${{ github.event_name == 'pull_request' && ' and not slow' || '' }}
           require-caps: polar,cueq
           allow-network: "true"
 
@@ -160,7 +155,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: ./.github/actions/setup-mace
         with:
-          python-version: "3.10"
+          python-version: "3.11"
           extras: dev
           pip-packages: -r requirements/les.txt
       # First CI coverage of LES ever; documented xfails (see test file).
@@ -185,7 +180,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: ./.github/actions/setup-mace
         with:
-          python-version: "3.10"
+          python-version: "3.11"
           extras: dev, magnetic
       - uses: ./.github/actions/run-tests
         with:
@@ -240,8 +235,15 @@ jobs:
   backends-cpu:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.backends == 'true'
+    # Four shards: two workers already leave under 3 GB of memory free, so
+    # more workers per runner are not an option.
+    name: backends-cpu (group ${{ matrix.split-group }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        split-group: [ 1, 2, 3, 4 ]
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: ./.github/actions/setup-mace
@@ -257,3 +259,8 @@ jobs:
           tests: tests
           markers: cueq and not gpu and not polar
           require-caps: cueq
+          splits: "4"
+          group: ${{ matrix.split-group }}
+          # A non-strict xfail cannot fail the job, and it costs 414 s, so
+          # pull requests skip it; pushes and nightly still report an XPASS.
+          extra-args: ${{ github.event_name == 'pull_request' && '--deselect tests/workflows/test_run_train_dipole_polar.py::test_run_train_dipole_polar_cueq_matrix' || '' }}

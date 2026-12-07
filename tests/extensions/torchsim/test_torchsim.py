@@ -294,6 +294,91 @@ def test_mace_torchsim_no_stress(trained_model_path, water_sim_state):
     assert "forces" in results
 
 
+def _padding_scenario_states(scenario):
+    from ase import Atoms
+    from ase.build import bulk
+
+    def to_state(atoms_list):
+        return ts.io.atoms_to_state(atoms_list, device=DEVICE, dtype=DTYPE)
+
+    def si_clusters(n_systems, n_atoms, box):
+        positions = [[2.3 * idx, 0, 0] for idx in range(n_atoms)]
+        atoms = Atoms(f"Si{n_atoms}", positions=positions, cell=[box] * 3, pbc=True)
+        return to_state([atoms] * n_systems)
+
+    if scenario == "shrinking_edges":  # stale tail edges of the 1st state
+        crystals = [bulk("Si", "diamond", a=5.43, cubic=True) for _ in range(2)]
+        for seed, atoms in enumerate(crystals):
+            atoms.rattle(0.05, seed=seed)
+        return [to_state(crystals), to_state(crystals[:1])]
+    if scenario == "full_system_budget":  # 2nd state fills the 64 systems exactly
+        return [si_clusters(51, 3, box=10.0), si_clusters(64, 2, box=10.0)]
+    # 2nd state fills the 64 atoms exactly, in cells shorter than r_max
+    return [si_clusters(40, 1, box=3.0), si_clusters(64, 1, box=3.0)]
+
+
+@pytest.mark.parametrize(
+    ("scenario", "compute_stress"),
+    [
+        ("shrinking_edges", True),  # stale unit_shifts
+        ("shrinking_edges", False),  # stale shifts
+        ("full_system_budget", True),
+        ("full_atom_budget", True),
+    ],
+)
+def test_mace_torchsim_padding_matches_unpadded(
+    trained_model_path, mace_model, scenario, compute_stress
+):
+    """Padded inputs match unpadded ones after edges shrink and at full budgets."""
+    from mace.calculators.mace_torchsim import MaceTorchSimModel
+
+    padded = MaceTorchSimModel(
+        model=trained_model_path,
+        device=DEVICE,
+        dtype=DTYPE,
+        compute_stress=compute_stress,
+    )
+    padded._use_compile = True  # pylint: disable=protected-access  # pad, run eager
+    seen = []
+    padded.model.register_forward_hook(
+        lambda _module, args, output: seen.append((args[0]["pbc"], output))
+    )
+    for state in _padding_scenario_states(scenario):
+        ref, out = mace_model(state), padded(state)
+        for key in out:
+            torch.testing.assert_close(out[key], ref[key], rtol=0, atol=1e-10)
+        pbc, padded_out = seen[-1]
+        # padding systems are non-periodic and contribute no nan
+        budget = padded._system_budget  # pylint: disable=protected-access
+        assert pbc.shape == (budget, 3)
+        assert pbc[: state.n_systems].all() and not pbc[state.n_systems :].any()
+        assert torch.isfinite(padded_out["energy"]).all()
+
+
+@pytest.mark.usefixtures("cpu_inductor")
+def test_mace_torchsim_compiled_matches_eager(
+    trained_model_path, mace_model, water_batched_sim_state
+):
+    """A loaded model compiles to the same energies, forces and stress as eager."""
+    from mace.calculators.mace_torchsim import MaceTorchSimModel
+
+    compiled = MaceTorchSimModel(
+        model=trained_model_path, device=DEVICE, dtype=DTYPE, compile_mode="default"
+    )
+    ref, out = mace_model(water_batched_sim_state), compiled(water_batched_sim_state)
+    for key in ("energy", "forces", "stress"):
+        torch.testing.assert_close(out[key], ref[key], rtol=0, atol=1e-10)
+
+
+def test_mace_torchsim_pins_buggy_cpu_compile(monkeypatch, trained_model_path):
+    """MaceTorchSimModel compiles with the Inductor thread pin on affected torch versions."""
+    from mace.calculators.mace_torchsim import MaceTorchSimModel
+
+    calls = []
+    monkeypatch.setattr(torch, "__version__", "2.13.0")
+    monkeypatch.setattr(torch, "compile", lambda model, **kw: calls.append(kw) or model)
+    MaceTorchSimModel(model=trained_model_path, device="cpu", compile_mode="default")
+    assert calls[0]["options"]["cpp.threads"] == 1
 
 
 @pytest.fixture(scope="module")
@@ -493,3 +578,20 @@ def test_polar_torchsim_batched_with_extras(
     assert results["forces"].shape == (6, 3)
     assert "dipole" in results
     assert results["dipole"].shape[0] == 2
+
+
+@pytest.mark.polar
+@pytest.mark.usefixtures("cpu_inductor")
+def test_polar_model_is_detected_when_compiled():
+    """PolarMACE is detected as polar even though torch.compile wraps it."""
+    from mace.calculators.mace_torchsim import MaceTorchSimModel
+    from tests.extensions.polar.test_polar_models import _build_minimal_model
+
+    sim_model = MaceTorchSimModel(
+        model=_build_minimal_model(DEVICE, DTYPE),
+        device=DEVICE,
+        dtype=DTYPE,
+        compile_mode="default",
+    )
+    # polar inputs (charges, spin, k-space data) are only built when this is set
+    assert sim_model._is_polar  # pylint: disable=protected-access

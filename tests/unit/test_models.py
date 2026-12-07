@@ -181,8 +181,14 @@ def test_dipole_mace():
     )
 
 
-def test_dipole_polar_mace():
-    # create dipole MACE model
+@pytest.mark.parametrize(
+    "use_polarizability,legacy_readout",
+    [(True, False), (False, False), (False, True)],
+    ids=["polar", "dipole-only", "legacy-dipole-only"],
+)
+def test_dipole_polar_mace(use_polarizability, legacy_readout):
+    """Dipoles must come from the l=1 channels with or without polarizability
+    (#1844), and from old 4-channel [charge, dipole] readouts."""
     model_config = dict(
         r_max=5,
         num_bessel=8,
@@ -204,8 +210,14 @@ def test_dipole_polar_mace():
         atomic_numbers=table.zs,
         correlation=3,
         radial_type="gaussian",
+        use_polarizability=use_polarizability,
     )
     model = modules.AtomicDielectricMACE(**model_config)
+    if legacy_readout:
+        model.readouts = torch.nn.ModuleList(
+            o3.Linear(model_config["hidden_irreps"], o3.Irreps("1x0e + 1x1o"))
+            for _ in model.readouts
+        )
 
     atomic_data = data.AtomicData.from_config(config, z_table=table, cutoff=3.0)
     atomic_data2 = data.AtomicData.from_config(
@@ -229,18 +241,21 @@ def test_dipole_polar_mace():
         np.array(rot @ output["dipole"][0].detach().numpy()),
         output["dipole"][1].detach().numpy(),
     )
-    # sanity check of polarizability being the right shape
-    assert (
-        output["polarizability"][0].unsqueeze(0).shape
-        == atomic_data.polarizability.shape
-    )
-    # test equivariance of output polarizability
-    assert np.allclose(
-        np.array(rot @ output["polarizability"][0].detach().numpy() @ rot.T),
-        output["polarizability"][1].detach().numpy(),
-        rtol=1e-5,
-        atol=1e-6,
-    )
+    if use_polarizability:
+        # sanity check of polarizability being the right shape
+        assert (
+            output["polarizability"][0].unsqueeze(0).shape
+            == atomic_data.polarizability.shape
+        )
+        # test equivariance of output polarizability
+        assert np.allclose(
+            np.array(rot @ output["polarizability"][0].detach().numpy() @ rot.T),
+            output["polarizability"][1].detach().numpy(),
+            rtol=1e-5,
+            atol=1e-6,
+        )
+    else:
+        assert output["polarizability"] is None
 
 
 def test_energy_dipole_mace():
@@ -288,6 +303,10 @@ def test_energy_dipole_mace():
     assert output["dipole"][0].unsqueeze(0).shape == atomic_data.dipole.shape
     # test energy is invariant
     assert torch.allclose(output["energy"][0], output["energy"][1])
+    # test node energies sum to the total energy per graph
+    node_energy_per_graph = torch.zeros_like(output["energy"])
+    node_energy_per_graph.index_add_(0, batch.batch, output["node_energy"])
+    assert torch.allclose(node_energy_per_graph, output["energy"])
     # test equivariance of output dipoles
     assert np.allclose(
         np.array(rot @ output["dipole"][0].detach().numpy()),
@@ -692,29 +711,40 @@ def test_use_edge_irreps_first_narrows_the_first_interaction_block():
     plain_off = modules.ScaleShiftMACE(
         **_energy_model_config(use_edge_irreps_first=False)
     )
-    assert (
-        plain_on.interactions[0].edge_irreps == plain_off.interactions[0].edge_irreps
-    )
+    assert plain_on.interactions[0].edge_irreps == plain_off.interactions[0].edge_irreps
 
 
-def test_use_edge_irreps_first_survives_the_checkpoint_config_round_trip():
-    """The flag is stored on the model and re-emitted by
-    `extract_config_mace_model`, which is what every conversion CLI rebuilds
-    from. If it were dropped there, a converted model would silently get a
-    wider first layer and the weights would not fit."""
+@pytest.mark.parametrize("radial_type", ["bessel", "gaussian", "chebyshev"])
+def test_model_survives_the_checkpoint_config_round_trip(radial_type):
+    """Every conversion CLI rebuilds from `extract_config_mace_model`, so the
+    rebuilt model must take the original weights."""
     model = modules.ScaleShiftMACE(
         **_energy_model_config(
-            edge_irreps=o3.Irreps("8x0e + 8x1o"), use_edge_irreps_first=True
+            edge_irreps=o3.Irreps("8x0e + 8x1o"),
+            use_edge_irreps_first=True,
+            radial_type=radial_type,
+            num_bessel=11,
         )
     )
-    assert model.use_edge_irreps_first is True
-    extracted = tools.scripts_utils.extract_config_mace_model(model)
-    assert extracted["use_edge_irreps_first"] is True
-    rebuilt = modules.ScaleShiftMACE(**extracted)
-    assert rebuilt.interactions[0].edge_irreps == o3.Irreps("8x0e")
-    assert sum(p.numel() for p in rebuilt.parameters()) == sum(
-        p.numel() for p in model.parameters()
-    )
+    config = tools.scripts_utils.extract_config_mace_model(model)
+    # strict loading fails on a dropped use_edge_irreps_first (wider first
+    # layer), the wrong radial basis or the wrong number of basis functions
+    modules.ScaleShiftMACE(**config).load_state_dict(model.state_dict())
+
+
+def test_extract_model_rebuilds_in_the_model_dtype():
+    """A float64 model rebuilt under a float32 default keeps its weights exact; plain MACE is refused."""
+    with tools.torch_tools.default_dtype(torch.float64):
+        model = modules.ScaleShiftMACE(**_energy_model_config())
+    with tools.torch_tools.default_dtype(torch.float32):
+        rebuilt = tools.scripts_utils.extract_model(model)
+    rebuilt_state = rebuilt.state_dict()
+    for name, tensor in model.state_dict().items():
+        assert torch.equal(rebuilt_state[name], tensor), name
+    config = _energy_model_config()
+    del config["atomic_inter_scale"], config["atomic_inter_shift"]
+    with pytest.raises(TypeError, match="Cannot rebuild MACE: Model is not a"):
+        tools.scripts_utils.extract_model(modules.MACE(**config))
 
 
 def test_non_linear_first_interaction_block_runs_and_is_equivariant():
@@ -802,9 +832,7 @@ _TRANSLATION_SLAB_CELLS = {
     "tilted_out_of_plane": np.array(
         [[3.2, 0.0, 1.6], [0.0, 3.1, -1.6], [0.0, 0.0, 0.0]]
     ),
-    "acute_and_tilted": np.array(
-        [[3.0, 0.0, 0.0], [2.82, 1.03, 0.4], [0.0, 0.0, 0.0]]
-    ),
+    "acute_and_tilted": np.array([[3.0, 0.0, 0.0], [2.82, 1.03, 0.4], [0.0, 0.0, 0.0]]),
 }
 
 _TRANSLATIONS = [

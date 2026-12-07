@@ -115,6 +115,7 @@ def run(args) -> None:
     # Setup
     tools.set_seeds(args.seed)
     tools.setup_logger(level=args.log_level, tag=tag, directory=args.log_dir, rank=rank)
+    logging.getLogger("matplotlib").setLevel(logging.WARNING)
     logging.info("===========VERIFYING SETTINGS===========")
     for message, loglevel in input_log_messages:
         logging.log(level=loglevel, msg=message)
@@ -217,7 +218,7 @@ def run(args) -> None:
             model_foundation = calc.models[0]
         else:
             model_foundation = torch.load(
-                args.foundation_model, map_location=args.device
+                args.foundation_model, map_location=args.device, weights_only=False
             )
             logging.info(
                 f"Using foundation model {args.foundation_model} as initial checkpoint."
@@ -246,7 +247,7 @@ def run(args) -> None:
         ):
             if args.multiheads_finetuning:
                 logging.warning(
-                    "Using multiheads finetuning with a foundation model that is not a Materials Project model, need to provied a path to a pretraining file with --pt_train_file."
+                    "Using multiheads finetuning with a foundation model that is not a Materials Project model, need to provide a path to a pretraining file with --pt_train_file."
                 )
             args.multiheads_finetuning = False
         if args.multiheads_finetuning:
@@ -759,6 +760,7 @@ def run(args) -> None:
             drop_last=(not args.lbfgs),
             pin_memory=args.pin_memory,
             num_workers=args.num_workers,
+            multiprocessing_context=tools.worker_start_method(args.num_workers),
             generator=torch.Generator().manual_seed(args.seed),
         )
         head_config.train_loader = train_loader_head
@@ -795,6 +797,7 @@ def run(args) -> None:
         drop_last=(train_sampler is None and not args.lbfgs),
         pin_memory=args.pin_memory,
         num_workers=args.num_workers,
+        multiprocessing_context=tools.worker_start_method(args.num_workers),
         generator=torch.Generator().manual_seed(args.seed),
     )
 
@@ -841,6 +844,7 @@ def run(args) -> None:
             drop_last=False,
             pin_memory=args.pin_memory,
             num_workers=args.num_workers,
+            multiprocessing_context=tools.worker_start_method(args.num_workers),
             generator=torch.Generator().manual_seed(args.seed),
         )
 
@@ -850,28 +854,6 @@ def run(args) -> None:
     # Model
     model, output_args = configure_model(args, train_loader, atomic_energies, model_foundation, heads, z_table, head_configs)
     model.to(device)
-
-    if args.lora:
-        lora_rank = args.lora_rank
-        lora_alpha = args.lora_alpha
-
-        logging.info(
-            "Injecting LoRA layers with rank=%s and alpha=%s",
-            lora_rank,
-            lora_alpha,
-        )
-
-        logging.info(
-            "Original model has %s trainable parameters.",
-            tools.count_parameters(model),
-        )
-
-        model = inject_LoRAs(model, rank=lora_rank, alpha=lora_alpha)
-
-        logging.info(
-            "Model with LoRA has %s trainable parameters.",
-            tools.count_parameters(model),
-        )
 
     logging.info("===========OPTIMIZER INFORMATION===========")
     logging.info(f"Using {args.optimizer.upper()} as parameter optimizer")
@@ -914,6 +896,28 @@ def run(args) -> None:
             "MagneticScaleShiftMACE",
         ]
         model = run_e3nn_to_oeq(deepcopy(model), device=device)
+
+    if args.lora:
+        lora_rank = args.lora_rank
+        lora_alpha = args.lora_alpha
+
+        logging.info(
+            "Injecting LoRA layers with rank=%s and alpha=%s",
+            lora_rank,
+            lora_alpha,
+        )
+
+        logging.info(
+            "Original model has %s trainable parameters.",
+            tools.count_parameters(model),
+        )
+
+        model = inject_LoRAs(model, rank=lora_rank, alpha=lora_alpha)
+
+        logging.info(
+            "Model with LoRA has %s trainable parameters.",
+            tools.count_parameters(model),
+        )
 
     # Optimizer
     if (
@@ -977,7 +981,20 @@ def run(args) -> None:
                     "loaded; training starts from scratch"
                 )
         if opt_start_epoch is not None:
-            start_epoch = opt_start_epoch
+            # Checkpoint filenames identify the epoch already trained.
+            start_epoch = opt_start_epoch + 1
+            if swa is not None:
+                # Restoring the optimizer replaces its param groups, including the
+                # "swa_lr" that SWALR stored there: a checkpoint written without
+                # stage two has none, and one written with it has the old value.
+                for param_group in optimizer.param_groups:
+                    param_group["swa_lr"] = args.swa_lr
+                if start_epoch >= swa.start:
+                    # The training loop only steps the stage-two scheduler after the
+                    # first epoch it runs, so a run that resumes into stage two would
+                    # train that epoch at the old learning rate. Anneal here instead
+                    # (a no-op for a run that already is at swa_lr).
+                    swa.scheduler.step()
 
     ema: Optional[ExponentialMovingAverage] = None
     if args.ema:
@@ -1015,6 +1032,7 @@ def run(args) -> None:
         data_load_name = "valid_" + head
         train_valid_data_loader[data_load_name] = valid_loader
 
+    plotter = None
     if args.plot and args.plot_frequency > 0:
         try:
             plotter = TrainingPlotter(
@@ -1031,9 +1049,7 @@ def run(args) -> None:
                 plot_interaction_e=args.plot_interaction_e
                 )
         except Exception as e:  # pylint: disable=W0718
-            logging.debug(f"Creating Plotter failed: {e}")
-    else:
-        plotter = None
+            logging.warning("Creating Plotter failed: %s", e, exc_info=True)
 
     if args.dry_run:
         logging.info("DRY RUN mode enabled. Stopping now.")
@@ -1142,6 +1158,7 @@ def run(args) -> None:
                 shuffle=(test_sampler is None),
                 drop_last=drop_last,
                 num_workers=args.num_workers,
+                multiprocessing_context=tools.worker_start_method(args.num_workers),
                 pin_memory=args.pin_memory,
             )
             test_data_loader[test_name] = test_loader
@@ -1188,18 +1205,18 @@ def run(args) -> None:
                 logging.info("Merging LoRA weights into base model")
                 merge_lora_weights(model_to_save)
             if args.enable_cueq and not args.only_cueq:
-                logging.info("RUNING CUEQ TO E3NN")
-                model_to_save = run_cueq_to_e3nn(deepcopy(model), device=device)
+                logging.info("RUNNING CUEQ TO E3NN")
+                model_to_save = run_cueq_to_e3nn(model_to_save, device=device)
             if args.enable_oeq:
-                logging.info("RUNING OEQ TO E3NN")
-                model_to_save = run_oeq_to_e3nn(deepcopy(model), device=device)
+                logging.info("RUNNING OEQ TO E3NN")
+                model_to_save = run_oeq_to_e3nn(model_to_save, device=device)
             if args.save_cpu:
                 model_to_save = model_to_save.to("cpu")
             torch.save(model_to_save, model_path)
             extra_files = {
                 "commit.txt": commit.encode("utf-8") if commit is not None else b"",
                 "config.yaml": json.dumps(
-                    convert_to_json_format(extract_config_mace_model(model))
+                    convert_to_json_format(extract_config_mace_model(model_to_save))
                 ),
             }
             os.makedirs(args.model_dir, exist_ok=True)
@@ -1293,11 +1310,12 @@ def run(args) -> None:
                     device=device,
                     plot_frequency=args.plot_frequency,
                     distributed=args.distributed,
-                    swa_start=swa.start if swa else None
+                    swa_start=swa.start if swa else None,
+                    plot_interaction_e=args.plot_interaction_e,
                 )
                 plotter.plot(epoch, model_to_evaluate, rank)
             except Exception as e:  # pylint: disable=W0718
-                logging.debug(f"Plotting failed: {e}")
+                logging.warning("Plotting failed: %s", e, exc_info=True)
 
         if args.distributed:
             torch.distributed.barrier()

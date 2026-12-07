@@ -5,7 +5,7 @@ framework-agnostic comparison harness, a fixed set of structures, two tiny
 model checkpoints, and the outputs those checkpoints produce today. Nothing
 here is regenerated as a side effect of another change.
 
-```
+```text
 harness.py            the shared machinery: fixtures, snapshot schema,
                       tolerance table, comparison
 calculator_keys.py    what this repo's calculators call each channel, and
@@ -131,6 +131,7 @@ Naming the surface buys two things a flat map cannot express:
   every forward and the per-atom virial in the calculator's results, which
   has no key for the graph one at all. A flat map had to pick one and
   mis-shape the other.
+
 * **one quantity, two layouts.** The per-atom stress is `(n_atoms, 3, 3)`
   from the model and Voigt-6 from the calculator. A plain alias is a shape
   failure; a channel each is worse, because both would hold the same physics

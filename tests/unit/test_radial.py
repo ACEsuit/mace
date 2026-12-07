@@ -170,9 +170,11 @@ def test_chebychev_reference_values_are_the_recurrence():
 
 
 def test_chebychev_basis_values(fp64):  # pylint: disable=unused-argument
-    basis = ChebychevBasis(r_max=BESSEL_R_MAX, num_basis=4)
-    x = torch.tensor([[v] for v in CHEBYCHEV_REFERENCE])
+    basis = torch.jit.script(ChebychevBasis(r_max=BESSEL_R_MAX, num_basis=4))
+    x = torch.tensor([[v] for v in CHEBYCHEV_REFERENCE], requires_grad=True)
     assert_close(basis(x), list(CHEBYCHEV_REFERENCE.values()), "chebychev")
+    # Forces and stress need dT/dr, which torch.special.chebyshev_polynomial_t lacks
+    assert torch.autograd.gradcheck(basis, (x,))
 
 
 def test_chebychev_ignores_r_max_and_diverges_outside_the_unit_interval(

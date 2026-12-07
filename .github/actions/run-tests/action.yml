@@ -83,7 +83,9 @@ runs:
         # shellcheck disable=SC2206 # word-splitting of paths is intentional
         args=( $IN_TESTS -v --timeout="$IN_TIMEOUT" )
         if [ "$IN_NUMPROCS" != "0" ]; then
-          args+=( -n "$IN_NUMPROCS" )
+          # worksteal: an idle worker takes queued tests from a busy one, so a
+          # few long tests that land on one worker no longer set the wall time.
+          args+=( -n "$IN_NUMPROCS" --dist worksteal )
         fi
         if [ -n "$IN_MARKERS" ]; then
           args+=( -m "$IN_MARKERS" )

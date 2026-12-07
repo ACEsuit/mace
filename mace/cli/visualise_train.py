@@ -11,10 +11,6 @@ from torchmetrics import Metric
 
 from mace.tools.utils import filter_nonzero_weight
 
-plt.rcParams.update({"font.size": 8})
-mpl_logger = logging.getLogger("matplotlib")
-mpl_logger.setLevel(logging.WARNING)  # Only show WARNING and above
-
 colors = [
     "#1f77b4",  # muted blue
     "#d62728",  # brick red
@@ -72,20 +68,19 @@ error_type = {
     "DipoleRMSE": (
         [
             ("rmse_mu_per_atom", "RMSE MU/atom [mDebye]"),
-            ("rel_rmse_f", "Relative MU RMSE [%]"),
+            ("rel_rmse_mu", "Relative MU RMSE [%]"),
         ],
         [("dipole", "Dipole per atom [Debye]")],
     ),
     "DipoleMAE": (
-        [("mae_mu", "MAE MU [mDebye]"), ("rel_mae_f", "Relative MU MAE [%]")],
+        [("mae_mu", "MAE MU [mDebye]"), ("rel_mae_mu", "Relative MU MAE [%]")],
         [("dipole", "Dipole per atom [Debye]")],
     ),
     "DipolePolarRMSE": (
         [
             ("rmse_mu_per_atom", "RMSE MU/atom [me AA]"),
-            ("rmse_alpha_per_atom", "RMSE ALPHA/atom [me AA^2/V]"),
-            ("rel_rmse_f", "Relative MU RMSE [%]"),
-            ("rmse_polarizability_per_atom", "Relative ALPHA RMSE [%]"),  # check that
+            ("rmse_polarizability_per_atom", "RMSE ALPHA/atom [me AA^2/V]"),
+            ("rel_rmse_mu", "Relative MU RMSE [%]"),
         ],
         [
             ("dipole", "Dipole per atom [me AA]]"),
@@ -134,7 +129,8 @@ class TrainingPlotter:
         self.swa_start = swa_start
         self.plot_interaction_e = plot_interaction_e
 
-    def plot(self, model_epoch: str, model: torch.nn.Module, rank: int) -> None:
+    @plt.rc_context({"font.size": 8})
+    def plot(self, model_epoch: int, model: torch.nn.Module, rank: int) -> None:
 
         # All ranks process data through model_inference
         train_valid_dict = model_inference(
@@ -190,7 +186,7 @@ class TrainingPlotter:
                         alpha=0.6,
                         label="Stage Two Starts",
                     )
-                stage = "stage_two" if self.swa_start < model_epoch else "stage_one"
+                stage = "stage_two" if model_epoch >= self.swa_start else "stage_one"
             else:
                 stage = "stage_one"
             axsTop[0].legend(loc="best")
@@ -280,7 +276,7 @@ def plot_epoch_dependence(
 
         main_ax.plot(
             valid_data["epoch"],
-            valid_data[key]["mean"] * 1e3,
+            valid_data[key]["mean"] * (1.0 if key.startswith("rel_") else 1e3),
             color=color,
             # `label` is the (key, axis label) pair this loop unpacks two lines
             # above; passing the pair itself gave matplotlib two labels for one
@@ -308,7 +304,7 @@ def plot_epoch_dependence(
 # INFERENCE=========
 
 
-def belongs_to_head(name: str, head: str) -> bool:
+def belongs_to_head(name: str, head: str, dataset_head: Optional[str] = None) -> bool:
     """Whether a data-loader key belongs to `head`.
 
     The two dicts are keyed differently: train and valid are `train_<head>`
@@ -316,6 +312,8 @@ def belongs_to_head(name: str, head: str) -> bool:
     name` substring test mis-assigns overlapping head names, giving every
     H2O point to the H2 head as well.
     """
+    if dataset_head is not None:
+        return dataset_head == head
     return name in (f"train_{head}", f"valid_{head}") or name.startswith(f"{head}_")
 
 
@@ -328,7 +326,7 @@ def plot_inference_from_results(
     plot_interaction_e: bool = False,
 ) -> None:
 
-    for ax, quantity in zip(axes, quantities):
+    for ax, quantity in zip(np.atleast_1d(axes), quantities):
         key, label = quantity
 
         # Store legend handles to avoid duplicates
@@ -342,7 +340,7 @@ def plot_inference_from_results(
             else:
                 fixed_color_train_valid = colors[0]
                 marker = "+"
-            if not belongs_to_head(name, head):
+            if not belongs_to_head(name, head, result.get("head")):
                 continue
 
             # Initialize scatter to None
@@ -402,7 +400,7 @@ def plot_inference_from_results(
 
         # Plot test data (single legend entry per head)
         for name, result in test_dict.items():
-            if not belongs_to_head(name, head):
+            if not belongs_to_head(name, head, result.get("head")):
                 continue
             # Initialize scatter to None to avoid possibly used before assignment
             scatter = None
@@ -485,40 +483,51 @@ def model_inference(
     distributed: bool = False,
 ):
 
+    prev_requires_grad = [param.requires_grad for param in model.parameters()]
     for param in model.parameters():
         param.requires_grad = False
 
     results_dict = {}
+    try:
+        model_heads = getattr(getattr(model, "module", model), "heads", None)
 
-    for name in all_data_loaders:
-        data_loader = all_data_loaders[name]
-        logging.debug(f"Running inference on {name} dataset")
-        scatter_metric = InferenceMetric().to(device)
+        for name in all_data_loaders:
+            data_loader = all_data_loaders[name]
+            logging.debug(f"Running inference on {name} dataset")
+            scatter_metric = InferenceMetric().to(device)
+            head_indices = set()
 
-        for batch in data_loader:
-            batch = batch.to(device)
-            batch_dict = batch.to_dict()
-            output = model(
-                batch_dict,
-                training=False,
-                compute_force=output_args.get("forces", False),
-                compute_virials=output_args.get("virials", False),
-                compute_stress=output_args.get("stress", False),
-            )
+            for batch in data_loader:
+                if model_heads is not None and batch.head is not None:
+                    head_indices.update(batch.head.detach().cpu().reshape(-1).tolist())
+                batch = batch.to(device)
+                batch_dict = batch.to_dict()
+                output = model(
+                    batch_dict,
+                    training=False,
+                    compute_force=output_args.get("forces", False),
+                    compute_virials=output_args.get("virials", False),
+                    compute_stress=output_args.get("stress", False),
+                )
 
-            results = scatter_metric(batch, output)
+                results = scatter_metric(batch, output)
 
-        if distributed:
-            torch.distributed.barrier()
+            if distributed:
+                torch.distributed.barrier()
+                gathered_heads = [None] * torch.distributed.get_world_size()
+                torch.distributed.all_gather_object(gathered_heads, head_indices)
+                head_indices = set().union(*gathered_heads)
 
-        results = scatter_metric.compute()
-        results_dict[name] = results
-        scatter_metric.reset()
+            results = scatter_metric.compute()
+            if model_heads is not None and len(head_indices) == 1:
+                results["head"] = model_heads[int(next(iter(head_indices)))]
+            results_dict[name] = results
+            scatter_metric.reset()
 
-        del data_loader
-
-    for param in model.parameters():
-        param.requires_grad = True
+            del data_loader
+    finally:
+        for param, req_grad in zip(model.parameters(), prev_requires_grad):
+            param.requires_grad = req_grad
 
     return results_dict
 
@@ -589,25 +598,12 @@ class InferenceMetric(Metric):
 
             self.n_energy += filter_nonzero_weight(
                 batch,
-                self.ref_energies,
-                batch.weight,
-                batch.energy_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_energies,
-                batch.weight,
-                batch.energy_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.ref_energies_per_atom,
-                batch.weight,
-                batch.energy_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_energies_per_atom,
+                [
+                    self.ref_energies,
+                    self.pred_energies,
+                    self.ref_energies_per_atom,
+                    self.pred_energies_per_atom,
+                ],
                 batch.weight,
                 batch.energy_weight,
             )
@@ -628,25 +624,12 @@ class InferenceMetric(Metric):
 
             self.n_interaction_energy += filter_nonzero_weight(
                 batch,
-                self.ref_interaction_energies,
-                batch.weight,
-                batch.energy_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_interaction_energies,
-                batch.weight,
-                batch.energy_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.ref_interaction_energies_per_atom,
-                batch.weight,
-                batch.energy_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_interaction_energies_per_atom,
+                [
+                    self.ref_interaction_energies,
+                    self.pred_interaction_energies,
+                    self.ref_interaction_energies_per_atom,
+                    self.pred_interaction_energies_per_atom,
+                ],
                 batch.weight,
                 batch.energy_weight,
             )
@@ -658,14 +641,7 @@ class InferenceMetric(Metric):
 
             self.n_forces += filter_nonzero_weight(
                 batch,
-                self.ref_forces,
-                batch.weight,
-                batch.forces_weight,
-                spread_atoms=True,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_forces,
+                [self.ref_forces, self.pred_forces],
                 batch.weight,
                 batch.forces_weight,
                 spread_atoms=True,
@@ -678,13 +654,7 @@ class InferenceMetric(Metric):
 
             self.n_stress += filter_nonzero_weight(
                 batch,
-                self.ref_stress,
-                batch.weight,
-                batch.stress_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_stress,
+                [self.ref_stress, self.pred_stress],
                 batch.weight,
                 batch.stress_weight,
             )
@@ -700,25 +670,12 @@ class InferenceMetric(Metric):
 
             self.n_virials += filter_nonzero_weight(
                 batch,
-                self.ref_virials,
-                batch.weight,
-                batch.virials_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_virials,
-                batch.weight,
-                batch.virials_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.ref_virials_per_atom,
-                batch.weight,
-                batch.virials_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_virials_per_atom,
+                [
+                    self.ref_virials,
+                    self.pred_virials,
+                    self.ref_virials_per_atom,
+                    self.pred_virials_per_atom,
+                ],
                 batch.weight,
                 batch.virials_weight,
             )
@@ -732,21 +689,13 @@ class InferenceMetric(Metric):
             self.pred_dipole_per_atom.append(output["dipole"] / atoms_per_config_3d)
 
             self.n_dipole += filter_nonzero_weight(
-                batch, self.ref_dipole, batch.weight, batch.dipole_weight, "config"
-            )
-            filter_nonzero_weight(
-                batch, self.pred_dipole, batch.weight, batch.dipole_weight, "config"
-            )
-            filter_nonzero_weight(
                 batch,
-                self.ref_dipole_per_atom,
-                batch.weight,
-                batch.dipole_weight,
-                spread_quantity_vector=False,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_dipole_per_atom,
+                [
+                    self.ref_dipole,
+                    self.pred_dipole,
+                    self.ref_dipole_per_atom,
+                    self.pred_dipole_per_atom,
+                ],
                 batch.weight,
                 batch.dipole_weight,
                 spread_quantity_vector=False,
