@@ -11,6 +11,20 @@ def _zeros_with_size0(tensor: torch.Tensor, size0: int) -> torch.Tensor:
     return torch.zeros(shape, dtype=tensor.dtype, device=tensor.device)
 
 
+def fake_atom_positions(
+    num_atoms: int, cell_scale: float, like: torch.Tensor
+) -> torch.Tensor:
+    """Fake atoms ``cell_scale`` apart along x, which their self-loop edges
+    (shifted by ``cell_scale``) never see. Stacked at one point they made the
+    les real-space sum 0/0, and the NaN reached every real force through
+    get_symmetric_displacement's positions.sum() * 0."""
+    positions = torch.zeros(num_atoms, 3, dtype=like.dtype, device=like.device)
+    positions[:, 0] = cell_scale * torch.arange(
+        num_atoms, dtype=like.dtype, device=like.device
+    )
+    return positions
+
+
 # Graph-level keys whose leading axis can equal a graph's atom or edge count:
 # rcell (3, 3) for 3 atoms, external_field (1, 3) for one atom
 _GRAPH_LEVEL_TENSOR_KEYS = {
@@ -98,12 +112,8 @@ def build_fake_padding_graph(
     fake_graph["edge_index"] = edge_index
 
     cell_scale = max(float(r_max) * 2.0, 1.0)
-    # Fake atoms cell_scale apart, which the self-loop edges never see. Stacked
-    # at the origin they made the les real-space sum 0/0, and the NaN reached
-    # every real force through get_symmetric_displacement's positions.sum() * 0
-    positions = fake_graph["positions"]
-    positions[:, 0] = cell_scale * torch.arange(
-        num_atoms, dtype=positions.dtype, device=positions.device
+    fake_graph["positions"] = fake_atom_positions(
+        num_atoms, cell_scale, like=fake_graph["positions"]
     )
 
     for key in ("shifts", "unit_shifts"):

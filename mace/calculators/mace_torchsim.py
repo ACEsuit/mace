@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, Optional, Union
 
 import torch
 
+from mace.data.padding_tools import fake_atom_positions
 from mace.modules.extensions import PolarMACE
 from mace.tools import atomic_numbers_to_indices, utils
 
@@ -427,9 +428,9 @@ class MaceTorchSimModel(ModelInterface):
         self._buf_head.fill_(self._head_index)
         self._buf_head[:n_real_systems] = data_dict["head"]
 
-        pad_count = A - n_real_atoms
-        pad_pos = torch.zeros(pad_count, 3, device=self._device, dtype=self._dtype)
-        padded_positions = torch.cat([data_dict["positions"], pad_pos])
+        positions = data_dict["positions"]
+        pad_pos = fake_atom_positions(A - n_real_atoms, cell_scale, like=positions)
+        padded_positions = torch.cat([positions, pad_pos])
 
         padded: Dict[str, torch.Tensor] = {
             "positions": padded_positions,
@@ -721,10 +722,15 @@ class MaceTorchSimModel(ModelInterface):
                 "external_field",
                 "polarizability",
                 "polarizability_sh",
+                "displacement",
+                "virials",
             }
             per_atom_keys = {
                 "charges",
+                "charges_history",
                 "density_coefficients",
+                "fukui_functions",
+                "node_feats",
                 "spin_density",
                 "spin_charge_density",
                 "spins",

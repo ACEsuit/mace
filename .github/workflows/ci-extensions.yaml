@@ -206,13 +206,13 @@ jobs:
         with:
           python-version: "3.12"
           extras: dev, torchsim
-          # graph_longrange so the torchsim×polar tests run (they never did
-          # before: the old job did not install it and they skipped silently).
-          pip-packages: -r requirements/polar.txt
+          # graph_longrange and les so the torchsim×polar and ×les tests run
+          # (the torchsim×polar ones skipped silently before graph_longrange).
+          pip-packages: -r requirements/polar.txt -r requirements/les.txt
       - uses: ./.github/actions/run-tests
         with:
           tests: tests/extensions/torchsim
-          require-caps: torchsim,polar
+          require-caps: torchsim,polar,les
           allow-network: "true"
 
   schedulefree:
