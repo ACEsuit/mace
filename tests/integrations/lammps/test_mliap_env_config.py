@@ -16,7 +16,6 @@ treats everything else as false: `on`, `y` and `TRUE ` with a trailing space are
 all off, and none of that is visible at the call site.
 """
 
-import logging
 import sys
 
 import numpy as np
@@ -136,33 +135,26 @@ def test_a_non_integer_window_is_refused_at_construction(monkeypatch, var):
 # ---------------------------------------------------------------------------
 
 
-def test_the_timer_logs_when_it_is_enabled(caplog):
-    with caplog.at_level(logging.INFO):
-        with timer("probe", enabled=True):
-            pass
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_timer_prints_only_when_enabled(capsys, enabled):
+    """It prints rather than logs: LAMMPS's embedded Python leaves the root logger
+    at WARNING, which dropped every timer line."""
+    with timer("probe", enabled=enabled):
+        pass
 
-    assert any("Timer - probe" in record.message for record in caplog.records)
-
-
-def test_the_timer_says_nothing_when_it_is_not(caplog):
-    with caplog.at_level(logging.INFO):
-        with timer("probe", enabled=False):
-            pass
-
-    assert not any("Timer - probe" in record.message for record in caplog.records)
+    assert ("Timer - probe" in capsys.readouterr().out) is enabled
 
 
-def test_mace_time_reaches_the_timer(monkeypatch, caplog):
+def test_mace_time_reaches_the_timer(monkeypatch, capsys):
     """The flag and the timer, connected: `debug_time` is what the step passes as
     `enabled`."""
     monkeypatch.setenv("MACE_TIME", "1")
     config = MACELammpsConfig()
 
-    with caplog.at_level(logging.INFO):
-        with timer("step", enabled=config.debug_time):
-            pass
+    with timer("step", enabled=config.debug_time):
+        pass
 
-    assert any("Timer - step" in record.message for record in caplog.records)
+    assert "Timer - step" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
@@ -238,7 +230,6 @@ def test_a_non_kokkos_coupling_always_runs_on_cpu(unified):
 
     assert unified.device == torch.device("cpu")
 
-
 def test_kokkos_with_host_tensors_is_refused_by_default(unified):
     """The message names the variable that would allow it, which is the only
     reason this failure is actionable."""
@@ -254,7 +245,6 @@ def test_allow_cpu_lets_a_kokkos_run_proceed_on_the_host(monkeypatch):
 
     assert unified.device == torch.device("cpu")
 
-
 def test_force_cpu_skips_the_device_check_entirely(monkeypatch):
     """`MACE_FORCE_CPU` takes the non-kokkos branch, so the CPU tensors never
     reach the check that `MACE_ALLOW_CPU` guards."""
@@ -265,7 +255,6 @@ def test_force_cpu_skips_the_device_check_entirely(monkeypatch):
 
     assert unified.device == torch.device("cpu")
 
-
 def test_force_cpu_wins_over_allow_cpu_being_unset(monkeypatch):
     """The two are independent: forcing CPU does not require allowing it."""
     monkeypatch.setenv("MACE_FORCE_CPU", "yes")
@@ -275,3 +264,18 @@ def test_force_cpu_wins_over_allow_cpu_being_unset(monkeypatch):
     assert unified.config.allow_cpu is False
     unified._initialize_device(_KokkosData())  # pylint: disable=protected-access
     assert unified.device == torch.device("cpu")
+
+
+def test_a_saved_artifact_reads_the_environment_it_is_loaded_in(monkeypatch, tmp_path):
+    """`create_lammps_model --format=mliap` pickles the wrapper at export time and
+    LAMMPS unpickles it at run time without calling `__init__` again."""
+    artifact = tmp_path / "stub-mliap_lammps.pt"
+    monkeypatch.setenv("MACE_TIME", "true")
+    torch.save(LAMMPS_MLIAP_MACE(StubMACE(1)), artifact)
+
+    monkeypatch.delenv("MACE_TIME")
+    monkeypatch.setenv("MACE_PROFILE_START", "12")
+    loaded = torch.load(artifact, weights_only=False)
+
+    assert loaded.config.debug_time is False
+    assert loaded.config.profile_start_step == 12

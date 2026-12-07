@@ -12,6 +12,8 @@ import ase.io
 import numpy as np
 import pytest
 from ase.atoms import Atoms
+from ase.calculators.singlepoint import SinglePointCalculator
+from ase.constraints import FixAtoms
 
 from mace.data import utils as data_utils
 from mace.data.utils import (
@@ -285,6 +287,20 @@ def test_load_from_xyz_restores_keyspec(fit_xyz):
     assert keyspec.info_keys["energy"] == "energy"
     assert keyspec.arrays_keys["forces"] == "forces"
     assert keyspec.info_keys["stress"] == "stress"
+
+
+def test_load_from_xyz_keeps_forces_on_constrained_atoms(tmp_path):
+    """Reading --forces_key=forces must not zero the forces on fixed atoms."""
+    atoms = make_water()
+    forces = np.arange(9.0).reshape(3, 3) + 1
+    atoms.calc = SinglePointCalculator(atoms, energy=-1.0, forces=forces)
+    atoms.set_constraint(FixAtoms(indices=[0]))
+    path = tmp_path / "fixed.xyz"
+    ase.io.write(path, atoms)
+    keyspec = KeySpecification.from_defaults()
+    keyspec.update(arrays_keys={"forces": "forces"})
+    _, [config] = load_from_xyz(str(path), key_specification=keyspec)
+    assert np.array_equal(config.properties["forces"], forces)
 
 
 # ---------------------------------------------------------------------------

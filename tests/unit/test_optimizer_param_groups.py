@@ -17,12 +17,11 @@ import json
 import numpy as np
 import pytest
 import torch
+from e3nn import o3
 
 from mace import modules
 from mace.modules import interaction_classes
 from mace.tools.scripts_utils import get_optimizer, get_params_options
-from e3nn import o3  # isort: skip  (mace import must come first for torch.load)
-
 
 COMMON_MODEL_KWARGS = dict(
     r_max=4.0,
@@ -145,6 +144,14 @@ def test_trainable_bessel_weights_get_their_own_group() -> None:
         id(parameter) for parameter in radial_embedding_groups[0]["params"]
     }
     assert id(bessel_module.bessel_weights) in registered_parameter_ids
+
+
+def test_unknown_lr_params_factors_key_raises() -> None:
+    """A misspelled `--lr_params_factors` key fails instead of being ignored."""
+    args = _training_args()
+    args.lr_params_factors = json.dumps({"les_alpha_lr_factor": 0.1})
+    with pytest.raises(ValueError, match="les_alpha_lr_factor"):
+        get_params_options(args, build_scale_shift_mace())
 
 
 def test_unregistered_submodule_raises() -> None:
