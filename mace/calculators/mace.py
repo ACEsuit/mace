@@ -356,6 +356,14 @@ class MACECalculator(Calculator):
         self.z_table = utils.AtomicNumberTable(
             [int(z) for z in self.models[0].atomic_numbers]
         )
+        # Read each embedding feature from the key it was trained on, unless
+        # info_keys / arrays_keys (or their defaults) map it elsewhere.
+        embedding_keys = mace_data.update_keyspec_from_kwargs(
+            mace_data.KeySpecification(),
+            {"embedding_specs": getattr(self.models[0], "embedding_specs", None)},
+        )
+        self.info_keys = {**embedding_keys.info_keys, **self.info_keys}
+        self.arrays_keys = {**embedding_keys.arrays_keys, **self.arrays_keys}
         self.charges_key = charges_key
         # Only ScaleShiftMACE.forward takes the option. Overridden forwards
         # define their own energy terms and keep their own reductions.
@@ -690,6 +698,7 @@ class MACECalculator(Calculator):
                     num_atoms=pad_atoms,
                     num_edges=pad_edges,
                     r_max=self.r_max,
+                    graph_level_keys=self.info_keys,
                 )
             )
 

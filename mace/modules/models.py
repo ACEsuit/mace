@@ -344,6 +344,7 @@ class MACE(torch.nn.Module):
             node_feats += self.joint_embedding(
                 data["batch"],
                 embedding_features,
+                num_graphs,
             )
             if hasattr(self, "embedding_readout"):
                 embedding_node_energy = self.embedding_readout(
@@ -544,6 +545,7 @@ class ScaleShiftMACE(MACE):
             node_feats += self.joint_embedding(
                 data["batch"],
                 embedding_features,
+                num_graphs,
             )
             if hasattr(self, "embedding_readout"):
                 embedding_node_energy = torch.atleast_1d(

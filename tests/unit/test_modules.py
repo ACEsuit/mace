@@ -302,9 +302,7 @@ def test_compute_statistics(data_loader, atomic_energies):
     assert std[0] != std[1]
 
 
-def continuous_spec(per, **extra):
-    # per-graph features arrive as one scalar per graph
-    in_dim = 2 if per == "atom" else 1
+def continuous_spec(per, in_dim=2, **extra):
     return {"type": "continuous", "per": per, "in_dim": in_dim, "emb_dim": 4, **extra}
 
 
@@ -326,13 +324,13 @@ def test_generic_joint_embedding_depth(per, num_hidden_layers):
     assert linear_counts == {"deep": num_hidden_layers + 1, "default": 2}
 
     batch = torch.tensor([0, 0, 0, 1, 1])
-    feature_shape = (len(batch), 2) if per == "atom" else (2,)
+    feature_shape = (len(batch) if per == "atom" else 2, 2)
     features = {
         "deep": torch.randn(feature_shape),
         "default": torch.randn(feature_shape),
         "charge": torch.tensor([0.0, 2.0]),
     }
-    out = embedding(batch, features)
+    out = embedding(batch, features, num_graphs=2)
     assert out.shape == (len(batch), 8)
     out.square().sum().backward()
     for name, param in embedding.named_parameters():
@@ -343,7 +341,7 @@ def test_generic_joint_embedding_default_layout_unchanged():
     """Without num_hidden_layers the embedder is the original Linear-SiLU-Linear, weights included."""
     torch.manual_seed(0)
     embedding = GenericJointEmbedding(
-        base_dim=8, embedding_specs={"temp": continuous_spec("graph")}
+        base_dim=8, embedding_specs={"temp": continuous_spec("graph", in_dim=1)}
     )
     torch.manual_seed(0)
     original = torch.nn.Sequential(
@@ -357,21 +355,97 @@ def test_generic_joint_embedding_default_layout_unchanged():
         assert torch.equal(state[key], tensor), key
 
 
+CATEGORICAL_SPEC = {"type": "categorical", "per": "graph", "num_classes": 3, "emb_dim": 2}
+
+
 @pytest.mark.parametrize(
     "spec, match",
     [
-        (continuous_spec("graph", num_hidden_layers=-1), "non-negative integer, got -1"),
-        (continuous_spec("graph", num_hidden_layers=2.0), "non-negative integer, got 2.0"),
-        (continuous_spec("graph", num_hidden_layers="2"), "non-negative integer, got '2'"),
-        (continuous_spec("graph", num_hidden_layers=True), "non-negative integer, got True"),
-        (continuous_spec("graph", num_hidden_layers=None), "non-negative integer, got None"),
-        (
-            {"type": "categorical", "per": "graph", "num_classes": 3, "emb_dim": 2, "num_hidden_layers": 2},
-            "only applies to continuous features",
-        ),
+        (continuous_spec("graph", num_hidden_layers=-1), "num_hidden_layers .* >= 0, got -1"),
+        (continuous_spec("graph", num_hidden_layers=2.0), "num_hidden_layers .* >= 0, got 2.0"),
+        (continuous_spec("graph", num_hidden_layers="2"), "num_hidden_layers .* >= 0, got '2'"),
+        (continuous_spec("graph", num_hidden_layers=True), "num_hidden_layers .* >= 0, got True"),
+        (continuous_spec("graph", num_hidden_layers=None), "num_hidden_layers .* >= 0, got None"),
+        (continuous_spec("graph", in_dim=0), "in_dim .* >= 1, got 0"),
+        (continuous_spec("graph", emb_dim=0), "emb_dim .* >= 1, got 0"),
+        (continuous_spec("bond"), "per of feature feature must be atom or graph"),
+        (continuous_spec("graph", num_hidden_layer=2), r"\['num_hidden_layer'\] do not apply to continuous"),
+        (continuous_spec("graph", offset=1), r"\['offset'\] do not apply to continuous"),
+        ({**CATEGORICAL_SPEC, "num_hidden_layers": 2}, r"\['num_hidden_layers'\] do not apply to categorical"),
+        ({**CATEGORICAL_SPEC, "in_dim": 2}, "categorical feature feature takes in_dim 1"),
+        ({**CATEGORICAL_SPEC, "num_classes": 0}, "num_classes .* >= 1, got 0"),
+        ({"type": "continuous", "per": "atom", "emb_dim": 4}, r"missing \['in_dim'\]"),
+        ({"type": "ordinal", "per": "atom"}, "Unknown type 'ordinal'"),
     ],
 )
-def test_generic_joint_embedding_rejects_bad_num_hidden_layers(spec, match):
-    """Invalid or misplaced num_hidden_layers fails at construction."""
+def test_generic_joint_embedding_rejects_bad_specs(spec, match):
+    """Invalid, missing or misplaced spec keys fail at construction."""
     with pytest.raises(ValueError, match=match):
         GenericJointEmbedding(base_dim=8, embedding_specs={"feature": spec})
+
+
+@pytest.mark.parametrize(
+    "per, in_dim, values",
+    [
+        ("atom", 1, np.array([0.5, -1.0, 2.0])),
+        ("atom", 3, np.arange(9.0).reshape(3, 3)),
+        ("graph", 1, 0.5),
+        # extxyz parses temp=300 as an int
+        ("graph", 1, 300),
+        # as many values as water has atoms, so shape alone can't tell it per-graph
+        ("graph", 3, np.array([1.0, -2.0, 3.0])),
+        ("graph", 4, np.arange(4.0).reshape(2, 2)),
+    ],
+)
+def test_generic_joint_embedding_reads_features_of_any_in_dim(per, in_dim, values):
+    """Features loaded from atoms.info/arrays and batched embed exactly like hand-built [rows, in_dim] tensors."""
+    from ase.build import molecule
+
+    from mace.data import KeySpecification, config_from_atoms
+    from mace.data.utils import update_keyspec_from_kwargs
+
+    specs = {
+        "feature": continuous_spec(per, in_dim=in_dim),
+        "charge": {**CATEGORICAL_SPEC, "key": "charge_state"},
+    }
+    keyspec = update_keyspec_from_kwargs(
+        KeySpecification(), {"embedding_specs": specs}
+    )
+    graphs, expected = [], {"feature": [], "charge": []}
+    for graph_idx in range(2):
+        water = molecule("H2O")
+        feature = np.asarray(values) * (graph_idx + 1)
+        if per == "atom":
+            water.new_array("feature", feature)
+        else:
+            water.info["feature"] = feature.item() if feature.ndim == 0 else feature
+        water.info["charge_state"] = graph_idx + 1
+        config = config_from_atoms(water, key_specification=keyspec)
+        graphs.append(
+            AtomicData.from_config(config, z_table=AtomicNumberTable([1, 8]), cutoff=3.0)
+        )
+        expected["feature"].append(torch.tensor(feature).reshape(-1, in_dim))
+        expected["charge"].append(torch.tensor([graph_idx + 1.0]))
+    batch = next(iter(torch_geometric.dataloader.DataLoader(graphs, batch_size=2)))
+
+    torch.manual_seed(0)
+    embedding = GenericJointEmbedding(base_dim=8, embedding_specs=specs)
+    expected = {
+        name: torch.cat(rows).to(torch.get_default_dtype())
+        for name, rows in expected.items()
+    }
+    got = embedding(batch["batch"], {name: batch[name] for name in specs}, num_graphs=2)
+    assert torch.equal(got, embedding(batch["batch"], expected, num_graphs=2))
+    # per-graph values differ between the two graphs, so a misaligned row shows
+    assert not torch.equal(got[0], got[-1])
+
+
+@pytest.mark.parametrize("per, shape", [("atom", (5, 3)), ("graph", (3, 2)), ("graph", (2,))])
+def test_generic_joint_embedding_rejects_wrong_feature_count(per, shape):
+    """A feature with the wrong number of values per row fails instead of embedding misaligned rows."""
+    embedding = GenericJointEmbedding(
+        base_dim=8, embedding_specs={"feature": continuous_spec(per)}
+    )
+    batch = torch.tensor([0, 0, 0, 1, 1])
+    with pytest.raises(ValueError, match=f"feature feature needs 2 value\\(s\\) per {per}"):
+        embedding(batch, {"feature": torch.zeros(shape)}, num_graphs=2)

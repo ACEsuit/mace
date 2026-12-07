@@ -134,7 +134,7 @@ def _wide_oracle(terms, batch, dtype):
 
 
 class _ZeroJointEmbedding(torch.nn.Module):
-    def forward(self, batch, features):
+    def forward(self, batch, features, num_graphs):
         return features["extra"]
 
 

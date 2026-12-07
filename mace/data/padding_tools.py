@@ -1,3 +1,5 @@
+from typing import Iterable
+
 import torch
 
 from mace.tools import torch_geometric
@@ -25,9 +27,19 @@ _GRAPH_LEVEL_TENSOR_KEYS = {
 
 
 def build_fake_padding_graph(
-    reference_graph, num_atoms: int, num_edges: int, r_max: float
+    reference_graph,
+    num_atoms: int,
+    num_edges: int,
+    r_max: float,
+    graph_level_keys: Iterable[str] = (),
 ):
-    """Build a fake graph used to pad a batch to fixed atom/edge counts."""
+    """Build a fake graph used to pad a batch to fixed atom/edge counts.
+
+    graph_level_keys names further per-graph tensors (e.g. the atoms.info
+    properties the graph was built from) that keep their shape: a per-graph
+    vector is otherwise mistaken for a per-atom one when its length equals
+    the atom count.
+    """
     if num_atoms <= 0:
         raise ValueError("Padding graph requires at least one fake atom.")
 
@@ -67,6 +79,7 @@ def build_fake_padding_graph(
                 "unit_shifts",
             }
             or key in _GRAPH_LEVEL_TENSOR_KEYS
+            or key in graph_level_keys
             or not torch.is_tensor(value)
             or value.dim() == 0
         ):

@@ -408,6 +408,7 @@ class MACELES(ScaleShiftMACE):
             node_feats += self.joint_embedding(
                 data["batch"],
                 embedding_features,
+                num_graphs,
             )
             if hasattr(self, "embedding_readout"):
                 embedding_node_energy = self.embedding_readout(

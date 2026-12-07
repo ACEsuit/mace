@@ -27,11 +27,20 @@ def _copy_radial_weights(
 def _same_embedding_spec(spec: dict, other: dict) -> bool:
     """Whether two joint-embedding specs build the same embedder.
 
-    Specs written before num_hidden_layers existed omit it, so fill in its
-    default of 1 on both sides before comparing.
+    Optional keys count with their defaults (e.g. a foundation saved before
+    num_hidden_layers existed omits it), and the data key a feature is read
+    from does not change the embedder, so it is left out.
     """
-    defaults = {"num_hidden_layers": 1} if spec["type"] == "continuous" else {}
-    return {**defaults, **spec} == {**defaults, **other}
+    # mace.modules imports mace.tools, which imports this module
+    from mace.modules.embeddings import embedding_spec_with_defaults
+
+    def embedder_fields(spec: dict) -> dict:
+        spec = embedding_spec_with_defaults(spec)
+        return {name: value for name, value in spec.items() if name != "key"}
+
+    return spec["type"] == other.get("type") and (
+        embedder_fields(spec) == embedder_fields(other)
+    )
 
 
 def load_foundations_elements(
