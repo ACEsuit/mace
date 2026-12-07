@@ -29,15 +29,29 @@ class GenericJointEmbedding(nn.Module):
             E = spec["emb_dim"]
             use_bias = spec.get("use_bias", True)
             if spec["type"] == "categorical":
+                if "num_hidden_layers" in spec:
+                    raise ValueError(
+                        f"num_hidden_layers only applies to continuous features, "
+                        f"but categorical feature {name} sets it"
+                    )
                 self.embedders[name] = nn.Embedding(spec["num_classes"], E)
             elif spec["type"] == "continuous":
-                num_hidden = spec.get("num_hidden_layers", 1)
-                layers = []
-                d_in = spec["in_dim"]
-                for _ in range(num_hidden):
-                    layers += [nn.Linear(d_in, E, bias=use_bias), nn.SiLU()]
-                    d_in = E
-                layers.append(nn.Linear(d_in, E, bias=use_bias))
+                num_hidden_layers = spec.get("num_hidden_layers", 1)
+                # bool is an int subclass, but True is no layer count
+                if (
+                    isinstance(num_hidden_layers, bool)
+                    or not isinstance(num_hidden_layers, int)
+                    or num_hidden_layers < 0
+                ):
+                    raise ValueError(
+                        f"num_hidden_layers of feature {name} must be a "
+                        f"non-negative integer, got {num_hidden_layers!r}"
+                    )
+                # the default of 1 keeps the Linear-SiLU-Linear layout (and
+                # parameter names) of checkpoints that predate this option
+                layers = [nn.Linear(spec["in_dim"], E, bias=use_bias)]
+                for _ in range(num_hidden_layers):
+                    layers += [nn.SiLU(), nn.Linear(E, E, bias=use_bias)]
                 self.embedders[name] = nn.Sequential(*layers)
             else:
                 raise ValueError(f"Unknown type {spec['type']} for feature {name}")

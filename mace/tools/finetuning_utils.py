@@ -24,16 +24,14 @@ def _copy_radial_weights(
     getattr(dst, attr).data.copy_(getattr(src, attr).data)
 
 
-def _with_embedding_defaults(spec: dict) -> dict:
-    """Fill in optional embedding-spec keys so equivalent specs compare equal.
+def _same_embedding_spec(spec: dict, other: dict) -> bool:
+    """Whether two joint-embedding specs build the same embedder.
 
-    Foundation models saved before an optional key existed omit it, so a target
-    spec that sets it to the default would otherwise fail the equality check.
+    Specs written before num_hidden_layers existed omit it, so fill in its
+    default of 1 on both sides before comparing.
     """
-    spec = dict(spec)
-    if spec["type"] == "continuous":
-        spec.setdefault("num_hidden_layers", 1)
-    return spec
+    defaults = {"num_hidden_layers": 1} if spec["type"] == "continuous" else {}
+    return {**defaults, **spec} == {**defaults, **other}
 
 
 def load_foundations_elements(
@@ -106,10 +104,6 @@ def load_foundations_elements_default(
         model_specs = model.joint_embedding.specs
         foundation_embedding = getattr(model_foundations, "joint_embedding", None)
         foundation_specs = foundation_embedding.specs if foundation_embedding else {}
-        foundation_specs_full = {
-            name: _with_embedding_defaults(spec)
-            for name, spec in foundation_specs.items()
-        }
 
         foundation_head_start = 0
         foundation_head_slices = {}
@@ -136,11 +130,10 @@ def load_foundations_elements_default(
                 head_start += dim
             for spec_name, spec in model_specs.items():
 
-                # embedding spec is the same as that in foundation model (ideal),
-                # once optional keys are filled in with their defaults
-                matches = foundation_specs_full.get(
-                    spec_name
-                ) == _with_embedding_defaults(spec)
+                # embedding spec is the same as that in foundation model (ideal)
+                matches = _same_embedding_spec(
+                    spec, foundation_specs.get(spec_name, {})
+                )
                 submodule = model.joint_embedding.embedders[spec_name]
                 model_params = dict(submodule.named_parameters())
 
