@@ -46,26 +46,27 @@ from .utils import (
 
 
 def _resolve_apply_cutoff(
-    apply_cutoff: Optional[bool], *interaction_classes: Type[InteractionBlock]
+    apply_cutoff: Optional[bool],
+    interaction_cls_first: Type[InteractionBlock],
+    interaction_cls: Type[InteractionBlock],
+    num_interactions: int,
 ) -> bool:
-    """Pick whether the radial basis carries the cutoff envelope.
+    """Whether the radial basis carries the cutoff envelope.
 
-    The nonlinear and attention residual blocks feed node features into their
-    radial MLPs, which therefore do not vanish at r_max when only the basis is
-    enveloped, so the energy would step as a neighbour crosses r_max. For them,
-    the default (`None`) defers the envelope to the block, which applies it to
-    the MLP outputs. An explicit value is kept, so a model rebuilt from its
-    stored config (`extract_config_mace_model`) matches the one that was trained.
+    The nonlinear and attention residual blocks feed node information into their
+    radial MLPs, so with the envelope only in the basis the energy steps as a
+    neighbour crosses r_max. By default (`None`) they get the bare basis and apply
+    the envelope to the MLP outputs. An explicit value is kept, so a model rebuilt
+    from its stored config (`extract_config_mace_model`) matches the trained one.
     """
     if apply_cutoff is not None:
         return apply_cutoff
+    built = [interaction_cls_first] + [interaction_cls] * (num_interactions - 1)
     deferred_cutoff_blocks = (
         RealAgnosticResidualNonLinearInteractionBlock,
         RealAgnosticAttResidualInteractionBlock,
     )
-    return not any(
-        issubclass(cls, deferred_cutoff_blocks) for cls in interaction_classes
-    )
+    return not any(issubclass(cls, deferred_cutoff_blocks) for cls in built)
 
 
 @compile_mode("script")
@@ -124,7 +125,7 @@ class MACE(torch.nn.Module):
             correlation = [correlation] * num_interactions
         self.lammps_mliap = lammps_mliap
         self.apply_cutoff = _resolve_apply_cutoff(
-            apply_cutoff, interaction_cls, interaction_cls_first
+            apply_cutoff, interaction_cls_first, interaction_cls, num_interactions
         )
         self.edge_irreps = edge_irreps
         self.use_reduced_cg = use_reduced_cg
@@ -733,7 +734,7 @@ class AtomicDipolesMACE(torch.nn.Module):
         )
         assert atomic_energies is None
         self.apply_cutoff = _resolve_apply_cutoff(
-            apply_cutoff, interaction_cls, interaction_cls_first
+            apply_cutoff, interaction_cls_first, interaction_cls, num_interactions
         )
 
         # Embedding
@@ -996,7 +997,7 @@ class AtomicDielectricMACE(torch.nn.Module):
             heads = ["Default"]
         self.heads = heads
         self.apply_cutoff = _resolve_apply_cutoff(
-            apply_cutoff, interaction_cls, interaction_cls_first
+            apply_cutoff, interaction_cls_first, interaction_cls, num_interactions
         )
 
         # Embedding
@@ -1305,7 +1306,7 @@ class EnergyDipolesMACE(torch.nn.Module):
             "num_interactions", torch.tensor(num_interactions, dtype=torch.int64)
         )
         self.apply_cutoff = _resolve_apply_cutoff(
-            apply_cutoff, interaction_cls, interaction_cls_first
+            apply_cutoff, interaction_cls_first, interaction_cls, num_interactions
         )
         # Embedding
         node_attr_irreps = o3.Irreps([(num_elements, (0, 1))])
