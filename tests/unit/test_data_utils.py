@@ -111,9 +111,16 @@ def test_config_from_atoms_requires_embedding_features(spec, present, match):
     """A structure without a custom-named embedding feature fails at loading; known properties keep their defaults."""
     keyspec = update_keyspec_from_kwargs(
         KeySpecification(),
-        {"embedding_specs": {"field": spec, "total_charge": {"per": "graph"}}},
+        {
+            "embedding_specs": {
+                "field": spec,
+                "total_charge": {"per": "graph"},
+                "fermi_level": {"per": "graph"},
+            }
+        },
     )
-    # total_charge has a documented AtomicData default of 0, so it may be absent
+    # AtomicData.from_config defaults total_charge and fermi_level to 0, so they may be absent
+    assert keyspec.required_keys == {"field"}
     atoms = make_water(config_type="solvated")
     if present:
         atoms.info["field"] = [1.0, 2.0]

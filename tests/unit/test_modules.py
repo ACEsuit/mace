@@ -376,9 +376,10 @@ CATEGORICAL_SPEC = {"type": "categorical", "per": "graph", "num_classes": 3, "em
         ({**CATEGORICAL_SPEC, "num_classes": 0}, "num_classes .* >= 1, got 0"),
         ({"type": "continuous", "per": "atom", "emb_dim": 4}, r"missing \['in_dim'\]"),
         ({"type": "ordinal", "per": "atom"}, "Unknown type 'ordinal'"),
-        (continuous_spec("graph", use_bias="false"), "use_bias .* must be a bool, got 'false'"),
-        (continuous_spec("graph", use_bias=0), "use_bias .* must be a bool, got 0"),
+        (continuous_spec("graph", use_bias="false"), "use_bias .* must be a bool or 0/1, got 'false'"),
+        (continuous_spec("graph", use_bias=2), "use_bias .* must be a bool or 0/1, got 2"),
         ({**CATEGORICAL_SPEC, "offset": 1.5}, "offset .* must be an integer, got 1.5"),
+        ({**CATEGORICAL_SPEC, "offset": "1"}, "offset .* must be an integer, got '1'"),
         ({**CATEGORICAL_SPEC, "offset": True}, "offset .* must be an integer, got True"),
         ({**CATEGORICAL_SPEC, "key": 3}, "key .* must be a string, got 3"),
     ],
@@ -387,6 +388,26 @@ def test_generic_joint_embedding_rejects_bad_specs(spec, match):
     """Invalid, missing or misplaced spec keys fail at construction."""
     with pytest.raises(ValueError, match=match):
         GenericJointEmbedding(base_dim=8, embedding_specs={"feature": spec})
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        continuous_spec("graph", use_bias=0, num_hidden_layers=np.int64(2)),
+        continuous_spec("atom", in_dim=np.int32(3), use_bias=1),
+        {**CATEGORICAL_SPEC, "num_classes": np.int64(3), "offset": np.int64(-1)},
+    ],
+)
+def test_generic_joint_embedding_accepts_integral_spec_values(spec):
+    """0/1 bias flags of older configs and numpy integers build a working embedder."""
+    embedding = GenericJointEmbedding(base_dim=8, embedding_specs={"feature": spec})
+    if "use_bias" in spec:
+        linears = [layer for layer in embedding.embedders["feature"] if isinstance(layer, torch.nn.Linear)]
+        assert {layer.bias is not None for layer in linears} == {bool(spec["use_bias"])}
+    num_rows = 2 if spec["per"] == "graph" else 3
+    # ones: class 1 shifted by offset -1 is class 0
+    features = {"feature": torch.ones(num_rows, spec.get("in_dim", 1))}
+    assert embedding(torch.tensor([0, 0, 1]), features, 2).shape == (3, 8)
 
 
 @pytest.mark.parametrize(

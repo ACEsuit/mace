@@ -16,6 +16,8 @@ import numpy as np
 
 from mace.tools import AtomicNumberTable, DefaultKeys
 
+from .atomic_data import keys_with_defaults
+
 Positions = np.ndarray  # [..., 3]
 Cell = np.ndarray  # [3,3]
 Pbc = tuple  # (3,)
@@ -29,7 +31,7 @@ class KeySpecification:
     info_keys: Dict[str, str] = field(default_factory=dict)
     arrays_keys: Dict[str, str] = field(default_factory=dict)
     # properties every structure must carry: the embedding features that, unlike
-    # known properties such as total_charge, AtomicData has no default for
+    # total_charge or fermi_level, AtomicData.from_config has no default for
     required_keys: Set[str] = field(default_factory=set)
 
     def update(
@@ -76,7 +78,6 @@ def update_keyspec_from_kwargs(
 
     # automagically add properties for embeddings
     if keydict.get("embedding_specs") is not None:
-        known_properties = {key[:-4] for key in infos + arrays}
         for embed_name, embed_spec in keydict["embedding_specs"].items():
             key = embed_spec.get("key", embed_name)
             if embed_spec["per"] == "atom":
@@ -87,7 +88,7 @@ def update_keyspec_from_kwargs(
                 raise ValueError(
                     f"Unsupported embedding_specs per {embed_spec['per']} for {embed_name}"
                 )
-            if embed_name not in known_properties:
+            if embed_name not in keys_with_defaults():
                 keyspec.required_keys.add(embed_name)
 
     keyspec.update(info_keys=info_keys, arrays_keys=arrays_keys)

@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import TYPE_CHECKING, Optional, Sequence
+from functools import lru_cache
+from typing import TYPE_CHECKING, FrozenSet, Optional, Sequence
 
+import numpy as np
 import torch.utils.data
 
 from mace.tools import (
@@ -490,6 +492,24 @@ class AtomicData(torch_geometric.data.Data):
             cls_kwargs[k] = tv
 
         return cls(**cls_kwargs)
+
+
+@lru_cache(maxsize=None)
+def keys_with_defaults() -> FrozenSet[str]:
+    """The keys AtomicData.from_config sets for a structure without any
+    properties: a batch holds them whether a structure provides them or not."""
+    from .utils import Configuration  # pylint: disable=import-outside-toplevel
+
+    bare_config = Configuration(
+        atomic_numbers=np.array([1]),
+        positions=np.zeros((1, 3)),
+        properties={},
+        property_weights={},
+    )
+    data = AtomicData.from_config(
+        bare_config, z_table=AtomicNumberTable([1]), cutoff=1.0
+    )
+    return frozenset(data.keys)
 
 
 def get_data_loader(

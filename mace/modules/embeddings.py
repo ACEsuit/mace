@@ -1,3 +1,4 @@
+import numbers
 from typing import Any, Dict, Optional
 
 import torch
@@ -25,6 +26,11 @@ _MIN_SPEC_INTS = {
 }
 
 
+def _is_integer(value: Any) -> bool:
+    # numpy integers count; bool is an Integral too, but True is no count or shift
+    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
+
+
 def embedding_spec_with_defaults(spec: Dict[str, Any]) -> Dict[str, Any]:
     """Return a feature spec with every optional key of its type filled in."""
     return {**_SPEC_DEFAULTS[spec["type"]], **spec}
@@ -50,8 +56,7 @@ def validate_embedding_spec(name: str, spec: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError(f"per of feature {name} must be atom or graph")
     for key, minimum in _MIN_SPEC_INTS.items():
         value = spec.get(key, minimum)
-        # bool is an int subclass, but True is no count
-        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        if not _is_integer(value) or value < minimum:
             raise ValueError(
                 f"{key} of feature {name} must be an integer >= {minimum}, "
                 f"got {value!r}"
@@ -60,8 +65,13 @@ def validate_embedding_spec(name: str, spec: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError(f"categorical feature {name} takes in_dim 1")
     # a JSON/YAML "false" or 1.5 would otherwise pass as a truthy flag or a shift
     for key, valid, expected in (
-        ("use_bias", lambda value: isinstance(value, bool), "a bool"),
-        ("offset", lambda value: type(value) is int, "an integer"),
+        (
+            "use_bias",
+            lambda value: isinstance(value, bool)
+            or (_is_integer(value) and value in (0, 1)),
+            "a bool or 0/1",
+        ),
+        ("offset", _is_integer, "an integer"),
         ("key", lambda value: isinstance(value, str), "a string"),
     ):
         if key in spec and not valid(spec[key]):
