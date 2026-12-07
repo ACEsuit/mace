@@ -1204,7 +1204,8 @@ def run(args) -> None:
             logging.info(f"Loaded Stage one model from epoch {epoch} for evaluation")
 
         def save_model() -> None:
-            # Save entire model
+            # Save entire model. Run through run_on_root_rank, so warnings use
+            # stacklevel=1 to point here rather than into mace/tools/utils.py.
             if swa_eval:
                 model_path = Path(args.checkpoints_dir) / (tag + "_stagetwo.model")
             else:
@@ -1237,7 +1238,7 @@ def run(args) -> None:
                 # Outside the try: under -W error this warning is an
                 # exception, and the handler below reports anything it catches
                 # as a compile failure, which would lose the artifact.
-                deprecation.warn("lammps.compiled_side_artifact")
+                deprecation.warn("lammps.compiled_side_artifact", stacklevel=1)
                 try:
                     path_complied = Path(args.model_dir) / (
                         args.name + "_stagetwo_compiled.model"
@@ -1259,7 +1260,7 @@ def run(args) -> None:
                 # Outside the try: under -W error this warning is an
                 # exception, and the handler below reports anything it catches
                 # as a compile failure, which would lose the artifact.
-                deprecation.warn("lammps.compiled_side_artifact")
+                deprecation.warn("lammps.compiled_side_artifact", stacklevel=1)
                 try:
                     path_complied = Path(args.model_dir) / (
                         args.name + "_compiled.model"
