@@ -162,11 +162,15 @@ def test_a_different_seed_selects_differently(tmp_path, pool):
 # ---------------------------------------------------------------------------
 
 
-def test_a_local_checkpoint_is_used_for_the_descriptors(tmp_path, pool, model):
+@pytest.mark.parametrize("output_name", ["out.xyz", "pt.xyz"])
+def test_a_local_checkpoint_is_used_for_the_descriptors(
+    tmp_path, pool, model, output_name
+):
     """`--model` pointing at a file, rather than the "small" default that would
     reach for the network. The descriptors of the whole pool and of the selection
-    are saved next to the output, none in the working directory."""
-    output = tmp_path / "nested" / "out.xyz"
+    are saved next to the output, none in the working directory, and stay apart
+    when the output shares the pool's name."""
+    output = tmp_path / "nested" / output_name
     output.parent.mkdir()
     select(
         tmp_path,
@@ -178,13 +182,13 @@ def test_a_local_checkpoint_is_used_for_the_descriptors(tmp_path, pool, model):
         output=output,
     )
 
-    pool_descriptors = output.parent / "pt_descriptors.npy"
+    pool_descriptors = output.parent / f"{output.stem}_pool_descriptors.npy"
     assert pool_descriptors.exists(), "the model was never asked for descriptors"
     assert len(np.load(pool_descriptors, allow_pickle=True)) == 8
-    selected = np.load(output.parent / "out_descriptors.npy", allow_pickle=True)
+    selected = np.load(output.parent / f"{output.stem}_descriptors.npy", allow_pickle=True)
     assert len(selected) == 3
     assert list(tmp_path.glob("*.npy")) == []
-    assert len(read_selection(output.parent)) == 3
+    assert len(read_selection(output.parent, output_name)) == 3
 
 
 def test_a_model_path_that_does_not_exist_is_refused(tmp_path, pool):
@@ -221,7 +225,7 @@ def test_the_descriptors_follow_the_requested_dtype(tmp_path, pool, model, dtype
         default_dtype=dtype,
     )
 
-    saved = np.load(tmp_path / "pt_descriptors.npy", allow_pickle=True)
+    saved = np.load(tmp_path / "out_pool_descriptors.npy", allow_pickle=True)
     first = saved[0]
     array = first[sorted(first)[0]] if isinstance(first, dict) else first
 

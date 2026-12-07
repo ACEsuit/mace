@@ -530,10 +530,13 @@ def select_samples(
             f"filename '{settings.output}' does no have "
             "suffix compatible with extxyz format"
         )
-    # Next to the output, and kept on the atoms for the selection's own file below
-    pool_path = Path(settings.output).parent / Path(settings.configs_pt).name
+    # <output>_pool_descriptors.npy holds the whole filtered pool and
+    # <output>_descriptors.npy the selection, so the two names never collide.
+    # The first save keeps the descriptors on the atoms for the second.
+    output = Path(settings.output)
+    pool_path = output.parent / f"{output.stem}_pool{output.suffix}"
     _maybe_save_descriptors(filtered_pt_atoms, pool_path, delete=False)
-    _maybe_save_descriptors(subsampled_atoms, settings.output)
+    _maybe_save_descriptors(subsampled_atoms, output)
 
     _write_metadata(
         subsampled_atoms,
@@ -554,7 +557,6 @@ def select_samples(
     logging.info("Saving a combined XYZ file")
     atoms_fps_pt_ft = subsampled_atoms + atoms_list_ft
 
-    output = Path(settings.output)
     ase.io.write(
         output.parent / (output.stem + "_combined" + output.suffix),
         atoms_fps_pt_ft,

@@ -382,8 +382,8 @@ def run_selection(cwd, **flags):
     ``cwd`` is not optional: the selection CLI used to write a
     ``<pool>_descriptors.npy`` cache **next to wherever it was started**, so a
     test run from the checkout left a stray array in the repository root. It now
-    writes next to its output, and the scratch directory keeps a regression from
-    littering the checkout again.
+    writes ``<output>_pool_descriptors.npy`` next to its output, and the scratch
+    directory keeps a regression from littering the checkout again.
     """
     params = {"device": "cpu", "default_dtype": "float64"}
     params.update(flags)
