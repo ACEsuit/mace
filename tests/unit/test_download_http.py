@@ -1,6 +1,8 @@
 """Exercise the real checkpoint downloader with offline HTTP responses."""
 
 import io
+import os
+import stat
 import threading
 from email.message import Message
 from pathlib import Path
@@ -100,7 +102,7 @@ def test_loader_retries_html_then_reuses_successful_cache(
 def test_binary_download_preserves_bytes_headers_timeout_and_progress(
     tmp_path, monkeypatch, capsys, content_type
 ):
-    """Valid downloads still publish exact bytes and report progress."""
+    """Valid downloads publish exact bytes with umask permissions and report progress."""
     body = b"checkpoint bytes"
     response = Response(body, content_type)
     urlopen = Mock(return_value=response)
@@ -108,11 +110,16 @@ def test_binary_download_preserves_bytes_headers_timeout_and_progress(
     destination = tmp_path / "model.model"
     url = "https://github.com/example/models/blob/main/model.model?raw=true"
 
-    path, info = fm._urlretrieve_with_timeout(url, str(destination), timeout=17)
+    umask = os.umask(0o022)  # group- and world-readable, as for a shared cache
+    try:
+        path, info = fm._urlretrieve_with_timeout(url, str(destination), timeout=17)
+    finally:
+        os.umask(umask)
 
     assert path == str(destination)
     assert info is response.headers
     assert destination.read_bytes() == body
+    assert stat.S_IMODE(destination.stat().st_mode) == 0o644
     assert list(tmp_path.iterdir()) == [destination]
     assert response.closed
     urlopen.assert_called_once_with(

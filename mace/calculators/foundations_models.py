@@ -1,7 +1,7 @@
 import os
-import tempfile
 import urllib.parse
 import urllib.request
+import uuid
 import warnings
 from pathlib import Path
 from typing import Any, Literal, Optional, Union, overload
@@ -62,10 +62,8 @@ def _urlretrieve_with_timeout(url, filename, timeout=_DOWNLOAD_TIMEOUT):
     The sibling is unique per call, so concurrent downloads of the same file,
     e.g. by every rank of a distributed run, do not write into each other.
     """
-    fd, tmp = tempfile.mkstemp(
-        dir=os.path.dirname(filename), prefix=os.path.basename(filename), suffix=".part"
-    )
-    os.close(fd)
+    # Not mkstemp, whose 0600 mode the published file would keep
+    tmp = f"{filename}.{uuid.uuid4().hex}.part"
     success = False
     try:
         with urllib.request.urlopen(
