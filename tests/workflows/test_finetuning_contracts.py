@@ -379,10 +379,11 @@ def test_pseudolabel_replay_accepts_a_replay_set_with_no_labels_at_all(
 def run_selection(cwd, **flags):
     """Drive ``mace_finetuning_select``, from a scratch directory.
 
-    ``cwd`` is not optional and is not cosmetic: the selection CLI writes a
-    ``<pool>_descriptors.npy`` cache **next to wherever it was started**, not
-    next to its output, so a test run from the checkout leaves a stray array
-    in the repository root. Discovered by finding one there.
+    ``cwd`` is not optional: the selection CLI used to write a
+    ``<pool>_descriptors.npy`` cache **next to wherever it was started**, so a
+    test run from the checkout left a stray array in the repository root. It now
+    writes next to its output, and the scratch directory keeps a regression from
+    littering the checkout again.
     """
     params = {"device": "cpu", "default_dtype": "float64"}
     params.update(flags)

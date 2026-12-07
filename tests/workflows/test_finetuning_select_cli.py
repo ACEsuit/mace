@@ -164,12 +164,27 @@ def test_a_different_seed_selects_differently(tmp_path, pool):
 
 def test_a_local_checkpoint_is_used_for_the_descriptors(tmp_path, pool, model):
     """`--model` pointing at a file, rather than the "small" default that would
-    reach for the network."""
-    select(tmp_path, pool, num_samples=3, subselect="fps", model=model, device="cpu")
+    reach for the network. The descriptors of the whole pool and of the selection
+    are saved next to the output, none in the working directory."""
+    output = tmp_path / "nested" / "out.xyz"
+    output.parent.mkdir()
+    select(
+        tmp_path,
+        pool,
+        num_samples=3,
+        subselect="fps",
+        model=model,
+        device="cpu",
+        output=output,
+    )
 
-    descriptors = tmp_path / "pt_descriptors.npy"
-    assert descriptors.exists(), "the model was never asked for descriptors"
-    assert len(read_selection(tmp_path)) == 3
+    pool_descriptors = output.parent / "pt_descriptors.npy"
+    assert pool_descriptors.exists(), "the model was never asked for descriptors"
+    assert len(np.load(pool_descriptors, allow_pickle=True)) == 8
+    selected = np.load(output.parent / "out_descriptors.npy", allow_pickle=True)
+    assert len(selected) == 3
+    assert list(tmp_path.glob("*.npy")) == []
+    assert len(read_selection(output.parent)) == 3
 
 
 def test_a_model_path_that_does_not_exist_is_refused(tmp_path, pool):

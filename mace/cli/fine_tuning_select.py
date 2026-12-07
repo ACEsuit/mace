@@ -399,7 +399,7 @@ def _load_descriptors(
 
 def _maybe_save_descriptors(
     atoms: List[ase.Atoms],
-    output_path: str,
+    output_path: str | Path,
     delete: bool = True,
 ) -> None:
     """
@@ -530,8 +530,9 @@ def select_samples(
             f"filename '{settings.output}' does no have "
             "suffix compatible with extxyz format"
         )
-    output_path = Path(settings.configs_pt).name
-    _maybe_save_descriptors(filtered_pt_atoms, output_path, True)
+    # Next to the output, and kept on the atoms for the selection's own file below
+    pool_path = Path(settings.output).parent / Path(settings.configs_pt).name
+    _maybe_save_descriptors(filtered_pt_atoms, pool_path, delete=False)
     _maybe_save_descriptors(subsampled_atoms, settings.output)
 
     _write_metadata(
