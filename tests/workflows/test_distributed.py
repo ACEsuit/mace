@@ -14,6 +14,7 @@ import subprocess
 import sys
 
 import ase.io
+import pytest
 
 from tests.helpers import REPO_ROOT, base_mace_params, run_train
 
@@ -40,8 +41,10 @@ class _Run:
     summary = {}
 
 
-def init(**_):
+def init(project=None, **_):
     global run
+    if project == "unreachable":
+        raise ConnectionError("wandb is unreachable")
     run = _Run()
     _record("init")
 
@@ -141,3 +144,21 @@ def test_run_train_distributed_cpu(tmp_path, fitting_configs):
     assert len(plots) == 2
     assert any(p.name.endswith("_stage_one.png") for p in plots)
     assert any(p.name.endswith("_stage_two.png") for p in plots)
+
+
+@pytest.mark.parametrize("failure", ["model_save", "wandb_init"])
+def test_a_failure_on_rank_zero_stops_every_rank(tmp_path, fitting_configs, failure):
+    """Rank 1 raises rank 0's error instead of waiting in the next collective."""
+    if failure == "model_save":
+        # a file where the model directory should be, so rank 0 cannot create it
+        model_dir = tmp_path / "model_dir"
+        model_dir.write_text("")
+        overrides, error = {"model_dir": str(model_dir)}, "FileExistsError"
+    else:
+        overrides, error = {"wandb_project": "unreachable"}, "ConnectionError"
+    outputs = _train_on_two_ranks(tmp_path, fitting_configs, **overrides)
+
+    for rank, (proc, out) in enumerate(outputs):
+        assert proc.returncode != 0, f"rank {rank} succeeded\n{out[-4000:]}"
+    assert error in outputs[0][1], outputs[0][1][-4000:]
+    assert f"rank 0 failed: {error}" in outputs[1][1], outputs[1][1][-4000:]

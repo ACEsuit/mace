@@ -1194,7 +1194,7 @@ def run(args) -> None:
         else:
             logging.info(f"Loaded Stage one model from epoch {epoch} for evaluation")
 
-        if rank == 0:
+        def save_model() -> None:
             # Save entire model
             if swa_eval:
                 model_path = Path(args.checkpoints_dir) / (tag + "_stagetwo.model")
@@ -1268,6 +1268,8 @@ def run(args) -> None:
                         f"was not written: {e}"
                     )
 
+        # The other ranks raise rank 0's error instead of waiting in the evaluation
+        run_on_root_rank(save_model)
         logging.info("Computing metrics for training, validation, and test sets")
         for param in model.parameters():
             param.requires_grad = False

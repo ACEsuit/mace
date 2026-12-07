@@ -69,7 +69,7 @@ def _train(directory, rank=0, distributed=False):
     return epochs
 
 
-def _train_on_rank(rank, init_method, directory):
+def _train_on_rank(rank, init_method, directory, fail_save=False):
     torch.distributed.init_process_group(
         "gloo",
         init_method=init_method,
@@ -78,6 +78,15 @@ def _train_on_rank(rank, init_method, directory):
         timeout=timedelta(seconds=20),
     )
     try:
+        if fail_save:
+            # rank 1 raises rank 0's error instead of timing out in the epoch broadcast
+            save = mock.Mock(side_effect=OSError("disk full"))
+            with mock.patch.object(CheckpointHandler, "save", save), pytest.raises(
+                (OSError, RuntimeError), match="disk full"
+            ):
+                _train(directory, rank, distributed=True)
+            assert save.call_count == (rank == 0)
+            return
         epochs = _train(directory, rank, distributed=True)
         assert epochs == EXPECTED_EPOCHS, f"rank {rank} trained epochs {epochs}"
     finally:
@@ -104,3 +113,12 @@ def test_patience_moves_every_rank_into_stage_two_and_out_early(tmp_path, distri
     # Only rank 0 writes the metrics file, so the pre-training evaluation is logged once
     metrics = (tmp_path / "run.txt").read_text(encoding="utf-8").splitlines()
     assert sum('"epoch": null' in line for line in metrics) == 1, metrics
+
+
+def test_a_failed_checkpoint_save_on_rank_zero_stops_every_rank(tmp_path):
+    """A checkpoint save that raises on rank 0 raises on every rank."""
+    mp.spawn(
+        _train_on_rank,
+        args=((tmp_path / "rendezvous").as_uri(), str(tmp_path), True),
+        nprocs=2,
+    )

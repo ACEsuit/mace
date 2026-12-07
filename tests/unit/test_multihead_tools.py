@@ -606,7 +606,7 @@ def test_the_replay_configs_are_tagged_as_the_pretraining_head(tmp_path, monkeyp
     assert {atoms.info["pretrained"] for atoms in written} == {True}
 
 
-def _replay_on_rank(rank, init_method, work_dir, num_samples):
+def _replay_on_rank(rank, init_method, work_dir, case):
     """Assemble the replay data on one rank of a 2-rank group, recording its writes."""
     torch.distributed.init_process_group(
         "gloo",
@@ -617,8 +617,11 @@ def _replay_on_rank(rank, init_method, work_dir, num_samples):
     )
     try:
         os.chdir(work_dir)
+        # 200 samples are more than the cache holds
+        num_samples = 200 if case == "selection_fails" else 100
         args = parse_minimal_args(["--num_samples_pt", str(num_samples)])
-        args.work_dir = work_dir
+        # rank 0 cannot write the valid indices into a missing directory
+        args.work_dir = f"{work_dir}/missing" if case == "indices_fail" else work_dir
         head_config_pt = prepare_pt_head(
             args, args.key_specification, foundation_model_num_neighbours=8.0
         )
@@ -634,11 +637,15 @@ def _replay_on_rank(rank, init_method, work_dir, num_samples):
             return real_open(file, mode, *args, **kwargs)
 
         with mock.patch.object(builtins, "open", slow_recording_open):
-            if num_samples > 110:
+            if case != "selects":
                 # every rank fails with rank 0's error instead of timing out
                 with pytest.raises(RuntimeError) as exc_info:
                     assemble_replay_data("mp", args, config, tag="tagged")
-                assert "Requested more samples" in str(exc_info.value.__cause__)
+                expected = {
+                    "selection_fails": "Requested more samples",
+                    "indices_fail": "No such file or directory",
+                }[case]
+                assert expected in str(exc_info.value.__cause__)
                 return
             collections = assemble_replay_data("mp", args, config, tag="tagged")
     finally:
@@ -651,14 +658,14 @@ def _replay_on_rank(rank, init_method, work_dir, num_samples):
     assert (len(collections.train), len(collections.valid)) == (90, 10)
 
 
-@pytest.mark.parametrize("num_samples", [100, 200], ids=["selects", "fails"])
+@pytest.mark.parametrize("case", ["selects", "selection_fails", "indices_fail"])
 def test_replay_data_is_selected_on_rank_zero_and_read_by_all(
-    tmp_path, monkeypatch, num_samples
+    tmp_path, monkeypatch, case
 ):
     """Only rank 0 writes the replay selection and valid indices; the others read it or share its error."""
     _seed_replay_cache(tmp_path, monkeypatch, count=110)
     mp.spawn(
         _replay_on_rank,
-        args=((tmp_path / "rendezvous").as_uri(), str(tmp_path), num_samples),
+        args=((tmp_path / "rendezvous").as_uri(), str(tmp_path), case),
         nprocs=2,
     )
