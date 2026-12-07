@@ -224,6 +224,10 @@ def run(args) -> None:
                 f"Using foundation model {args.foundation_model} as initial checkpoint."
             )
         args.r_max = model_foundation.r_max.item()
+        if args.apply_cutoff is None:
+            # models built from args (MDP fine-tuning) must place the envelope like
+            # the foundation, whose checkpoint may predate storing apply_cutoff (True)
+            args.apply_cutoff = getattr(model_foundation, "apply_cutoff", True)
         inherited_magnetic_args = inherit_magnetic_hyperparameters_from_foundation(
             args, model_foundation
         )

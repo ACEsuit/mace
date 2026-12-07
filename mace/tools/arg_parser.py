@@ -183,7 +183,7 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--apply_cutoff",
-        help="apply cutoff to the radial basis before MLP (default: per interaction)",
+        help="apply cutoff to the radial basis before MLP (default: as in --foundation_model, else False for the nonlinear and attention residual interactions and True otherwise)",
         type=str2bool,
         default=None,
     )
