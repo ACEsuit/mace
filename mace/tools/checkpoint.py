@@ -168,13 +168,22 @@ class CheckpointIO:
             swa=swa,
         )
 
+    def _checkpoint_infos(self) -> List[CheckpointPathInfo]:
+        """Every checkpoint with this tag, of either stage."""
+        return [
+            info
+            for info in map(self._parse_checkpoint_path, self._list_file_paths())
+            if info and info.tag == self.tag
+        ]
+
+    def has_checkpoint(self) -> bool:
+        return bool(self._checkpoint_infos())
+
     def _get_latest_checkpoint_path(self, swa) -> Optional[str]:
         """The latest stage-two (``swa``) or stage-one checkpoint, or None if
         there is none of that kind."""
         checkpoint_infos = [
-            info
-            for info in map(self._parse_checkpoint_path, self._list_file_paths())
-            if info and info.tag == self.tag and info.swa == bool(swa)
+            info for info in self._checkpoint_infos() if info.swa == bool(swa)
         ]
         if not checkpoint_infos:
             stage = "stage-two" if swa else "stage-one"
@@ -233,6 +242,10 @@ class CheckpointHandler:
     ) -> None:
         checkpoint = self.builder.create_checkpoint(state)
         self.io.save(checkpoint, epochs, keep_last)
+
+    def has_checkpoint(self) -> bool:
+        """Whether a checkpoint with this tag exists, of either stage."""
+        return self.io.has_checkpoint()
 
     def load_latest(
         self,

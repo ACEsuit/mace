@@ -328,16 +328,24 @@ def test_restart_latest_trains_from_scratch_only_without_a_checkpoint(
         assert expected in printed, printed[-2000:]
 
 
-def test_final_evaluation_needs_a_stage_two_checkpoint(tmp_path, regression_set):
-    """A stage two that saved no checkpoint fails instead of evaluating the stage-one weights as stage two."""
-    # validation, and so checkpointing, runs at epochs 0 and 2; stage two is epoch 3
-    params = base_training_params(
-        tmp_path, regression_set, swa=None, start_swa=3, eval_interval=2
-    )
+@pytest.mark.parametrize(
+    "stage, overrides",
+    [
+        # validation, and so checkpointing, runs at epochs 0 and 2; stage two is epoch 3
+        ("stage-two", {"start_swa": 3, "eval_interval": 2}),
+        # stage two from epoch 0 leaves stage one without a checkpoint
+        ("stage-one", {"start_swa": 0, "ema": None}),
+    ],
+)
+def test_final_evaluation_needs_a_checkpoint_of_each_stage(
+    tmp_path, regression_set, stage, overrides
+):
+    """A stage without a checkpoint fails instead of saving whatever weights the model last held as that stage."""
+    params = base_training_params(tmp_path, regression_set, swa=None, **overrides)
     completed = run_mace_train(params, check=False, capture_output=True, text=True)
     printed = completed.stdout + completed.stderr
     assert completed.returncode != 0, printed[-2000:]
-    assert "No stage-two checkpoint in" in printed, printed[-2000:]
+    assert f"No {stage} checkpoint in" in printed, printed[-2000:]
 
 
 # ---------------------------------------------------------------------------

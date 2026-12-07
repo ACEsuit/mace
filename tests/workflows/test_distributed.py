@@ -13,6 +13,7 @@ import subprocess
 import sys
 
 import ase.io
+import pytest
 
 from tests.helpers import REPO_ROOT, base_mace_params, run_train
 
@@ -23,7 +24,20 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-def test_run_train_distributed_cpu(tmp_path, fitting_configs):
+@pytest.mark.parametrize(
+    "shared_checkpoints, start_swa",
+    [
+        (True, 2),
+        (False, 2),
+        # validation, and so checkpointing, runs at epochs 0 and 2: stage two
+        # (epoch 3) saves none, and both ranks must stop, not only rank 0
+        (False, 3),
+    ],
+)
+def test_run_train_distributed_cpu(
+    tmp_path, fitting_configs, shared_checkpoints, start_swa
+):
+    """Both ranks train and evaluate, also when only rank 0 sees the checkpoints it writes, and stop together without a stage-two checkpoint."""
     ase.io.write(tmp_path / "fit.xyz", fitting_configs)
 
     params = base_mace_params()
@@ -40,15 +54,22 @@ def test_run_train_distributed_cpu(tmp_path, fitting_configs):
             "valid_batch_size": 1,
             "train_file": str(tmp_path / "fit.xyz"),
             "max_num_epochs": 4,
-            "start_swa": 2,
+            "start_swa": start_swa,
             "distributed": None,
             "launcher": "torchrun",  # reads RANK/WORLD_SIZE from the env
             "device": "cpu",
         }
     )
-    argv = [
-        (f"--{k}={v}" if v is not None else f"--{k}") for k, v in params.items()
-    ]
+
+    def rank_argv(rank):
+        # without a shared directory, rank 1 finds none of the checkpoints
+        # rank 0 writes and takes them from rank 0 for the final evaluation
+        checkpoints_dir = tmp_path if shared_checkpoints or rank == 0 else tmp_path / "rank1"
+        rank_params = {**params, "checkpoints_dir": str(checkpoints_dir)}
+        return [
+            (f"--{k}={v}" if v is not None else f"--{k}")
+            for k, v in rank_params.items()
+        ]
 
     base_env = os.environ.copy()
     base_env["PYTHONPATH"] = str(REPO_ROOT) + ":" + base_env.get("PYTHONPATH", "")
@@ -67,7 +88,7 @@ def test_run_train_distributed_cpu(tmp_path, fitting_configs):
         env = dict(base_env, RANK=str(rank), LOCAL_RANK=str(rank))
         procs.append(
             subprocess.Popen(
-                [sys.executable, str(run_train)] + argv,
+                [sys.executable, str(run_train)] + rank_argv(rank),
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -80,6 +101,11 @@ def test_run_train_distributed_cpu(tmp_path, fitting_configs):
         out, _ = proc.communicate(timeout=800)
         outputs.append(out)
 
+    if start_swa == 3:
+        for proc, out in zip(procs, outputs):
+            assert proc.returncode != 0, out[-4000:]
+            assert "No stage-two checkpoint in" in out, out[-4000:]
+        return
     for rank, (proc, out) in enumerate(zip(procs, outputs)):
         assert proc.returncode == 0, (
             f"rank {rank} failed (rc={proc.returncode})\n{out[-4000:]}"
