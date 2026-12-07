@@ -623,7 +623,7 @@ class EquivariantProductBasisWithSelfMagmomBlock(torch.nn.Module):
         else:
             node_feats = self.symmetric_contractions(node_feats, node_attrs)
 
-        # interaction with magnectic moment
+        # interaction with magnetic moment
         tp_weights = self.conv_tp_weights(magmom_node_inv_feats)
         out = self.conv_tp(node_feats, magmom_node_attrs, tp_weights)
 
@@ -1743,7 +1743,7 @@ class MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock(
         num_nodes = node_feats.shape[0]
         node_feats = self.linear_up(node_feats)
 
-        # boardcast node feats to number of nodes
+        # broadcast node feats to number of nodes
         magmom_inv_feats_j = magmom_node_inv_feats[sender]
 
         edge_feats_with_magmom = torch.cat([edge_feats, magmom_inv_feats_j], dim=-1)
@@ -1906,7 +1906,7 @@ class MagneticRealAgnosticResidueSpinOrbitCoupledDensityInteractionBlock(
         sc = self.skip_tp(node_feats, node_attrs)
         node_feats = self.linear_up(node_feats)
 
-        # boardcast node feats to number of nodes
+        # broadcast node feats to number of nodes
         magmom_inv_feats_j = magmom_node_inv_feats[sender]
         edge_feats_with_magmom = torch.cat([edge_feats, magmom_inv_feats_j], dim=-1)
 

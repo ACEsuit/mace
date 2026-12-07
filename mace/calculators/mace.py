@@ -705,7 +705,7 @@ class MACECalculator(Calculator):
 
     def _validate_electrostatic_pbcs(self, atoms) -> None:
         """Check compatibility of geometry and pbc_handling. For pbc_handling in
-        [realspace, slab, molecule_in_box], checks that atoms.pbc is as exepected."""
+        [realspace, slab, molecule_in_box], checks that atoms.pbc is as expected."""
         flags = tuple(bool(flag) for flag in atoms.pbc)
         supported_flags = (
             (False, False, False),
