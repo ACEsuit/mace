@@ -259,6 +259,19 @@ def extract_les_arguments(model: torch.nn.Module) -> Dict[str, Any]:
     return les_arguments
 
 
+def _use_edge_irreps_first(model: torch.nn.Module) -> bool:
+    if hasattr(model, "use_edge_irreps_first"):
+        return model.use_edge_irreps_first
+    # models pickled before the flag was stored (e.g. the HF mace-mh-1) may still
+    # have built their first interaction with the scalar part of edge_irreps;
+    # interactions without an edge_irreps attribute predate the option
+    first_interaction = model.interactions[0]
+    return getattr(first_interaction, "edge_irreps", None) not in (
+        None,
+        first_interaction.node_feats_irreps,
+    )
+
+
 def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
     if model.__class__.__name__ not in [
         "ScaleShiftMACE",
@@ -326,11 +339,7 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
             model.use_reduced_cg if hasattr(model, "use_reduced_cg") else False
         ),
         "use_so3": model.use_so3 if hasattr(model, "use_so3") else False,
-        # read from the first interaction: models pickled before the flag was stored
-        # (e.g. the HF mace-mh-1) still built it with edge irreps, and interactions
-        # without an edge_irreps attribute predate the option
-        "use_edge_irreps_first": getattr(model.interactions[0], "edge_irreps", None)
-        not in (None, model.interactions[0].node_feats_irreps),
+        "use_edge_irreps_first": _use_edge_irreps_first(model),
         "use_agnostic_product": (
             model.use_agnostic_product
             if hasattr(model, "use_agnostic_product")
