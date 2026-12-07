@@ -183,9 +183,9 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--apply_cutoff",
-        help="apply cutoff to the radial basis functions before MLP",
+        help="apply cutoff to the radial basis before MLP (default: per interaction)",
         type=str2bool,
-        default=True,
+        default=None,
     )
     parser.add_argument(
         "--use_last_readout_only",

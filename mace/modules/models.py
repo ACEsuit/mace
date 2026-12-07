@@ -46,41 +46,26 @@ from .utils import (
 
 
 def _resolve_apply_cutoff(
-    apply_cutoff: bool,
-    interaction_cls: Any,
-    interaction_cls_first: Any,
+    apply_cutoff: Optional[bool], *interaction_classes: Type[InteractionBlock]
 ) -> bool:
-    """Resolve `apply_cutoff` for the radial basis.
+    """Pick whether the radial basis carries the cutoff envelope.
 
-    `RealAgnosticResidualNonLinearInteractionBlock` and
-    `RealAgnosticAttResidualInteractionBlock` concatenate node features with
-    edge features before the radial weight (and density) MLPs. If the envelope
-    is folded into the radial basis (`apply_cutoff=True`), the node features do
-    not vanish at `r_max` and the energy steps discontinuously when an edge
-    crosses `r_max`. Force `apply_cutoff=False` so the envelope is applied once
-    inside the interaction block instead.
+    The nonlinear and attention residual blocks feed node features into their
+    radial MLPs, which therefore do not vanish at r_max when only the basis is
+    enveloped, so the energy would step as a neighbour crosses r_max. For them,
+    the default (`None`) defers the envelope to the block, which applies it to
+    the MLP outputs. An explicit value is kept, so a model rebuilt from its
+    stored config (`extract_config_mace_model`) matches the one that was trained.
     """
-    if not apply_cutoff:
-        return False
+    if apply_cutoff is not None:
+        return apply_cutoff
     deferred_cutoff_blocks = (
         RealAgnosticResidualNonLinearInteractionBlock,
         RealAgnosticAttResidualInteractionBlock,
     )
-    deferred_names = (
-        "RealAgnosticResidualNonLinearInteractionBlock",
-        "RealAgnosticAttResidualInteractionBlock",
+    return not any(
+        issubclass(cls, deferred_cutoff_blocks) for cls in interaction_classes
     )
-
-    def _matches(cls: Any) -> bool:
-        if isinstance(cls, str):
-            return cls in deferred_names
-        if isinstance(cls, type):
-            return issubclass(cls, deferred_cutoff_blocks)
-        return getattr(cls, "__name__", None) in deferred_names
-
-    if any(_matches(cls) for cls in (interaction_cls, interaction_cls_first)):
-        return False
-    return True
 
 
 @compile_mode("script")
@@ -103,7 +88,7 @@ class MACE(torch.nn.Module):
         correlation: Union[int, List[int]],
         gate: Optional[Callable],
         pair_repulsion: bool = False,
-        apply_cutoff: bool = True,
+        apply_cutoff: Optional[bool] = None,
         use_reduced_cg: bool = True,
         use_so3: bool = False,
         use_agnostic_product: bool = False,
@@ -726,7 +711,7 @@ class AtomicDipolesMACE(torch.nn.Module):
         atomic_energies: Optional[
             None
         ] = None,  # Just here to make it compatible with energy models, MUST be None
-        apply_cutoff: bool = True,
+        apply_cutoff: Optional[bool] = None,
         use_agnostic_product: bool = False,  # pylint: disable=unused-argument
         use_reduced_cg: bool = True,  # pylint: disable=unused-argument
         use_so3: bool = False,  # pylint: disable=unused-argument
@@ -946,7 +931,7 @@ class AtomicDielectricMACE(torch.nn.Module):
         atomic_energies: Optional[
             None
         ] = None,  # Just here to make it compatible with energy models, MUST be None
-        apply_cutoff: bool = True,
+        apply_cutoff: Optional[bool] = None,
         use_agnostic_product: bool = False,  # pylint: disable=unused-argument
         use_reduced_cg: bool = True,  # pylint: disable=unused-argument
         use_so3: bool = False,  # pylint: disable=unused-argument
@@ -1301,7 +1286,7 @@ class EnergyDipolesMACE(torch.nn.Module):
         correlation: int,
         gate: Optional[Callable],
         atomic_energies: Optional[np.ndarray],
-        apply_cutoff: bool = True,
+        apply_cutoff: Optional[bool] = None,
         use_reduced_cg: bool = True,  # pylint: disable=unused-argument
         use_so3: bool = False,  # pylint: disable=unused-argument
         distance_transform: str = "None",  # pylint: disable=unused-argument

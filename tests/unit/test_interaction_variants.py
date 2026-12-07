@@ -9,6 +9,11 @@ It does work. This pins that, and pins it in the two ways that can fail
 separately -- the layers really are that class (a wiring mistake would silently
 give the default residual block), and the forward produces finite energies and
 forces of the right shape.
+
+It and the nonlinear residual block also feed node features into their radial
+MLPs, which therefore stay finite at r_max even when the radial basis carries
+the cutoff envelope. Their models default to `apply_cutoff=False`, so the block
+applies the envelope to the MLP outputs and the energy is continuous at r_max.
 """
 
 import numpy as np
@@ -20,13 +25,16 @@ from e3nn import o3
 from mace import data, modules
 from mace.modules.utils import get_edge_vectors_and_lengths
 from mace.tools import AtomicNumberTable, torch_geometric
+from mace.tools.arg_parser import build_default_arg_parser
 from mace.tools.scatter import scatter_sum
+from mace.tools.scripts_utils import extract_model
 from mace.tools.torch_tools import default_dtype
 
 ATT_RESIDUAL = "RealAgnosticAttResidualInteractionBlock"
 NONLINEAR_RESIDUAL = "RealAgnosticResidualNonLinearInteractionBlock"
 PLAIN_RESIDUAL = "RealAgnosticResidualInteractionBlock"
 DEFERRED_CUTOFF_BLOCKS = [NONLINEAR_RESIDUAL, ATT_RESIDUAL]
+R_MAX = 5.0
 
 
 @pytest.fixture(name="water_batch")
@@ -44,25 +52,25 @@ def water_batch_fixture():
     return next(iter(loader)), table, len(atoms)
 
 
-def _model(name, table):
+def _model(name, table, first_name=None, model_cls=modules.MACE, **kwargs):
     torch.manual_seed(0)
-    return modules.MACE(
-        r_max=5,
+    kwargs.setdefault("atomic_energies", np.array([1.0, 3.0]))
+    return model_cls(
+        r_max=R_MAX,
         num_bessel=8,
         num_polynomial_cutoff=6,
         max_ell=2,
         interaction_cls=modules.interaction_classes[name],
-        interaction_cls_first=modules.interaction_classes[name],
+        interaction_cls_first=modules.interaction_classes[first_name or name],
         num_interactions=2,
         num_elements=2,
         hidden_irreps=o3.Irreps("16x0e + 16x1o"),
         MLP_irreps=o3.Irreps("8x0e"),
         gate=torch.nn.functional.silu,
-        atomic_energies=np.array([1.0, 3.0]),
         avg_num_neighbors=8,
         atomic_numbers=table.zs,
         correlation=3,
-        radial_type="bessel",
+        **kwargs,
     )
 
 
@@ -100,56 +108,69 @@ def test_the_attention_residual_interaction_is_not_the_plain_one(water_batch):
     )
 
 
-def _trimer_batch(distance: float, table: AtomicNumberTable, r_max: float = 5.0):
-    atoms = Atoms(
-        "OH2",
-        positions=[
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [1.0 + distance, 0.0, 0.0],
-        ],
-    )
+def _batch(positions, table):
     config = data.Configuration(
-        atomic_numbers=atoms.numbers,
-        positions=atoms.positions,
+        atomic_numbers=np.array([8] + [1] * (len(positions) - 1)),
+        positions=np.array(positions),
         properties={},
         property_weights={},
     )
-    atomic_data = data.AtomicData.from_config(config, z_table=table, cutoff=r_max)
+    atomic_data = data.AtomicData.from_config(config, z_table=table, cutoff=R_MAX)
     loader = torch_geometric.dataloader.DataLoader([atomic_data], batch_size=1)
     return next(iter(loader)).to_dict()
 
 
-@pytest.mark.parametrize("block_name", DEFERRED_CUTOFF_BLOCKS)
-def test_deferred_cutoff_blocks_are_continuous_at_r_max_by_default(block_name):
-    """Default construction (without passing apply_cutoff=False) must still
-    give continuous energies and forces as a neighbour crosses r_max."""
+def _water_and_far_hydrogen(distance, table):
+    """A water molecule and an H at `distance` from its O, along z."""
+    water = [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]]
+    return _batch(water + [[0.0, 0.0, distance]], table)
+
+
+def _activate_density_normalisation(model):
+    # beta starts at 0, which hides the edge density from the energy
+    for interaction in model.interactions:
+        if hasattr(interaction, "beta"):
+            interaction.beta.data.fill_(0.5)
+
+
+@pytest.mark.parametrize(
+    "first_name,rest_name",
+    [
+        (NONLINEAR_RESIDUAL, NONLINEAR_RESIDUAL),
+        (ATT_RESIDUAL, ATT_RESIDUAL),
+        (NONLINEAR_RESIDUAL, PLAIN_RESIDUAL),
+        (PLAIN_RESIDUAL, NONLINEAR_RESIDUAL),
+        (ATT_RESIDUAL, PLAIN_RESIDUAL),
+        (PLAIN_RESIDUAL, ATT_RESIDUAL),
+    ],
+)
+def test_energy_and_forces_are_continuous_at_r_max(first_name, rest_name):
+    """Default models have no energy or force step as a neighbour crosses r_max."""
     table = AtomicNumberTable([1, 8])
-    r_max = 5.0
     with default_dtype(torch.float64):
-        model = _model(block_name, table)
-        assert model.apply_cutoff is False
-        assert model.radial_embedding.apply_cutoff is False
+        model = _model(rest_name, table, first_name=first_name)
+        _activate_density_normalisation(model)
+        inside = model(_water_and_far_hydrogen(R_MAX - 1e-6, table), training=False)
+        outside = model(_water_and_far_hydrogen(R_MAX + 1e-6, table), training=False)
 
-        inside = model(_trimer_batch(r_max - 1e-6, table, r_max), training=False)
-        outside = model(_trimer_batch(r_max + 1e-6, table, r_max), training=False)
-
-    step = abs(float((inside["energy"][0] - outside["energy"][0]).detach()))
-    assert step < 1e-9, f"{block_name} energy jumped by {step:.3e} eV at r_max"
-    np.testing.assert_allclose(
-        inside["forces"].detach().numpy(),
-        outside["forces"].detach().numpy(),
-        rtol=0.0,
-        atol=1e-9,
-    )
+    # The envelope is flat to third order at r_max, so 1e-6 A from it the
+    # energies agree to a few ulps of ~10 eV. Without the fix they step by
+    # 1e-3 to 1e-1 eV and the forces by 1e-4 to 1e-2 eV/A.
+    for key in ("energy", "forces"):
+        np.testing.assert_allclose(
+            inside[key].detach().numpy(),
+            outside[key].detach().numpy(),
+            rtol=0.0,
+            atol=1e-12,
+            err_msg=f"{key} steps at r_max",
+        )
 
 
 @pytest.mark.parametrize("block_name", DEFERRED_CUTOFF_BLOCKS)
-def test_deferred_cutoff_envelope_is_applied_once(block_name):
-    """Edge basis goes without the envelope; the interaction block applies it
-    once to the convolution weights (and to edge_density when present)."""
+def test_the_envelope_is_applied_once(block_name):
+    """The edge basis goes without the envelope, the convolution weights and the
+    edge density get it once."""
     table = AtomicNumberTable([1, 8])
-    r_max = 5.0
     seen = {}
 
     def keep(key, position=None):
@@ -161,20 +182,9 @@ def test_deferred_cutoff_envelope_is_applied_once(block_name):
 
     with default_dtype(torch.float64):
         model = _model(block_name, table)
-        atoms = Atoms(
-            "OH2",
-            positions=[[0.0, 0.0, 0.0], [2.5, 0.4, 0.0], [r_max - 0.5, -0.3, 0.2]],
-        )
-        config = data.Configuration(
-            atomic_numbers=atoms.numbers,
-            positions=atoms.positions,
-            properties={},
-            property_weights={},
-        )
-        atomic_data = data.AtomicData.from_config(config, z_table=table, cutoff=r_max)
-        batch = next(
-            iter(torch_geometric.dataloader.DataLoader([atomic_data], batch_size=1))
-        ).to_dict()
+        _activate_density_normalisation(model)
+        positions = [[0.0, 0.0, 0.0], [2.5, 0.4, 0.0], [R_MAX - 0.5, -0.3, 0.2]]
+        batch = _batch(positions, table)
         for inter in model.interactions:
             inter.register_forward_pre_hook(
                 lambda module, args, kwargs: seen.setdefault("call", []).append(kwargs),
@@ -182,14 +192,12 @@ def test_deferred_cutoff_envelope_is_applied_once(block_name):
             )
             inter.conv_tp_weights.register_forward_hook(keep("weights"))
             inter.conv_tp.register_forward_pre_hook(keep("weights_used", 2))
-            if hasattr(inter, "density_fn"):
+            if block_name == NONLINEAR_RESIDUAL:
                 inter.density_fn.register_forward_hook(keep("density_fn"))
                 inter.linear_1.register_forward_hook(keep("linear_1_out"))
                 inter.linear_res.register_forward_hook(keep("linear_res_out"))
-                inter.equivariant_nonlin.register_forward_pre_hook(
-                    keep("nonlin_in", 0)
-                )
-        model(dict(batch), training=False)
+                inter.equivariant_nonlin.register_forward_pre_hook(keep("nonlin_in", 0))
+        model(batch, training=False)
 
         _, lengths = get_edge_vectors_and_lengths(
             batch["positions"], batch["edge_index"], batch["shifts"]
@@ -221,86 +229,65 @@ def test_deferred_cutoff_envelope_is_applied_once(block_name):
 
 
 @pytest.mark.parametrize(
-    "first_name,rest_name",
-    [
-        (NONLINEAR_RESIDUAL, PLAIN_RESIDUAL),
-        (PLAIN_RESIDUAL, NONLINEAR_RESIDUAL),
-    ],
-)
-def test_mixed_deferred_cutoff_blocks_force_apply_cutoff_false(first_name, rest_name):
-    table = AtomicNumberTable([1, 8])
-    r_max = 5.0
-    with default_dtype(torch.float64):
-        torch.manual_seed(0)
-        model = modules.MACE(
-            r_max=r_max,
-            num_bessel=8,
-            num_polynomial_cutoff=6,
-            max_ell=2,
-            interaction_cls=modules.interaction_classes[rest_name],
-            interaction_cls_first=modules.interaction_classes[first_name],
-            num_interactions=2,
-            num_elements=2,
-            hidden_irreps=o3.Irreps("16x0e + 16x1o"),
-            MLP_irreps=o3.Irreps("8x0e"),
-            gate=torch.nn.functional.silu,
-            atomic_energies=np.array([1.0, 3.0]),
-            avg_num_neighbors=8,
-            atomic_numbers=table.zs,
-            correlation=3,
-            radial_type="bessel",
-        )
-        assert model.apply_cutoff is False
-        assert model.radial_embedding.apply_cutoff is False
-        inside = model(_trimer_batch(r_max - 1e-6, table, r_max), training=False)
-        outside = model(_trimer_batch(r_max + 1e-6, table, r_max), training=False)
-    step = abs(float((inside["energy"][0] - outside["energy"][0]).detach()))
-    assert step < 1e-9, f"({first_name}, {rest_name}) jumped by {step:.3e} eV at r_max"
-
-
-@pytest.mark.parametrize(
     "model_cls,atomic_energies",
     [
+        (modules.MACE, np.array([1.0, 3.0])),
         (modules.AtomicDipolesMACE, None),
         (modules.AtomicDielectricMACE, None),
-        (modules.EnergyDipolesMACE, np.zeros(2)),
+        (modules.EnergyDipolesMACE, np.array([1.0, 3.0])),
     ],
 )
-def test_dipole_and_dielectric_models_defer_cutoff_for_nonlinear_blocks(
-    model_cls, atomic_energies
+@pytest.mark.parametrize(
+    "block_name,apply_cutoff,expected",
+    [
+        (NONLINEAR_RESIDUAL, None, False),
+        (ATT_RESIDUAL, None, False),
+        (PLAIN_RESIDUAL, None, True),
+        (NONLINEAR_RESIDUAL, True, True),
+        (PLAIN_RESIDUAL, False, False),
+    ],
+)
+def test_apply_cutoff_defaults_per_block_and_keeps_explicit_values(
+    model_cls, atomic_energies, block_name, apply_cutoff, expected
 ):
-    common_kwargs = dict(
-        r_max=5.0,
-        num_bessel=4,
-        num_polynomial_cutoff=5,
-        max_ell=1,
-        num_interactions=2,
-        num_elements=2,
-        hidden_irreps=o3.Irreps("8x0e + 8x1o"),
-        MLP_irreps=o3.Irreps("8x0e"),
-        avg_num_neighbors=3.0,
-        atomic_numbers=[1, 8],
-        correlation=2,
-        gate=torch.nn.functional.silu,
+    """`None` (the CLI default) defers the envelope for the deferred-cutoff blocks
+    only, an explicit value is kept."""
+    assert build_default_arg_parser().get_default("apply_cutoff") is None
+    model = _model(
+        block_name,
+        AtomicNumberTable([1, 8]),
+        model_cls=model_cls,
         atomic_energies=atomic_energies,
+        apply_cutoff=apply_cutoff,
     )
-    nonlinear = modules.interaction_classes[NONLINEAR_RESIDUAL]
-    m_deferred = model_cls(
-        **common_kwargs,
-        interaction_cls=nonlinear,
-        interaction_cls_first=nonlinear,
-        apply_cutoff=True,
-    )
-    assert m_deferred.apply_cutoff is False
-    assert m_deferred.radial_embedding.apply_cutoff is False
+    assert model.apply_cutoff is expected
+    assert model.radial_embedding.apply_cutoff is expected
 
-    plain = modules.interaction_classes[PLAIN_RESIDUAL]
-    m_plain = model_cls(
-        **common_kwargs,
-        interaction_cls=plain,
-        interaction_cls_first=plain,
-        apply_cutoff=True,
-    )
-    assert m_plain.apply_cutoff is True
-    assert m_plain.radial_embedding.apply_cutoff is True
 
+@pytest.mark.parametrize("block_name", DEFERRED_CUTOFF_BLOCKS)
+@pytest.mark.parametrize("trained_apply_cutoff", [True, False])
+def test_a_rebuilt_model_keeps_the_trained_apply_cutoff(
+    block_name, trained_apply_cutoff
+):
+    """`extract_model` reproduces the trained model, including checkpoints pickled
+    with the envelope in the radial basis before these blocks deferred it."""
+    table = AtomicNumberTable([1, 8])
+    with default_dtype(torch.float64):
+        model = _model(
+            block_name,
+            table,
+            model_cls=modules.ScaleShiftMACE,
+            atomic_inter_scale=1.3,
+            atomic_inter_shift=0.1,
+        )
+        # the two attributes that differ between such checkpoints
+        model.apply_cutoff = trained_apply_cutoff
+        model.radial_embedding.apply_cutoff = trained_apply_cutoff
+        rebuilt = extract_model(model)
+        batch = _water_and_far_hydrogen(R_MAX - 1.0, table)
+        trained = model(dict(batch), training=False)
+        reproduced = rebuilt(dict(batch), training=False)
+
+    assert rebuilt.apply_cutoff is trained_apply_cutoff
+    for key in ("energy", "forces"):
+        torch.testing.assert_close(reproduced[key], trained[key], rtol=0, atol=0)
