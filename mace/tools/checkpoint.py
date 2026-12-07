@@ -35,22 +35,26 @@ def load_model_state(
     """Load a model's state into ``model``, built from that model's config.
 
     Raises on every missing or unexpected key besides the legacy ones above, so
-    weights a rebuild lost (e.g. an embedding layer) cannot vanish silently.
+    weights a rebuild lost (e.g. an embedding layer) cannot vanish silently. Keys
+    are compared before loading, so a mismatch leaves ``model`` untouched.
     """
-    result = model.load_state_dict(state_dict, strict=False)
+    model_keys = model.state_dict().keys()
     missing = [
-        key for key in result.missing_keys if not _LEGACY_MISSING_KEYS.fullmatch(key)
+        key
+        for key in model_keys
+        if key not in state_dict and not _LEGACY_MISSING_KEYS.fullmatch(key)
     ]
     unexpected = [
         key
-        for key in result.unexpected_keys
-        if not _LEGACY_UNEXPECTED_KEYS.fullmatch(key)
+        for key in state_dict
+        if key not in model_keys and not _LEGACY_UNEXPECTED_KEYS.fullmatch(key)
     ]
     if missing or unexpected:
         raise RuntimeError(
             f"{type(model).__name__} does not match the state it loads: "
             f"missing keys {missing}, unexpected keys {unexpected}"
         )
+    model.load_state_dict(state_dict, strict=False)
 
 
 @dataclasses.dataclass
@@ -156,42 +160,21 @@ class CheckpointIO:
         )
 
     def _get_latest_checkpoint_path(self, swa) -> Optional[str]:
-        all_file_paths = self._list_file_paths()
-        checkpoint_info_list = [
-            self._parse_checkpoint_path(path) for path in all_file_paths
+        """The latest stage-two (``swa``) or stage-one checkpoint, or None if
+        there is none of that kind."""
+        checkpoint_infos = [
+            info
+            for info in map(self._parse_checkpoint_path, self._list_file_paths())
+            if info and info.tag == self.tag and info.swa == bool(swa)
         ]
-        selected_checkpoint_info_list = [
-            info for info in checkpoint_info_list if info and info.tag == self.tag
-        ]
-
-        if len(selected_checkpoint_info_list) == 0:
+        if not checkpoint_infos:
+            stage = "stage-two" if swa else "stage-one"
             logging.warning(
-                f"Cannot find checkpoint with tag '{self.tag}' in '{self.directory}'"
+                f"Cannot find {stage} checkpoint with tag '{self.tag}' in "
+                f"'{self.directory}'"
             )
             return None
-
-        selected_checkpoint_info_list_swa = []
-        selected_checkpoint_info_list_no_swa = []
-
-        for ckp in selected_checkpoint_info_list:
-            if ckp.swa:
-                selected_checkpoint_info_list_swa.append(ckp)
-            else:
-                selected_checkpoint_info_list_no_swa.append(ckp)
-        if swa:
-            try:
-                latest_checkpoint_info = max(
-                    selected_checkpoint_info_list_swa, key=lambda info: info.epochs
-                )
-            except ValueError:
-                logging.warning(
-                    "No SWA checkpoint found, while SWA is enabled. Compare the swa_start parameter and the latest checkpoint."
-                )
-        else:
-            latest_checkpoint_info = max(
-                selected_checkpoint_info_list_no_swa, key=lambda info: info.epochs
-            )
-        return latest_checkpoint_info.path
+        return max(checkpoint_infos, key=lambda info: info.epochs).path
 
     def save(
         self, checkpoint: Checkpoint, epochs: int, keep_last: bool = False

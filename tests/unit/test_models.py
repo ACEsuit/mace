@@ -863,10 +863,21 @@ def test_rebuild_loads_every_key_in_the_model_dtype(rebuild, overrides, monkeypa
             {"interactions.0.linear.extra": torch.zeros(1)},
             r"unexpected keys \['interactions.0.linear.extra'\]",
         ),
+        # the allowlists stop at the legacy keys: real weights next to them raise
+        (
+            ["products.0.symmetric_contractions.contractions.0.weights_max"],
+            {},
+            r"missing keys \['products.0.symmetric_contractions.contractions.0.weights_max'\]",
+        ),
+        (
+            [],
+            {"pair_repulsion_fn.a_exp": torch.zeros(1)},
+            r"unexpected keys \['pair_repulsion_fn.a_exp'\]",
+        ),
     ],
 )
 def test_load_model_state_allows_only_legacy_key_mismatches(dropped, added, match):
-    """Only keys of older MACE / e3nn versions may be missing or unexpected; any other mismatch raises."""
+    """Only keys of older MACE / e3nn versions may be missing or unexpected; any other mismatch raises before loading anything."""
     model = modules.ScaleShiftMACE(**_energy_model_config())
     state = {
         name: tensor
@@ -881,8 +892,11 @@ def test_load_model_state_allows_only_legacy_key_mismatches(dropped, added, matc
             if name not in added:
                 assert torch.equal(target.state_dict()[name], tensor), name
     else:
+        before = {name: tensor.clone() for name, tensor in target.state_dict().items()}
         with pytest.raises(RuntimeError, match=match):
             tools.checkpoint.load_model_state(target, state)
+        for name, tensor in target.state_dict().items():
+            assert torch.equal(tensor, before[name]), name
 
 
 @pytest.mark.parametrize("pad_num_atoms", [0, 10])

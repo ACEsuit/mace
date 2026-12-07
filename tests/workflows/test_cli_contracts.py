@@ -285,6 +285,51 @@ def test_restart_latest_continues_from_the_checkpoint_epoch(tmp_path, regression
     )
 
 
+@pytest.mark.parametrize("damage", ["missing", "corrupt", "key_mismatch"])
+def test_restart_latest_trains_from_scratch_only_without_a_checkpoint(
+    tmp_path, regression_set, damage
+):
+    """--restart_latest starts over only when no checkpoint exists; one that exists but cannot load stops the run."""
+    import torch
+
+    if damage != "missing":
+        run_mace_train(base_training_params(tmp_path, regression_set, max_num_epochs=2))
+        checkpoints = sorted(tmp_path.glob("contract_run-7_epoch-*.pt"))
+        assert checkpoints, "the first run wrote no checkpoint to damage"
+        for checkpoint in checkpoints:
+            if damage == "corrupt":
+                checkpoint.write_bytes(b"not a checkpoint")
+            else:
+                state = torch.load(checkpoint, map_location="cpu", weights_only=False)
+                state["model"]["extra.weight"] = torch.zeros(1)
+                torch.save(state, checkpoint)
+    resumed = base_training_params(
+        tmp_path, regression_set, max_num_epochs=3, restart_latest=None
+    )
+    completed = run_mace_train(resumed, check=False, capture_output=True, text=True)
+    printed = completed.stdout + completed.stderr
+    if damage == "missing":
+        assert completed.returncode == 0, printed[-2000:]
+        assert "no checkpoint was found; training starts from scratch" in printed
+    else:
+        assert completed.returncode != 0, "an unloadable checkpoint was skipped"
+        assert "Started training" not in printed, "the run trained before failing"
+        expected = "unexpected keys ['extra.weight']" if damage == "key_mismatch" else "UnpicklingError"
+        assert expected in printed, printed[-2000:]
+
+
+def test_final_evaluation_needs_a_stage_two_checkpoint(tmp_path, regression_set):
+    """A stage two that saved no checkpoint fails instead of evaluating the stage-one weights as stage two."""
+    # validation, and so checkpointing, runs at epochs 0 and 2; stage two is epoch 3
+    params = base_training_params(
+        tmp_path, regression_set, swa=None, start_swa=3, eval_interval=2
+    )
+    completed = run_mace_train(params, check=False, capture_output=True, text=True)
+    printed = completed.stdout + completed.stderr
+    assert completed.returncode != 0, printed[-2000:]
+    assert "No stage-two checkpoint in" in printed, printed[-2000:]
+
+
 # ---------------------------------------------------------------------------
 # 3. The L-BFGS regime
 #

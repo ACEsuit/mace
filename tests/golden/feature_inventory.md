@@ -376,7 +376,7 @@ Group default: KEEP.
 
 | id | feature | source | disposition | pinned by |
 |---|---|---|---|---|
-| `train.restart_latest` | `--restart_latest` | `mace/tools/arg_parser.py:1058` | KEEP | `tests/workflows/test_cli_contracts.py::test_restart_latest_continues_from_the_checkpoint_epoch` |
+| `train.restart_latest` | `--restart_latest` | `mace/tools/arg_parser.py:1058` | KEEP — starts from scratch only when no checkpoint exists; a corrupt or mismatched one raises | `tests/workflows/test_cli_contracts.py::test_restart_latest_continues_from_the_checkpoint_epoch` + `tests/workflows/test_cli_contracts.py::test_restart_latest_trains_from_scratch_only_without_a_checkpoint` |
 | `train.keep_checkpoints` | `--keep_checkpoints` | `mace/tools/arg_parser.py:1046` | KEEP | `tests/workflows/test_checkpoint_retention.py::test_keep_checkpoints_accumulates_what_a_plain_run_deletes` + `tests/unit/test_checkpoint_retention_and_clipping.py::test_without_keep_only_the_latest_checkpoint_survives` |
 | `train.save_all_checkpoints` | `--save_all_checkpoints` | `mace/tools/arg_parser.py:1052` | KEEP | `tests/workflows/test_checkpoint_retention.py::test_save_all_checkpoints_leaves_one_per_evaluation` |
 | `train.save_cpu` | `--save_cpu` | `mace/tools/arg_parser.py:1064` | DROP — safetensors checkpoints are device-agnostic, so there is nothing to choose | — |

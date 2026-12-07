@@ -959,27 +959,21 @@ def run(args) -> None:
     start_epoch = 0
     opt_start_epoch = None
     if args.restart_latest:
-        try:
+        # the latest stage-two checkpoint if there is one, else stage one; a
+        # checkpoint that exists but cannot be loaded raises
+        for swa_checkpoint in (True, False):
             opt_start_epoch = checkpoint_handler.load_latest(
                 state=tools.CheckpointState(model, optimizer, lr_scheduler),
-                swa=True,
+                swa=swa_checkpoint,
                 device=device,
             )
-        except Exception:  # pylint: disable=W0703
-            try:
-                opt_start_epoch = checkpoint_handler.load_latest(
-                    state=tools.CheckpointState(model, optimizer, lr_scheduler),
-                    swa=False,
-                    device=device,
-                )
-            except Exception:  # pylint: disable=W0703
-                # Both attempts raising used to set a flag for the reload below,
-                # so a run that asked to resume and could not started from
-                # scratch without saying so.
-                logging.warning(
-                    "--restart_latest was requested but no checkpoint could be "
-                    "loaded; training starts from scratch"
-                )
+            if opt_start_epoch is not None:
+                break
+        else:
+            logging.warning(
+                "--restart_latest was requested but no checkpoint was found; "
+                "training starts from scratch"
+            )
         if opt_start_epoch is not None:
             # Checkpoint filenames identify the epoch already trained.
             start_epoch = opt_start_epoch + 1
@@ -1171,6 +1165,11 @@ def run(args) -> None:
             swa=swa_eval,
             device=device,
         )
+        # without one, the model still holds the stage-one weights just loaded
+        if swa_eval and epoch is None:
+            raise RuntimeError(
+                f"No stage-two checkpoint in {args.checkpoints_dir} to evaluate"
+            )
         model.to(device)
         if args.distributed:
             # re-enable gradients for distributed model for evaluation of stage-two model
