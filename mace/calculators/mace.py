@@ -234,16 +234,10 @@ class MACECalculator(Calculator):
             )
 
         self.results = {}
-        if info_keys is None:
-            info_keys = {
-                "total_spin": "spin",
-                "total_charge": "charge",
-                "external_field": "external_field",
-            }
-        if arrays_keys is None:
-            arrays_keys = {}
-        self.info_keys = info_keys
-        self.arrays_keys = arrays_keys
+        # merged over the default keys (atoms.info["charge"], ["spin"], ...)
+        # in model_key_specification, so overriding one keeps the others
+        self.info_keys = dict(info_keys or {})
+        self.arrays_keys = dict(arrays_keys or {})
 
         self.model_type = model_type
         self.compute_atomic_stresses = False
@@ -371,6 +365,7 @@ class MACECalculator(Calculator):
         self.info_keys = key_specification.info_keys
         self.arrays_keys = key_specification.arrays_keys
         self.required_keys = key_specification.required_keys
+        self.checked_inputs = key_specification.checked_inputs
         self.charges_key = charges_key
         # Only ScaleShiftMACE.forward takes the option. Overridden forwards
         # define their own energy terms and keep their own reductions.
@@ -663,6 +658,7 @@ class MACECalculator(Calculator):
             info_keys=self.info_keys,
             arrays_keys=self.arrays_keys,
             required_keys=self.required_keys,
+            checked_inputs=self.checked_inputs,
         )
         with torch_tools.default_dtype(self.default_dtype):
             config = mace_data.config_from_atoms(
@@ -1236,12 +1232,8 @@ class MagneticMACECalculator(Calculator):
             )
 
         self.results = {}
-        if info_keys is None:
-            info_keys = {"total_spin": "spin", "total_charge": "charge"}
-        if arrays_keys is None:
-            arrays_keys = {}
-        self.info_keys = info_keys
-        self.arrays_keys = arrays_keys
+        self.info_keys = dict(info_keys or {})
+        self.arrays_keys = dict(arrays_keys or {})
 
         self.model_type = model_type
 
@@ -1346,6 +1338,7 @@ class MagneticMACECalculator(Calculator):
         self.info_keys = key_specification.info_keys
         self.arrays_keys = key_specification.arrays_keys
         self.required_keys = key_specification.required_keys
+        self.checked_inputs = key_specification.checked_inputs
 
         self.device = torch_tools.init_device(device)
         self.energy_units_to_eV = energy_units_to_eV
@@ -1507,6 +1500,7 @@ class MagneticMACECalculator(Calculator):
             info_keys=self.info_keys,
             arrays_keys=self.arrays_keys,
             required_keys=self.required_keys,
+            checked_inputs=self.checked_inputs,
         )
         # The scope has to cover AtomicData.from_config too, not just the
         # config: that is where the tensors are built, and it reads the

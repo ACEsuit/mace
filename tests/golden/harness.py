@@ -1010,13 +1010,12 @@ INPUT_ARRAY_KEYS: Dict[str, tuple] = {
     "input_charges": ("REF_charges", "Qs"),
 }
 
-#: The same, for graph-level inputs read off ``atoms.info``. Two spellings
-#: are live for charge and spin -- the long one the data pipeline writes and
-#: the short one the calculators default to -- so both are accepted, and
-#: disagreement between them is an error rather than a coin toss.
+#: The same, for graph-level inputs read off ``atoms.info``. Training, the
+#: data pipeline and the calculators all read charge and spin from the short
+#: spelling; the package refuses a different value under the long one.
 INPUT_INFO_KEYS: Dict[str, tuple] = {
-    "total_charge": ("total_charge", "charge"),
-    "total_spin": ("total_spin", "spin"),
+    "total_charge": ("charge",),
+    "total_spin": ("spin",),
     "elec_temp": ("elec_temp",),
     "external_field": ("external_field",),
 }

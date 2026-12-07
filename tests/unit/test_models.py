@@ -864,7 +864,7 @@ def test_calculator_reads_embedding_features_of_any_in_dim(pad_num_atoms):
     embedding_specs = {
         # a known property, which AtomicData defaults to 0 when not read
         "elec_temp": {"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4},
-        # read from the calculator's default info key "charge", not the spec key
+        # read from the default key "charge", not the feature name
         "total_charge": {"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4},
         "field": {"type": "continuous", "per": "graph", "in_dim": 3, "emb_dim": 4},
         "site": {
@@ -880,7 +880,7 @@ def test_calculator_reads_embedding_features_of_any_in_dim(pad_num_atoms):
     )
     water = build.molecule("H2O")
     water.info["elec_temp"] = 3000.0
-    water.info["charge"], water.info["total_charge"] = 1.0, 5.0
+    water.info["charge"] = 1.0
     water.info["field"] = np.array([0.5, -1.0, 2.0])
     water.new_array("site_values", np.arange(6.0).reshape(3, 2))
 
@@ -905,6 +905,11 @@ def test_calculator_reads_embedding_features_of_any_in_dim(pad_num_atoms):
     # a changed per-atom feature is a new state, not the cached energy
     water.arrays["site_values"] = water.arrays["site_values"] * 2
     assert calc.get_potential_energy(water) != expected
+    # a charge the model reads, left under the other spelling, is not ignored
+    water.info["total_charge"] = 5.0
+    with pytest.raises(ValueError, match=r"atoms.info\['total_charge'\] = 5.0, but"):
+        calc.get_potential_energy(water)
+    del water.info["total_charge"]
     # a structure without a custom-named feature fails with its name, not a KeyError
     del water.info["field"]
     with pytest.raises(ValueError, match=r"lacks embedding feature 'field'"):

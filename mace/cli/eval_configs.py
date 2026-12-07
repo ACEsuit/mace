@@ -127,6 +127,30 @@ def parse_args() -> argparse.Namespace:
         default=DefaultKeys.MAGMOM.value,
     )
     parser.add_argument(
+        "--elec_temp_key",
+        help="atoms.info key of the electronic temperature",
+        type=str,
+        default=DefaultKeys.ELEC_TEMP.value,
+    )
+    parser.add_argument(
+        "--total_spin_key",
+        help="atoms.info key of the total spin multiplicity",
+        type=str,
+        default=DefaultKeys.TOTAL_SPIN.value,
+    )
+    parser.add_argument(
+        "--total_charge_key",
+        help="atoms.info key of the total charge",
+        type=str,
+        default=DefaultKeys.TOTAL_CHARGE.value,
+    )
+    parser.add_argument(
+        "--external_field_key",
+        help="atoms.info key of the external electric field",
+        type=str,
+        default=DefaultKeys.EXTERNAL_FIELD.value,
+    )
+    parser.add_argument(
         "--return_magforces",
         help="compute magnetic forces (dE/dm) from a magnetic MACE model and write them to atoms.arrays",
         action="store_true",

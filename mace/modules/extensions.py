@@ -722,6 +722,9 @@ class PolarMACE(ScaleShiftMACE):
     energy and its force and stress derivatives, as in ScaleShiftMACE.
     """
 
+    # per-structure inputs read from the batch, besides embedding features
+    graph_inputs = ("total_charge", "total_spin", "external_field")
+
     def __init__(
         self,
         kspace_cutoff_factor: float = 1.5,

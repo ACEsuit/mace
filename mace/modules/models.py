@@ -883,6 +883,9 @@ class AtomicDipolesMACE(torch.nn.Module):
 
 @compile_mode("script")
 class AtomicDielectricMACE(torch.nn.Module):
+    # per-structure inputs read from the batch, besides embedding features
+    graph_inputs = ("total_charge",)
+
     def __init__(
         self,
         r_max: float,

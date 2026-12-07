@@ -278,9 +278,10 @@ Group default: the `*_key` flags MERGE into the property-key convention; the fil
 | `train.polarizability_key` | `--polarizability_key` | `mace/tools/arg_parser.py:702` | MERGE — idem | `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` + `tests/unit/test_data_utils.py::test_keydict_derives_one_cli_argument_per_member` |
 | `train.charges_key` | `--charges_key` | `mace/tools/arg_parser.py:726` | MERGE — idem | `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` + `tests/unit/test_data_utils.py::test_keydict_derives_one_cli_argument_per_member` |
 | `train.head_key` | `--head_key` | `mace/tools/arg_parser.py:720` | MERGE — idem | `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` + `tests/unit/test_data_utils.py::test_keydict_derives_one_cli_argument_per_member` |
-| `train.elec_temp_key` | `--elec_temp_key` | `mace/tools/arg_parser.py:732` | KEEP — graph-level input feature | `tests/workflows/test_embedding_train.py::test_run_train_with_elec_temp` + `tests/unit/test_lmdb_database.py::test_lmdb_dataset_honors_key_specification` |
-| `train.total_spin_key` | `--total_spin_key` | `mace/tools/arg_parser.py:738` | KEEP — idem | `tests/unit/test_lmdb_database.py::test_lmdb_dataset_honors_key_specification` |
-| `train.total_charge_key` | `--total_charge_key` | `mace/tools/arg_parser.py:744` | KEEP — idem | `tests/unit/test_lmdb_database.py::test_lmdb_dataset_honors_key_specification` |
+| `train.elec_temp_key` | `--elec_temp_key` | `mace/tools/arg_parser.py:725` | KEEP — graph-level input feature | `tests/workflows/test_embedding_train.py::test_run_train_with_elec_temp` + `tests/unit/test_lmdb_database.py::test_lmdb_dataset_honors_key_specification` |
+| `train.total_spin_key` | `--total_spin_key` | `mace/tools/arg_parser.py:731` | KEEP — idem | `tests/unit/test_lmdb_database.py::test_lmdb_dataset_honors_key_specification` |
+| `train.total_charge_key` | `--total_charge_key` | `mace/tools/arg_parser.py:737` | KEEP — idem | `tests/unit/test_lmdb_database.py::test_lmdb_dataset_honors_key_specification` |
+| `train.external_field_key` | `--external_field_key` | `mace/tools/arg_parser.py:743` | KEEP — idem | `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
 | `train.embedding_specs` | `--embedding_specs` | `mace/tools/arg_parser.py:750` | KEEP — categorical / continuous embeddings of per-atom or per-graph features of any `in_dim`; continuous ones take an optional `num_hidden_layers`. A feature `AtomicData.from_config` has no default for (unlike `total_charge` or `fermi_level`) missing from a structure raises at data loading; `MagneticScaleShiftMACE` takes them too | `tests/workflows/test_embedding_train.py::test_run_train_with_atom_embed` + `tests/unit/test_data_utils.py::test_update_keyspec_from_kwargs_embedding_specs` + `tests/unit/test_data_utils.py::test_config_from_atoms_requires_embedding_features` + `tests/extensions/magnetic/test_magmace.py::test_magnetic_mace_applies_embeddings` + `tests/unit/test_modules.py::test_generic_joint_embedding_depth` + `tests/unit/test_modules.py::test_generic_joint_embedding_reads_features_of_any_in_dim` |
 | `train.skip_evaluate_heads` | `--skip_evaluate_heads` | `mace/tools/arg_parser.py:773` | KEEP | `tests/unit/test_error_table_heads.py` (which rows the flag removes, and the substring match it uses) + `tests/workflows/test_per_head_reporting.py::test_the_replay_head_is_left_out_of_the_final_table` (the default, on a real finetuning run) |
 
@@ -422,9 +423,9 @@ Group default: KEEP as the `magnetic`-extra config. Grouped like §3.3, but the 
 | `train.data_aug_magmom` | `--data_aug_magmom` | `mace/tools/arg_parser.py:1197` | MERGE — a training-data transform (`Random3DRotation`), not a model flag | `tests/extensions/magnetic` (rotation equivariance) |
 | `train.data_aug_magmom_mode` | `--data_aug_magmom_mode` | `mace/tools/arg_parser.py:1203` | MERGE — selects which spin symmetry the transform draws from (`non-soc` the full O(3), `soc` the sign flip alone), so it travels with `data_aug_magmom` | `tests/extensions/magnetic/test_magmom_augmentation.py::test_non_soc_mode_samples_the_full_o3` |
 
-## 4. `mace_prepare_data` flags — 26 dests
+## 4. `mace_prepare_data` flags — 30 dests
 
-One row per dest of `build_preprocess_arg_parser`. **22 of the 26 are also declared by the
+One row per dest of `build_preprocess_arg_parser`. **26 of the 30 are also declared by the
 training parser** and get a row in each section: the defaults and the help text differ per parser,
 so the same spelling is two knobs needing two dispositions.
 
@@ -445,6 +446,10 @@ so the same spelling is two knobs needing two dispositions.
 | `prep.dipole_key` | `--dipole_key` | `mace/tools/arg_parser.py:1304` | MERGE — `mace data prepare` reads the same config section as `mace train` instead of redeclaring the flag | `tests/workflows/test_preprocess_keys.py::test_a_property_key_is_read_under_the_name_it_is_given` |
 | `prep.polarizability_key` | `--polarizability_key` | `mace/tools/arg_parser.py:1310` | MERGE — `mace data prepare` reads the same config section as `mace train` instead of redeclaring the flag | `tests/workflows/test_preprocess_keys.py::test_a_property_key_is_read_under_the_name_it_is_given` |
 | `prep.charges_key` | `--charges_key` | `mace/tools/arg_parser.py:1316` | MERGE — `mace data prepare` reads the same config section as `mace train` instead of redeclaring the flag | `tests/workflows/test_preprocess_keys.py::test_a_property_key_is_read_under_the_name_it_is_given` |
+| `prep.elec_temp_key` | `--elec_temp_key` | `mace/tools/arg_parser.py:1373` | MERGE — `mace data prepare` reads the same config section as `mace train` instead of redeclaring the flag | `tests/workflows/test_preprocess_keys.py::test_the_charge_spin_and_temperature_keys_reach_the_shards` |
+| `prep.total_spin_key` | `--total_spin_key` | `mace/tools/arg_parser.py:1379` | MERGE — `mace data prepare` reads the same config section as `mace train` instead of redeclaring the flag | `tests/workflows/test_preprocess_keys.py::test_the_charge_spin_and_temperature_keys_reach_the_shards` |
+| `prep.total_charge_key` | `--total_charge_key` | `mace/tools/arg_parser.py:1385` | MERGE — `mace data prepare` reads the same config section as `mace train` instead of redeclaring the flag | `tests/workflows/test_preprocess_keys.py::test_the_charge_spin_and_temperature_keys_reach_the_shards` |
+| `prep.external_field_key` | `--external_field_key` | `mace/tools/arg_parser.py:1391` | MERGE — `mace data prepare` reads the same config section as `mace train` instead of redeclaring the flag | `tests/workflows/test_preprocess_keys.py::test_a_property_key_is_read_under_the_name_it_is_given` |
 | `prep.head_key` | `--head_key` | `mace/tools/arg_parser.py:1368` | MERGE — `mace data prepare` reads the same config section as `mace train` instead of redeclaring the flag | `tests/workflows/test_preprocess.py` |
 | `prep.heads` | `--heads` | `mace/tools/arg_parser.py:1374` | MERGE — `mace data prepare` reads the same config section as `mace train` instead of redeclaring the flag | `tests/workflows/test_preprocess.py` |
 | `prep.atomic_numbers` | `--atomic_numbers` | `mace/tools/arg_parser.py:1322` | MERGE — `mace data prepare` reads the same config section as `mace train` instead of redeclaring the flag | `tests/workflows/test_preprocess.py` |
@@ -457,7 +462,7 @@ so the same spelling is two knobs needing two dispositions.
 | `prep.compute_statistics` | `--compute_statistics` | `mace/tools/arg_parser.py:1329` | KEEP — emits `statistics.json` | `tests/workflows/test_preprocess.py` |
 | `prep.shuffle` | `--shuffle` | `mace/tools/arg_parser.py:1356` | KEEP | `tests/workflows/test_preprocess.py` |
 
-## 5. Other CLI flags — 111 dests over 13 parsers
+## 5. Other CLI flags — 115 dests over 13 parsers
 
 The thirteen argparsers under `mace/cli/`: seven user-facing CLIs (88 dests) and the six
 `convert_*` weight/device converters (23 dests, 7 distinct). Three of the six have no console
@@ -487,6 +492,10 @@ CLIs is four knobs with four defaults.
 | `cli.eval_configs.descriptor_aggregation_method` | `--descriptor_aggregation_method` | `mace/cli/eval_configs.py:83` | KEEP — idem | `tests/workflows/test_cli_contracts.py::test_eval_descriptors_land_per_atom_and_the_aggregations_reduce_them` |
 | `cli.eval_configs.descriptor_invariants_only` | `--descriptor_invariants_only` | `mace/cli/eval_configs.py:89` | KEEP — idem | `tests/workflows/test_cli_contracts.py::test_eval_descriptor_layer_and_invariant_flags_change_the_width` |
 | `cli.eval_configs.magmom_key` | `--magmom_key` | `mace/cli/eval_configs.py:114` | MERGE — property-key convention | `tests/extensions/magnetic` |
+| `cli.eval_configs.elec_temp_key` | `--elec_temp_key` | `mace/cli/eval_configs.py:130` | MERGE — property-key convention | `tests/workflows/test_eval_configs_shapes_and_dtype.py::test_embedding_features_are_read_from_the_keys_the_model_was_trained_on` |
+| `cli.eval_configs.total_spin_key` | `--total_spin_key` | `mace/cli/eval_configs.py:136` | MERGE — property-key convention | `tests/workflows/test_eval_configs_shapes_and_dtype.py::test_embedding_features_are_read_from_the_keys_the_model_was_trained_on` |
+| `cli.eval_configs.total_charge_key` | `--total_charge_key` | `mace/cli/eval_configs.py:142` | MERGE — property-key convention | `tests/workflows/test_eval_configs_shapes_and_dtype.py::test_embedding_features_are_read_from_the_keys_the_model_was_trained_on` |
+| `cli.eval_configs.external_field_key` | `--external_field_key` | `mace/cli/eval_configs.py:148` | MERGE — property-key convention | `tests/workflows/test_eval_configs_shapes_and_dtype.py::test_embedding_features_are_read_from_the_keys_the_model_was_trained_on` |
 | `cli.eval_configs.return_magforces` | `--return_magforces` | `mace/cli/eval_configs.py:121` | MERGE — observable spec (`dE/dm` declared like any other derivative) | `tests/extensions/magnetic` |
 
 ### `mace_finetuning_select` — `mace/cli/fine_tuning_select.py` (18)
@@ -1022,30 +1031,31 @@ than left to be inferred.
 | `marker.benchmark` | `@pytest.mark.benchmark` | `pyproject.toml:33` | KEEP — a cost marker: performance measurement, never part of a correctness gate | `tests/conftest.py::pytest_collection_modifyitems` |
 | `marker.timeout` | `@pytest.mark.timeout` | `pyproject.toml:35` | KEEP — test infrastructure, and explicitly **not** a capability: it is registered only so collection works when `pytest-timeout` is absent (the plugin ships in the `test`/`dev` extras). It has no `CAPABILITY_PROBES` entry and must not be absorbed into the capabilities manifest. Three tests use it today (`tests/workflows/test_finetuning_pseudolabels.py:97,133,169`) | `tests/workflows/test_finetuning_pseudolabels.py` |
 
-## 15. Default property keys — the on-disk data contract (13)
+## 15. Default property keys — the on-disk data contract (14)
 
 `DefaultKeys` (`mace/tools/default_keys.py`) is the name every labelled XYZ in the wild uses.
 Silently changing one breaks every existing dataset at once, and the set **grew by two in a single
 release** (`REF_magmom`, `REF_magforces`), which is the argument for freezing it explicitly rather
-than letting it accrete. All thirteen KEEP their spelling; the mechanism that resolves them moves
+than letting it accrete. All fourteen KEEP their spelling (`total_charge`/`total_spin` became `charge`/`spin`); the mechanism that resolves them moves
 to the property-key convention, and any rename is documented with an explicit old→new
 map.
 
 | id | feature | source | disposition | pinned by |
 |---|---|---|---|---|
-| `key.ENERGY` | `ENERGY` = `"REF_energy"` | `mace/tools/default_keys.py:7` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_thirteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
-| `key.FORCES` | `FORCES` = `"REF_forces"` | `mace/tools/default_keys.py:8` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_thirteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
-| `key.STRESS` | `STRESS` = `"REF_stress"` | `mace/tools/default_keys.py:9` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_thirteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
-| `key.VIRIALS` | `VIRIALS` = `"REF_virials"` | `mace/tools/default_keys.py:10` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_thirteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
-| `key.DIPOLE` | `DIPOLE` = `"dipole"` | `mace/tools/default_keys.py:11` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_thirteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
-| `key.POLARIZABILITY` | `POLARIZABILITY` = `"polarizability"` | `mace/tools/default_keys.py:12` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_thirteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
-| `key.HEAD` | `HEAD` = `"head"` | `mace/tools/default_keys.py:13` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_thirteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
-| `key.CHARGES` | `CHARGES` = `"REF_charges"` | `mace/tools/default_keys.py:14` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_thirteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
-| `key.TOTAL_CHARGE` | `TOTAL_CHARGE` = `"total_charge"` | `mace/tools/default_keys.py:15` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_thirteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
-| `key.TOTAL_SPIN` | `TOTAL_SPIN` = `"total_spin"` | `mace/tools/default_keys.py:16` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_thirteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
-| `key.ELEC_TEMP` | `ELEC_TEMP` = `"elec_temp"` | `mace/tools/default_keys.py:17` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_thirteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
-| `key.MAGMOM` | `MAGMOM` = `"REF_magmom"` | `mace/tools/default_keys.py:18` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_thirteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
-| `key.MAGFORCES` | `MAGFORCES` = `"REF_magforces"` | `mace/tools/default_keys.py:19` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_thirteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
+| `key.ENERGY` | `ENERGY` = `"REF_energy"` | `mace/tools/default_keys.py:7` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_fourteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
+| `key.FORCES` | `FORCES` = `"REF_forces"` | `mace/tools/default_keys.py:8` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_fourteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
+| `key.STRESS` | `STRESS` = `"REF_stress"` | `mace/tools/default_keys.py:9` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_fourteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
+| `key.VIRIALS` | `VIRIALS` = `"REF_virials"` | `mace/tools/default_keys.py:10` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_fourteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
+| `key.DIPOLE` | `DIPOLE` = `"dipole"` | `mace/tools/default_keys.py:11` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_fourteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
+| `key.POLARIZABILITY` | `POLARIZABILITY` = `"polarizability"` | `mace/tools/default_keys.py:12` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_fourteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
+| `key.HEAD` | `HEAD` = `"head"` | `mace/tools/default_keys.py:13` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_fourteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
+| `key.CHARGES` | `CHARGES` = `"REF_charges"` | `mace/tools/default_keys.py:14` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_fourteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
+| `key.TOTAL_CHARGE` | `TOTAL_CHARGE` = `"charge"` | `mace/tools/default_keys.py:15` | KEEP — renamed from `total_charge` to the calculator's `charge`, so training, preprocessing, evaluation and the calculator read one key; a value left under `total_charge` that differs raises | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_fourteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
+| `key.TOTAL_SPIN` | `TOTAL_SPIN` = `"spin"` | `mace/tools/default_keys.py:16` | KEEP — renamed from `total_spin` to the calculator's `spin`, so training, preprocessing, evaluation and the calculator read one key; a value left under `total_spin` that differs raises | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_fourteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
+| `key.ELEC_TEMP` | `ELEC_TEMP` = `"elec_temp"` | `mace/tools/default_keys.py:17` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_fourteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
+| `key.EXTERNAL_FIELD` | `EXTERNAL_FIELD` = `"external_field"` | `mace/tools/default_keys.py:19` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_fourteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
+| `key.MAGMOM` | `MAGMOM` = `"REF_magmom"` | `mace/tools/default_keys.py:18` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_fourteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
+| `key.MAGFORCES` | `MAGFORCES` = `"REF_magforces"` | `mace/tools/default_keys.py:19` | KEEP — the default name is part of the data contract; a rename needs an explicit old→new mapping in the release notes | `tests/unit/test_data_utils.py::test_default_keys_are_exactly_these_fourteen` + `tests/unit/test_data_utils.py::test_custom_property_keys_round_trip` |
 
 ## 16. Calculator methods, loader keyword arguments and published model names
 
@@ -1216,8 +1226,8 @@ file on every run.
 | 1. CLI entry points | 12 | `setup.cfg` console_scripts |
 | 2. `--model` choices | 10 | the `choices=` list |
 | 3. `mace_run_train` flags | 184 | argparse dest |
-| 4. `mace_prepare_data` flags | 26 | argparse dest |
-| 5. Other CLI flags | 111 | argparse dest, per parser |
+| 4. `mace_prepare_data` flags | 30 | argparse dest |
+| 5. Other CLI flags | 115 | argparse dest, per parser |
 | 6. Model-level classes | 12 | class name |
 | 7. Registries | 21 | registry key |
 | 8. Loss classes | 10 | class name |
@@ -1227,7 +1237,7 @@ file on every run.
 | 12. Calculator + eval output keys | 31 + 13 | results key, written key |
 | 13. Environment variables | 9 + 3 | variable name |
 | 14. Pytest markers | 13 | marker name |
-| 15. Default property keys | 13 | enum member |
+| 15. Default property keys | 14 | enum member |
 | 16. Calculator methods, loader kwargs, aliases | 16 | hand-written |
 | 17. LAMMPS runtime | 5 | hand-written |
 | 18. Documentation surface | 17 | published page |
