@@ -23,7 +23,6 @@ import os
 import time
 import urllib.request
 from email.message import Message
-from datetime import timedelta
 from unittest import mock
 
 import numpy as np
@@ -50,7 +49,7 @@ from mace.tools.multihead_tools import (
     prepare_pt_head,
     pseudolabel_weight,
 )
-from tests.helpers import destroy_process_group
+from tests.helpers import destroy_process_group, init_gloo_ranks
 
 # imported after mace, whose torch.load allowlist e3nn needs in spawned ranks
 from e3nn import o3
@@ -650,13 +649,7 @@ def test_a_failed_replay_download_caches_nothing(
 
 def _replay_on_rank(rank, init_method, work_dir, case):
     """Assemble the replay data on one rank of a 2-rank group, recording its writes."""
-    torch.distributed.init_process_group(
-        "gloo",
-        init_method=init_method,
-        rank=rank,
-        world_size=2,
-        timeout=timedelta(seconds=20),
-    )
+    init_gloo_ranks(rank, init_method)
     try:
         os.chdir(work_dir)
         # 200 samples are more than the cache holds

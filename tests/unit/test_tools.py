@@ -20,8 +20,8 @@ from mace.tools import (
 )
 from mace.tools.distributed_tools import init_distributed
 from mace.tools.train import MACELoss
-from mace.tools.utils import run_on_root_rank_first
-from tests.helpers import destroy_process_group
+from mace.tools.utils import run_on_root_rank, run_on_root_rank_first
+from tests.helpers import destroy_process_group, init_gloo_ranks
 
 
 def test_atomic_number_table():
@@ -163,13 +163,7 @@ def _download_unless_cached(path):
 
 
 def _download_on_rank(rank, init_method, path):
-    torch.distributed.init_process_group(
-        "gloo",
-        init_method=init_method,
-        rank=rank,
-        world_size=2,
-        timeout=timedelta(seconds=20),
-    )
+    init_gloo_ranks(rank, init_method)
     try:
         outcome = run_on_root_rank_first(_download_unless_cached, path)
     finally:
@@ -182,6 +176,45 @@ def test_rank_zero_downloads_first_and_the_other_ranks_reuse_its_cache(tmp_path)
     mp.spawn(
         _download_on_rank,
         args=((tmp_path / "rendezvous").as_uri(), str(tmp_path / "model")),
+        nprocs=2,
+    )
+
+
+def _slow_root_rank(interrupt):
+    time.sleep(4)  # twice the default group's timeout
+    if interrupt:
+        raise KeyboardInterrupt
+
+
+def _wait_for_slow_root_rank(rank, init_method, interrupt):
+    # rank 0's work outlasts the default group's timeout but not run_on_root_rank's
+    init_gloo_ranks(
+        rank,
+        init_method,
+        timeout=timedelta(seconds=2),
+        root_rank_timeout=timedelta(seconds=20),
+    )
+    try:
+        if not interrupt:
+            run_on_root_rank(_slow_root_rank, interrupt)
+            return
+        expected = KeyboardInterrupt if rank == 0 else RuntimeError
+        with pytest.raises(expected) as exc_info:
+            run_on_root_rank(_slow_root_rank, interrupt)
+        if rank != 0:
+            assert str(exc_info.value) == "rank 0 failed: KeyboardInterrupt: "
+    finally:
+        destroy_process_group()
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_the_other_ranks_outwait_the_default_timeout_for_rank_zero(
+    tmp_path, interrupt
+):
+    """Slow work on rank 0 outlasts the default group's timeout, and even a KeyboardInterrupt reaches every rank."""
+    mp.spawn(
+        _wait_for_slow_root_rank,
+        args=((tmp_path / "rendezvous").as_uri(), interrupt),
         nprocs=2,
     )
 

@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import sys
+from datetime import timedelta
 from pathlib import Path
 from typing import (
     Any,
@@ -187,6 +188,25 @@ def is_root_rank() -> bool:
     return not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0
 
 
+# Rank 0's work in run_on_root_rank can be a multi-GB download or a replay
+# selection, longer than the default group allows (NCCL's watchdog kills a rank
+# after 10 min). Errors reach the other ranks at once, so this only bounds the
+# wait for a rank 0 that dies without raising.
+_ROOT_RANK_TIMEOUT = timedelta(hours=24)
+_root_rank_groups: Dict[Any, Any] = {}  # default group -> its root rank group
+
+
+def _root_rank_group() -> Any:
+    """A gloo group with a long timeout, created when every rank first asks for it."""
+    world = torch.distributed.group.WORLD
+    if world not in _root_rank_groups:
+        _root_rank_groups.clear()  # belongs to a destroyed default group
+        _root_rank_groups[world] = torch.distributed.new_group(
+            backend="gloo", timeout=_ROOT_RANK_TIMEOUT
+        )
+    return _root_rank_groups[world]
+
+
 def run_on_root_rank(func: Callable[..., None], *args: Any) -> None:
     """Run func on rank 0 alone and make every rank wait for it.
 
@@ -196,14 +216,16 @@ def run_on_root_rank(func: Callable[..., None], *args: Any) -> None:
     if not torch.distributed.is_initialized():
         func(*args)
         return
+    # Before func, so that creating the group does not wait for rank 0's work
+    group = _root_rank_group()
     error = None
     if torch.distributed.get_rank() == 0:
         try:
             func(*args)
-        except Exception as exc:  # pylint: disable=broad-except
+        except BaseException as exc:  # pylint: disable=broad-except
             error = exc
     outcome = [None if error is None else f"{type(error).__name__}: {error}"]
-    torch.distributed.broadcast_object_list(outcome, src=0)
+    torch.distributed.broadcast_object_list(outcome, src=0, group=group)
     if error is not None:
         raise error
     if outcome[0] is not None:

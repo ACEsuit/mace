@@ -24,6 +24,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import torch
@@ -56,6 +57,7 @@ except (ImportError, ModuleNotFoundError):
     CUET_OPS_AVAILABLE = False
 
 from mace.modules.wrapper_ops import OEQ_AVAILABLE
+from mace.tools import utils
 
 try:
     import graph_longrange  # noqa: F401  # pylint: disable=unused-import
@@ -230,12 +232,30 @@ def destroy_process_group() -> None:
     been built, the group stays alive until the process exits and its
     destructor never runs.
     """
-    group = torch.distributed.group.WORLD
+    groups = [torch.distributed.group.WORLD, *utils._root_rank_groups.values()]
     backends = [
         group._get_backend(device)  # pylint: disable=protected-access
+        for group in groups
         for device in group._device_types  # pylint: disable=protected-access
     ]
-    # Otherwise this frame keeps the group alive past the backends.
-    del group
+    # Otherwise this frame keeps the groups alive past the backends.
+    del groups
     torch.distributed.destroy_process_group()
     del backends
+
+
+def init_gloo_ranks(
+    rank: int,
+    init_method: str,
+    timeout: timedelta = timedelta(seconds=20),
+    root_rank_timeout: timedelta | None = None,
+) -> None:
+    """Join a 2-rank gloo group whose waits give up after timeout.
+
+    run_on_root_rank waits a day for rank 0 in a real run. A test that breaks
+    it should fail after root_rank_timeout (default: timeout) instead.
+    """
+    torch.distributed.init_process_group(
+        "gloo", init_method=init_method, rank=rank, world_size=2, timeout=timeout
+    )
+    utils._ROOT_RANK_TIMEOUT = root_rank_timeout or timeout  # pylint: disable=protected-access

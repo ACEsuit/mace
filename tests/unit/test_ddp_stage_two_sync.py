@@ -1,7 +1,6 @@
 """Patience moves every rank into Stage Two and later stops them early (#1843)."""
 
 import importlib
-from datetime import timedelta
 from types import SimpleNamespace
 from unittest import mock
 
@@ -12,7 +11,7 @@ from torch.optim.swa_utils import SWALR, AveragedModel
 
 from mace.tools.checkpoint import CheckpointHandler
 from mace.tools.utils import MetricsLogger
-from tests.helpers import destroy_process_group
+from tests.helpers import destroy_process_group, init_gloo_ranks
 
 # mace.tools re-exports the train function under the module's name
 train_module = importlib.import_module("mace.tools.train")
@@ -70,13 +69,7 @@ def _train(directory, rank=0, distributed=False):
 
 
 def _train_on_rank(rank, init_method, directory, fail_save=False):
-    torch.distributed.init_process_group(
-        "gloo",
-        init_method=init_method,
-        rank=rank,
-        world_size=2,
-        timeout=timedelta(seconds=20),
-    )
+    init_gloo_ranks(rank, init_method)
     try:
         if fail_save:
             # rank 1 raises rank 0's error instead of timing out in the epoch broadcast
