@@ -1018,8 +1018,9 @@ class PolarMACE(ScaleShiftMACE):
         """Select the same electrostatic evaluator for features and energy.
 
         ``auto`` treats each graph as if evaluated alone: open graphs in
-        realspace, graphs with any periodic axis in k-space. Use ``realspace``
-        for open molecules, ``pbc`` for bulk, and ``slab`` for z-normal TTF slabs.
+        realspace, graphs with any periodic axis in k-space (``mixed_periodic``
+        keeps a mixed batch in one k-space pass). Use ``realspace`` for open
+        molecules, ``pbc`` for bulk, and ``slab`` for z-normal TTF slabs.
         Explicit modes must match the input geometry; callers validate PBCs.
         """
         validate_pbc_handling(pbc_handling)
