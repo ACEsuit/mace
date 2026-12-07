@@ -49,13 +49,13 @@ def _as_float(value: Any) -> Any:
         return value
 
 
-def _same_input(value: Any, other: Any) -> bool:
+def _same_input(first: Any, second: Any) -> bool:
     """Equal as numbers, to float32 round-off (6e-8 relative), as written by
     tools that store charge or spin in single precision."""
-    value, other = _as_float(value), _as_float(other)
-    if isinstance(value, float) and isinstance(other, float):
-        return bool(np.isclose(value, other, rtol=1e-6, atol=0.0, equal_nan=True))
-    return value == other
+    first, second = _as_float(first), _as_float(second)
+    if isinstance(first, float) and isinstance(second, float):
+        return bool(np.isclose(first, second, rtol=1e-6, atol=0.0, equal_nan=True))
+    return first == second
 
 
 @dataclass
