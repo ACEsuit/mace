@@ -98,6 +98,13 @@ def build_fake_padding_graph(
     fake_graph["edge_index"] = edge_index
 
     cell_scale = max(float(r_max) * 2.0, 1.0)
+    # Fake atoms cell_scale apart, which the self-loop edges never see. Stacked
+    # at the origin they made the les real-space sum 0/0, and the NaN reached
+    # every real force through get_symmetric_displacement's positions.sum() * 0
+    positions = fake_graph["positions"]
+    positions[:, 0] = cell_scale * torch.arange(
+        num_atoms, dtype=positions.dtype, device=positions.device
+    )
 
     for key in ("shifts", "unit_shifts"):
         if key in fake_graph and torch.is_tensor(fake_graph[key]):

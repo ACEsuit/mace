@@ -472,13 +472,15 @@ def test_padding_keeps_the_per_atom_les_outputs_aligned_with_the_real_atoms(
     `_slice_real_outputs` knew about `forces` and `node_energy` and not about
     the LES block, so a padded evaluation returned `bec`, `LES_alphas` and
     `LES_kappas` with the padding graph's rows still attached -- more rows
-    than atoms, silently misaligned against the structure.
+    than atoms, silently misaligned against the structure. And the padding
+    graph's atoms all sat at the origin, a 0/0 in the les real-space sum whose
+    NaN reached every real force through the stress displacement.
     """
     atoms = fixtures["water_cluster"]
     plain = _padded_results(model, atoms, pad=0)
     padded = _padded_results(model, atoms, pad=len(atoms) + 5)
 
-    for key in ("bec", "LES_alphas", "LES_kappas", "node_energy"):
+    for key in ("bec", "LES_alphas", "LES_kappas", "node_energy", "forces"):
         assert padded[key].shape[0] == len(atoms), (
             f"{key} came back with {padded[key].shape[0]} rows for "
             f"{len(atoms)} atoms: the padding graph is still in there"
@@ -486,27 +488,10 @@ def test_padding_keeps_the_per_atom_les_outputs_aligned_with_the_real_atoms(
         assert padded[key] == pytest.approx(
             plain[key], abs=harness.FP64_CPU_REFERENCE.atol
         )
-    assert padded["energy"] == pytest.approx(
-        plain["energy"], abs=harness.FP64_CPU_REFERENCE.atol
-    )
-
-
-@pytest.mark.xfail(
-    reason=(
-        "MACELES + padding gives NaN forces on develop: the padding graph's "
-        "atoms all sit at the origin, so the long-range sum over that graph "
-        "is non-finite, and `get_outputs` differentiates the summed energy of "
-        "the whole batch -- one non-finite graph poisons every real atom's "
-        "force. Found while writing this golden; the per-atom slicing (the "
-        "test above) is fixed, this is not. Pinned as an xfail rather than as "
-        "an expectation of NaN, so whoever fixes it is told to delete this."
-    ),
-    strict=True,
-)
-def test_padding_should_not_poison_the_forces(model, fixtures):
-    atoms = fixtures["water_cluster"]
-    padded = _padded_results(model, atoms, pad=len(atoms) + 5)
-    assert np.isfinite(padded["forces"]).all()
+    for key in ("energy", "stress"):
+        assert padded[key] == pytest.approx(
+            plain[key], abs=harness.FP64_CPU_REFERENCE.atol
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -54,13 +54,15 @@ class TestBuildFakePaddingGraph:
     def test_cell_scale(self, water_graph):
         r_max = 5.0
         fake = build_fake_padding_graph(
-            water_graph, num_atoms=2, num_edges=4, r_max=r_max
+            water_graph, num_atoms=3, num_edges=4, r_max=r_max
         )
         expected_scale = max(r_max * 2.0, 1.0)
         assert torch.allclose(
             fake["cell"],
             torch.eye(3, dtype=fake["cell"].dtype) * expected_scale,
         )
+        # Fake atoms at one point made a long-range real-space sum 0/0
+        assert torch.pdist(fake["positions"]).min() >= expected_scale
 
     def test_pbc_disabled(self, water_graph):
         fake = build_fake_padding_graph(
