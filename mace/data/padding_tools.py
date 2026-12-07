@@ -11,8 +11,12 @@ def _zeros_with_size0(tensor: torch.Tensor, size0: int) -> torch.Tensor:
     return torch.zeros(shape, dtype=tensor.dtype, device=tensor.device)
 
 
+# Graph-level keys whose leading axis can equal a graph's atom or edge count:
+# rcell (3, 3) for 3 atoms, external_field (1, 3) for one atom
 _GRAPH_LEVEL_TENSOR_KEYS = {
     "cell",
+    "rcell",
+    "external_field",
     "pbc",
     "stress",
     "virials",

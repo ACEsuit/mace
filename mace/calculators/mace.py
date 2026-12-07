@@ -525,6 +525,10 @@ class MACECalculator(Calculator):
             "polarizability_sh",
             "displacement",
             "contributions",
+            # PolarMACE energy terms
+            "interaction_energy",
+            "electrostatic_energy",
+            "electron_energy",
         }
         atom_level_keys = {
             "node_energy",
@@ -535,6 +539,9 @@ class MACECalculator(Calculator):
             "atomic_dipoles",
             "node_feats",
             "fukui_functions",
+            "spins",
+            "density_coefficients",
+            "spin_charge_density",
             # LES outputs are per-atom too. BEC, latent_alphas and
             # latent_kappas are the three that reach self.results; the rest
             # are listed so a future consumer does not inherit padded rows.
@@ -697,17 +704,15 @@ class MACECalculator(Calculator):
         batch = torch_geometric.Batch.from_data_list(data_list).to(self.device)
         return batch
 
-    def _clone_batch(self, batch):
-        batch_clone = batch.clone()
-        if self.use_compile:
-            batch_clone["node_attrs"].requires_grad_(True)
-            batch_clone["positions"].requires_grad_(True)
-        return batch_clone
-
     def _model_inputs(self, model, batch) -> Dict[str, Any]:
         """``batch`` as every entry point hands it to ``model``: a clone with its
         floating tensors in the model's dtype, so a committee can mix precisions,
-        and the calculator's external_field, if set, in place of atoms.info's."""
+        and the calculator's external_field, if set, in place of atoms.info's,
+        one row per graph as atoms.info's arrives."""
+        batch = batch.clone()
+        if self.use_compile:
+            batch["node_attrs"].requires_grad_(True)
+            batch["positions"].requires_grad_(True)
         model_dtype = next(model.parameters()).dtype
         data = {
             key: (
@@ -715,10 +720,13 @@ class MACECalculator(Calculator):
                 if torch.is_tensor(value) and torch.is_floating_point(value)
                 else value
             )
-            for key, value in self._clone_batch(batch).to_dict().items()
+            for key, value in batch.to_dict().items()
         }
         if self.external_field is not None:
-            data["external_field"] = data["positions"].new_tensor(self.external_field)
+            field = data["external_field"]
+            data["external_field"] = field.new_tensor(self.external_field).expand_as(
+                field
+            )
         return data
 
     def set_electrostatic_pbcs(self, pbc_handling: str) -> None:
@@ -1023,11 +1031,9 @@ class MACECalculator(Calculator):
             if self.num_models == 1:
                 dipole_derivatives = dipole_derivatives[0]
                 polarizability_derivatives = polarizability_derivatives[0]
-            del outputs, batch, atoms
             return dipole_derivatives, polarizability_derivatives
         if self.num_models == 1:
             return dipole_derivatives[0]
-        del outputs, batch, atoms
         return dipole_derivatives
 
     def get_hessian(self, atoms=None):
@@ -1763,7 +1769,8 @@ class MagneticMACECalculator(Calculator):
         batch = self._atoms_to_batch(atoms)
         with torch_tools.default_dtype(self.default_dtype):
             descriptors = [
-                model(batch.to_dict())["node_feats"] for model in self.models
+                model(self._clone_batch(batch).to_dict())["node_feats"]
+                for model in self.models
             ]
 
         irreps_out = o3.Irreps(

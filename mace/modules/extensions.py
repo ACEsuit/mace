@@ -345,9 +345,19 @@ class MACELES(ScaleShiftMACE):
         lammps_class = interaction_kwargs.lammps_class
 
         e_ext = data.get("external_field", None)
-        # external_field may default to zeros(1,3) from atomic_data.py; treat as None
-        if e_ext is not None and not e_ext.any():
-            e_ext = None
+        if e_ext is not None:
+            # les applies one field to the whole batch, so a field given per
+            # graph, as atoms.info and the calculator give it, must be uniform
+            e_ext = e_ext.reshape(-1, 3)
+            if bool((e_ext != e_ext[0]).any()):
+                raise ValueError(
+                    "MACELES applies one external field to every graph of a "
+                    "batch; got different fields per graph"
+                )
+            e_ext = e_ext[0]
+            # external_field defaults to zeros(1,3) from atomic_data.py
+            if not e_ext.any():
+                e_ext = None
 
         # for backward compatibility
         if not hasattr(self, "les_output_scale"):

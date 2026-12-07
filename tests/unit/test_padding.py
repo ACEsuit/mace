@@ -5,7 +5,7 @@ import pytest
 import torch
 from ase import build
 
-from mace.data import AtomicData
+from mace.data import AtomicData, KeySpecification, config_from_atoms
 from mace.data.padding_tools import build_fake_padding_graph
 from mace.tools import torch_geometric, utils
 
@@ -85,6 +85,21 @@ class TestBuildFakePaddingGraph:
             water_graph, num_atoms=4, num_edges=8, r_max=3.5
         )
         assert (fake["node_attrs"][:, 0] == 1.0).all()
+
+    @pytest.mark.parametrize("formula", ["H2O", "H"])
+    def test_graph_level_keys_keep_their_shape(self, formula):
+        """rcell and external_field stay per graph when a graph has 3 or 1 atoms."""
+        atoms = build.molecule(formula)
+        atoms.info["external_field"] = np.array([0.1, -0.2, 0.3])
+        keyspec = KeySpecification(info_keys={"external_field": "external_field"})
+        config = config_from_atoms(atoms, key_specification=keyspec)
+        graph = AtomicData.from_config(
+            config, z_table=utils.AtomicNumberTable([1, 8]), cutoff=3.5
+        )
+        fake = build_fake_padding_graph(graph, num_atoms=5, num_edges=3, r_max=3.5)
+        for key in ("rcell", "external_field"):
+            assert fake[key].shape == graph[key].shape
+        torch.testing.assert_close(fake["external_field"], graph["external_field"])
 
 
 class TestSliceRealOutputs:

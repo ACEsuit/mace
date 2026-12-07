@@ -1047,6 +1047,45 @@ def test_polar_calculator_polarizability_energy_method_is_symmetric():
         calc.get_polarizability(atoms, method="hessian")
 
 
+@pytest.mark.parametrize("padding", [{}, {"pad_num_atoms": 8, "pad_num_edges": 64}])
+def test_polar_calculator_field_is_the_atoms_info_field(padding):
+    """A calculator-level field gives exactly what the same atoms.info field does."""
+    field = [0.02, -0.01, 0.03]
+    calc, atoms = _polar_calc_and_atoms()
+    model = calc.models[0]
+    with_info = atoms.copy()
+    with_info.info["external_field"] = np.array(field)
+    results = []
+    for kwargs, probe in (({"external_field": field}, atoms), ({}, with_info)):
+        calc = MACECalculator(
+            models=model,
+            device="cpu",
+            default_dtype="float64",
+            model_type="PolarMACE",
+            **kwargs,
+            **padding,
+        )
+        calc.calculate(probe)
+        results.append(
+            {
+                **calc.results,
+                "hessian": calc.get_hessian(probe),
+                "alpha_dipole": calc.get_polarizability(probe),
+                "alpha_energy": calc.get_polarizability(probe, method="energy"),
+            }
+        )
+    by_calculator, by_info = results
+    assert by_calculator.keys() == by_info.keys()
+    # Measured identical; 4 eps * max|value| allows the 1 ulp first-evaluation
+    # differences MACELES shows
+    for key, value in by_calculator.items():
+        atol = 4 * np.finfo(float).eps * np.abs(value).max()
+        np.testing.assert_allclose(
+            value, by_info[key], rtol=0, atol=atol, err_msg=key
+        )
+    assert by_calculator["hessian"].shape == (3 * len(atoms), len(atoms), 3)
+
+
 @pytest.mark.parametrize("method", ["dipole", "energy"])
 def test_polar_committee_polarizability_is_each_member_s_in_its_dtype(method):
     """A mixed-precision committee returns what each member returns alone."""

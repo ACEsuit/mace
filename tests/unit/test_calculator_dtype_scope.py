@@ -122,21 +122,33 @@ GETTERS = [
     [("MACE", "calculate"), ("DipolePolarizabilityMACE", "calculate"), *GETTERS],
 )
 def test_every_entry_point_hands_each_member_what_calculate_does(
-    model_type, entry_point
+    model_type, entry_point, monkeypatch
 ):
-    """Each member gets its own dtype, and the calculator's field over atoms.info's."""
+    """Each member gets its own copy in its dtype, with the calculator's field."""
     atoms = read(FIXTURES_DIR / "water_cluster.xyz")
     atoms.info["external_field"] = np.array([0.0, 0.0, 0.5])
     dtypes = (torch.float64, torch.float32)
     calc = _calculator(model_type, dtypes, external_field=FIELD)
+    batches = []
+    atoms_to_batch = calc._atoms_to_batch  # pylint: disable=protected-access
+    monkeypatch.setattr(
+        calc,
+        "_atoms_to_batch",
+        lambda atoms: batches.append(atoms_to_batch(atoms)) or batches[-1],
+    )
     checked = []
 
     def check_inputs(model, args):
         data = args[0]
         assert data["positions"].dtype == next(model.parameters()).dtype
+        # A copy, so a member marking its positions for grad, as compile mode
+        # does, cannot reach the batch the next member is built from
+        assert data["positions"].data_ptr() != batches[-1]["positions"].data_ptr()
+        # One row per graph, the layout atoms.info's field arrives in
+        num_graphs = data["ptr"].numel() - 1
         torch.testing.assert_close(
             data["external_field"],
-            data["positions"].new_tensor(FIELD),
+            data["positions"].new_tensor([FIELD] * num_graphs),
             rtol=0,
             atol=0,
         )

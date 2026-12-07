@@ -734,8 +734,6 @@ def compute_dielectric_gradients(
         gradient = compute_dielectric_gradients_loop(
             dielectric_summed, positions
         ).detach()
-    if gradient is None:
-        return torch.zeros((positions.shape[0], dielectric.shape[-1], 3))
     return gradient
 
 
