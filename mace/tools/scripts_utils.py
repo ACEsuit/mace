@@ -326,11 +326,11 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
             model.use_reduced_cg if hasattr(model, "use_reduced_cg") else False
         ),
         "use_so3": model.use_so3 if hasattr(model, "use_so3") else False,
-        "use_edge_irreps_first": (
-            model.use_edge_irreps_first
-            if hasattr(model, "use_edge_irreps_first")
-            else False
-        ),
+        # read from the first interaction: models pickled before the flag was stored
+        # (e.g. the HF mace-mh-1) still built it with edge irreps, and interactions
+        # without an edge_irreps attribute predate the option
+        "use_edge_irreps_first": getattr(model.interactions[0], "edge_irreps", None)
+        not in (None, model.interactions[0].node_feats_irreps),
         "use_agnostic_product": (
             model.use_agnostic_product
             if hasattr(model, "use_agnostic_product")

@@ -714,18 +714,25 @@ def test_use_edge_irreps_first_narrows_the_first_interaction_block():
     assert plain_on.interactions[0].edge_irreps == plain_off.interactions[0].edge_irreps
 
 
+@pytest.mark.parametrize(
+    "use_edge_irreps_first, stores_flag", [(True, True), (True, False), (False, False)]
+)
 @pytest.mark.parametrize("radial_type", ["bessel", "gaussian", "chebyshev"])
-def test_model_survives_the_checkpoint_config_round_trip(radial_type):
+def test_model_survives_the_checkpoint_config_round_trip(
+    radial_type, use_edge_irreps_first, stores_flag
+):
     """Every conversion CLI rebuilds from `extract_config_mace_model`, so the
     rebuilt model must take the original weights."""
     model = modules.ScaleShiftMACE(
         **_energy_model_config(
             edge_irreps=o3.Irreps("8x0e + 8x1o"),
-            use_edge_irreps_first=True,
+            use_edge_irreps_first=use_edge_irreps_first,
             radial_type=radial_type,
             num_bessel=11,
         )
     )
+    if not stores_flag:  # pickled before models stored it, like the HF mace-mh-1
+        del model.use_edge_irreps_first
     config = tools.scripts_utils.extract_config_mace_model(model)
     # strict loading fails on a dropped use_edge_irreps_first (wider first
     # layer), the wrong radial basis or the wrong number of basis functions
