@@ -37,8 +37,14 @@ def test_operator_matches_get_hessian_and_force_differences(name, dtype):
     np.testing.assert_allclose(dense, reference, rtol=0, atol=atol)
     v0 = np.linspace(-1, 1, num_dof, dtype=dtype)
     lowest = eigsh(operator, k=2, which="SA", v0=v0, return_eigenvectors=False)
+    # Eigenvalue errors scale with the spectral norm (Weyl). Lanczos sees the
+    # round-off of every product, measured up to 440 eps * ||H||_2 (water_cluster,
+    # float64), against at most 8 for eigsh on the dense matrix
     np.testing.assert_allclose(
-        np.sort(lowest), np.linalg.eigvalsh(reference)[:2], rtol=0, atol=atol
+        np.sort(lowest),
+        np.linalg.eigvalsh(reference)[:2],
+        rtol=0,
+        atol=2e3 * eps * np.linalg.norm(reference, 2),
     )
     translations = np.tile(np.eye(3, dtype=dtype), (len(atoms), 1))
     np.testing.assert_allclose(operator @ translations, 0, rtol=0, atol=atol)
