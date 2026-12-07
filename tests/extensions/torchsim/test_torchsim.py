@@ -349,10 +349,8 @@ def test_mace_torchsim_padding_matches_unpadded(
             torch.testing.assert_close(out[key], ref[key], rtol=0, atol=1e-10)
         pbc, padded_out = seen[-1]
         # padding systems are non-periodic and contribute no nan
-        assert pbc.shape == (
-            padded._system_budget,
-            3,
-        )  # pylint: disable=protected-access
+        budget = padded._system_budget  # pylint: disable=protected-access
+        assert pbc.shape == (budget, 3)
         assert pbc[: state.n_systems].all() and not pbc[state.n_systems :].any()
         assert torch.isfinite(padded_out["energy"]).all()
 

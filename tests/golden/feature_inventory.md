@@ -20,7 +20,7 @@ python3 tests/golden/check_inventory.py     # prints "all sources covered"
 | id | stable identifier, namespaced by source (`train.`, `cli.`, `model.`, `out.calc.`, …). The checker keys on this. |
 | feature | the option strings / class / key, plus any gloss |
 | source | `file:line` of the declaration |
-| disposition | `KEEP` · `MERGE` · `DROP`, optionally followed by ` — reason`. `DROP` **must** carry one |
+| disposition | `KEEP` · `MERGE` · `DROP`, optionally followed by `— reason`. `DROP` **must** carry one |
 | pinned by | the test that protects the behaviour, or `⚠️ gap`. Must **resolve**: see below |
 
 **A pin has to resolve, and it has to discriminate.** "Not empty" is not a rule: it accepts the
@@ -32,12 +32,12 @@ renamed or never written is worse than a gap marker, because it reads as coverag
 Resolving is not sufficient either, and the two ways it can be hollow are worth naming because both
 were live in this file:
 
-* **a path that is true of everything.** `tests/` and `tests/unit` exist, so they pass "must
+- **a path that is true of everything.** `tests/` and `tests/unit` exist, so they pass "must
   resolve" while telling a reader nothing about which behaviour is protected. Directory pins stay
   legitimate — `tests/extensions/magnetic` *is* that family's coverage — so the rule is a floor, not
   a ban: a pinning directory sits at least two levels under `tests/`, which admits every per-family
   directory and rejects exactly the tier-level ones.
-* **a file every row in the group could name.** Twelve `marker.*` rows pinned `tests/conftest.py`,
+- **a file every row in the group could name.** Twelve `marker.*` rows pinned `tests/conftest.py`,
   and the only thing asserted was that the file exists; `marker.anything` would have passed. What
   enforces a capability marker is having an entry in `CAPABILITY_PROBES` — the dict
   `pytest_runtest_setup` iterates, so a marker missing from it is registered, usable, and silently
@@ -93,12 +93,8 @@ disposition, a reason on every `DROP`, a resolving pin or an explicit `⚠️ ga
 `REVIEW` disposition, and a row for a dest the source no longer declares — so a renamed flag cannot
 leave a stale row behind claiming coverage.
 
-**The `⚠️ gap` column is the open work.** Each gap is either a test still to be written or a
-conscious downgrade, and the cell says which and where the test would go. The authoritative count is
-the checker's `tally:` line, never a number written in prose. Read that count as rows, not as tasks:
-because the key is the dest, one missing test marks every dest it would have covered — the sixteen
-dests of `mace_finetuning_select` carry one gap between them, not sixteen — so the rows cluster into
-far fewer distinct pieces of work than the tally suggests.
+**The `⚠️ gap` column is the open work.** Each gap is either a test still to be written or a conscious downgrade, and the cell says which and where the test would go. The authoritative count is the checker's `tally:` line, never a number written in prose. Read that count as rows, not as tasks: because the key is the dest, one missing test marks every dest it would have covered — the sixteen dests of `mace_finetuning_select` carry one gap between them, not sixteen — so the rows cluster into far fewer distinct pieces of work than the tally suggests.
+
 ---
 
 ## 1. CLI entry points (12)
@@ -698,7 +694,6 @@ surface.
 | `reg.abs` | `abs` — gate_dict | `mace/modules/__init__.py:97` | KEEP | `tests/unit/test_gate_registry.py::test_the_registry_maps_every_cli_value_to_its_callable` |
 | `reg.None` | `None` — gate_dict | `mace/modules/__init__.py:100` | KEEP — the string `"None"`, meaning no gate | `tests/unit/test_gate_registry.py::test_a_model_builds_and_runs_with_every_gate` |
 
-
 ## 7b. Blocks, radial bases, contractions, transforms and calculator classes (46)
 
 The classes the registries do not account for. A registry entry is the *string* a
@@ -850,8 +845,8 @@ copy — so the tree depends on both at once (§19).
 | `extra.magnetic` | `[magnetic]` | `setup.cfg` | KEEP — `sphericart-torch` + `torch-geometric` | `tests/extensions/magnetic` |
 | `extra.polar` | `[polar]` | `setup.cfg` | KEEP | `tests/extensions/polar` |
 | `extra.cueq` | `[cueq]` | `setup.cfg` | KEEP — the backend extra naming is worth revisiting | `tests/golden/test_backend_parity_golden.py::test_the_audits_verdict_tracks_whether_the_fused_ops_are_installed` |
-| `extra.cueq-cuda-12` | `[cueq-cuda-12]` | `setup.cfg` | KEEP — idem; the ops major must match `torch.version.cuda`, not the newest available, and a CUDA 11 host wants this one | `tests/unit/test_ci_gates.py::test_the_job_reads_the_extras_out_of_setup_cfg` (the `cueq-wheel-extras` PR job resolves each one; this keeps setup.cfg and that job in step) |
-| `extra.cueq-cuda-13` | `[cueq-cuda-13]` | `setup.cfg` | KEEP — idem; cu13 ops start at cuequivariance 0.7.0 | `tests/unit/test_ci_gates.py::test_the_job_reads_the_extras_out_of_setup_cfg` (the `cueq-wheel-extras` PR job resolves each one; this keeps setup.cfg and that job in step) |
+| `extra.cueq-cuda-12` | `[cueq-cuda-12]` | `setup.cfg` | KEEP — idem; the ops major must match `torch.version.cuda`, not the newest available, and a CUDA 11 host wants this one | `tests/unit/test_ci_gates.py::test_the_job_reads_the_extras_out_of_setup_cfg` (the lint job's cueq extras step resolves each one; this keeps setup.cfg and that step in step) |
+| `extra.cueq-cuda-13` | `[cueq-cuda-13]` | `setup.cfg` | KEEP — idem; cu13 ops start at cuequivariance 0.7.0 | `tests/unit/test_ci_gates.py::test_the_job_reads_the_extras_out_of_setup_cfg` (the lint job's cueq extras step resolves each one; this keeps setup.cfg and that step in step) |
 | `extra.oeq` | `[oeq]` | `setup.cfg` | KEEP — OpenEquivariance, the AMD-capable accelerated backend | `tests/golden/test_backend_parity_golden.py::test_the_audit_accepts_a_well_formed_oeq_conversion_and_only_that` |
 | `extra.dev` | `[dev]` | `setup.cfg` | KEEP — the lint/format toolchain | the lint job itself |
 | `extra.test` | `[test]` | `setup.cfg` | KEEP — pytest and its plugins, split out of `dev` so a test job need not install the linters | the suite itself |
@@ -1023,7 +1018,7 @@ than left to be inferred.
 | `marker.wandb` | `@pytest.mark.wandb` | `pyproject.toml:32` | KEEP — a capability probe in `tests/conftest.py`; the `wandb` extra, needed for the `--wandb` flags of §3.11 | `tests/conftest.py::CAPABILITY_PROBES[wandb]` |
 | `marker.bin_lammps` | `@pytest.mark.bin_lammps` | `pyproject.toml:34` | KEEP — a capability probe in `tests/conftest.py` (an external binary rather than an import) | `tests/conftest.py::CAPABILITY_PROBES[bin_lammps]` |
 | `marker.network` | `@pytest.mark.network` | `pyproject.toml:24` | KEEP — a capability probe in `tests/conftest.py`; never autodetected, opt-in via `MACE_CI_ALLOW_NETWORK=1` | `tests/conftest.py::CAPABILITY_PROBES[network]` |
-| `marker.slow` | `@pytest.mark.slow` | `pyproject.toml:22` | KEEP — a cost marker, not a capability: applied by directory to `tests/workflows` | `tests/conftest.py::pytest_collection_modifyitems` |
+| `marker.slow` | `@pytest.mark.slow` | `pyproject.toml:22` | KEEP — a cost marker, not a capability: applied by directory to `tests/workflows` and `tests/benchmarks`, and by hand to a few expensive cases that pull requests skip | `tests/conftest.py::pytest_collection_modifyitems` |
 | `marker.benchmark` | `@pytest.mark.benchmark` | `pyproject.toml:33` | KEEP — a cost marker: performance measurement, never part of a correctness gate | `tests/conftest.py::pytest_collection_modifyitems` |
 | `marker.timeout` | `@pytest.mark.timeout` | `pyproject.toml:35` | KEEP — test infrastructure, and explicitly **not** a capability: it is registered only so collection works when `pytest-timeout` is absent (the plugin ships in the `test`/`dev` extras). It has no `CAPABILITY_PROBES` entry and must not be absorbed into the capabilities manifest. Three tests use it today (`tests/workflows/test_finetuning_pseudolabels.py:97,133,169`) | `tests/workflows/test_finetuning_pseudolabels.py` |
 

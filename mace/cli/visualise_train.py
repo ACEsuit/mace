@@ -598,25 +598,12 @@ class InferenceMetric(Metric):
 
             self.n_energy += filter_nonzero_weight(
                 batch,
-                self.ref_energies,
-                batch.weight,
-                batch.energy_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_energies,
-                batch.weight,
-                batch.energy_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.ref_energies_per_atom,
-                batch.weight,
-                batch.energy_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_energies_per_atom,
+                [
+                    self.ref_energies,
+                    self.pred_energies,
+                    self.ref_energies_per_atom,
+                    self.pred_energies_per_atom,
+                ],
                 batch.weight,
                 batch.energy_weight,
             )
@@ -637,25 +624,12 @@ class InferenceMetric(Metric):
 
             self.n_interaction_energy += filter_nonzero_weight(
                 batch,
-                self.ref_interaction_energies,
-                batch.weight,
-                batch.energy_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_interaction_energies,
-                batch.weight,
-                batch.energy_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.ref_interaction_energies_per_atom,
-                batch.weight,
-                batch.energy_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_interaction_energies_per_atom,
+                [
+                    self.ref_interaction_energies,
+                    self.pred_interaction_energies,
+                    self.ref_interaction_energies_per_atom,
+                    self.pred_interaction_energies_per_atom,
+                ],
                 batch.weight,
                 batch.energy_weight,
             )
@@ -667,14 +641,7 @@ class InferenceMetric(Metric):
 
             self.n_forces += filter_nonzero_weight(
                 batch,
-                self.ref_forces,
-                batch.weight,
-                batch.forces_weight,
-                spread_atoms=True,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_forces,
+                [self.ref_forces, self.pred_forces],
                 batch.weight,
                 batch.forces_weight,
                 spread_atoms=True,
@@ -687,13 +654,7 @@ class InferenceMetric(Metric):
 
             self.n_stress += filter_nonzero_weight(
                 batch,
-                self.ref_stress,
-                batch.weight,
-                batch.stress_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_stress,
+                [self.ref_stress, self.pred_stress],
                 batch.weight,
                 batch.stress_weight,
             )
@@ -709,25 +670,12 @@ class InferenceMetric(Metric):
 
             self.n_virials += filter_nonzero_weight(
                 batch,
-                self.ref_virials,
-                batch.weight,
-                batch.virials_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_virials,
-                batch.weight,
-                batch.virials_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.ref_virials_per_atom,
-                batch.weight,
-                batch.virials_weight,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_virials_per_atom,
+                [
+                    self.ref_virials,
+                    self.pred_virials,
+                    self.ref_virials_per_atom,
+                    self.pred_virials_per_atom,
+                ],
                 batch.weight,
                 batch.virials_weight,
             )
@@ -742,28 +690,12 @@ class InferenceMetric(Metric):
 
             self.n_dipole += filter_nonzero_weight(
                 batch,
-                self.ref_dipole,
-                batch.weight,
-                batch.dipole_weight,
-                spread_quantity_vector=False,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_dipole,
-                batch.weight,
-                batch.dipole_weight,
-                spread_quantity_vector=False,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.ref_dipole_per_atom,
-                batch.weight,
-                batch.dipole_weight,
-                spread_quantity_vector=False,
-            )
-            filter_nonzero_weight(
-                batch,
-                self.pred_dipole_per_atom,
+                [
+                    self.ref_dipole,
+                    self.pred_dipole,
+                    self.ref_dipole_per_atom,
+                    self.pred_dipole_per_atom,
+                ],
                 batch.weight,
                 batch.dipole_weight,
                 spread_quantity_vector=False,

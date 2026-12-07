@@ -1,25 +1,33 @@
-exclude: &exclude_files >
-    (?x)^(
-        docs/.*|
-        tests/.*|
-        .github/.*|
-        LICENSE.md|
-        README.md|
-    )$
-
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
     -   id: mixed-line-ending
     -   id: trailing-whitespace
-        exclude: *exclude_files
+        exclude: &exclude_files >
+            (?x)^(
+                docs/.*|
+                tests/.*|
+                .github/.*|
+                LICENSE.md|
+                README.md|
+            )$
+
+  - repo: https://github.com/crate-ci/typos
+    rev: v1.53.0
+    hooks:
+      - id: typos
+
+  - repo: https://github.com/rvben/rumdl-pre-commit
+    rev: v0.3.11
+    hooks:
+      - id: rumdl
 
   - repo: https://github.com/psf/black-pre-commit-mirror
     rev: 26.5.1
     hooks:
       - id: black
-        name: Black Formating
+        name: Black Formatting
         exclude: *exclude_files
 
   - repo: https://github.com/pycqa/isort

@@ -106,10 +106,17 @@ def time_func(func: Callable):
     return wrapper
 
 
-@pytest.fixture(params=[torch.float32, torch.float64], ids=["fp32", "fp64"])
+@pytest.fixture(
+    # Each dtype is its own cold Inductor build (minutes on a CI runner), so
+    # pull requests compile fp64 only; pushes, nightly and the GPU job (whose
+    # marker expression ignores `slow`) run both.
+    params=[pytest.param(torch.float32, marks=pytest.mark.slow), torch.float64],
+    ids=["fp32", "fp64"],
+)
 def default_dtype(request):
     with tools.torch_tools.default_dtype(request.param):
         yield torch.get_default_dtype()
+
 
 
 def run_compiled(model, *args, **kwargs):
@@ -127,7 +134,15 @@ def run_compiled(model, *args, **kwargs):
 
 # skip if on windows
 @pytest.mark.skipif(os.name == "nt", reason="Not supported on Windows")
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+@pytest.mark.parametrize(
+    "device",
+    [
+        # Pull requests compile on CPU once, in
+        # test_mace_compile_stress[fp64-cpu]; pushes and nightly run this too.
+        pytest.param("cpu", marks=pytest.mark.slow),
+        pytest.param("cuda", marks=pytest.mark.gpu),
+    ],
+)
 @pytest.mark.usefixtures("cpu_inductor")
 def test_mace(device, default_dtype):  # pylint: disable=W0621
     print(f"using default dtype = {default_dtype}")
@@ -151,6 +166,7 @@ def test_mace(device, default_dtype):  # pylint: disable=W0621
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Not supported on Windows")
+@pytest.mark.slow  # a second cold CPU Inductor build; PRs compile once
 @pytest.mark.usefixtures("cpu_inductor")
 def test_compiled_scalar_only_forces_match_eager():
     """Compiled forces of a scalar-only model match eager to fp64 precision."""
@@ -173,7 +189,9 @@ def test_compiled_scalar_only_forces_match_eager():
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Not supported on Windows")
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+@pytest.mark.parametrize(
+    "device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)]
+)
 @pytest.mark.usefixtures("cpu_inductor")
 def test_mace_compile_stress(device, default_dtype):  # pylint: disable=W0621
     if device == "cuda" and not torch.cuda.is_available():
@@ -250,7 +268,9 @@ def test_compile_benchmark(benchmark, compile_mode, enable_amp, enable_cueq):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Not supported on Windows")
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+@pytest.mark.parametrize(
+    "device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)]
+)
 def test_graph_breaks(device):
     import torch._dynamo as dynamo
 

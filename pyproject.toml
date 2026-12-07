@@ -19,7 +19,7 @@ addopts = "--strict-markers"
 # tests/conftest.py: a test whose capability is unavailable is skipped locally,
 # but FAILS in CI jobs that guarantee that capability via MACE_REQUIRE_CAPS.
 markers = [
-    "slow: end-to-end test that trains models via subprocess",
+    "slow: too expensive for pull-request jobs (subprocess trainings, large models); runs on pushes and nightly",
     "gpu: requires a GPU usable by torch (any vendor: CUDA or ROCm)",
     "network: downloads from the internet (foundation models); opt-in via MACE_CI_ALLOW_NETWORK=1",
     "cueq: requires cuEquivariance (its GPU kernels are NVIDIA-only)",
@@ -83,3 +83,18 @@ ignore-paths = [
 [tool.pylint.FORMAT]
 # Mirrored in .pre-commit-config.yaml; change both together.
 max-module-lines = 1600
+
+[tool.typos.default.extend-words]
+arange = "arange"  # torch/numpy
+Collater = "Collater"  # vendored torch_geometric class
+datas = "datas"
+Devine = "Devine"  # surname in a test fixture
+meaned = "meaned"
+mis = "mis"  # as in mis-shape
+permut = "permut"
+raison = "raison"  # raison d'être
+unparseable = "unparseable"
+
+[tool.rumdl]
+disable = ["MD013", "MD033"]  # no hard wrapping; inline HTML is fine
+exclude = ["LICENSE.md"]

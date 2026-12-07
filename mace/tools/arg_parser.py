@@ -1214,7 +1214,7 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--use_magmom_one_body",
-        help="If true, use one body mangetic moment contribution in the model",
+        help="If true, use one body magnetic moment contribution in the model",
         type=str2bool,
         default=False,
     )

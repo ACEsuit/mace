@@ -702,6 +702,17 @@ def _permute_to_e3nn_convention(x: torch.Tensor) -> torch.Tensor:
     return x[..., torch.LongTensor([1, 2, 0]).to(x.device)]
 
 
+_POLAR_GRAPH_INPUTS = (
+    "cell rcell volume pbc head total_charge total_spin fermi_level external_field "
+    "displacement"
+).split()
+_POLAR_GRAPH_OUTPUTS = frozenset(
+    "energy interaction_energy virials stress displacement fermi_level external_field "
+    "dipole polarizability dipole_from_energy total_charge electrostatic_energy "
+    "electron_energy".split()
+)
+
+
 @compile_mode("script")
 class PolarMACE(ScaleShiftMACE):
     """Polarizable MACE with long-range electrostatics.
@@ -1006,7 +1017,9 @@ class PolarMACE(ScaleShiftMACE):
     def set_electrostatic_pbcs(self, pbc_handling: str) -> None:
         """Select the same electrostatic evaluator for features and energy.
 
-        ``auto`` preserves legacy batch dispatch. Use ``realspace`` for open
+        ``auto`` treats each graph as if evaluated alone: open graphs in
+        realspace, graphs with any periodic axis in k-space (``mixed_periodic``
+        keeps a mixed batch in one k-space pass). Use ``realspace`` for open
         molecules, ``pbc`` for bulk, and ``slab`` for z-normal TTF slabs.
         Explicit modes must match the input geometry; callers validate PBCs.
         """
@@ -1038,6 +1051,31 @@ class PolarMACE(ScaleShiftMACE):
                 "Cannot import 'graph_longrange'. Install it with "
                 "`pip install mace-torch[polar]`."
             )
+        if fermi_level is None:
+            fermi_level = data["fermi_level"]
+        if external_field is None:
+            external_field = data["external_field"]
+        if self.pbc_handling == "auto" and not lammps_mliap:
+            graph_periodic = data["pbc"].view(-1, 3).any(dim=-1)
+            if bool(graph_periodic.any()) and not bool(graph_periodic.all()):
+                if compute_hessian:
+                    raise NotImplementedError(
+                        "compute_hessian is not supported for auto batches that "
+                        "mix periodic and open graphs"
+                    )
+                return self._forward_split_by_pbc(
+                    dict(data, fermi_level=fermi_level, external_field=external_field),
+                    graph_periodic,
+                    training=training,
+                    compute_force=compute_force,
+                    compute_virials=compute_virials,
+                    compute_stress=compute_stress,
+                    compute_displacement=compute_displacement,
+                    compute_edge_forces=compute_edge_forces,
+                    compute_atomic_stresses=compute_atomic_stresses,
+                    compute_polarizability=compute_polarizability,
+                    polarizability_method=polarizability_method,
+                )
         ctx = prepare_graph(
             data,
             compute_virials=compute_virials,
@@ -1078,10 +1116,6 @@ class PolarMACE(ScaleShiftMACE):
             )
             long_range_volume = torch.linalg.det(long_range_cell).abs()
 
-        if fermi_level is None:
-            fermi_level = data["fermi_level"]
-        if external_field is None:
-            external_field = data["external_field"]
         if compute_polarizability and not external_field.requires_grad:
             external_field = external_field.clone().requires_grad_(True)
         external_potential = torch.hstack(
@@ -1156,7 +1190,8 @@ class PolarMACE(ScaleShiftMACE):
         node_inter_es = self.scale_shift(node_inter_es, node_heads)
         inter_e = scatter_sum(node_inter_es, data["batch"], dim=-1, dim_size=num_graphs)
 
-        # Only the compatibility mode inspects tensor PBCs for dispatch.
+        # auto batches reaching here are all open or all periodic: mixed ones
+        # were split by _forward_split_by_pbc.
         realspace = self.pbc_handling == "realspace"
         if self.pbc_handling == "auto":
             realspace = not bool(torch.any(pbc))
@@ -1462,6 +1497,75 @@ class PolarMACE(ScaleShiftMACE):
             "spin_charge_density": spin_charge_density_mul_ir,
             "fukui_functions": final_fukui_sources,
         }
+
+    def _forward_split_by_pbc(
+        self,
+        data: Dict[str, torch.Tensor],
+        graph_periodic: torch.Tensor,
+        **kwargs: Any,
+    ) -> Dict[str, Optional[torch.Tensor]]:
+        """Run the periodic and the open graphs of an ``auto`` batch as two
+        batches, so each graph gets the electrostatics it gets alone, and
+        reassemble the outputs in the original graph, node and edge order."""
+        batch, edge_index = data["batch"], data["edge_index"]
+        num_graphs = graph_periodic.numel()
+        # as in the unsplit path, so callers can differentiate w.r.t. positions
+        # and (via one displacement shared by both arms) the returned displacement
+        positions = data["positions"].requires_grad_(True)
+        strained = any(
+            kwargs[flag]
+            for flag in ("compute_virials", "compute_stress", "compute_displacement")
+        )
+        if strained and data.get("displacement") is None:
+            data["displacement"] = positions.new_zeros(num_graphs, 3, 3) + (
+                positions.sum() * 0.0
+            )
+        periodic = {
+            "graph": graph_periodic,
+            "node": graph_periodic[batch],
+            "edge": graph_periodic[batch[edge_index[0]]],
+        }
+        # index of each graph, node and edge within its own arm
+        rank = {
+            level: torch.where(mask, mask.cumsum(0), (~mask).cumsum(0)) - 1
+            for level, mask in periodic.items()
+        }
+        outputs = []
+        for keep in (True, False):
+            graph_mask, node_mask, edge_mask = (m == keep for m in periodic.values())
+            sub = {
+                "batch": rank["graph"][batch[node_mask]],
+                "edge_index": rank["node"][edge_index[:, edge_mask]],
+                "ptr": torch.cat(
+                    [batch.new_zeros(1), data["ptr"].diff()[graph_mask].cumsum(0)]
+                ),
+                "positions": data["positions"][node_mask],
+                "node_attrs": data["node_attrs"][node_mask],
+                "shifts": data["shifts"][edge_mask],
+            }
+            if "unit_shifts" in data:
+                sub["unit_shifts"] = data["unit_shifts"][edge_mask]
+            for key in _POLAR_GRAPH_INPUTS:
+                if key in data:  # reshape also covers cell, stored as [3 * G, 3]
+                    value = data[key].reshape(num_graphs, -1)[graph_mask]
+                    sub[key] = value.reshape((-1,) + data[key].shape[1:])
+            outputs.append(self.forward(sub, **kwargs))
+
+        merged: Dict[str, Optional[torch.Tensor]] = {}
+        for key, periodic_out in outputs[0].items():
+            open_out = outputs[1][key]
+            if periodic_out is None and open_out is None:
+                merged[key] = None
+                continue
+            level = "graph" if key in _POLAR_GRAPH_OUTPUTS else "node"
+            level = "edge" if key == "edge_forces" else level
+            mask = periodic[level]
+            # position of each entry in torch.cat([periodic, open])
+            position = rank[level] + (~mask) * mask.sum()
+            merged[key] = torch.cat([periodic_out, open_out])[position]
+        if strained:
+            merged["displacement"] = data["displacement"]
+        return merged
 
 
 # === magnetic mace utilities  ===
