@@ -57,14 +57,17 @@ def setup_logger(
     logger = logging.getLogger()
     logger.setLevel(logging.DEBUG)  # Set to DEBUG to capture all levels
 
+    if rank != 0:
+        # Only rank 0 logs. A filter on the root logger would miss records from
+        # named loggers. The NullHandler stops logging from falling back to stderr.
+        logger.addHandler(logging.NullHandler())
+        return
+
     # Create formatters
     formatter = logging.Formatter(
         "%(asctime)s.%(msecs)03d %(levelname)s: %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
-
-    # Add filter for rank
-    logger.addFilter(lambda _: rank == 0)
 
     # Create console handler
     ch = logging.StreamHandler(stream=sys.stdout)

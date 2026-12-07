@@ -75,7 +75,7 @@ from mace.tools.scripts_utils import (
     setup_wandb,
 )
 from mace.tools.tables_utils import create_error_table
-from mace.tools.utils import AtomicNumberTable
+from mace.tools.utils import AtomicNumberTable, run_on_root_rank
 
 
 def main() -> None:
@@ -1008,7 +1008,8 @@ def run(args) -> None:
                           line_search_fn="strong_wolfe")
 
     if args.wandb:
-        setup_wandb(args)
+        run_on_root_rank(setup_wandb, args)
+    log_wandb = args.wandb and rank == 0
     if args.distributed:
         # device_ids is only valid for single-device accelerator modules;
         # CPU (gloo) requires device_ids=None. xpu counts as an accelerator:
@@ -1075,7 +1076,7 @@ def run(args) -> None:
         ema=ema,
         max_grad_norm=args.clip_grad,
         log_errors=args.error_table,
-        log_wandb=args.wandb,
+        log_wandb=log_wandb,
         distributed=args.distributed,
         distributed_model=distributed_model,
         plotter=plotter,
@@ -1279,7 +1280,7 @@ def run(args) -> None:
             model=model_to_evaluate,
             loss_fn=loss_fn,
             output_args=output_args,
-            log_wandb=args.wandb,
+            log_wandb=log_wandb,
             device=device,
             distributed=args.distributed,
             skip_heads=skip_heads,
@@ -1293,7 +1294,7 @@ def run(args) -> None:
                 model=model_to_evaluate,
                 loss_fn=loss_fn,
                 output_args=output_args,
-                log_wandb=args.wandb,
+                log_wandb=log_wandb,
                 device=device,
                 distributed=args.distributed,
             )
