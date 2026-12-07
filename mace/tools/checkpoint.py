@@ -192,8 +192,13 @@ class CheckpointIO:
         os.makedirs(self.directory, exist_ok=True)
         # the old checkpoint goes only once the new one is complete, so a save
         # that fails halfway leaves it rather than a truncated file
-        torch.save(obj=checkpoint, f=f"{path}.tmp")
-        os.replace(f"{path}.tmp", path)
+        try:
+            torch.save(obj=checkpoint, f=f"{path}.tmp")
+            os.replace(f"{path}.tmp", path)
+        except BaseException:
+            if os.path.isfile(f"{path}.tmp"):
+                os.remove(f"{path}.tmp")
+            raise
         if not self.keep and self.old_path not in (None, path) and not keep_last:
             logging.debug(f"Deleting old checkpoint file: {self.old_path}")
             os.remove(self.old_path)

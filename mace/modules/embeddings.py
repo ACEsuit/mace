@@ -55,6 +55,8 @@ def validate_embedding_spec(name: str, spec: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError(f"{feature_type} feature {name} is missing {missing}")
     if unknown := sorted(set(spec) - {"type", "key", *required, *defaults}):
         raise ValueError(f"{unknown} do not apply to {feature_type} feature {name}")
+    if not isinstance(spec.get("key", name), str):
+        raise ValueError(f"key of feature {name} must be a string")
     spec = embedding_spec_with_defaults(spec)
     if spec["per"] not in ("atom", "graph"):
         raise ValueError(f"per of feature {name} must be atom or graph")

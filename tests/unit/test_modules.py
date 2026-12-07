@@ -353,6 +353,7 @@ def test_generic_joint_embedding_depth(per, num_hidden_layers):
         ({"type": "ordinal", "per": "atom"}, "Unknown type 'ordinal'"),
         (continuous_spec("graph", use_bias="false"), "use_bias .* must be a bool or 0/1"),
         ({**CATEGORICAL_SPEC, "offset": 1.5}, "offset .* must be an integer"),
+        ({**CATEGORICAL_SPEC, "key": 3}, "key of feature feature must be a string"),
     ],
 )
 def test_generic_joint_embedding_rejects_bad_specs(spec, match):

@@ -26,9 +26,11 @@ def _free_port() -> int:
 
 # validation, and so checkpointing, runs at epochs 0 and 2: with start_swa 3,
 # stage two (epoch 3) saves none, and both ranks must stop, not only rank 0
-@pytest.mark.parametrize("start_swa, restart", [(2, False), (3, False), (2, True)])
+@pytest.mark.parametrize(
+    "start_swa, restart", [(2, None), (3, None), (2, "resume"), (2, "corrupt")]
+)
 def test_run_train_distributed_cpu(tmp_path, fitting_configs, start_swa, restart):
-    """Both ranks train, resume and evaluate when only rank 0 sees the checkpoints it writes, and stop together without a stage-two checkpoint."""
+    """Both ranks train, resume and evaluate when only rank 0 sees the checkpoints it writes, and stop together without a stage-two checkpoint or a loadable one."""
     ase.io.write(tmp_path / "fit.xyz", fitting_configs)
 
     params = base_mace_params()
@@ -83,13 +85,25 @@ def test_run_train_distributed_cpu(tmp_path, fitting_configs, start_swa, restart
             )
             for rank in range(2)
         ]
-        return procs, [proc.communicate(timeout=800)[0] for proc in procs]
+        try:
+            return procs, [proc.communicate(timeout=800)[0] for proc in procs]
+        finally:  # a hung rank must not outlive the test
+            for proc in procs:
+                proc.kill()
 
     if restart:
         # rank 0 resumes from its checkpoint of epoch 0, and rank 1, which
         # cannot see it, must too, or the ranks run different epochs and hang
         run_ranks(max_num_epochs=1)
+        if restart == "corrupt":  # rank 0 fails to load it, and rank 1 must not wait
+            for checkpoint in tmp_path.glob("*.pt"):
+                checkpoint.write_bytes(b"truncated")
         procs, outputs = run_ranks(max_num_epochs=4, restart_latest=None)
+        if restart == "corrupt":
+            for proc, out in zip(procs, outputs):
+                assert proc.returncode != 0, out[-4000:]
+            assert "rank 0 could not load the checkpoint" in outputs[1], outputs[1][-4000:]
+            return
         assert "Loading checkpoint" in outputs[0], outputs[0][-4000:]
     else:
         procs, outputs = run_ranks()

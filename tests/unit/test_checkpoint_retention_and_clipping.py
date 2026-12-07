@@ -50,6 +50,7 @@ def test_without_keep_only_the_latest_checkpoint_survives(tmp_path, monkeypatch)
         patch.setattr(torch, "save", crash_mid_write)
         with pytest.raises(OSError, match="disk full"):
             io.save(state(4), epochs=4)
+    assert sorted(p.name for p in tmp_path.iterdir()) == saved(tmp_path)  # no .tmp
     checkpoint, epochs = io.load_latest()
     assert (epochs, checkpoint["weights"].item()) == (3, 3.0)
 

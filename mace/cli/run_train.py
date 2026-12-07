@@ -959,24 +959,35 @@ def run(args) -> None:
     start_epoch = 0
     opt_start_epoch = None
     if args.restart_latest:
-        latest = None
+        latest, load_error = None, None
         if rank == 0:
             # the latest stage-two checkpoint if there is one, else stage one; a
             # checkpoint that exists but cannot be loaded raises
-            for swa_checkpoint in (True, False):
-                latest = checkpoint_handler.io.load_latest(
-                    swa=swa_checkpoint,
-                    # on the CPU, to send it to the other ranks
-                    device="cpu" if args.distributed else device,
-                )
-                if latest is not None:
-                    break
+            try:
+                for swa_checkpoint in (True, False):
+                    latest = checkpoint_handler.io.load_latest(
+                        swa=swa_checkpoint,
+                        # on the CPU, to send it to the other ranks
+                        device="cpu" if args.distributed else device,
+                    )
+                    if latest is not None:
+                        break
+            except Exception as exc:  # pylint: disable=broad-except
+                if not args.distributed:
+                    raise
+                load_error = exc
         if args.distributed:
             # every rank resumes from rank 0's checkpoint, also ranks that cannot
-            # see it: DDP syncs the weights but not the epoch or optimizer state
-            shared = [latest]
+            # see it: DDP syncs the weights but not the epoch or optimizer state.
+            # A failed load is sent too, so the other ranks raise instead of waiting
+            error = None if load_error is None else f"{type(load_error).__name__}: {load_error}"
+            shared = [latest, error]
             torch.distributed.broadcast_object_list(shared, src=0)
-            latest = shared[0]
+            latest, error = shared
+            if error is not None:
+                raise RuntimeError(
+                    f"rank 0 could not load the checkpoint: {error}"
+                ) from load_error
         if latest is None:
             logging.warning(
                 "--restart_latest was requested but no checkpoint was found; "
