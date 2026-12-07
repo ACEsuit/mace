@@ -870,6 +870,19 @@ def test_rebuild_loads_every_key_in_the_model_dtype(rebuild, overrides, monkeypa
             {"interactions.0.linear.extra": torch.zeros(1)},
             r"unexpected keys \['interactions.0.linear.extra'\]",
         ),
+        # interactions accept checkpoints from before avg_num_neighbors was a
+        # buffer (#1538) through their own load hook
+        (
+            ["interactions.0.avg_num_neighbors", "interactions.1.avg_num_neighbors"],
+            {},
+            None,
+        ),
+        # a wrong shape behind matching keys raises with nothing loaded either
+        (
+            [],
+            {"readouts.0.linear.weight": torch.zeros(3)},
+            "size mismatch for readouts.0.linear.weight",
+        ),
         # the allowlists stop at the legacy keys: real weights next to them raise
         (
             ["products.0.symmetric_contractions.contractions.0.weights_max"],

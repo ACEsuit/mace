@@ -285,7 +285,7 @@ def test_restart_latest_continues_from_the_checkpoint_epoch(tmp_path, regression
     )
 
 
-@pytest.mark.parametrize("damage", ["missing", "corrupt", "key_mismatch"])
+@pytest.mark.parametrize("damage", ["missing", "pre_1538", "corrupt", "key_mismatch"])
 def test_restart_latest_trains_from_scratch_only_without_a_checkpoint(
     tmp_path, regression_set, damage
 ):
@@ -299,10 +299,17 @@ def test_restart_latest_trains_from_scratch_only_without_a_checkpoint(
         for checkpoint in checkpoints:
             if damage == "corrupt":
                 checkpoint.write_bytes(b"not a checkpoint")
-            else:
-                state = torch.load(checkpoint, map_location="cpu", weights_only=False)
+                continue
+            state = torch.load(checkpoint, map_location="cpu", weights_only=False)
+            if damage == "key_mismatch":
                 state["model"]["extra.weight"] = torch.zeros(1)
-                torch.save(state, checkpoint)
+            else:  # checkpoints from before avg_num_neighbors was a buffer
+                state["model"] = {
+                    key: value
+                    for key, value in state["model"].items()
+                    if not key.endswith("avg_num_neighbors")
+                }
+            torch.save(state, checkpoint)
     resumed = base_training_params(
         tmp_path, regression_set, max_num_epochs=3, restart_latest=None
     )
@@ -311,6 +318,9 @@ def test_restart_latest_trains_from_scratch_only_without_a_checkpoint(
     if damage == "missing":
         assert completed.returncode == 0, printed[-2000:]
         assert "no checkpoint was found; training starts from scratch" in printed
+    elif damage == "pre_1538":
+        assert completed.returncode == 0, printed[-2000:]
+        assert "training starts from scratch" not in printed
     else:
         assert completed.returncode != 0, "an unloadable checkpoint was skipped"
         assert "Started training" not in printed, "the run trained before failing"
