@@ -1165,6 +1165,10 @@ def run(args) -> None:
         if stop_first_test:
             break
 
+    # Write every model before evaluating any of them. The evaluation below
+    # runs over the whole training set and can take longer than the job has
+    # left; when it ran between the two saves, a job killed while evaluating
+    # the stage-one model never wrote the stage-two model (#1745).
     for swa_eval in swas:
         epoch = checkpoint_handler.load_latest(
             state=tools.CheckpointState(model, optimizer, lr_scheduler),
@@ -1172,27 +1176,6 @@ def run(args) -> None:
             device=device,
         )
         model.to(device)
-        if args.distributed:
-            # re-enable gradients for distributed model for evaluation of stage-two model
-            # after param.requires_grad = False was called before evaluating stage-one model
-            for param in model.parameters():
-                param.requires_grad = True
-            # device_ids is only valid for single-device accelerator modules;
-            # CPU (gloo) requires device_ids=None. xpu counts as an accelerator:
-            # narrowing this to cuda alone silently gave XPU runs a CPU-style DDP.
-            if args.device == "cuda":
-                device_ids = [local_rank]
-            elif args.device == "xpu":
-                device_ids = [xpu_device_index(local_rank)]
-            else:
-                device_ids = None
-            distributed_model = DDP(model, device_ids=device_ids)
-        model_to_evaluate = model if not args.distributed else distributed_model
-        if swa_eval:
-            logging.info(f"Loaded Stage two model from epoch {epoch} for evaluation")
-        else:
-            logging.info(f"Loaded Stage one model from epoch {epoch} for evaluation")
-
         if rank == 0:
             # Save entire model
             if swa_eval:
@@ -1266,6 +1249,35 @@ def run(args) -> None:
                         f"Compiling the model failed, so {path_complied.name} "
                         f"was not written: {e}"
                     )
+
+    for swa_eval in swas:
+        epoch = checkpoint_handler.load_latest(
+            state=tools.CheckpointState(model, optimizer, lr_scheduler),
+            swa=swa_eval,
+            device=device,
+        )
+        model.to(device)
+        if args.distributed:
+            # re-enable gradients for distributed model for evaluation of stage-two model
+            # after param.requires_grad = False was called before evaluating stage-one model
+            for param in model.parameters():
+                param.requires_grad = True
+            # device_ids is only valid for single-device accelerator modules;
+            # CPU (gloo) requires device_ids=None. xpu counts as an accelerator:
+            # narrowing this to cuda alone silently gave XPU runs a CPU-style DDP.
+            if args.device == "cuda":
+                device_ids = [local_rank]
+            elif args.device == "xpu":
+                device_ids = [xpu_device_index(local_rank)]
+            else:
+                device_ids = None
+            distributed_model = DDP(model, device_ids=device_ids)
+        model_to_evaluate = model if not args.distributed else distributed_model
+        if swa_eval:
+            logging.info(f"Loaded Stage two model from epoch {epoch} for evaluation")
+        else:
+            logging.info(f"Loaded Stage one model from epoch {epoch} for evaluation")
+
 
         logging.info("Computing metrics for training, validation, and test sets")
         for param in model.parameters():
