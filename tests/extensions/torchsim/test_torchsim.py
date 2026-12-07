@@ -636,11 +636,21 @@ def test_long_range_padding_matches_unpadded(case):
         results.append(sim_model(state))
     plain, padded = results
     assert plain.keys() == padded.keys()
+    scales = {key: value.abs().max().item() for key, value in plain.items()}
+    if "charges" in plain:  # a near-zero sum, so its round-off is the charges'
+        scales["total_charge"] = plain["charges"].abs().sum().item()
     for key, value in plain.items():
         assert padded[key].shape == value.shape, key
-        # Measured up to 13 eps * max|value|: padding only reorders scatter sums
-        atol = 100 * torch.finfo(DTYPE).eps * value.abs().max().item()
-        torch.testing.assert_close(padded[key], value, rtol=0, atol=atol, msg=key)
+        # Measured up to 13 eps * scale: padding changes the row count, and with
+        # it the summation order of matmuls and scatters, never which atoms count
+        atol = 100 * torch.finfo(DTYPE).eps * scales[key]
+        torch.testing.assert_close(
+            padded[key],
+            value,
+            rtol=0,
+            atol=atol,
+            msg=lambda msg, key=key: f"{key}: {msg}",
+        )
 
 
 def test_float64_results_ignore_a_float32_process_default():
