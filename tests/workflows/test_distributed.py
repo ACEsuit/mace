@@ -26,9 +26,9 @@ def _free_port() -> int:
 
 # validation, and so checkpointing, runs at epochs 0 and 2: with start_swa 3,
 # stage two (epoch 3) saves none, and both ranks must stop, not only rank 0
-@pytest.mark.parametrize("start_swa", [2, 3])
-def test_run_train_distributed_cpu(tmp_path, fitting_configs, start_swa):
-    """Both ranks train and evaluate when only rank 0 sees the checkpoints it writes, and stop together without a stage-two checkpoint."""
+@pytest.mark.parametrize("start_swa, restart", [(2, False), (3, False), (2, True)])
+def test_run_train_distributed_cpu(tmp_path, fitting_configs, start_swa, restart):
+    """Both ranks train, resume and evaluate when only rank 0 sees the checkpoints it writes, and stop together without a stage-two checkpoint."""
     ase.io.write(tmp_path / "fit.xyz", fitting_configs)
 
     params = base_mace_params()
@@ -64,30 +64,35 @@ def test_run_train_distributed_cpu(tmp_path, fitting_configs, start_swa):
     base_env.update(
         {
             "MASTER_ADDR": "127.0.0.1",
-            "MASTER_PORT": str(_free_port()),
             "WORLD_SIZE": "2",
             # gloo must not try to resolve the host's external interface.
             "GLOO_SOCKET_IFNAME": "lo0" if sys.platform == "darwin" else "lo",
         }
     )
 
-    procs = []
-    for rank in range(2):
-        env = dict(base_env, RANK=str(rank), LOCAL_RANK=str(rank))
-        procs.append(
+    def run_ranks(**overrides):
+        params.update(overrides)
+        port = str(_free_port())
+        procs = [
             subprocess.Popen(
                 [sys.executable, str(run_train)] + rank_argv(rank),
-                env=env,
+                env=dict(base_env, MASTER_PORT=port, RANK=str(rank), LOCAL_RANK=str(rank)),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
             )
-        )
+            for rank in range(2)
+        ]
+        return procs, [proc.communicate(timeout=800)[0] for proc in procs]
 
-    outputs = []
-    for proc in procs:
-        out, _ = proc.communicate(timeout=800)
-        outputs.append(out)
+    if restart:
+        # rank 0 resumes from its checkpoint of epoch 0, and rank 1, which
+        # cannot see it, must too, or the ranks run different epochs and hang
+        run_ranks(max_num_epochs=1)
+        procs, outputs = run_ranks(max_num_epochs=4, restart_latest=None)
+        assert "Loading checkpoint" in outputs[0], outputs[0][-4000:]
+    else:
+        procs, outputs = run_ranks()
 
     if start_swa == 3:
         for proc, out in zip(procs, outputs):
