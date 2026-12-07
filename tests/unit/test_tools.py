@@ -18,6 +18,7 @@ from mace.tools import (
     CheckpointState,
     atomic_numbers_to_indices,
 )
+from mace.tools.distributed_tools import init_distributed
 from mace.tools.train import MACELoss
 from mace.tools.utils import run_on_root_rank_first
 from tests.helpers import destroy_process_group
@@ -183,3 +184,14 @@ def test_rank_zero_downloads_first_and_the_other_ranks_reuse_its_cache(tmp_path)
         args=((tmp_path / "rendezvous").as_uri(), str(tmp_path / "model")),
         nprocs=2,
     )
+
+
+@pytest.mark.parametrize("distributed", [True, False])
+def test_the_none_launcher_cannot_start_a_distributed_run(distributed):
+    """--distributed --launcher none fails before any work instead of at the first collective."""
+    args = SimpleNamespace(distributed=distributed, launcher="none", device="cpu")
+    if distributed:
+        with pytest.raises(ValueError, match="--launcher none starts no process group"):
+            init_distributed(args)
+    else:
+        assert init_distributed(args) == (0, 0, 1)
