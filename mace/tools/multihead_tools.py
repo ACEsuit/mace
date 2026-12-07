@@ -3,12 +3,12 @@ import ast
 import dataclasses
 import logging
 import os
-import urllib.request
 from copy import deepcopy
 from typing import Any, Dict, List, Optional, Union
 
 import torch
 
+from mace.calculators.foundations_models import _urlretrieve_with_timeout
 from mace.cli.fine_tuning_select import (
     FilteringType,
     SelectionSettings,
@@ -154,13 +154,8 @@ def _select_replay_configs(
     cached_dataset_path = f"{cache_dir}/{checkpoint_url_name}"
     if not os.path.isfile(cached_dataset_path):
         os.makedirs(cache_dir, exist_ok=True)
-        # download and save to disk
         logging.info("Downloading MP structures for finetuning")
-        _, http_msg = urllib.request.urlretrieve(checkpoint_url, cached_dataset_path)
-        if "Content-Type: text/html" in http_msg:
-            raise RuntimeError(
-                f"Dataset download failed, please check the URL {checkpoint_url}"
-            )
+        _urlretrieve_with_timeout(checkpoint_url, cached_dataset_path)
         logging.info(f"Materials Project dataset to {cached_dataset_path}")
     atomic_numbers = (
         ast.literal_eval(args.atomic_numbers)

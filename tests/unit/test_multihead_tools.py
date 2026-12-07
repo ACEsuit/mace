@@ -18,8 +18,11 @@ tests).
 import argparse
 import builtins
 import dataclasses
+import io
 import os
 import time
+import urllib.request
+from email.message import Message
 from datetime import timedelta
 from unittest import mock
 
@@ -604,6 +607,45 @@ def test_the_replay_configs_are_tagged_as_the_pretraining_head(tmp_path, monkeyp
 
     assert {atoms.info["head"] for atoms in written} == {"pbe_mp"}
     assert {atoms.info["pretrained"] for atoms in written} == {True}
+
+
+class _Response(io.BytesIO):
+    """An HTTP response with a Content-Type, as urlopen returns it."""
+
+    def __init__(self, body, content_type):
+        super().__init__(body)
+        self.headers = Message()
+        self.headers["Content-Type"] = content_type
+
+    def info(self):
+        return self.headers
+
+
+@pytest.mark.parametrize(
+    "content_type, interrupted",
+    [("application/octet-stream", True), ("text/html", False)],
+    ids=["interrupted", "html"],
+)
+def test_a_failed_replay_download_caches_nothing(
+    tmp_path, monkeypatch, content_type, interrupted
+):
+    """An interrupted or HTML replay download leaves no file for later runs to reuse."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.chdir(tmp_path)
+    response = _Response(b"<html>not a replay set</html>", content_type)
+    if interrupted:
+        response.read = mock.Mock(side_effect=[b"partial", TimeoutError("timed out")])
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *_, **__: response)
+    args = parse_minimal_args()
+    args.work_dir = str(tmp_path)
+    head_config_pt = prepare_pt_head(
+        args, args.key_specification, foundation_model_num_neighbours=8.0
+    )
+    config = dict_head_to_dataclass(head_config_pt, "pt_head", args)
+
+    with pytest.raises(RuntimeError, match="download failed"):
+        assemble_replay_data("mp", args, config, tag="tagged")
+    assert os.listdir(tools.utils.get_cache_dir()) == []
 
 
 def _replay_on_rank(rank, init_method, work_dir, case):
