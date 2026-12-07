@@ -9,7 +9,7 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterable, Optional, Sequence, Union
+from typing import Any, Callable, Dict, Iterable, Optional, Sequence, Union
 
 import numpy as np
 import torch
@@ -167,6 +167,34 @@ class LAMMPS_MP(torch.autograd.Function):
         return gout, None
 
 
+def is_root_rank() -> bool:
+    """True on rank 0 of the default process group, and when there is none."""
+    return not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0
+
+
+def run_on_root_rank(func: Callable[..., None], *args: Any) -> None:
+    """Run func on rank 0 alone and make every rank wait for it.
+
+    The other ranks can then read what func wrote. If func raises on rank 0,
+    they raise too instead of waiting until the process group times out.
+    """
+    if not torch.distributed.is_initialized():
+        func(*args)
+        return
+    error = None
+    if torch.distributed.get_rank() == 0:
+        try:
+            func(*args)
+        except Exception as exc:  # pylint: disable=broad-except
+            error = exc
+    outcome = [None if error is None else f"{type(error).__name__}: {error}"]
+    torch.distributed.broadcast_object_list(outcome, src=0)
+    if error is not None:
+        raise error
+    if outcome[0] is not None:
+        raise RuntimeError(f"rank 0 failed: {outcome[0]}")
+
+
 def get_cache_dir() -> Path:
     # get cache dir from XDG_CACHE_HOME if set, otherwise appropriate default
     return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "mace"
@@ -208,11 +236,3 @@ def filter_nonzero_weight(
     for quantity_l in quantity_lists:
         quantity_l[-1] = quantity_l[-1][mask]
     return 1.0
-
-def distributed_on_root():
-    distributed = torch.distributed.is_available() and torch.distributed.is_initialized()
-    return (not distributed) or (torch.distributed.get_rank() == 0)
-
-def distributed_barrier():
-    if torch.distributed.is_available() and torch.distributed.is_initialized():
-        torch.distributed.barrier()

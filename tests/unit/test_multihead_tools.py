@@ -16,14 +16,19 @@ tests).
 """
 
 import argparse
+import builtins
 import dataclasses
+import os
+import time
+from datetime import timedelta
+from unittest import mock
 
 import numpy as np
 import pytest
 import torch
+import torch.multiprocessing as mp
 import ase.io
 from ase import Atoms
-from e3nn import o3
 
 from mace import modules, tools
 from mace.data.utils import config_from_atoms
@@ -42,6 +47,10 @@ from mace.tools.multihead_tools import (
     prepare_pt_head,
     pseudolabel_weight,
 )
+from tests.helpers import destroy_process_group
+
+# imported after mace, whose torch.load allowlist e3nn needs in spawned ranks
+from e3nn import o3
 
 
 def parse_minimal_args(extra=None):
@@ -595,3 +604,61 @@ def test_the_replay_configs_are_tagged_as_the_pretraining_head(tmp_path, monkeyp
 
     assert {atoms.info["head"] for atoms in written} == {"pbe_mp"}
     assert {atoms.info["pretrained"] for atoms in written} == {True}
+
+
+def _replay_on_rank(rank, init_method, work_dir, num_samples):
+    """Assemble the replay data on one rank of a 2-rank group, recording its writes."""
+    torch.distributed.init_process_group(
+        "gloo",
+        init_method=init_method,
+        rank=rank,
+        world_size=2,
+        timeout=timedelta(seconds=20),
+    )
+    try:
+        os.chdir(work_dir)
+        args = parse_minimal_args(["--num_samples_pt", str(num_samples)])
+        args.work_dir = work_dir
+        head_config_pt = prepare_pt_head(
+            args, args.key_specification, foundation_model_num_neighbours=8.0
+        )
+        config = dict_head_to_dataclass(head_config_pt, "pt_head", args)
+        real_open = builtins.open
+        written = []
+
+        def slow_recording_open(file, mode="r", *args, **kwargs):
+            if any(flag in mode for flag in "wax"):
+                written.append(os.path.basename(str(file)))
+                # a rank that reads before rank 0 has finished writing fails
+                time.sleep(1)
+            return real_open(file, mode, *args, **kwargs)
+
+        with mock.patch.object(builtins, "open", slow_recording_open):
+            if num_samples > 110:
+                # every rank fails with rank 0's error instead of timing out
+                with pytest.raises(RuntimeError) as exc_info:
+                    assemble_replay_data("mp", args, config, tag="tagged")
+                assert "Requested more samples" in str(exc_info.value.__cause__)
+                return
+            collections = assemble_replay_data("mp", args, config, tag="tagged")
+    finally:
+        destroy_process_group()
+    if rank == 0:
+        assert "mp_finetuning-tagged.xyz" in written, written
+        assert any("valid_indices" in name for name in written), written
+    else:
+        assert written == [], f"rank {rank} wrote {written}"
+    assert (len(collections.train), len(collections.valid)) == (90, 10)
+
+
+@pytest.mark.parametrize("num_samples", [100, 200], ids=["selects", "fails"])
+def test_replay_data_is_selected_on_rank_zero_and_read_by_all(
+    tmp_path, monkeypatch, num_samples
+):
+    """Only rank 0 writes the replay selection and valid indices; the others read it or share its error."""
+    _seed_replay_cache(tmp_path, monkeypatch, count=110)
+    mp.spawn(
+        _replay_on_rank,
+        args=((tmp_path / "rendezvous").as_uri(), str(tmp_path), num_samples),
+        nprocs=2,
+    )

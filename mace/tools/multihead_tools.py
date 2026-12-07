@@ -23,7 +23,7 @@ from mace.tools.scripts_utils import (
     extract_config_mace_model,
     get_dataset_from_xyz,
 )
-from mace.tools.utils import AtomicNumberTable, get_cache_dir
+from mace.tools.utils import AtomicNumberTable, get_cache_dir, run_on_root_rank
 
 
 @dataclasses.dataclass
@@ -143,6 +143,46 @@ def prepare_pt_head(
     return pt_head
 
 
+def _select_replay_configs(
+    checkpoint_url: str, output: str, args: argparse.Namespace
+) -> None:
+    """Download the replay set unless cached and write a selection from it to output."""
+    cache_dir = get_cache_dir()
+    checkpoint_url_name = "".join(
+        c for c in os.path.basename(checkpoint_url) if c.isalnum() or c in "_"
+    )
+    cached_dataset_path = f"{cache_dir}/{checkpoint_url_name}"
+    if not os.path.isfile(cached_dataset_path):
+        os.makedirs(cache_dir, exist_ok=True)
+        # download and save to disk
+        logging.info("Downloading MP structures for finetuning")
+        _, http_msg = urllib.request.urlretrieve(checkpoint_url, cached_dataset_path)
+        if "Content-Type: text/html" in http_msg:
+            raise RuntimeError(
+                f"Dataset download failed, please check the URL {checkpoint_url}"
+            )
+        logging.info(f"Materials Project dataset to {cached_dataset_path}")
+    atomic_numbers = (
+        ast.literal_eval(args.atomic_numbers)
+        if args.atomic_numbers is not None
+        else None
+    )
+    settings = SelectionSettings(
+        configs_pt=cached_dataset_path,
+        output=output,
+        filter_atomic_numbers_pt=atomic_numbers,
+        num_samples=args.num_samples_pt,
+        seed=args.seed,
+        head_pt="pbe_mp",
+        weight_pt=args.weight_pt_head,
+        filtering_type=FilteringType(args.filter_type_pt),
+        subselect=SubselectType(args.subselect_pt),
+        default_dtype=args.default_dtype,
+        allow_random_padding=args.allow_random_padding_pt,
+    )
+    select_samples(settings)
+
+
 def assemble_replay_data(
     name: str,
     args: argparse.Namespace,
@@ -162,43 +202,9 @@ def assemble_replay_data(
         else:
             raise ValueError(f"Unknown replay dataset name {name}")
 
-        cache_dir = get_cache_dir()
-        checkpoint_url_name = "".join(
-            c for c in os.path.basename(checkpoint_url) if c.isalnum() or c in "_"
-        )
-        cached_dataset_path = f"{cache_dir}/{checkpoint_url_name}"
-        if not os.path.isfile(cached_dataset_path):
-            os.makedirs(cache_dir, exist_ok=True)
-            # download and save to disk
-            logging.info("Downloading MP structures for finetuning")
-            _, http_msg = urllib.request.urlretrieve(
-                checkpoint_url, cached_dataset_path
-            )
-            if "Content-Type: text/html" in http_msg:
-                raise RuntimeError(
-                    f"Dataset download failed, please check the URL {checkpoint_url}"
-                )
-            logging.info(f"Materials Project dataset to {cached_dataset_path}")
         output = f"mp_finetuning-{tag}.xyz"
-        atomic_numbers = (
-            ast.literal_eval(args.atomic_numbers)
-            if args.atomic_numbers is not None
-            else None
-        )
-        settings = SelectionSettings(
-            configs_pt=cached_dataset_path,
-            output=f"mp_finetuning-{tag}.xyz",
-            filter_atomic_numbers_pt=atomic_numbers,
-            num_samples=args.num_samples_pt,
-            seed=args.seed,
-            head_pt="pbe_mp",
-            weight_pt=args.weight_pt_head,
-            filtering_type=FilteringType(args.filter_type_pt),
-            subselect=SubselectType(args.subselect_pt),
-            default_dtype=args.default_dtype,
-            allow_random_padding=args.allow_random_padding_pt,
-        )
-        select_samples(settings)
+        # rank 0 downloads and selects alone, the other ranks read its output
+        run_on_root_rank(_select_replay_configs, checkpoint_url, output, args)
         head_config_pt.train_file = [output]
         collections_mp, _ = get_dataset_from_xyz(
             work_dir=args.work_dir,
