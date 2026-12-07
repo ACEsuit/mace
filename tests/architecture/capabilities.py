@@ -2,16 +2,15 @@
 
 This module is the only reader. The manifest exists so that the migration
 state of a capability is written down once and everything else is derived from
-it: the paths-filter entries of the extension jobs, the per-file coverage
-floors, and the xfail markers of the per-debt fitness tests. Deriving them is
-the whole point -- a second copy of any of those three would go stale in the
-direction nobody checks, which is how a retired capability keeps a CI job that
-watches nothing.
+it: the paths-filter entries of the extension jobs and the xfail markers of
+the per-debt fitness tests. Deriving them is the whole point -- a second copy
+of either would go stale in the direction nobody checks, which is how a retired
+capability keeps a CI job that watches nothing.
 
 Vocabulary, and why there are two kinds in one file:
 
 * a **probe** is an optional requirement of a test (a device, an optional
-  dependency, a binary, network access). The set is exactly the keys of
+  dependency, network access). The set is exactly the keys of
   ``CAPABILITY_PROBES`` in ``tests/conftest.py``.
 * an **axis** is a functional slice of the product. An axis is what
   ``--engine`` selects, so an axis has a default to flip and a probe does not.
@@ -26,7 +25,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = Path(__file__).with_name("capabilities.toml")
 
 #: The migration states, in order. A capability moves forwards through them and
@@ -39,21 +37,6 @@ STATES: tuple[str, ...] = ("legacy", "v1-optin", "v1-default", "retired")
 V1_BY_DEFAULT = frozenset({"v1-default", "retired"})
 
 KINDS: tuple[str, ...] = ("probe", "axis")
-
-
-@dataclass(frozen=True)
-class CoverageFloor:
-    """One per-file line-coverage floor, and the capability that owns it.
-
-    The owner is the load-bearing part. A floor protects a *behaviour*, not a
-    legacy file, so when the capability ports, the floor has to move to the
-    corresponding module under ``packages/``. Recording the owner here is what
-    turns that from something to remember into a manifest edit.
-    """
-
-    path: str
-    floor: int
-    owner: str
 
 
 @dataclass(frozen=True)
@@ -75,7 +58,6 @@ class Capability:
     owned_by: str | None = None
     legacy_surface: tuple[str, ...] = ()
     ci_filter: CiFilter | None = None
-    coverage_floors: tuple[CoverageFloor, ...] = ()
 
     @property
     def is_probe(self) -> bool:
@@ -121,10 +103,6 @@ def load() -> dict[str, Capability]:
             owned_by=entry.get("owned_by"),
             legacy_surface=tuple(entry.get("legacy_surface", ())),
             ci_filter=ci_filter,
-            coverage_floors=tuple(
-                CoverageFloor(path=row["path"], floor=int(row["floor"]), owner=name)
-                for row in entry.get("coverage_floors", ())
-            ),
         )
     return result
 
@@ -149,11 +127,6 @@ def axes() -> dict[str, Capability]:
 def ci_filters() -> list[CiFilter]:
     """The paths-filter entries, in manifest order."""
     return [cap.ci_filter for cap in load().values() if cap.ci_filter is not None]
-
-
-def coverage_floors() -> list[CoverageFloor]:
-    """Every per-file coverage floor, in manifest order."""
-    return [floor for cap in load().values() for floor in cap.coverage_floors]
 
 
 # ---------------------------------------------------------------------------
@@ -204,26 +177,6 @@ def problems() -> list[str]:
             found.append(f"{name}: owned_by names {cap.owned_by!r}, not a capability")
         elif cap.owned_by and not capabilities[cap.owned_by].is_axis:
             found.append(f"{name}: owned_by names {cap.owned_by!r}, which is not an axis")
-
-    for floor in coverage_floors():
-        if not 0 < floor.floor <= 100:
-            found.append(f"{floor.path}: {floor.floor} is not a coverage percentage")
-        if not (REPO_ROOT / floor.path).is_file():
-            found.append(
-                f"{floor.path}: a coverage floor on a file that does not exist. "
-                f"`coverage report --include` takes an fnmatch pattern, so a "
-                f"stale path selects nothing rather than failing. If the "
-                f"behaviour moved to packages/, move the floor with it"
-            )
-
-    seen_floor_paths: dict[str, str] = {}
-    for floor in coverage_floors():
-        if floor.path in seen_floor_paths:
-            found.append(
-                f"{floor.path}: two floors, owned by {seen_floor_paths[floor.path]} "
-                f"and {floor.owner}. One file, one floor"
-            )
-        seen_floor_paths[floor.path] = floor.owner
 
     seen_filters: dict[str, str] = {}
     for cap in capabilities.values():

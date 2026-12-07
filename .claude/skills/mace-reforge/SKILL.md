@@ -51,14 +51,17 @@ than improvising a design.
 The rewrite is developed on the **`mace-reforge`** branch, cut from `develop`.
 There is one state of that branch, not a before and after:
 
-`mace/` is frozen **here**, not on `develop`. `develop` carries on taking v0.3
-bug fixes and self-contained features, and whatever is new there is migrated
-into v1 before the branches merge. So a fix you see on `develop` is not a fix
+This branch has no `mace/`: it tests against `develop` pinned at the commit in
+`ORACLE_COMMIT`. `develop` carries on taking v0.3 bug fixes and self-contained
+features; they reach this branch when the pin is bumped, and whatever is new
+there is migrated into v1 before the branches merge. So a fix you see on `develop` is not a fix
 this branch is missing; it is a fix the migration owes v1.
 
 ```
-mace/              Legacy v0.3.x. BYTE-FROZEN on this branch. The live differential
-                   oracle. Never edited here; never imported by packages/.
+ORACLE_COMMIT      The develop commit the legacy oracle is pinned to.
+.oracle/           That commit, checked out and installed editable by
+                   .github/scripts/install_oracle.sh (gitignored). The live
+                   differential oracle. Never edited; never imported by packages/.
 packages/
   mace-core/       Framework-agnostic: types, config, observables, kernel Protocol,
                    Clebsch-Gordan, neighbours, data spec. Imports no torch, no jax.
@@ -84,7 +87,7 @@ ticket status - that state lives on the board, which is always current.
   runtime by an audit hook that catches dynamic `importlib` reach-in. Exactly two
   places are allowlisted for double import: the launcher's dispatch module and
   `tests/parity/`.
-- **R2 - Legacy is spec, not source.** The frozen `mace/` answers "what must the
+- **R2 - Legacy is spec, not source.** The legacy `mace` (develop at `ORACLE_COMMIT`) answers "what must the
   numbers be", never "how should the code look". Do not copy legacy code into
   `packages/`. A meta-lint asserts no file under `packages/` names a legacy class
   (`ScaleShiftMACE`, `interaction_classes`, `AtomicData`, ...).
@@ -94,7 +97,9 @@ ticket status - that state lives on the board, which is always current.
 - **R4 - Spec-first.** Implement a frozen spec. If your ticket's design is not
   settled, stop and flag it on the ticket. Do not improvise, not even
   provisionally.
-- **R5 - The oracle never moves.** `mace/` is byte-frozen and the goldens are
+- **R5 - The oracle moves only on purpose.** It is develop at the commit in
+  `ORACLE_COMMIT`, installed editable into `.oracle/` by
+  `.github/scripts/install_oracle.sh`; a bump is its own PR. The goldens are
   edit-locked. A tolerance change is its own PR, never bundled with a feature.
 
 ## Rebuild, do not port
@@ -133,11 +138,10 @@ a tolerance to make a test pass.
 - **Comments state constraints the code cannot** - units, conventions, why a
   seam exists - not narration.
 
-**Path-scoped dual toolchain.** `mace/**` keeps black + isort + pylint + mypy
-(`pre-commit run --all-files`) and is **never reformatted**, even where a diff
-would look cleaner - that toolchain is permanent for the frozen tree, not
-transitional. `packages/**` uses ruff (lint + format) + `ty`, run through
-`prek`. A meta-lint asserts 1:1 file ownership, so no file falls between them.
+**One toolchain.** `packages/**` and the test seams use ruff (lint + format) +
+`ty`, run through `prek`. The legacy tree is not in this branch: it lives on
+develop with its own toolchain. A meta-lint asserts every governed file is
+reached by the hooks.
 
 ## Target architecture, in one screen
 
@@ -173,7 +177,7 @@ transitional. `packages/**` uses ruff (lint + format) + `ty`, run through
 
 | Term | Meaning |
 |---|---|
-| Frozen oracle | The in-tree `mace/`: byte-frozen, the source of truth for what the numbers must be |
+| Oracle | develop at `ORACLE_COMMIT`, checked out in `.oracle/`: the source of truth for what the numbers must be |
 | Live parity harness | `tests/parity/` - in-process legacy-vs-v1 comparison, run continuously |
 | Launcher / `--engine` | `mace_launcher`, owns the console entry points; `--engine {legacy,v1}` picks the stack |
 | Deletion-only PR (`RET-*`) | Removes a piece of `mace/` once its v1 counterpart has parity. Zero new v1 logic |

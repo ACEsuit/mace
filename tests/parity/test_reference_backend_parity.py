@@ -30,6 +30,12 @@ import pytest
 import torch
 from e3nn import nn as e3nn_nn
 from e3nn import o3
+from mace.modules.irreps_tools import tp_out_irreps_with_instructions
+from mace.modules.radial import RadialMLP as LegacyRadialMLP
+from mace.modules.symmetric_contraction import SymmetricContraction
+from mace.modules.wrapper_ops import FullyConnectedTensorProduct, TensorProduct
+from mace.modules.wrapper_ops import Linear as LegacyLinear
+from mace.tools.scatter import scatter_sum
 from mace_core.kernels import (
     LAYER_NORM_EPSILON,
     ChannelwiseTPConvSpec,
@@ -40,12 +46,6 @@ from mace_core.kernels import (
 )
 from mace_torch.backends.reference import ReferenceBackend
 
-from mace.modules.irreps_tools import tp_out_irreps_with_instructions
-from mace.modules.radial import RadialMLP as LegacyRadialMLP
-from mace.modules.symmetric_contraction import SymmetricContraction
-from mace.modules.wrapper_ops import FullyConnectedTensorProduct, TensorProduct
-from mace.modules.wrapper_ops import Linear as LegacyLinear
-from mace.tools.scatter import scatter_sum
 from tests.golden.harness import tolerance
 from tests.parity.legacy_weights import (
     legacy_contraction_blocks,

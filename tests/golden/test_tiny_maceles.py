@@ -28,8 +28,7 @@ on develop while it was being written:
   attached.
 
 The whole file is `les`-marked, which under `tests/conftest.py` means it skips
-where the extra is absent and *fails* in the two CI jobs that promise it
-(ci-extensions `les`, nightly `coverage-full`).
+where the extra is absent and *fails* in the CI job that promises it (ci-extensions `les`).
 """
 
 import argparse

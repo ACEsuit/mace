@@ -25,25 +25,6 @@ inputs:
     description: Permit network-marked tests (exports MACE_CI_ALLOW_NETWORK=1)
     required: false
     default: "false"
-  splits:
-    description: pytest-split total groups (empty = no sharding)
-    required: false
-    default: ""
-  group:
-    description: pytest-split group index (1-based; requires splits)
-    required: false
-    default: ""
-  coverage:
-    description: >
-      "true" collects coverage and writes the term + xml + html reports;
-      "data" collects it and writes only the `.coverage` data file, for a
-      sharded job that combines the shards and reports once.
-    required: false
-    default: "false"
-  store-durations:
-    description: Regenerate tests/.test_durations instead of reading it
-    required: false
-    default: "false"
   timeout:
     description: Per-test timeout in seconds (pytest-timeout)
     required: false
@@ -67,10 +48,6 @@ runs:
         IN_MARKERS: ${{ inputs.markers }}
         IN_CAPS: ${{ inputs.require-caps }}
         IN_NETWORK: ${{ inputs.allow-network }}
-        IN_SPLITS: ${{ inputs.splits }}
-        IN_GROUP: ${{ inputs.group }}
-        IN_COVERAGE: ${{ inputs.coverage }}
-        IN_STORE_DURATIONS: ${{ inputs.store-durations }}
         IN_TIMEOUT: ${{ inputs.timeout }}
         IN_NUMPROCS: ${{ inputs.numprocs }}
         IN_EXTRA: ${{ inputs.extra-args }}
@@ -87,31 +64,6 @@ runs:
         fi
         if [ -n "$IN_MARKERS" ]; then
           args+=( -m "$IN_MARKERS" )
-        fi
-        if [ -n "$IN_SPLITS" ]; then
-          args+=( --splits "$IN_SPLITS" --group "$IN_GROUP" \
-                  --splitting-algorithm=least_duration \
-                  --durations-path=tests/.test_durations )
-        fi
-        if [ "$IN_COVERAGE" != "false" ]; then
-          # PEP 669 monitoring instead of coverage's default C tracer. This is
-          # not a micro-optimisation: cuEquivariance's CPU fallback runs a
-          # torch.fx module of ~55k generated lines per forward, and the C
-          # tracer turns one tests/backends case from 96s into 1989s (20x),
-          # which is what pushed the nightly's full-scope job past its cap.
-          # Measured with sysmon: 98s, and byte-identical totals. Ignored
-          # without harm below 3.12, where sys.monitoring does not exist.
-          export COVERAGE_CORE=sysmon
-          args+=( --cov=mace )
-          if [ "$IN_COVERAGE" = "data" ]; then
-            # Empty --cov-report: keep only .coverage, for the combining job.
-            args+=( --cov-report= )
-          else
-            args+=( --cov-report=term --cov-report=xml --cov-report=html )
-          fi
-        fi
-        if [ "$IN_STORE_DURATIONS" = "true" ]; then
-          args+=( --store-durations --durations-path=tests/.test_durations )
         fi
         # shellcheck disable=SC2086 # extra-args is split on purpose
         pytest "${args[@]}" $IN_EXTRA

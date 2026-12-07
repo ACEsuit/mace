@@ -5,10 +5,10 @@
 # because both have to migrate and neither is complete on its own:
 #
 #   kind = "probe"   an optional requirement of a test -- a GPU, an optional
-#                    dependency, an external binary, network access. The
+#                    dependency, network access. The
 #                    vocabulary is exactly the entries of CAPABILITY_PROBES in
 #                    tests/conftest.py, asserted against that dict rather than
-#                    against a list retyped here: `magnetic` and `wandb` are
+#                    against a list retyped here: `magnetic` is
 #                    routinely dropped from hand-written enumerations, and a
 #                    manifest missing one would be silently short.
 #   kind = "axis"    a functional slice of the product -- energy, data,
@@ -19,56 +19,48 @@
 #
 # STATE is the migration state, and the four values are ordered:
 #
-#   legacy      the only implementation is the frozen mace/ tree
+#   legacy      the only implementation is the legacy oracle (develop at the
+#               commit in ORACLE_COMMIT)
 #   v1-optin    packages/ implements it; reachable with --engine v1
 #   v1-default  --engine defaults to v1 for it; legacy kept as the oracle
-#   retired     the legacy half is deleted
+#   retired     mace-reforge no longer depends on the oracle for it: its
+#               legacy_surface stops counting as carried
 #
-# Everything is `legacy` today, which is the honest reading of an empty
-# packages/ scaffold and is what makes the fitness tests xfail rather than
-# pass by accident.
+# Everything is `legacy` today: no v1 feature is selectable yet, and that is
+# what makes the fitness tests xfail rather than pass by accident.
 #
-# WHAT IS GENERATED FROM THIS FILE. Three pieces of CI configuration are
+# WHAT IS GENERATED FROM THIS FILE. Two pieces of CI configuration are
 # derived, never hand-maintained beside it:
 #
 #   * the paths-filter entries of .github/workflows/ci-extensions.yaml
-#   * the per-file coverage floors of .github/workflows/nightly.yaml, and
-#     the informative listing of the same files in ci-core.yaml
 #   * the xfail markers of the per-debt fitness tests in tests/architecture
 #
-# The first two are written into the workflows by
-# tests/architecture/generate_ci.py and verified by a meta-test, so a RET-*
-# pull request touches this file and the deletion, and a default flip touches
-# this file and the flag default. Run the generator after editing:
+# The first is written into the workflow by tests/architecture/generate_ci.py
+# and verified by a meta-test, so a default flip touches this file and the flag
+# default. Run the generator after editing:
 #
 #     python3 tests/architecture/generate_ci.py --write
-#
-# The floors' VALUES are not decided here. They were measured under the
-# selection nightly.yaml documents, and this file records which capability
-# owns each one so that the floor moves with the behaviour when the
-# capability ports.
 
 [meta]
 states = ["legacy", "v1-optin", "v1-default", "retired"]
 probe_source = "tests/conftest.py::CAPABILITY_PROBES"
 
 # ---------------------------------------------------------------------------
-# Paths every extension job watches. A change to the model, the tools, the
-# data layer or the capability contract itself can break any of them, so the
-# shared set is prepended to each generated filter as a YAML anchor.
+# Paths every extension job watches. A new oracle commit, the oracle install or
+# the capability contract itself can break any of them, so the shared set is
+# prepended to each generated filter as a YAML anchor.
 # ---------------------------------------------------------------------------
 [shared_ci_paths]
 paths = [
-    "setup.cfg",
+    "ORACLE_COMMIT",
     "pyproject.toml",
     "tests/conftest.py",
-    "tests/helpers.py",
+    "tests/oracle.py",
     "tests/architecture/capabilities.toml",
     ".github/workflows/ci-extensions.yaml",
     ".github/actions/setup-mace/**",
-    "mace/modules/**",
-    "mace/tools/**",
-    "mace/data/**",
+    ".github/actions/run-tests/**",
+    ".github/scripts/install_oracle.sh",
 ]
 
 # ===========================================================================
@@ -80,19 +72,7 @@ kind = "axis"
 state = "legacy"
 summary = "Energy, forces and stress: the MACE / ScaleShiftMACE family and the derivative engine around it."
 burn_step = "RET-1 (#1597)"
-legacy_surface = ["mace/modules/models.py", "mace/modules/blocks.py", "mace/modules/radial.py", "mace/modules/symmetric_contraction.py", "mace/modules/loss.py", "mace/modules/utils.py"]
-
-[[capabilities.energy.coverage_floors]]
-path = "mace/modules/loss.py"
-floor = 90
-
-[[capabilities.energy.coverage_floors]]
-path = "mace/modules/radial.py"
-floor = 90
-
-[[capabilities.energy.coverage_floors]]
-path = "mace/modules/utils.py"
-floor = 85
+legacy_surface = ["mace/modules/__init__.py", "mace/modules/models.py", "mace/modules/blocks.py", "mace/modules/embeddings.py", "mace/modules/gate.py", "mace/modules/irreps_tools.py", "mace/modules/lora.py", "mace/modules/radial.py", "mace/modules/symmetric_contraction.py", "mace/modules/loss.py", "mace/modules/utils.py"]
 
 [capabilities.data]
 kind = "axis"
@@ -101,31 +81,19 @@ summary = "The data layer: Configuration parsing, AtomicData, neighbour lists, H
 burn_step = "RET-2 (#1598)"
 legacy_surface = ["mace/data/**", "mace/tools/torch_geometric/**"]
 
-[[capabilities.data.coverage_floors]]
-path = "mace/data/utils.py"
-floor = 85
-
-[[capabilities.data.coverage_floors]]
-path = "mace/data/neighborhood.py"
-floor = 95
-
-[[capabilities.data.coverage_floors]]
-path = "mace/data/atomic_data.py"
-floor = 85
-
 [capabilities.backends]
 kind = "axis"
 state = "legacy"
 summary = "Accelerated kernel backends and the cross-layout weight conversions between them."
 burn_step = "RET-3 (#1599)"
-legacy_surface = ["mace/cli/convert_e3nn_cueq.py", "mace/cli/convert_cueq_e3nn.py", "mace/cli/convert_e3nn_oeq.py", "mace/cli/convert_oeq_e3nn.py", "mace/cli/convert_e3nn_hybrid.py", "mace/tools/cg_cueq_tools.py"]
+legacy_surface = ["mace/cli/convert_e3nn_cueq.py", "mace/cli/convert_cueq_e3nn.py", "mace/cli/convert_e3nn_oeq.py", "mace/cli/convert_oeq_e3nn.py", "mace/cli/convert_e3nn_hybrid.py", "mace/tools/cg_cueq_tools.py", "mace/modules/wrapper_ops.py"]
 
 [capabilities.backends.ci]
 filter = "backends"
-paths = ["mace/cli/convert_*.py", "tests/backends/**", "tests/golden/**"]
+paths = ["tests/golden/**"]
 
 [capabilities.backends.ci.path_notes]
-"tests/golden/**" = "The backend goldens live with the other goldens, not in tests/backends: they are cueq/oeq tests that happen to assert against a committed reference. Without this line a change to them is reviewed by no job that has cuequivariance installed."
+"tests/golden/**" = "The backend goldens are cueq/oeq tests that assert against a committed reference, and this is the only job with cuequivariance installed."
 
 [capabilities.dipole]
 kind = "axis"
@@ -149,7 +117,7 @@ burn_step = "RET-6 (#1602)"
 legacy_surface = ["mace/tools/**", "mace/cli/run_train.py"]
 
 # ===========================================================================
-# Capability probes -- the eleven entries of CAPABILITY_PROBES
+# Capability probes -- the seven entries of CAPABILITY_PROBES
 #
 # Each names the axis whose retirement carries it, so that a probe cannot sit
 # in this file without a ticket that eventually moves it. `owned_by` is not
@@ -187,10 +155,10 @@ burn_step = "RET-4 (#1600)"
 
 [capabilities.polar.ci]
 filter = "polar"
-paths = ["mace/cli/polar_density_cube.py", "mace/calculators/**", "tests/extensions/polar/**", "requirements/polar.txt", "tests/golden/**"]
+paths = ["tests/golden/**"]
 
 [capabilities.polar.ci.path_notes]
-"tests/golden/**" = "The MACE-Polar golden lives here, and this is the only PR-time job with graph_longrange, so a change to tests/golden that this job would catch must be able to start it."
+"tests/golden/**" = "The MACE-Polar golden lives here, and this is the only job with graph_longrange installed."
 
 [capabilities.les]
 kind = "probe"
@@ -201,10 +169,10 @@ burn_step = "RET-4 (#1600)"
 
 [capabilities.les.ci]
 filter = "les"
-paths = ["tests/extensions/les/**", "tests/golden/**", "mace/calculators/**", "mace/cli/eval_configs.py", "requirements/les.txt"]
+paths = ["tests/golden/**"]
 
 [capabilities.les.ci.path_notes]
-"tests/golden/**" = "The golden anchors run in this job, and two of the three surfaces they pin live outside mace/modules: the external-field and BEC handling in the calculator, and the eval CLI's flattened latent multipoles. Without these paths a change to either would not run the job that holds its numbers."
+"tests/golden/**" = "The MACELES anchor is les-marked, and this is the only job with les installed."
 
 [capabilities.magnetic]
 kind = "probe"
@@ -215,46 +183,10 @@ burn_step = "RET-4 (#1600)"
 
 [capabilities.magnetic.ci]
 filter = "magnetic"
-paths = ["mace/calculators/**", "mace/cli/**", "tests/extensions/magnetic/**", "tests/golden/**"]
+paths = ["tests/golden/**"]
 
 [capabilities.magnetic.ci.path_notes]
-"tests/golden/**" = "This job owns the magnetic goldens too: they live in tests/golden and are the only place that runs them with sphericart installed, so a change there has to reach it."
-
-[capabilities.torchsim]
-kind = "probe"
-state = "legacy"
-summary = "torch-sim-atomistic: an alternative MD runtime driving the calculator."
-owned_by = "training"
-burn_step = "RET-6 (#1602)"
-
-[capabilities.torchsim.ci]
-filter = "torchsim"
-paths = ["mace/calculators/**", "tests/extensions/torchsim/**"]
-
-[capabilities.schedulefree]
-kind = "probe"
-state = "legacy"
-summary = "schedulefree: the schedule-free optimizer variants selectable from the training CLI."
-owned_by = "training"
-burn_step = "RET-6 (#1602)"
-
-[capabilities.schedulefree.ci]
-filter = "schedulefree"
-paths = ["tests/extensions/schedulefree/**"]
-
-[capabilities.wandb]
-kind = "probe"
-state = "legacy"
-summary = "wandb: the experiment tracker the six --wandb flags configure."
-owned_by = "training"
-burn_step = "RET-6 (#1602)"
-
-[capabilities.bin_lammps]
-kind = "probe"
-state = "legacy"
-summary = "A working LAMMPS python module with ML-IAP python coupling. An external binary rather than an import, which is why its probe imports rather than probing a spec."
-owned_by = "lammps"
-burn_step = "RET-5 (#1601)"
+"tests/golden/**" = "The magnetic goldens are magnetic-marked, and this is the only job with sphericart installed."
 
 [capabilities.network]
 kind = "probe"

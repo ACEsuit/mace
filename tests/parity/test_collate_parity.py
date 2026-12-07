@@ -14,14 +14,14 @@ import json
 
 import pytest
 import torch
+from mace import data as legacy_data
+from mace.tools import AtomicNumberTable as LegacyAtomicNumberTable
+from mace.tools import torch_geometric
 from mace_core.data import KeySpecification, configuration_from_atoms
 from mace_core.graph import graph_layout
 from mace_core.neighbors import get_neighbor_backend
 from mace_torch.graph import build_batch
 
-from mace import data as legacy_data
-from mace.tools import AtomicNumberTable as LegacyAtomicNumberTable
-from mace.tools import torch_geometric
 from tests.golden import harness
 
 

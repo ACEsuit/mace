@@ -6,9 +6,11 @@ including the order names it. matscipy is the ``mace-core[matscipy]`` extra,
 and it is mace-jax's default.
 
 matscipy bins atoms into cells of the box it is given, which is why it searches
+the :attr:`~mace_core.neighbors.geometry.SearchGeometry.search_positions` in
 the :attr:`~mace_core.neighbors.geometry.SearchGeometry.search_cell` rather
-than the physical cell: along an aperiodic axis there is nothing to bin into
-otherwise. It never reports the zero-shift self pair.
+than the caller's positions in the physical cell: along an aperiodic axis
+there is nothing to bin into otherwise, and an atom outside that box would be
+wrapped back into it. It never reports the zero-shift self pair.
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ class MatscipyBackend:
             quantities="ijS",
             pbc=geometry.pbc,
             cell=geometry.search_cell,
-            positions=positions,
+            positions=geometry.search_positions,
             cutoff=cutoff,
         )
         return np.stack((senders, receivers)), unit_shifts

@@ -7,6 +7,10 @@ per-node atomic numbers), and what is asserted is the output alone.
 
 import pytest
 import torch
+from mace.modules.blocks import LinearNodeEmbeddingBlock as LegacyNodeEmbedding
+from mace.modules.blocks import RadialEmbeddingBlock as LegacyRadialEmbeddingBlock
+from mace.modules.extensions import ChebyshevBasisGeneral as LegacyChebyshevBasisGeneral
+from mace.modules.radial import ZBLBasis as LegacyZBLBasis
 from mace_core.config import (
     AgnesiTransformConfig,
     BesselBasisConfig,
@@ -26,10 +30,6 @@ from mace_torch.nn.embedding import (
 )
 from mace_torch.nn.radial import ZBLBasis
 
-from mace.modules.blocks import LinearNodeEmbeddingBlock as LegacyNodeEmbedding
-from mace.modules.blocks import RadialEmbeddingBlock as LegacyRadialEmbeddingBlock
-from mace.modules.extensions import ChebyshevBasisGeneral as LegacyChebyshevBasisGeneral
-from mace.modules.radial import ZBLBasis as LegacyZBLBasis
 from tests.golden.harness import tolerance
 
 #: Pure math in one process at fp64: the two sides differ only in the order of

@@ -1,11 +1,11 @@
 """The feature-inventory gate, as a test so CI fails when a feature has no row.
 
-It runs in the per-PR ci-core `unit` job, which already collects this directory:
+It runs in the per-PR ci-core `parity` job, which already collects this directory:
 the row has to be written by the pull request that adds the feature, because a
 nightly only ever reports it late, and by then the row is written after the fact
 if at all.
 
-`check_inventory.py` is runnable on its own (`python3 tests/golden/check_inventory.py`);
+`check_inventory.py` is runnable on its own (`python3 -m tests.golden.check_inventory`);
 this file is what makes it a gate rather than a tool someone remembers to run.
 
 The negative tests matter as much as the positive one: a completeness checker that
@@ -211,9 +211,12 @@ def test_the_specificity_floor_is_a_floor_and_not_a_ban_on_directories():
     ):
         assert check_inventory.check_pins([_row("x.a", pinned=pin)]) == [], pin
 
-    # every coarse name is a real directory, or the rule is guarding nothing
+    # every coarse name is a real directory, here or in the oracle checkout the
+    # legacy tiers are read from, or the rule is guarding nothing
     for name in check_inventory.TOO_COARSE_TO_PIN:
-        assert (check_inventory.REPO / name).is_dir(), name
+        assert (check_inventory.REPO / name).is_dir() or (
+            check_inventory.LEGACY_ROOT / name
+        ).is_dir(), name
 
     # and the depth rule and the named list agree about the tiers
     for name in check_inventory.TOO_COARSE_TO_PIN:
