@@ -368,7 +368,7 @@ class MACELES(ScaleShiftMACE):
         pbc_tensor = data["pbc"].to(device=data["cell"].device)
         no_pbc_mask_cfg = ~pbc_tensor.any(dim=-1)
         no_pbc_mask_rows = no_pbc_mask_cfg.repeat_interleave(3)
-        cell_les = cell.view(-1, 3).masked_fill(no_pbc_mask_rows[:, None], 0.0)
+        cell_les = cell.reshape(-1, 3).masked_fill(no_pbc_mask_rows[:, None], 0.0)
         if displacement is not None:
             symmetric_displacement = 0.5 * (
                 displacement + displacement.transpose(-1, -2)
@@ -650,7 +650,8 @@ class MACELES(ScaleShiftMACE):
         les_energy = torch.zeros_like(total_energy)
         if les_result["E_lr"] is not None:  # one entry per graph with atoms
             les_energy = les_energy.index_put(
-                (torch.unique(data["batch"]),), les_result["E_lr"]
+                (torch.unique(data["batch"]),),
+                les_result["E_lr"].to(les_energy.dtype),
             )
         total_energy += les_energy
 

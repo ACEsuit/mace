@@ -626,7 +626,9 @@ def test_long_range_padding_matches_unpadded(case):
     from mace.calculators.mace_torchsim import MaceTorchSimModel
 
     model, atoms_list = case()
-    state = ts.io.atoms_to_state(atoms_list, device=DEVICE, dtype=DTYPE)
+    # concatenated states hold a non-contiguous row-vector cell
+    states = [ts.io.atoms_to_state(at, device=DEVICE, dtype=DTYPE) for at in atoms_list]
+    state = ts.concatenate_states(states)
     results = []
     for padded in (False, True):
         sim_model = MaceTorchSimModel(
@@ -637,8 +639,10 @@ def test_long_range_padding_matches_unpadded(case):
     plain, padded = results
     assert plain.keys() == padded.keys()
     scales = {key: value.abs().max().item() for key, value in plain.items()}
-    if "charges" in plain:  # a near-zero sum, so its round-off is the charges'
+    if "charges" in plain:  # near-zero sums: their round-off is their terms'
         scales["total_charge"] = plain["charges"].abs().sum().item()
+        # 33 eps * its own size with 1 thread, 0.01 eps * energy (measured)
+        scales["electron_energy"] = scales["energy"]
     for key, value in plain.items():
         assert padded[key].shape == value.shape, key
         # Measured up to 13 eps * scale: padding changes the row count, and with
@@ -653,7 +657,8 @@ def test_long_range_padding_matches_unpadded(case):
         )
 
 
-def test_float64_results_ignore_a_float32_process_default():
+@pytest.mark.parametrize("sim_dtype", [DTYPE, None])
+def test_float64_results_ignore_a_float32_process_default(sim_dtype):
     """A float64 model gives the calculator's results under a float32 default dtype."""
     from mace.calculators import MACECalculator
     from mace.calculators.mace_torchsim import MaceTorchSimModel
@@ -665,7 +670,8 @@ def test_float64_results_ignore_a_float32_process_default():
     model = load_anchor("tiny_scaleshift")
     calc = MACECalculator(models=model, device="cpu", default_dtype="float64")
     calc.calculate(atoms)
-    sim_model = MaceTorchSimModel(model=model, device=DEVICE, dtype=DTYPE)
+    # dtype=None keeps the model's own precision
+    sim_model = MaceTorchSimModel(model=model, device=DEVICE, dtype=sim_dtype)
     with torch_tools.default_dtype(torch.float32):
         out = sim_model(ts.io.atoms_to_state(atoms, device=DEVICE, dtype=DTYPE))
     # Measured identical; unscoped, the energy was 1e-7 off (float32 constants)

@@ -33,6 +33,7 @@ where the extra is absent and *fails* in the two CI jobs that promise it
 """
 
 import argparse
+import copy
 import json
 
 #: The manifest is shared with every other family, so a bare load_fixtures()
@@ -492,6 +493,27 @@ def test_padding_keeps_the_per_atom_les_outputs_aligned_with_the_real_atoms(
         assert padded[key] == pytest.approx(
             plain[key], abs=harness.FP64_CPU_REFERENCE.atol
         )
+
+
+def test_a_float32_member_of_a_float64_committee_gives_its_own_energy(
+    model, fixtures
+):
+    """A float32 MACELES in a float64 committee matches the same model alone."""
+    from mace.calculators import MACECalculator
+
+    atoms = fixtures["water_cluster"]
+    member = copy.deepcopy(model).float()
+    committee = MACECalculator(
+        models=[model, member], device="cpu", default_dtype="float64"
+    )
+    committee.calculate(atoms.copy())
+    alone = MACECalculator(models=[member], device="cpu", default_dtype="float32")
+    alone.calculate(atoms.copy())
+    # the member's les energy comes out float64 under the committee's default
+    # dtype, which index_put used to refuse; measured 8e-8 eV apart
+    energy = alone.results["energy"]
+    atol = 10 * float(np.finfo(np.float32).eps) * abs(energy)
+    assert committee.results["energy_comm"][1] == pytest.approx(energy, abs=atol)
 
 
 # ---------------------------------------------------------------------------

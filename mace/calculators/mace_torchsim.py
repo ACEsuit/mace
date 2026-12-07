@@ -114,8 +114,9 @@ class MaceTorchSimModel(ModelInterface):
             raise TypeError("model must be a path or torch.nn.Module")
 
         self.model = self.model.eval().to(device=self._device)
-        if self._dtype is not None:
-            self.model = self.model.to(dtype=self._dtype)
+        if self._dtype is None:  # keep the model's own precision
+            self._dtype = next(self.model.parameters()).dtype
+        self.model = self.model.to(dtype=self._dtype)
 
         if enable_cueq and enable_oeq:
             from mace.cli.convert_e3nn_hybrid import run as run_hybrid
