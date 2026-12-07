@@ -133,6 +133,12 @@ def check_args(args):
         )
 
     if args.embedding_specs:
+        # mace.modules imports mace.tools, which imports this module
+        from mace.modules.embeddings import validate_embedding_spec
+
         args.embedding_specs = ast.literal_eval(args.embedding_specs)
+        # fail on a typo before any data is loaded, not when the model is built
+        for name, spec in args.embedding_specs.items():
+            validate_embedding_spec(name, spec)
 
     return args, log_messages

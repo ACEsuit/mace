@@ -143,6 +143,23 @@ def test_disabled_forces_require_zero_force_weights(extra_argv, raises):
         check_args(args)
 
 
+@pytest.mark.parametrize(
+    "spec, match",
+    [
+        ({"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4, "num_hidden_layers": 2}, None),
+        ({"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4, "num_hidden_layer": 2}, r"\['num_hidden_layer'\] do not apply"),
+    ],
+)
+def test_embedding_specs_are_parsed_and_validated_before_training(spec, match):
+    """--embedding_specs becomes a dict, and a typo in it fails in check_args, before any data is loaded."""
+    args = build_default_arg_parser().parse_args(MINIMAL_ARGV + ["--embedding_specs", str({"temp": spec})])
+    if match:
+        with pytest.raises(ValueError, match=match):
+            check_args(args)
+    else:
+        assert check_args(args)[0].embedding_specs == {"temp": spec}
+
+
 # ---------------------------------------------------------------------------
 # YAML --config mode (configargparse)
 # ---------------------------------------------------------------------------
