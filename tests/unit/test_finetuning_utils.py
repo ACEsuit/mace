@@ -335,15 +335,38 @@ def test_joint_embedding_head_columns_follow_the_model_layout():
     assert not torch.any(extra_cols == 2.0)
 
 
-def test_joint_embedding_matching_spec_weights_are_copied():
-    """Embedder parameters are copied for matching specs and re-initialised otherwise."""
-    shared = spec_continuous(4)
+@pytest.mark.parametrize(
+    "foundation_depth, target_depth, copied",
+    [
+        ({}, {}, True),
+        ({"num_hidden_layers": 3}, {"num_hidden_layers": 3}, True),
+        # foundations saved before the option existed omit it; 1 is the default
+        ({}, {"num_hidden_layers": 1}, True),
+        ({"num_hidden_layers": 1}, {}, True),
+        ({"num_hidden_layers": 2}, {}, False),
+    ],
+)
+def test_joint_embedding_matching_spec_weights_are_copied(
+    foundation_depth, target_depth, copied
+):
+    """Embedder parameters (all hidden layers) are copied for matching specs and re-initialised otherwise."""
     foundation, _ = build_mace_with_embeddings(
-        FOUNDATION_ZS, seed=3, embedding_specs={"shared": shared, "dropped": spec_continuous(8)}
+        FOUNDATION_ZS,
+        seed=3,
+        embedding_specs={
+            "shared": {**spec_continuous(4), **foundation_depth},
+            "dropped": spec_continuous(8),
+        },
     )
     target, target_table = build_mace_with_embeddings(
-        TARGET_ZS, seed=4, embedding_specs={"shared": shared, "extra": spec_continuous(8)}
+        TARGET_ZS,
+        seed=4,
+        embedding_specs={
+            "shared": {**spec_continuous(4), **target_depth},
+            "extra": spec_continuous(8),
+        },
     )
+    paint_head_columns(foundation, {"dropped": 1.0, "shared": 2.0})
     foundation_shared = {
         name: param.detach().clone()
         for name, param in foundation.joint_embedding.embedders["shared"].named_parameters()
@@ -357,8 +380,14 @@ def test_joint_embedding_matching_spec_weights_are_copied():
         target, foundation, table=target_table, max_L=MAX_L, load_readout=False
     )
 
-    for name, param in target.joint_embedding.embedders["shared"].named_parameters():
-        assert torch.allclose(param.data, foundation_shared[name])
+    target_shared = dict(target.joint_embedding.embedders["shared"].named_parameters())
+    num_hidden_layers = target_depth.get("num_hidden_layers", 1)
+    assert len(target_shared) == 2 * (num_hidden_layers + 1)
+    for name, param in target_shared.items():
+        same = name in foundation_shared and torch.equal(param.data, foundation_shared[name])
+        assert same == copied, name
+    shared_cols = head_columns_for(target, "shared")
+    assert torch.all(shared_cols == 2.0) == copied
     # "extra" has no counterpart, so it is re-initialised rather than left alone
     for name, param in target.joint_embedding.embedders["extra"].named_parameters():
         assert not torch.allclose(param.data, target_extra_before[name])

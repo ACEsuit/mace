@@ -15,6 +15,7 @@ from mace.modules import (
     compute_mean_rms_energy_forces,
     compute_statistics,
 )
+from mace.modules.embeddings import GenericJointEmbedding
 from mace.modules.symmetric_contraction import Contraction
 from mace.tools import AtomicNumberTable, scatter, to_numpy, torch_geometric
 from mace.tools.scripts_utils import dict_to_array
@@ -299,3 +300,78 @@ def test_compute_statistics(data_loader, atomic_energies):
     assert np.all(std > 0)
     assert mean[0] != mean[1]
     assert std[0] != std[1]
+
+
+def continuous_spec(per, **extra):
+    # per-graph features arrive as one scalar per graph
+    in_dim = 2 if per == "atom" else 1
+    return {"type": "continuous", "per": per, "in_dim": in_dim, "emb_dim": 4, **extra}
+
+
+@pytest.mark.parametrize("per", ["atom", "graph"])
+@pytest.mark.parametrize("num_hidden_layers", [0, 1, 3])
+def test_generic_joint_embedding_depth(per, num_hidden_layers):
+    """Each continuous feature gets its own depth; output shape holds and every weight gets a gradient."""
+    specs = {
+        "deep": continuous_spec(per, num_hidden_layers=num_hidden_layers),
+        "default": continuous_spec(per),
+        "charge": {"type": "categorical", "per": "graph", "num_classes": 3, "emb_dim": 2},
+    }
+    embedding = GenericJointEmbedding(base_dim=8, embedding_specs=specs)
+    linear_counts = {
+        name: sum(isinstance(layer, torch.nn.Linear) for layer in embedder)
+        for name, embedder in embedding.embedders.items()
+        if name != "charge"
+    }
+    assert linear_counts == {"deep": num_hidden_layers + 1, "default": 2}
+
+    batch = torch.tensor([0, 0, 0, 1, 1])
+    feature_shape = (len(batch), 2) if per == "atom" else (2,)
+    features = {
+        "deep": torch.randn(feature_shape),
+        "default": torch.randn(feature_shape),
+        "charge": torch.tensor([0.0, 2.0]),
+    }
+    out = embedding(batch, features)
+    assert out.shape == (len(batch), 8)
+    out.square().sum().backward()
+    for name, param in embedding.named_parameters():
+        assert param.grad is not None and param.grad.abs().sum() > 0, name
+
+
+def test_generic_joint_embedding_default_layout_unchanged():
+    """Without num_hidden_layers the embedder is the original Linear-SiLU-Linear, weights included."""
+    torch.manual_seed(0)
+    embedding = GenericJointEmbedding(
+        base_dim=8, embedding_specs={"temp": continuous_spec("graph")}
+    )
+    torch.manual_seed(0)
+    original = torch.nn.Sequential(
+        torch.nn.Linear(1, 4), torch.nn.SiLU(), torch.nn.Linear(4, 4)
+    )
+    state = embedding.embedders["temp"].state_dict()
+    original_state = original.state_dict()
+    assert list(state) == ["0.weight", "0.bias", "2.weight", "2.bias"]
+    assert list(state) == list(original_state)
+    for key, tensor in original_state.items():
+        assert torch.equal(state[key], tensor), key
+
+
+@pytest.mark.parametrize(
+    "spec, match",
+    [
+        (continuous_spec("graph", num_hidden_layers=-1), "non-negative integer, got -1"),
+        (continuous_spec("graph", num_hidden_layers=2.0), "non-negative integer, got 2.0"),
+        (continuous_spec("graph", num_hidden_layers="2"), "non-negative integer, got '2'"),
+        (continuous_spec("graph", num_hidden_layers=True), "non-negative integer, got True"),
+        (continuous_spec("graph", num_hidden_layers=None), "non-negative integer, got None"),
+        (
+            {"type": "categorical", "per": "graph", "num_classes": 3, "emb_dim": 2, "num_hidden_layers": 2},
+            "only applies to continuous features",
+        ),
+    ],
+)
+def test_generic_joint_embedding_rejects_bad_num_hidden_layers(spec, match):
+    """Invalid or misplaced num_hidden_layers fails at construction."""
+    with pytest.raises(ValueError, match=match):
+        GenericJointEmbedding(base_dim=8, embedding_specs={"feature": spec})

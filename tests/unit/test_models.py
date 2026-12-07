@@ -747,6 +747,46 @@ def test_extract_model_rebuilds_in_the_model_dtype():
         tools.scripts_utils.extract_model(modules.MACE(**config))
 
 
+@pytest.mark.parametrize("num_hidden_layers", [0, 3])
+def test_extract_model_keeps_the_embedding_depth(num_hidden_layers):
+    """extract_model rebuilds every embedding hidden layer and gives bit-identical outputs."""
+    embedding_specs = {
+        "temp": {"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 8},
+        "site": {
+            "type": "continuous",
+            "per": "atom",
+            "in_dim": 1,
+            "emb_dim": 4,
+            "num_hidden_layers": num_hidden_layers,
+        },
+    }
+    model = modules.ScaleShiftMACE(
+        **_energy_model_config(embedding_specs=embedding_specs)
+    )
+    model_config = tools.scripts_utils.extract_config_mace_model(model)
+    site_spec = model_config["embedding_specs"]["site"]
+    assert site_spec["num_hidden_layers"] == num_hidden_layers
+    # extract_model loads with strict=False, so a lost layer only shows as missing keys
+    rebuilt = tools.scripts_utils.extract_model(model)
+    state, rebuilt_state = model.state_dict(), rebuilt.state_dict()
+    assert list(rebuilt_state) == list(state)
+    for name, tensor in state.items():
+        assert torch.equal(rebuilt_state[name], tensor), name
+
+    atomic_data = data.AtomicData.from_config(config, z_table=table, cutoff=3.0)
+    batch = next(
+        iter(torch_geometric.dataloader.DataLoader([atomic_data] * 2, batch_size=2))
+    ).to_dict()
+    batch["temp"] = torch.tensor([300.0, 400.0])
+    batch["site"] = torch.linspace(-1.0, 1.0, len(batch["batch"]))
+    outputs = [
+        candidate(dict(batch), training=False, compute_force=False)
+        for candidate in (model, rebuilt)
+    ]
+    for key in ("energy", "node_feats"):
+        assert torch.equal(outputs[0][key], outputs[1][key]), key
+
+
 def test_non_linear_first_interaction_block_runs_and_is_equivariant():
     """`--interaction_first RealAgnosticResidualNonLinearInteractionBlock`:
     a gated non-linearity inside the first layer only."""
