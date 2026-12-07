@@ -530,9 +530,7 @@ def select_samples(
             f"filename '{settings.output}' does no have "
             "suffix compatible with extxyz format"
         )
-    # <output>_pool_descriptors.npy holds the whole filtered pool and
-    # <output>_descriptors.npy the selection, so the two names never collide.
-    # The first save keeps the descriptors on the atoms for the second.
+    # Save the pool's descriptors as <output>_pool_descriptors.npy, keeping them for the selection's
     output = Path(settings.output)
     pool_path = output.parent / f"{output.stem}_pool{output.suffix}"
     _maybe_save_descriptors(filtered_pt_atoms, pool_path, delete=False)

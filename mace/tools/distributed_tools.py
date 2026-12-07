@@ -75,10 +75,7 @@ def init_distributed(args):
         os.environ["LOCAL_RANK"] = str(local_rank)
 
     else:  # "none"
-        raise ValueError(
-            "--distributed needs the launcher that started its processes: "
-            "--launcher slurm, torchrun or mpi. --launcher none starts no process group."
-        )
+        raise ValueError("--distributed needs --launcher slurm, torchrun or mpi")
 
     if not torch.distributed.is_initialized():
         if args.device == "cuda":

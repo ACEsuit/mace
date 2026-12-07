@@ -75,11 +75,7 @@ from mace.tools.scripts_utils import (
     setup_wandb,
 )
 from mace.tools.tables_utils import create_error_table
-from mace.tools.utils import (
-    AtomicNumberTable,
-    run_on_root_rank,
-    run_on_root_rank_first,
-)
+from mace.tools.utils import AtomicNumberTable, run_on_root_rank
 
 
 def main() -> None:
@@ -101,58 +97,6 @@ def _warn_about_v1_removals(parser, args) -> None:
     for dest in ("interaction", "interaction_first"):
         if dest in passed:
             deprecation.warn_choice("reg", getattr(args, dest, None))
-
-
-def _load_foundation_model(args) -> torch.nn.Module:
-    """Load --foundation_model, downloading it first if it names an uncached model."""
-    if args.foundation_model in polar_model_names:
-        logging.info(
-            f"Using Polar foundation model {args.foundation_model} as initial checkpoint."
-        )
-        model_foundation = mace_polar(
-            model=args.foundation_model,
-            device=args.device,
-            default_dtype=args.default_dtype,
-            return_raw_model=True,
-        )
-    elif args.foundation_model in filter(None, mace_mp_names):
-        logging.info(
-            f"Using foundation model mace {args.foundation_model} as initial checkpoint."
-        )
-        calc = mace_mp(
-            model=args.foundation_model,
-            device=args.device,
-            default_dtype=args.default_dtype,
-            **args.foundation_model_kwargs,
-        )
-        model_foundation = calc.models[0]
-
-    elif args.foundation_model in ["small_off", "medium_off", "large_off"]:
-        model_type = args.foundation_model.split("_")[0]
-        logging.info(
-            f"Using foundation model mace-off-2023 {model_type} as initial checkpoint. ASL license."
-        )
-        calc = mace_off(
-            model=model_type,
-            device=args.device,
-            default_dtype=args.default_dtype,
-        )
-        model_foundation = calc.models[0]
-    elif args.foundation_model in ["mace_omol"]:
-        logging.info("Using foundation model mace-omol as initial checkpoint.")
-        calc = mace_omol(
-            device=args.device,
-            default_dtype=args.default_dtype,
-        )
-        model_foundation = calc.models[0]
-    else:
-        model_foundation = torch.load(
-            args.foundation_model, map_location=args.device, weights_only=False
-        )
-        logging.info(
-            f"Using foundation model {args.foundation_model} as initial checkpoint."
-        )
-    return model_foundation
 
 
 def run(args) -> None:
@@ -195,6 +139,8 @@ def run(args) -> None:
     commit = print_git_commit()
     model_foundation: Optional[torch.nn.Module] = None
     foundation_model_avg_num_neighbors = 0
+    # Filter out None from mace_mp_names to get valid model names
+    valid_mace_mp_models = [name for name in mace_mp_names if name is not None]
     args.foundation_model_kwargs = ast.literal_eval(args.foundation_model_kwargs)
     args.foundation_model_kwargs["head"] = args.foundation_head
 
@@ -229,9 +175,61 @@ def run(args) -> None:
             "MDP fine-tuning mode: loss=dipole_polar, multiheads_finetuning disabled"
         )
 
+    def load_foundation_model() -> torch.nn.Module:
+        if args.foundation_model in polar_model_names:
+            logging.info(
+                f"Using Polar foundation model {args.foundation_model} as initial checkpoint."
+            )
+            model_foundation = mace_polar(
+                model=args.foundation_model,
+                device=args.device,
+                default_dtype=args.default_dtype,
+                return_raw_model=True,
+            )
+        elif args.foundation_model in valid_mace_mp_models:
+            logging.info(
+                f"Using foundation model mace {args.foundation_model} as initial checkpoint."
+            )
+            calc = mace_mp(
+                model=args.foundation_model,
+                device=args.device,
+                default_dtype=args.default_dtype,
+                **args.foundation_model_kwargs,
+            )
+            model_foundation = calc.models[0]
+
+        elif args.foundation_model in ["small_off", "medium_off", "large_off"]:
+            model_type = args.foundation_model.split("_")[0]
+            logging.info(
+                f"Using foundation model mace-off-2023 {model_type} as initial checkpoint. ASL license."
+            )
+            calc = mace_off(
+                model=model_type,
+                device=args.device,
+                default_dtype=args.default_dtype,
+            )
+            model_foundation = calc.models[0]
+        elif args.foundation_model in ["mace_omol"]:
+            logging.info("Using foundation model mace-omol as initial checkpoint.")
+            calc = mace_omol(
+                device=args.device,
+                default_dtype=args.default_dtype,
+            )
+            model_foundation = calc.models[0]
+        else:
+            model_foundation = torch.load(
+                args.foundation_model, map_location=args.device, weights_only=False
+            )
+            logging.info(
+                f"Using foundation model {args.foundation_model} as initial checkpoint."
+            )
+        return model_foundation
+
     if args.foundation_model is not None:
-        # Rank 0 downloads an uncached model alone, the others then load it from the cache
-        model_foundation = run_on_root_rank_first(_load_foundation_model, args)
+        # Rank 0 downloads an uncached model first, the others then load it from the cache
+        model_foundation = run_on_root_rank(load_foundation_model)
+        if model_foundation is None:
+            model_foundation = load_foundation_model()
         args.r_max = model_foundation.r_max.item()
         inherited_magnetic_args = inherit_magnetic_hyperparameters_from_foundation(
             args, model_foundation
@@ -1016,9 +1014,9 @@ def run(args) -> None:
                           max_iter=20,
                           line_search_fn="strong_wolfe")
 
-    if args.wandb:
-        run_on_root_rank(setup_wandb, args)
     log_wandb = args.wandb and rank == 0
+    if log_wandb:
+        setup_wandb(args)
     if args.distributed:
         # device_ids is only valid for single-device accelerator modules;
         # CPU (gloo) requires device_ids=None. xpu counts as an accelerator:
@@ -1203,9 +1201,8 @@ def run(args) -> None:
         else:
             logging.info(f"Loaded Stage one model from epoch {epoch} for evaluation")
 
-        def save_model() -> None:
-            # Save entire model. Run through run_on_root_rank, so warnings use
-            # stacklevel=1 to point here rather than into mace/tools/utils.py.
+        if rank == 0:
+            # Save entire model
             if swa_eval:
                 model_path = Path(args.checkpoints_dir) / (tag + "_stagetwo.model")
             else:
@@ -1238,7 +1235,7 @@ def run(args) -> None:
                 # Outside the try: under -W error this warning is an
                 # exception, and the handler below reports anything it catches
                 # as a compile failure, which would lose the artifact.
-                deprecation.warn("lammps.compiled_side_artifact", stacklevel=1)
+                deprecation.warn("lammps.compiled_side_artifact")
                 try:
                     path_complied = Path(args.model_dir) / (
                         args.name + "_stagetwo_compiled.model"
@@ -1260,7 +1257,7 @@ def run(args) -> None:
                 # Outside the try: under -W error this warning is an
                 # exception, and the handler below reports anything it catches
                 # as a compile failure, which would lose the artifact.
-                deprecation.warn("lammps.compiled_side_artifact", stacklevel=1)
+                deprecation.warn("lammps.compiled_side_artifact")
                 try:
                     path_complied = Path(args.model_dir) / (
                         args.name + "_compiled.model"
@@ -1278,8 +1275,6 @@ def run(args) -> None:
                         f"was not written: {e}"
                     )
 
-        # The other ranks raise rank 0's error instead of waiting in the evaluation
-        run_on_root_rank(save_model)
         logging.info("Computing metrics for training, validation, and test sets")
         for param in model.parameters():
             param.requires_grad = False

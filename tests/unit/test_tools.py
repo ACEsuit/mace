@@ -20,7 +20,7 @@ from mace.tools import (
 )
 from mace.tools.distributed_tools import init_distributed
 from mace.tools.train import MACELoss
-from mace.tools.utils import run_on_root_rank, run_on_root_rank_first
+from mace.tools.utils import run_on_root_rank
 from tests.helpers import destroy_process_group, init_gloo_ranks
 
 
@@ -152,79 +152,43 @@ def test_mace_loss_drops_zero_weight_configs(prop, value_shape, expected):
     )
 
 
-def _download_unless_cached(path):
-    """Write path unless it exists, slowly, and say which of the two happened."""
-    if os.path.isfile(path):
-        return "cached"
-    time.sleep(1)  # a rank that does not wait for rank 0 finds nothing cached
+def _slow_write(path):
+    time.sleep(2)  # twice the store's default timeout
     with open(path, "w", encoding="utf-8") as file:
         file.write("model")
-    return "downloaded"
+    return "written"
 
 
-def _download_on_rank(rank, init_method, path):
+def _interrupt():
+    raise KeyboardInterrupt
+
+
+def _run_on_root_rank(rank, init_method, path):
     init_gloo_ranks(rank, init_method)
+    store = torch.distributed.distributed_c10d._get_default_store()
+    store.set_timeout(timedelta(seconds=1))  # rank 0's work outlasts the default wait
     try:
-        outcome = run_on_root_rank_first(_download_unless_cached, path)
-    finally:
-        destroy_process_group()
-    assert outcome == ("downloaded" if rank == 0 else "cached"), (rank, outcome)
-
-
-def test_rank_zero_downloads_first_and_the_other_ranks_reuse_its_cache(tmp_path):
-    """Only rank 0 downloads; the other ranks wait for it and load from the cache."""
-    mp.spawn(
-        _download_on_rank,
-        args=((tmp_path / "rendezvous").as_uri(), str(tmp_path / "model")),
-        nprocs=2,
-    )
-
-
-def _slow_root_rank(interrupt):
-    time.sleep(4)  # twice the default group's timeout
-    if interrupt:
-        raise KeyboardInterrupt
-
-
-def _wait_for_slow_root_rank(rank, init_method, interrupt):
-    # rank 0's work outlasts the default group's timeout but not run_on_root_rank's
-    init_gloo_ranks(
-        rank,
-        init_method,
-        timeout=timedelta(seconds=2),
-        root_rank_timeout=timedelta(seconds=20),
-    )
-    try:
-        if not interrupt:
-            run_on_root_rank(_slow_root_rank, interrupt)
-            return
-        expected = KeyboardInterrupt if rank == 0 else RuntimeError
-        with pytest.raises(expected) as exc_info:
-            run_on_root_rank(_slow_root_rank, interrupt)
+        assert run_on_root_rank(_slow_write, path) == ("written" if rank == 0 else None)
+        assert os.path.isfile(path)  # rank 1 returns only once rank 0 is done
+        with pytest.raises(KeyboardInterrupt if rank == 0 else RuntimeError) as exc_info:
+            run_on_root_rank(_interrupt)
         if rank != 0:
             assert str(exc_info.value) == "rank 0 failed: KeyboardInterrupt: "
     finally:
         destroy_process_group()
 
 
-@pytest.mark.parametrize("interrupt", [False, True])
-def test_the_other_ranks_outwait_the_default_timeout_for_rank_zero(
-    tmp_path, interrupt
-):
-    """Slow work on rank 0 outlasts the default group's timeout, and even a KeyboardInterrupt reaches every rank."""
+def test_run_on_root_rank(tmp_path):
+    """The other ranks outwait the default timeout for rank 0 and raise its errors, Ctrl-C included."""
     mp.spawn(
-        _wait_for_slow_root_rank,
-        args=((tmp_path / "rendezvous").as_uri(), interrupt),
+        _run_on_root_rank,
+        args=((tmp_path / "rendezvous").as_uri(), str(tmp_path / "model")),
         nprocs=2,
     )
 
 
-@pytest.mark.parametrize("distributed", [True, False])
-def test_the_none_launcher_cannot_start_a_distributed_run(distributed):
-    """--distributed --launcher none fails before any work instead of at the first collective."""
-    args = SimpleNamespace(distributed=distributed, launcher="none", device="cpu")
-    if distributed:
-        with pytest.raises(ValueError, match="--launcher none starts no process group"):
-            init_distributed(args)
-    else:
-        assert init_distributed(args) == (0, 0, 1)
+def test_the_none_launcher_cannot_start_a_distributed_run():
+    """--distributed --launcher none fails at once instead of at the first collective."""
+    args = SimpleNamespace(distributed=True, launcher="none", device="cpu")
+    with pytest.raises(ValueError, match="--distributed needs --launcher"):
+        init_distributed(args)

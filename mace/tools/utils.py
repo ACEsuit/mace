@@ -4,30 +4,19 @@
 # This program is distributed under the MIT License (see MIT.md)
 ###########################################################################################
 
+import itertools
 import json
 import logging
 import os
 import sys
 from datetime import timedelta
 from pathlib import Path
-from typing import (
-    Any,
-    Callable,
-    Dict,
-    Iterable,
-    List,
-    Optional,
-    Sequence,
-    TypeVar,
-    Union,
-)
+from typing import Any, Callable, Dict, Iterable, Optional, Sequence, Union
 
 import numpy as np
 import torch
 
 from .torch_tools import to_numpy
-
-T = TypeVar("T")
 
 
 def compute_mae(delta: np.ndarray) -> float:
@@ -71,8 +60,8 @@ def setup_logger(
     logger.setLevel(logging.DEBUG)  # Set to DEBUG to capture all levels
 
     if rank != 0:
-        # Only rank 0 logs. A filter on the root logger would miss records from
-        # named loggers. The NullHandler stops logging from falling back to stderr.
+        # Only rank 0 logs. A filter on the root logger would miss records of named
+        # loggers, and the NullHandler stops logging falling back to stderr.
         logger.addHandler(logging.NullHandler())
         return
 
@@ -184,63 +173,38 @@ class LAMMPS_MP(torch.autograd.Function):
 
 
 def is_root_rank() -> bool:
-    """True on rank 0 of the default process group, and when there is none."""
     return not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0
 
 
-# Rank 0's work in run_on_root_rank can be a multi-GB download or a replay
-# selection, longer than the default group allows (NCCL's watchdog kills a rank
-# after 10 min). Errors reach the other ranks at once, so this only bounds the
-# wait for a rank 0 that dies without raising.
+# Rank 0's work in run_on_root_rank, e.g. a replay download and selection, can outlast
+# the process group's timeout (10 min for NCCL), so the other ranks wait for it on the
+# group's store instead of in a collective
 _ROOT_RANK_TIMEOUT = timedelta(hours=24)
-_root_rank_groups: Dict[Any, Any] = {}  # default group -> its root rank group
+_root_rank_calls = itertools.count()
 
 
-def _root_rank_group() -> Any:
-    """A gloo group with a long timeout, created when every rank first asks for it."""
-    world = torch.distributed.group.WORLD
-    if world not in _root_rank_groups:
-        _root_rank_groups.clear()  # belongs to a destroyed default group
-        _root_rank_groups[world] = torch.distributed.new_group(
-            backend="gloo", timeout=_ROOT_RANK_TIMEOUT
-        )
-    return _root_rank_groups[world]
+def run_on_root_rank(func: Callable[..., Any], *args: Any) -> Any:
+    """Run func on rank 0 alone and return its result there, None on the other ranks.
 
-
-def run_on_root_rank(func: Callable[..., None], *args: Any) -> None:
-    """Run func on rank 0 alone and make every rank wait for it.
-
-    The other ranks can then read what func wrote. If func raises on rank 0,
-    they raise too instead of waiting until the process group times out.
+    The other ranks wait until func is done, and raise if it raised.
     """
     if not torch.distributed.is_initialized():
-        func(*args)
-        return
-    # Before func, so that creating the group does not wait for rank 0's work
-    group = _root_rank_group()
-    error = None
+        return func(*args)
+    # pylint: disable=protected-access
+    store = torch.distributed.distributed_c10d._get_default_store()
+    key = f"mace_run_on_root_rank_{next(_root_rank_calls)}"
     if torch.distributed.get_rank() == 0:
         try:
-            func(*args)
-        except BaseException as exc:  # pylint: disable=broad-except
-            error = exc
-    outcome = [None if error is None else f"{type(error).__name__}: {error}"]
-    torch.distributed.broadcast_object_list(outcome, src=0, group=group)
-    if error is not None:
-        raise error
-    if outcome[0] is not None:
-        raise RuntimeError(f"rank 0 failed: {outcome[0]}")
-
-
-def run_on_root_rank_first(func: Callable[..., T], *args: Any) -> T:
-    """Run func on rank 0, then on the other ranks, and return its result on each.
-
-    For func that caches what it fetches, such as a download: the other ranks
-    find it cached instead of fetching it again.
-    """
-    root_result: List[T] = []  # filled on rank 0 only
-    run_on_root_rank(lambda: root_result.append(func(*args)))
-    return root_result[0] if root_result else func(*args)
+            result = func(*args)
+        except BaseException as exc:
+            store.set(key, f"{type(exc).__name__}: {exc}")
+            raise
+        store.set(key, "")
+        return result
+    store.wait([key], _ROOT_RANK_TIMEOUT)
+    if error := store.get(key).decode():
+        raise RuntimeError(f"rank 0 failed: {error}")
+    return None
 
 
 def get_cache_dir() -> Path:

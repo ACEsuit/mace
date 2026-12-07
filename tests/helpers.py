@@ -232,30 +232,21 @@ def destroy_process_group() -> None:
     been built, the group stays alive until the process exits and its
     destructor never runs.
     """
-    groups = [torch.distributed.group.WORLD, *utils._root_rank_groups.values()]
+    group = torch.distributed.group.WORLD
     backends = [
         group._get_backend(device)  # pylint: disable=protected-access
-        for group in groups
         for device in group._device_types  # pylint: disable=protected-access
     ]
-    # Otherwise this frame keeps the groups alive past the backends.
-    del groups
+    # Otherwise this frame keeps the group alive past the backends.
+    del group
     torch.distributed.destroy_process_group()
     del backends
 
 
-def init_gloo_ranks(
-    rank: int,
-    init_method: str,
-    timeout: timedelta = timedelta(seconds=20),
-    root_rank_timeout: timedelta | None = None,
-) -> None:
-    """Join a 2-rank gloo group whose waits give up after timeout.
-
-    run_on_root_rank waits a day for rank 0 in a real run. A test that breaks
-    it should fail after root_rank_timeout (default: timeout) instead.
-    """
+def init_gloo_ranks(rank: int, init_method: str) -> None:
+    """Join a 2-rank gloo group whose waits, run_on_root_rank's included, end after 20 s."""
+    timeout = timedelta(seconds=20)
     torch.distributed.init_process_group(
         "gloo", init_method=init_method, rank=rank, world_size=2, timeout=timeout
     )
-    utils._ROOT_RANK_TIMEOUT = root_rank_timeout or timeout  # pylint: disable=protected-access
+    utils._ROOT_RANK_TIMEOUT = timeout  # pylint: disable=protected-access

@@ -81,10 +81,7 @@ def test_a_level_above_info_silences_the_main_log_without_silencing_the_run(
 
 @pytest.mark.parametrize("logger_name", [None, "mace.tools.deprecation"])
 def test_only_rank_zero_logs(clean_root, tmp_path, capsys, logger_name):
-    """A non-zero rank writes nothing at all, from the root logger or a named one:
-    no console line and no log file. That is what keeps a distributed run's log
-    readable, and also why a rank-1 crash leaves no trace of its own beyond its
-    traceback."""
+    """A non-zero rank logs nothing from the root logger or a named one: no console line, no file."""
     # pytest's own log capture handlers would stand in for a run's missing ones
     clean_root.handlers = []
     setup_logger(level="DEBUG", tag="run", directory=str(tmp_path), rank=1)

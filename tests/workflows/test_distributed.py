@@ -14,7 +14,6 @@ import subprocess
 import sys
 
 import ase.io
-import pytest
 
 from tests.helpers import REPO_ROOT, base_mace_params, run_train
 
@@ -25,27 +24,19 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-# Records which rank called wandb.init and wandb.log; wandb itself need not be installed
+# Records which rank calls wandb.init and wandb.log; wandb itself need not be installed
 FAKE_WANDB = """
 import os
 
-run = None
+run = type("Run", (), {"summary": {}})
 
 
 def _record(call):
-    with open(os.path.join(os.environ["FAKE_WANDB_DIR"], "calls.txt"), "a") as file:
+    with open(os.environ["FAKE_WANDB_CALLS"], "a") as file:
         file.write(f"{os.environ['RANK']} {call}\\n")
 
 
-class _Run:
-    summary = {}
-
-
-def init(project=None, **_):
-    global run
-    if project == "unreachable":
-        raise ConnectionError("wandb is unreachable")
-    run = _Run()
+def init(**_):
     _record("init")
 
 
@@ -54,12 +45,10 @@ def log(_):
 """
 
 
-def _train_on_two_ranks(tmp_path, fitting_configs, **overrides):
-    """Run run_train on two gloo ranks and return each rank's process and output."""
+def test_run_train_distributed_cpu(tmp_path, fitting_configs):
+    """Two ranks train together, and only rank 0 logs and reports to wandb."""
     ase.io.write(tmp_path / "fit.xyz", fitting_configs)
-    fake_wandb_dir = tmp_path / "fake_wandb"
-    fake_wandb_dir.mkdir()
-    (fake_wandb_dir / "wandb.py").write_text(FAKE_WANDB)
+    (tmp_path / "wandb.py").write_text(FAKE_WANDB)
 
     params = base_mace_params()
     params.update(
@@ -80,7 +69,6 @@ def _train_on_two_ranks(tmp_path, fitting_configs, **overrides):
             "launcher": "torchrun",  # reads RANK/WORLD_SIZE from the env
             "device": "cpu",
             "wandb": None,
-            **overrides,
         }
     )
     argv = [
@@ -88,9 +76,7 @@ def _train_on_two_ranks(tmp_path, fitting_configs, **overrides):
     ]
 
     base_env = os.environ.copy()
-    base_env["PYTHONPATH"] = (
-        f"{fake_wandb_dir}:{REPO_ROOT}:" + base_env.get("PYTHONPATH", "")
-    )
+    base_env["PYTHONPATH"] = f"{tmp_path}:{REPO_ROOT}:" + base_env.get("PYTHONPATH", "")
     base_env.update(
         {
             "MASTER_ADDR": "127.0.0.1",
@@ -98,7 +84,7 @@ def _train_on_two_ranks(tmp_path, fitting_configs, **overrides):
             "WORLD_SIZE": "2",
             # gloo must not try to resolve the host's external interface.
             "GLOO_SOCKET_IFNAME": "lo0" if sys.platform == "darwin" else "lo",
-            "FAKE_WANDB_DIR": str(fake_wandb_dir),
+            "FAKE_WANDB_CALLS": str(tmp_path / "wandb_calls.txt"),
         }
     )
 
@@ -114,51 +100,26 @@ def _train_on_two_ranks(tmp_path, fitting_configs, **overrides):
                 text=True,
             )
         )
-    try:
-        # a rank stuck in a collective would wait out the 30 min process group timeout
-        return [(proc, proc.communicate(timeout=600)[0]) for proc in procs]
-    finally:
-        for proc in procs:
-            proc.kill()
 
+    outputs = []
+    for proc in procs:
+        out, _ = proc.communicate(timeout=800)
+        outputs.append(out)
 
-def test_run_train_distributed_cpu(tmp_path, fitting_configs):
-    """Two ranks train together, and only rank 0 logs and reports to wandb."""
-    outputs = _train_on_two_ranks(tmp_path, fitting_configs)
-
-    for rank, (proc, out) in enumerate(outputs):
+    for rank, (proc, out) in enumerate(zip(procs, outputs)):
         assert proc.returncode == 0, (
             f"rank {rank} failed (rc={proc.returncode})\n{out[-4000:]}"
         )
         assert "Plotting failed" not in out, out[-4000:]
         assert "Creating Plotter failed" not in out, out[-4000:]
-    # Only rank 0 logs, from any logger, and only it starts and feeds a wandb run
     log_line = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ [A-Z]+: ", re.M)
-    assert log_line.search(outputs[0][1])
-    assert not log_line.search(outputs[1][1]), outputs[1][1][-4000:]
-    calls = (tmp_path / "fake_wandb" / "calls.txt").read_text().splitlines()
-    assert {line.split()[0] for line in calls} == {"0"}, calls
+    assert log_line.search(outputs[0])
+    assert not log_line.search(outputs[1]), outputs[1][-4000:]
+    calls = (tmp_path / "wandb_calls.txt").read_text().splitlines()
     assert calls[0] == "0 init" and "0 log" in calls, calls
+    assert {line.split()[0] for line in calls} == {"0"}, calls
     assert (tmp_path / "ddp.model").exists()
     plots = list((tmp_path / "results").glob("*.png"))
     assert len(plots) == 2
     assert any(p.name.endswith("_stage_one.png") for p in plots)
     assert any(p.name.endswith("_stage_two.png") for p in plots)
-
-
-@pytest.mark.parametrize("failure", ["model_save", "wandb_init"])
-def test_a_failure_on_rank_zero_stops_every_rank(tmp_path, fitting_configs, failure):
-    """Rank 1 raises rank 0's error instead of waiting in the next collective."""
-    if failure == "model_save":
-        # a file where the model directory should be, so rank 0 cannot create it
-        model_dir = tmp_path / "model_dir"
-        model_dir.write_text("")
-        overrides, error = {"model_dir": str(model_dir)}, "FileExistsError"
-    else:
-        overrides, error = {"wandb_project": "unreachable"}, "ConnectionError"
-    outputs = _train_on_two_ranks(tmp_path, fitting_configs, **overrides)
-
-    for rank, (proc, out) in enumerate(outputs):
-        assert proc.returncode != 0, f"rank {rank} succeeded\n{out[-4000:]}"
-    assert error in outputs[0][1], outputs[0][1][-4000:]
-    assert f"rank 0 failed: {error}" in outputs[1][1], outputs[1][1][-4000:]

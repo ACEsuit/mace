@@ -59,10 +59,8 @@ def _urlretrieve_with_timeout(url, filename, timeout=_DOWNLOAD_TIMEOUT):
     Streams to a ``.part`` sibling and atomically renames on success so
     interrupted downloads never leave a truncated file at *filename* (which
     would later make ``torch.load`` fail with a confusing zip-archive error).
-    The sibling is unique per call, so concurrent downloads of the same file,
-    e.g. by every rank of a distributed run, do not write into each other.
     """
-    # Not mkstemp, whose 0600 mode the published file would keep
+    # Unique per call, so concurrent downloads never share it; mkstemp would set 0600
     tmp = f"{filename}.{uuid.uuid4().hex}.part"
     success = False
     try:
@@ -72,10 +70,10 @@ def _urlretrieve_with_timeout(url, filename, timeout=_DOWNLOAD_TIMEOUT):
             info = response.info()
             content_type = info.get("Content-Type", "").split(";", 1)[0].strip().lower()
             if content_type == "text/html":
-                raise RuntimeError(f"Download failed, please check the URL {url}")
+                raise RuntimeError(f"Model download failed, please check the URL {url}")
             total = int(response.headers.get("Content-Length", 0))
             downloaded = 0
-            printed_pct = -1  # print on whole-percent changes, not every block
+            printed_pct = -1  # print per whole percent, not per block
             block_size = 256 * 1024  # 256 KB
             with open(tmp, "wb") as out:
                 while True:

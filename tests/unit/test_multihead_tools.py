@@ -18,11 +18,9 @@ tests).
 import argparse
 import builtins
 import dataclasses
-import io
 import os
 import time
 import urllib.request
-from email.message import Message
 from unittest import mock
 
 import numpy as np
@@ -50,6 +48,7 @@ from mace.tools.multihead_tools import (
     pseudolabel_weight,
 )
 from tests.helpers import destroy_process_group, init_gloo_ranks
+from tests.unit.test_download_http import Response
 
 # imported after mace, whose torch.load allowlist e3nn needs in spawned ranks
 from e3nn import o3
@@ -558,6 +557,18 @@ def _seed_replay_cache(tmp_path, monkeypatch, name="mp", count=6):
     return cached
 
 
+def _assemble_replay(work_dir, extra=None):
+    # `--num_samples_pt` defaults to 10000, and asking a six-structure cache for
+    # that many fails before any weight is written.
+    args = parse_minimal_args(["--num_samples_pt", "4"] + list(extra or []))
+    args.work_dir = str(work_dir)
+    head_config_pt = prepare_pt_head(
+        args, args.key_specification, foundation_model_num_neighbours=8.0
+    )
+    config = dict_head_to_dataclass(head_config_pt, "pt_head", args)
+    return assemble_replay_data("mp", args, config, tag="tagged")
+
+
 def _replay(tmp_path, monkeypatch, extra=None):
     """Run `assemble_replay_data` in `tmp_path` and read back what it wrote.
 
@@ -566,16 +577,7 @@ def _replay(tmp_path, monkeypatch, extra=None):
     """
     _seed_replay_cache(tmp_path, monkeypatch)
     monkeypatch.chdir(tmp_path)
-    # `--num_samples_pt` defaults to 10000, and asking a six-structure cache for
-    # that many fails before any weight is written.
-    args = parse_minimal_args(["--num_samples_pt", "4"] + list(extra or []))
-    args.work_dir = str(tmp_path)
-    head_config_pt = prepare_pt_head(
-        args, args.key_specification, foundation_model_num_neighbours=8.0
-    )
-    config = dict_head_to_dataclass(head_config_pt, "pt_head", args)
-
-    assemble_replay_data("mp", args, config, tag="tagged")
+    _assemble_replay(tmp_path, extra)
 
     written = ase.io.read(tmp_path / "mp_finetuning-tagged.xyz", index=":")
     assert written, "the selection wrote no replay configurations"
@@ -608,81 +610,34 @@ def test_the_replay_configs_are_tagged_as_the_pretraining_head(tmp_path, monkeyp
     assert {atoms.info["pretrained"] for atoms in written} == {True}
 
 
-class _Response(io.BytesIO):
-    """An HTTP response with a Content-Type, as urlopen returns it."""
-
-    def __init__(self, body, content_type):
-        super().__init__(body)
-        self.headers = Message()
-        self.headers["Content-Type"] = content_type
-
-    def info(self):
-        return self.headers
-
-
-@pytest.mark.parametrize(
-    "content_type, interrupted",
-    [("application/octet-stream", True), ("text/html", False)],
-    ids=["interrupted", "html"],
-)
-def test_a_failed_replay_download_caches_nothing(
-    tmp_path, monkeypatch, content_type, interrupted
-):
+@pytest.mark.parametrize("content_type", ["application/octet-stream", "text/html"])
+def test_a_failed_replay_download_caches_nothing(tmp_path, monkeypatch, content_type):
     """An interrupted or HTML replay download leaves no file for later runs to reuse."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.chdir(tmp_path)
-    response = _Response(b"<html>not a replay set</html>", content_type)
-    if interrupted:
-        response.read = mock.Mock(side_effect=[b"partial", TimeoutError("timed out")])
+    response = Response(b"<html>not a replay set</html>", content_type)
+    response.read = mock.Mock(side_effect=[b"partial", TimeoutError("timed out")])
     monkeypatch.setattr(urllib.request, "urlopen", lambda *_, **__: response)
-    args = parse_minimal_args()
-    args.work_dir = str(tmp_path)
-    head_config_pt = prepare_pt_head(
-        args, args.key_specification, foundation_model_num_neighbours=8.0
-    )
-    config = dict_head_to_dataclass(head_config_pt, "pt_head", args)
 
     with pytest.raises(RuntimeError, match="download failed"):
-        assemble_replay_data("mp", args, config, tag="tagged")
+        _assemble_replay(tmp_path)
     assert os.listdir(tools.utils.get_cache_dir()) == []
 
 
-def _replay_on_rank(rank, init_method, work_dir, case):
-    """Assemble the replay data on one rank of a 2-rank group, recording its writes."""
+def _replay_on_rank(rank, init_method, work_dir):
     init_gloo_ranks(rank, init_method)
+    os.chdir(work_dir)
     try:
-        os.chdir(work_dir)
-        # 200 samples are more than the cache holds
-        num_samples = 200 if case == "selection_fails" else 100
-        args = parse_minimal_args(["--num_samples_pt", str(num_samples)])
-        # rank 0 cannot write the valid indices into a missing directory
-        args.work_dir = f"{work_dir}/missing" if case == "indices_fail" else work_dir
-        head_config_pt = prepare_pt_head(
-            args, args.key_specification, foundation_model_num_neighbours=8.0
-        )
-        config = dict_head_to_dataclass(head_config_pt, "pt_head", args)
-        real_open = builtins.open
-        written = []
+        real_open, written = builtins.open, []
 
         def slow_recording_open(file, mode="r", *args, **kwargs):
             if any(flag in mode for flag in "wax"):
                 written.append(os.path.basename(str(file)))
-                # a rank that reads before rank 0 has finished writing fails
-                time.sleep(1)
+                time.sleep(1)  # a rank that reads before rank 0 is done fails
             return real_open(file, mode, *args, **kwargs)
 
         with mock.patch.object(builtins, "open", slow_recording_open):
-            if case != "selects":
-                # every rank fails with rank 0's error instead of timing out
-                with pytest.raises(RuntimeError) as exc_info:
-                    assemble_replay_data("mp", args, config, tag="tagged")
-                expected = {
-                    "selection_fails": "Requested more samples",
-                    "indices_fail": "No such file or directory",
-                }[case]
-                assert expected in str(exc_info.value.__cause__)
-                return
-            collections = assemble_replay_data("mp", args, config, tag="tagged")
+            collections = _assemble_replay(work_dir, ["--num_samples_pt", "100"])
     finally:
         destroy_process_group()
     if rank == 0:
@@ -693,14 +648,9 @@ def _replay_on_rank(rank, init_method, work_dir, case):
     assert (len(collections.train), len(collections.valid)) == (90, 10)
 
 
-@pytest.mark.parametrize("case", ["selects", "selection_fails", "indices_fail"])
-def test_replay_data_is_selected_on_rank_zero_and_read_by_all(
-    tmp_path, monkeypatch, case
-):
-    """Only rank 0 writes the replay selection and valid indices; the others read it or share its error."""
+def test_replay_data_is_selected_on_rank_zero_and_read_by_all(tmp_path, monkeypatch):
+    """Only rank 0 writes the replay selection and valid indices, the others read them."""
     _seed_replay_cache(tmp_path, monkeypatch, count=110)
     mp.spawn(
-        _replay_on_rank,
-        args=((tmp_path / "rendezvous").as_uri(), str(tmp_path), case),
-        nprocs=2,
+        _replay_on_rank, args=((tmp_path / "rendezvous").as_uri(), str(tmp_path)), nprocs=2
     )

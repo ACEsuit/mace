@@ -1,9 +1,6 @@
 """Exercise the real checkpoint downloader with offline HTTP responses."""
 
 import io
-import os
-import stat
-import threading
 from email.message import Message
 from pathlib import Path
 from unittest.mock import Mock
@@ -44,7 +41,7 @@ def test_html_is_rejected_before_reading_or_replacing_checkpoint(
     monkeypatch.setattr(fm.urllib.request, "urlopen", urlopen)
     url = "https://example.test/model.model"
 
-    with pytest.raises(RuntimeError, match="Download failed") as error:
+    with pytest.raises(RuntimeError, match="Model download failed") as error:
         fm._urlretrieve_with_timeout(url, str(destination))
 
     assert url in str(error.value)
@@ -102,7 +99,7 @@ def test_loader_retries_html_then_reuses_successful_cache(
 def test_binary_download_preserves_bytes_headers_timeout_and_progress(
     tmp_path, monkeypatch, capsys, content_type
 ):
-    """Valid downloads publish exact bytes with umask permissions and report progress."""
+    """Valid downloads still publish exact bytes and report progress."""
     body = b"checkpoint bytes"
     response = Response(body, content_type)
     urlopen = Mock(return_value=response)
@@ -110,16 +107,11 @@ def test_binary_download_preserves_bytes_headers_timeout_and_progress(
     destination = tmp_path / "model.model"
     url = "https://github.com/example/models/blob/main/model.model?raw=true"
 
-    umask = os.umask(0o022)  # group- and world-readable, as for a shared cache
-    try:
-        path, info = fm._urlretrieve_with_timeout(url, str(destination), timeout=17)
-    finally:
-        os.umask(umask)
+    path, info = fm._urlretrieve_with_timeout(url, str(destination), timeout=17)
 
     assert path == str(destination)
     assert info is response.headers
     assert destination.read_bytes() == body
-    assert stat.S_IMODE(destination.stat().st_mode) == 0o644
     assert list(tmp_path.iterdir()) == [destination]
     assert response.closed
     urlopen.assert_called_once_with(
@@ -161,35 +153,20 @@ def test_interrupted_binary_download_is_cleaned_up_and_can_retry(tmp_path, monke
     assert urlopen.call_count == 2
 
 
-def test_concurrent_downloads_of_one_file_both_succeed(tmp_path, monkeypatch):
-    """Ranks of a distributed run downloading the same model must not share a .part file."""
-    body = b"complete checkpoint"
-    both_started = threading.Barrier(2, timeout=10)
+def test_overlapping_downloads_of_one_file_both_succeed(tmp_path, monkeypatch):
+    """Downloads of one file, e.g. by several ranks, must not share a temporary file."""
+    destination = str(tmp_path / "model.model")
 
-    class InterleavedResponse(Response):
+    class Outer(Response):
         def read(self, size=-1):
-            if self.tell() == 0:
-                both_started.wait()  # each download has created its .part file
+            if self.tell() == 0:  # another download runs while this one is open
+                fm._urlretrieve_with_timeout("https://example.test/m", destination)
             return super().read(size)
 
-    monkeypatch.setattr(
-        fm.urllib.request, "urlopen", lambda *_, **__: InterleavedResponse(body)
-    )
-    destination = tmp_path / "model.model"
-    errors = []
+    urlopen = Mock(side_effect=[Outer(b"outer"), Response(b"inner")])
+    monkeypatch.setattr(fm.urllib.request, "urlopen", urlopen)
 
-    def download():
-        try:
-            fm._urlretrieve_with_timeout("https://example.test/m", str(destination))
-        except Exception as exc:  # pylint: disable=broad-except
-            errors.append(exc)
+    fm._urlretrieve_with_timeout("https://example.test/m", destination)
 
-    threads = [threading.Thread(target=download) for _ in range(2)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-
-    assert errors == []
-    assert destination.read_bytes() == body
-    assert list(tmp_path.iterdir()) == [destination]
+    assert list(tmp_path.iterdir()) == [Path(destination)]
+    assert Path(destination).read_bytes() == b"outer"

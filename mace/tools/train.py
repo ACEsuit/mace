@@ -35,7 +35,6 @@ from .utils import (
     compute_rel_rmse,
     compute_rmse,
     filter_nonzero_weight,
-    run_on_root_rank,
 )
 
 
@@ -323,12 +322,9 @@ def train(
                 valid_loss = (
                     valid_loss_head  # consider only the last head for the checkpoint
                 )
-
-            def update_on_root_rank() -> None:
-                # Rank 0 alone reports to wandb, saves checkpoints and stops early
-                nonlocal epoch, lowest_loss, patience_counter, keep_last
-                if log_wandb:
-                    wandb.log(wandb_log_dict)
+            if log_wandb:
+                wandb.log(wandb_log_dict)
+            if rank == 0:
                 if valid_loss >= lowest_loss:
                     patience_counter += 1
                     if save_all_checkpoints:
@@ -367,9 +363,6 @@ def train(
                             keep_last=keep_last,
                         )
                         keep_last = False or save_all_checkpoints
-
-            # The other ranks raise rank 0's error instead of waiting for its epoch
-            run_on_root_rank(update_on_root_rank)
         if rank0_epoch is not None:
             rank0_epoch.fill_(epoch)
             torch.distributed.broadcast(rank0_epoch, src=0)
