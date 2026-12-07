@@ -95,6 +95,18 @@ def update_keyspec_from_kwargs(
     return keyspec
 
 
+def model_key_specification(
+    model: Any, info_keys: Dict[str, str], arrays_keys: Dict[str, str]
+) -> KeySpecification:
+    """The keys to read for ``model``: those its embedding features were trained
+    on, overridden by ``info_keys`` / ``arrays_keys`` where both map a feature."""
+    key_specification = update_keyspec_from_kwargs(
+        KeySpecification(),
+        {"embedding_specs": getattr(model, "embedding_specs", None)},
+    )
+    return key_specification.update(info_keys=info_keys, arrays_keys=arrays_keys)
+
+
 @dataclass
 class Configuration:
     atomic_numbers: np.ndarray

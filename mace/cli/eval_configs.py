@@ -217,7 +217,10 @@ def run(args: argparse.Namespace) -> None:
         head_name = args.head
     else:
         head_name = "Default"
-    key_specification = update_keyspec_from_kwargs(KeySpecification(), vars(args))
+    cli_keys = update_keyspec_from_kwargs(KeySpecification(), vars(args))
+    key_specification = data.model_key_specification(
+        model, cli_keys.info_keys, cli_keys.arrays_keys
+    )
     configs = [
         data.config_from_atoms(
             atoms, key_specification=key_specification, head_name=head_name

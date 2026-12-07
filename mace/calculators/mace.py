@@ -111,18 +111,6 @@ def _arrays_equal(atoms: Atoms, other: Atoms, keys: Iterable[str]) -> bool:
     )
 
 
-def _embedding_key_specification(
-    model: torch.nn.Module, info_keys: Dict[str, str], arrays_keys: Dict[str, str]
-) -> mace_data.KeySpecification:
-    """The keys to read: those ``model``'s embedding features were trained on,
-    overridden by ``info_keys`` / ``arrays_keys`` where both map a feature."""
-    key_specification = mace_data.update_keyspec_from_kwargs(
-        mace_data.KeySpecification(),
-        {"embedding_specs": getattr(model, "embedding_specs", None)},
-    )
-    return key_specification.update(info_keys=info_keys, arrays_keys=arrays_keys)
-
-
 class MACECalculator(Calculator):
     """MACE ASE Calculator
     args:
@@ -377,7 +365,7 @@ class MACECalculator(Calculator):
         self.z_table = utils.AtomicNumberTable(
             [int(z) for z in self.models[0].atomic_numbers]
         )
-        key_specification = _embedding_key_specification(
+        key_specification = mace_data.model_key_specification(
             self.models[0], self.info_keys, self.arrays_keys
         )
         self.info_keys = key_specification.info_keys
@@ -1350,7 +1338,7 @@ class MagneticMACECalculator(Calculator):
         if not np.all(r_maxs == r_maxs[0]):
             raise ValueError(f"committee r_max are not all the same {r_maxs.tolist()}")
         self.r_max = float(r_maxs[0])
-        key_specification = _embedding_key_specification(
+        key_specification = mace_data.model_key_specification(
             getattr(self.models[0], "magmom_mace", self.models[0]),
             self.info_keys,
             self.arrays_keys,
