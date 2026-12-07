@@ -1018,9 +1018,8 @@ class PolarMACE(ScaleShiftMACE):
         """Select the same electrostatic evaluator for features and energy.
 
         ``auto`` treats each graph as if evaluated alone: open graphs in
-        realspace, graphs with any periodic axis in k-space (``mixed_periodic``
-        keeps a mixed batch in one k-space pass). Use ``realspace`` for open
-        molecules, ``pbc`` for bulk, and ``slab`` for z-normal TTF slabs.
+        realspace, graphs with any periodic axis in k-space. Use ``realspace``
+        for open molecules, ``pbc`` for bulk, and ``slab`` for z-normal TTF slabs.
         Explicit modes must match the input geometry; callers validate PBCs.
         """
         validate_pbc_handling(pbc_handling)
@@ -1510,7 +1509,16 @@ class PolarMACE(ScaleShiftMACE):
         batch, edge_index = data["batch"], data["edge_index"]
         num_graphs = graph_periodic.numel()
         # as in the unsplit path, so callers can differentiate w.r.t. positions
-        data["positions"].requires_grad_(True)
+        # and (via one displacement shared by both arms) the returned displacement
+        positions = data["positions"].requires_grad_(True)
+        strained = any(
+            kwargs[flag]
+            for flag in ("compute_virials", "compute_stress", "compute_displacement")
+        )
+        if strained and data.get("displacement") is None:
+            data["displacement"] = positions.new_zeros(num_graphs, 3, 3) + (
+                positions.sum() * 0.0
+            )
         periodic = {
             "graph": graph_periodic,
             "node": graph_periodic[batch],
@@ -1554,6 +1562,8 @@ class PolarMACE(ScaleShiftMACE):
             # position of each entry in torch.cat([periodic, open])
             position = rank[level] + (~mask) * mask.sum()
             merged[key] = torch.cat([periodic_out, open_out])[position]
+        if strained:
+            merged["displacement"] = data["displacement"]
         return merged
 
 

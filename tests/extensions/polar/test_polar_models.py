@@ -686,7 +686,6 @@ def test_polar_auto_batch_matches_single_structures(names):
         batch = _polar_batch(model, atoms_sublist, torch.float64)
         with torch_tools.default_dtype(torch.float64):
             out = model(batch, external_field=field_rows.reshape(-1, 3), **kwargs)
-        assert batch["positions"].requires_grad  # callers can take their own grads
         return {key: value.detach() for key, value in out.items() if value is not None}
 
     batched = evaluate(atoms_list, field)
@@ -702,6 +701,16 @@ def test_polar_auto_batch_matches_single_structures(names):
         torch.testing.assert_close(
             value, expected, rtol=1e-12, atol=1e-11, msg=lambda msg: f"{key}: {msg}"
         )
+
+    # callers can differentiate the energy w.r.t. the inputs and the displacement
+    batch = _polar_batch(model, atoms_list, torch.float64)
+    with torch_tools.default_dtype(torch.float64):
+        out = model(batch, training=True, compute_stress=True)
+    grads = torch.autograd.grad(
+        out["energy"].sum(), [batch["positions"], out["displacement"]]
+    )
+    for grad, key in zip(grads, ("forces", "virials")):
+        torch.testing.assert_close(-grad, out[key], rtol=1e-12, atol=1e-12)
 
     periodic = [any(atoms.pbc) for atoms in atoms_list]
     if any(periodic) and not all(periodic):
