@@ -686,6 +686,7 @@ def test_polar_auto_batch_matches_single_structures(names):
         batch = _polar_batch(model, atoms_sublist, torch.float64)
         with torch_tools.default_dtype(torch.float64):
             out = model(batch, external_field=field_rows.reshape(-1, 3), **kwargs)
+        assert batch["positions"].requires_grad  # callers can take their own grads
         return {key: value.detach() for key, value in out.items() if value is not None}
 
     batched = evaluate(atoms_list, field)

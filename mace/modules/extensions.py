@@ -702,6 +702,17 @@ def _permute_to_e3nn_convention(x: torch.Tensor) -> torch.Tensor:
     return x[..., torch.LongTensor([1, 2, 0]).to(x.device)]
 
 
+_POLAR_GRAPH_INPUTS = (
+    "cell rcell volume pbc head total_charge total_spin fermi_level external_field "
+    "displacement"
+).split()
+_POLAR_GRAPH_OUTPUTS = frozenset(
+    "energy interaction_energy virials stress displacement fermi_level external_field "
+    "dipole polarizability dipole_from_energy total_charge electrostatic_energy "
+    "electron_energy".split()
+)
+
+
 @compile_mode("script")
 class PolarMACE(ScaleShiftMACE):
     """Polarizable MACE with long-range electrostatics.
@@ -1498,6 +1509,8 @@ class PolarMACE(ScaleShiftMACE):
         reassemble the outputs in the original graph, node and edge order."""
         batch, edge_index = data["batch"], data["edge_index"]
         num_graphs = graph_periodic.numel()
+        # as in the unsplit path, so callers can differentiate w.r.t. positions
+        data["positions"].requires_grad_(True)
         periodic = {
             "graph": graph_periodic,
             "node": graph_periodic[batch],
@@ -1519,10 +1532,10 @@ class PolarMACE(ScaleShiftMACE):
                 ),
                 "positions": data["positions"][node_mask],
                 "node_attrs": data["node_attrs"][node_mask],
+                "shifts": data["shifts"][edge_mask],
             }
-            for key in ("shifts", "unit_shifts"):
-                if key in data:
-                    sub[key] = data[key][edge_mask]
+            if "unit_shifts" in data:
+                sub["unit_shifts"] = data["unit_shifts"][edge_mask]
             for key in _POLAR_GRAPH_INPUTS:
                 if key in data:  # reshape also covers cell, stored as [3 * G, 3]
                     value = data[key].reshape(num_graphs, -1)[graph_mask]
@@ -1542,17 +1555,6 @@ class PolarMACE(ScaleShiftMACE):
             position = rank[level] + (~mask) * mask.sum()
             merged[key] = torch.cat([periodic_out, open_out])[position]
         return merged
-
-
-_POLAR_GRAPH_INPUTS = (
-    "cell rcell volume pbc head total_charge total_spin fermi_level external_field "
-    "displacement"
-).split()
-_POLAR_GRAPH_OUTPUTS = frozenset(
-    "energy interaction_energy virials stress displacement fermi_level external_field "
-    "dipole polarizability dipole_from_energy total_charge electrostatic_energy "
-    "electron_energy".split()
-)
 
 
 # === magnetic mace utilities  ===
