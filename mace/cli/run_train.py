@@ -75,7 +75,11 @@ from mace.tools.scripts_utils import (
     setup_wandb,
 )
 from mace.tools.tables_utils import create_error_table
-from mace.tools.utils import AtomicNumberTable, run_on_root_rank
+from mace.tools.utils import (
+    AtomicNumberTable,
+    run_on_root_rank,
+    run_on_root_rank_first,
+)
 
 
 def main() -> None:
@@ -97,6 +101,58 @@ def _warn_about_v1_removals(parser, args) -> None:
     for dest in ("interaction", "interaction_first"):
         if dest in passed:
             deprecation.warn_choice("reg", getattr(args, dest, None))
+
+
+def _load_foundation_model(args) -> torch.nn.Module:
+    """Load --foundation_model, downloading it first if it names an uncached model."""
+    if args.foundation_model in polar_model_names:
+        logging.info(
+            f"Using Polar foundation model {args.foundation_model} as initial checkpoint."
+        )
+        model_foundation = mace_polar(
+            model=args.foundation_model,
+            device=args.device,
+            default_dtype=args.default_dtype,
+            return_raw_model=True,
+        )
+    elif args.foundation_model in filter(None, mace_mp_names):
+        logging.info(
+            f"Using foundation model mace {args.foundation_model} as initial checkpoint."
+        )
+        calc = mace_mp(
+            model=args.foundation_model,
+            device=args.device,
+            default_dtype=args.default_dtype,
+            **args.foundation_model_kwargs,
+        )
+        model_foundation = calc.models[0]
+
+    elif args.foundation_model in ["small_off", "medium_off", "large_off"]:
+        model_type = args.foundation_model.split("_")[0]
+        logging.info(
+            f"Using foundation model mace-off-2023 {model_type} as initial checkpoint. ASL license."
+        )
+        calc = mace_off(
+            model=model_type,
+            device=args.device,
+            default_dtype=args.default_dtype,
+        )
+        model_foundation = calc.models[0]
+    elif args.foundation_model in ["mace_omol"]:
+        logging.info("Using foundation model mace-omol as initial checkpoint.")
+        calc = mace_omol(
+            device=args.device,
+            default_dtype=args.default_dtype,
+        )
+        model_foundation = calc.models[0]
+    else:
+        model_foundation = torch.load(
+            args.foundation_model, map_location=args.device, weights_only=False
+        )
+        logging.info(
+            f"Using foundation model {args.foundation_model} as initial checkpoint."
+        )
+    return model_foundation
 
 
 def run(args) -> None:
@@ -139,8 +195,6 @@ def run(args) -> None:
     commit = print_git_commit()
     model_foundation: Optional[torch.nn.Module] = None
     foundation_model_avg_num_neighbors = 0
-    # Filter out None from mace_mp_names to get valid model names
-    valid_mace_mp_models = [name for name in mace_mp_names if name is not None]
     args.foundation_model_kwargs = ast.literal_eval(args.foundation_model_kwargs)
     args.foundation_model_kwargs["head"] = args.foundation_head
 
@@ -176,53 +230,8 @@ def run(args) -> None:
         )
 
     if args.foundation_model is not None:
-        if args.foundation_model in polar_model_names:
-            logging.info(
-                f"Using Polar foundation model {args.foundation_model} as initial checkpoint."
-            )
-            model_foundation = mace_polar(
-                model=args.foundation_model,
-                device=args.device,
-                default_dtype=args.default_dtype,
-                return_raw_model=True,
-            )
-        elif args.foundation_model in valid_mace_mp_models:
-            logging.info(
-                f"Using foundation model mace {args.foundation_model} as initial checkpoint."
-            )
-            calc = mace_mp(
-                model=args.foundation_model,
-                device=args.device,
-                default_dtype=args.default_dtype,
-                **args.foundation_model_kwargs,
-            )
-            model_foundation = calc.models[0]
-
-        elif args.foundation_model in ["small_off", "medium_off", "large_off"]:
-            model_type = args.foundation_model.split("_")[0]
-            logging.info(
-                f"Using foundation model mace-off-2023 {model_type} as initial checkpoint. ASL license."
-            )
-            calc = mace_off(
-                model=model_type,
-                device=args.device,
-                default_dtype=args.default_dtype,
-            )
-            model_foundation = calc.models[0]
-        elif args.foundation_model in ["mace_omol"]:
-            logging.info("Using foundation model mace-omol as initial checkpoint.")
-            calc = mace_omol(
-                device=args.device,
-                default_dtype=args.default_dtype,
-            )
-            model_foundation = calc.models[0]
-        else:
-            model_foundation = torch.load(
-                args.foundation_model, map_location=args.device, weights_only=False
-            )
-            logging.info(
-                f"Using foundation model {args.foundation_model} as initial checkpoint."
-            )
+        # Rank 0 downloads an uncached model alone, the others then load it from the cache
+        model_foundation = run_on_root_rank_first(_load_foundation_model, args)
         args.r_max = model_foundation.r_max.item()
         inherited_magnetic_args = inherit_magnetic_hyperparameters_from_foundation(
             args, model_foundation

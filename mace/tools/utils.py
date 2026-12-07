@@ -9,12 +9,24 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Optional, Sequence, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    TypeVar,
+    Union,
+)
 
 import numpy as np
 import torch
 
 from .torch_tools import to_numpy
+
+T = TypeVar("T")
 
 
 def compute_mae(delta: np.ndarray) -> float:
@@ -196,6 +208,17 @@ def run_on_root_rank(func: Callable[..., None], *args: Any) -> None:
         raise error
     if outcome[0] is not None:
         raise RuntimeError(f"rank 0 failed: {outcome[0]}")
+
+
+def run_on_root_rank_first(func: Callable[..., T], *args: Any) -> T:
+    """Run func on rank 0, then on the other ranks, and return its result on each.
+
+    For func that caches what it fetches, such as a download: the other ranks
+    find it cached instead of fetching it again.
+    """
+    root_result: List[T] = []  # filled on rank 0 only
+    run_on_root_rank(lambda: root_result.append(func(*args)))
+    return root_result[0] if root_result else func(*args)
 
 
 def get_cache_dir() -> Path:

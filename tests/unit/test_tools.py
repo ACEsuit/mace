@@ -1,10 +1,14 @@
 import logging
+import os
 import tempfile
+import time
+from datetime import timedelta
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
+import torch.multiprocessing as mp
 import torch.nn.functional
 from torch import nn, optim
 
@@ -15,6 +19,8 @@ from mace.tools import (
     atomic_numbers_to_indices,
 )
 from mace.tools.train import MACELoss
+from mace.tools.utils import run_on_root_rank_first
+from tests.helpers import destroy_process_group
 
 
 def test_atomic_number_table():
@@ -142,4 +148,38 @@ def test_mace_loss_drops_zero_weight_configs(prop, value_shape, expected):
     # rtol covers the 1e-9 that compute_rel_mae/rmse add to the denominator
     np.testing.assert_allclose(
         [aux[key] for key in expected], list(expected.values()), rtol=1e-9, atol=0
+    )
+
+
+def _download_unless_cached(path):
+    """Write path unless it exists, slowly, and say which of the two happened."""
+    if os.path.isfile(path):
+        return "cached"
+    time.sleep(1)  # a rank that does not wait for rank 0 finds nothing cached
+    with open(path, "w", encoding="utf-8") as file:
+        file.write("model")
+    return "downloaded"
+
+
+def _download_on_rank(rank, init_method, path):
+    torch.distributed.init_process_group(
+        "gloo",
+        init_method=init_method,
+        rank=rank,
+        world_size=2,
+        timeout=timedelta(seconds=20),
+    )
+    try:
+        outcome = run_on_root_rank_first(_download_unless_cached, path)
+    finally:
+        destroy_process_group()
+    assert outcome == ("downloaded" if rank == 0 else "cached"), (rank, outcome)
+
+
+def test_rank_zero_downloads_first_and_the_other_ranks_reuse_its_cache(tmp_path):
+    """Only rank 0 downloads; the other ranks wait for it and load from the cache."""
+    mp.spawn(
+        _download_on_rank,
+        args=((tmp_path / "rendezvous").as_uri(), str(tmp_path / "model")),
+        nprocs=2,
     )
