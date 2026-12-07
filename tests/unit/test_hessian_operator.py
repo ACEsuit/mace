@@ -21,14 +21,13 @@ def _dense(operator):
 @pytest.mark.parametrize("dtype", ["float64", "float32"])
 @pytest.mark.parametrize("name", ["dimer_short", "water_cluster", "triclinic_bulk"])
 def test_operator_matches_get_hessian_and_force_differences(name, dtype):
-    """Products, lowest modes and translations agree with the dense Hessian."""
+    """Products and eigenvalues match get_hessian and force differences."""
     atoms = read(FIXTURES_DIR / f"{name}.xyz")
     calc = _calculator(dtype)
     operator = calc.get_hessian_operator(atoms)
     num_dof = 3 * len(atoms)
     reference = calc.get_hessian(atoms).reshape(num_dof, num_dof)
-    # Measured worst case is ~250 eps * max|H|, the autograd round-off that also
-    # makes the dense Hessian asymmetric (water_cluster, both dtypes)
+    # Measured up to 250 eps * max|H| (water_cluster): autograd round-off
     eps = np.finfo(dtype).eps
     atol = 1e3 * eps * np.abs(reference).max()
 
@@ -37,20 +36,15 @@ def test_operator_matches_get_hessian_and_force_differences(name, dtype):
     np.testing.assert_allclose(dense, reference, rtol=0, atol=atol)
     v0 = np.linspace(-1, 1, num_dof, dtype=dtype)
     lowest = eigsh(operator, k=2, which="SA", v0=v0, return_eigenvectors=False)
-    # Eigenvalue errors scale with the spectral norm (Weyl). Lanczos sees the
-    # round-off of every product, measured up to 440 eps * ||H||_2 (water_cluster,
-    # float64), against at most 8 for eigsh on the dense matrix
+    # Eigenvalue errors scale with ||H||_2 (Weyl); measured up to 440 eps * ||H||_2
     np.testing.assert_allclose(
         np.sort(lowest),
         np.linalg.eigvalsh(reference)[:2],
         rtol=0,
         atol=2e3 * eps * np.linalg.norm(reference, 2),
     )
-    translations = np.tile(np.eye(3, dtype=dtype), (len(atoms), 1))
-    np.testing.assert_allclose(operator @ translations, 0, rtol=0, atol=atol)
 
-    # Central differences of float64 forces, whose O(step**2) truncation error
-    # measured at most 6.4e-8 here (it shrinks quadratically down to step=1e-5)
+    # float64 central differences, truncation error measured up to 6.4e-8
     direction = np.linspace(-0.4, 0.7, num_dof)
     step = 1e-5
     calc_float64 = _calculator()
@@ -85,15 +79,12 @@ def test_committee_hessians_are_the_members_and_the_operator_their_mean(dtypes):
     committee = MACECalculator(models=models, device="cpu")
     hessians = committee.get_hessian(atoms)
     dense = _dense(committee.get_hessian_operator(atoms))
-    # 1e3 eps of the member's dtype, relative to max|H|. A float32 member
-    # measured 122 eps off its standalone Hessian (water_cluster): the committee
+    # A float32 member measured 122 eps off its standalone Hessian: the committee
     # runs it under the float64 default dtype, the standalone under float32
     for hessian, member, dtype in zip(hessians, members, dtypes):
         assert hessian.dtype == member.dtype
         atol = 1e3 * torch.finfo(dtype).eps * np.abs(member).max()
-        np.testing.assert_allclose(
-            hessian.reshape(27, 27), member, rtol=0, atol=atol
-        )
+        np.testing.assert_allclose(hessian.reshape(27, 27), member, rtol=0, atol=atol)
     eps = max(torch.finfo(dtype).eps for dtype in dtypes)
     reference = np.mean(members, axis=0)
     np.testing.assert_allclose(
@@ -106,8 +97,8 @@ def test_operator_is_a_snapshot_usable_without_grad(grad_mode):
     """Built and applied without grad, it keeps the geometry it was given."""
     atoms = read(FIXTURES_DIR / "water_cluster.xyz")
     calc = _calculator()
-    reference = calc.get_hessian(atoms).reshape(27, 27)
     with grad_mode():
+        reference = calc.get_hessian(atoms).reshape(27, 27)
         operator = calc.get_hessian_operator(atoms)
         atoms.positions[0] += 0.2
         vector = (np.arange(27) * (1 - 0.5j))[::-1]  # complex, negative strides

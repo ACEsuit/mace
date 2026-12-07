@@ -1066,10 +1066,12 @@ def test_polar_calculator_field_is_the_atoms_info_field(padding):
             **padding,
         )
         calc.calculate(probe)
+        operator = calc.get_hessian_operator(probe)
         results.append(
             {
                 **calc.results,
                 "hessian": calc.get_hessian(probe),
+                "operator": operator @ np.eye(operator.shape[0]),
                 "alpha_dipole": calc.get_polarizability(probe),
                 "alpha_energy": calc.get_polarizability(probe, method="energy"),
             }
@@ -1083,7 +1085,9 @@ def test_polar_calculator_field_is_the_atoms_info_field(padding):
         np.testing.assert_allclose(
             value, by_info[key], rtol=0, atol=atol, err_msg=key
         )
-    assert by_calculator["hessian"].shape == (3 * len(atoms), len(atoms), 3)
+    hessian = by_calculator["hessian"].reshape(by_calculator["operator"].shape)
+    atol = 1e3 * np.finfo(float).eps * np.abs(hessian).max()  # measured 6 eps
+    np.testing.assert_allclose(by_calculator["operator"], hessian, rtol=0, atol=atol)
 
 
 @pytest.mark.parametrize("method", ["dipole", "energy"])

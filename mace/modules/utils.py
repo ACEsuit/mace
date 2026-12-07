@@ -713,8 +713,7 @@ def compute_dielectric_gradients(
     dielectric: torch.Tensor,
     positions: torch.Tensor,
 ) -> Tuple[torch.tensor, torch.tensor]:
-    # Summed over graphs, so a batch of several (a padded one included) works:
-    # an atom belongs to one graph, so its entries stay that graph's derivatives
+    # Each atom is in one graph, so summing over graphs keeps its derivatives
     dielectric_summed = dielectric.sum(dim=0)
 
     def get_vjp(v):

@@ -553,46 +553,8 @@ def test_maceles_use_last_readout_only_multipolar_readouts():
 @pytest.mark.les
 @pytest.mark.skipif(not LES_AVAILABLE, reason="LES library is not available")
 @pytest.mark.parametrize("name", maceles_surfaces.FIELD_FIXTURES)
-def test_the_hessians_differentiate_the_forces_of_the_field(name):
-    """get_hessian and the operator see the calculator's field, as calculate() does."""
-    atoms = harness.load_fixtures([name])[name]
-    num_dof = 3 * len(atoms)
-    calc = MACECalculator(
-        models=[maceles_surfaces.load_anchor()],
-        device="cpu",
-        default_dtype="float64",
-        external_field=maceles_surfaces.FIELD_SETTINGS["external_field"],
-    )
-    dense = calc.get_hessian(atoms).reshape(num_dof, num_dof)
-    operator = calc.get_hessian_operator(atoms)
-    # Measured up to 4.6 eps * max|H|, while dropping the field moves entries
-    # by 2e-6 (slab_vacuum) to 2e-5 (triclinic_bulk)
-    atol = 1e3 * np.finfo(float).eps * np.abs(dense).max()
-    np.testing.assert_allclose(
-        operator @ np.eye(num_dof), dense, rtol=0, atol=atol
-    )
-
-    # Central differences of calculate()'s forces along one direction, whose
-    # truncation error measured at most 8e-10 at this step, against 2e-6 to
-    # 7e-6 from dropping the field
-    direction = np.linspace(-0.4, 0.7, num_dof)
-    step = 1e-5
-    forces = []
-    for sign in (1, -1):
-        displaced = atoms.copy()
-        displaced.positions += sign * step * direction.reshape(-1, 3)
-        forces.append(calc.get_forces(displaced).ravel())
-    finite_difference = (forces[1] - forces[0]) / (2 * step)
-    np.testing.assert_allclose(
-        dense @ direction, finite_difference, rtol=0, atol=1e-8
-    )
-
-
-@pytest.mark.les
-@pytest.mark.skipif(not LES_AVAILABLE, reason="LES library is not available")
-@pytest.mark.parametrize("name", maceles_surfaces.FIELD_FIXTURES)
-def test_the_calculator_field_is_the_atoms_info_field(name):
-    """A calculator-level field gives exactly what the same atoms.info field does."""
+def test_a_calculator_field_acts_as_the_atoms_info_field(name):
+    """Results and Hessians equal atoms.info's field, and match force differences."""
     field = maceles_surfaces.FIELD_SETTINGS["external_field"]
     atoms = harness.load_fixtures([name])[name]
     with_info = atoms.copy()
@@ -608,20 +570,32 @@ def test_the_calculator_field_is_the_atoms_info_field(name):
         results.append(
             {
                 **calc.results,
-                "hessian": calc.get_hessian(probe),
+                "hessian": calc.get_hessian(probe).reshape(operator.shape),
                 "operator": operator @ np.eye(operator.shape[0]),
             }
         )
     by_calculator, by_info = results
     assert by_calculator.keys() == by_info.keys()
-    # Measured identical, except that the first MACELES evaluation in a process
-    # can differ from later ones by 1 ulp (forces, 0.5 eps * max|F|), whichever
-    # field source goes first
+    # Measured identical, but the first MACELES evaluation in a process can
+    # differ from later ones by 1 ulp (forces, 0.5 eps * max|F|)
     for key, value in by_calculator.items():
         atol = 4 * np.finfo(float).eps * np.abs(value).max()
-        np.testing.assert_allclose(
-            value, by_info[key], rtol=0, atol=atol, err_msg=key
-        )
+        np.testing.assert_allclose(value, by_info[key], rtol=0, atol=atol, err_msg=key)
+
+    # Dropping the field moves Hessian entries by 2e-6 to 2e-5 and the products
+    # below by 2e-6 to 7e-6, far above these tolerances
+    dense = by_info["hessian"]
+    atol = 1e3 * np.finfo(float).eps * np.abs(dense).max()  # measured 4.6 eps
+    np.testing.assert_allclose(by_info["operator"], dense, rtol=0, atol=atol)
+    direction = np.linspace(-0.4, 0.7, len(dense))
+    step = 1e-5  # truncation error measured up to 8e-10
+    forces = []
+    for sign in (1, -1):
+        displaced = with_info.copy()
+        displaced.positions += sign * step * direction.reshape(-1, 3)
+        forces.append(calc.get_forces(displaced).ravel())
+    finite_difference = (forces[1] - forces[0]) / (2 * step)
+    np.testing.assert_allclose(dense @ direction, finite_difference, rtol=0, atol=1e-8)
 
 
 @pytest.mark.les
