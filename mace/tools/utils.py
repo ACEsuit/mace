@@ -174,13 +174,15 @@ def get_cache_dir() -> Path:
 
 def filter_nonzero_weight(
     batch,
-    quantity_l,
+    quantity_lists,
     weight,
     quantity_weight,
     spread_atoms=False,
     spread_quantity_vector=True,
 ) -> float:
-    quantity = quantity_l[-1]
+    # drop zero-weight entries from the last tensor of each list (all of one shape);
+    # return 1.0 if any entry is left
+    shape = quantity_lists[0][-1].shape
     # repeat with interleaving for per-atom quantities
     if spread_atoms:
         weight = torch.repeat_interleave(
@@ -191,19 +193,20 @@ def filter_nonzero_weight(
         ).unsqueeze(-1)
 
     # repeat for additional dimensions
-    if len(quantity.shape) > 1:
-        repeats = [1] + list(quantity.shape[1:])
-        view = [-1] + [1] * (len(quantity.shape) - 1)
+    if len(shape) > 1:
+        repeats = [1] + list(shape[1:])
+        view = [-1] + [1] * (len(shape) - 1)
         weight = weight.view(*view).repeat(*repeats)
         if spread_quantity_vector:
             quantity_weight = quantity_weight.view(*view).repeat(*repeats)
-    filtered_q = quantity[weight * quantity_weight > 0]
-
-    if len(filtered_q) == 0:
-        quantity_l.pop()
+    mask = weight * quantity_weight > 0
+    if not mask.any():
+        for quantity_l in quantity_lists:
+            quantity_l.pop()
         return 0.0
 
-    quantity_l[-1] = filtered_q
+    for quantity_l in quantity_lists:
+        quantity_l[-1] = quantity_l[-1][mask]
     return 1.0
 
 def distributed_on_root():

@@ -1,17 +1,62 @@
 from contextlib import contextmanager
 from functools import wraps
-from typing import Callable, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 try:
     import torch._dynamo as dynamo
 except ImportError:
     dynamo = None
+import torch
 from e3nn import get_optimization_defaults, set_optimization_defaults
 from torch import autograd, nn
 from torch.fx import symbolic_trace
+from torch.torch_version import TorchVersion
 
 ModuleFactory = Callable[..., nn.Module]
 TypeTuple = Tuple[type, ...]
+
+
+def compile_kwargs(
+    device: Union[str, torch.device], mode: Optional[str]
+) -> Dict[str, Any]:
+    """torch.compile kwargs that keep Inductor from miscompiling MACE on CPU
+    (measured against eager):
+
+    - torch < 2.7: wrong energies even with one thread, so CPU compile is refused.
+    - torch < 2.14: multi-threaded C++ kernels apply an atomic-add offset twice
+      (pytorch/pytorch#191861), giving wrong forces for scalar-only models. Pin
+      this model's Inductor kernels to one thread; eager ops keep all threads.
+    """
+    version = TorchVersion(torch.__version__)
+    if torch.device(device).type != "cpu" or version >= "2.14":
+        return {"mode": mode}
+    if version < "2.7":
+        raise RuntimeError(
+            f"torch.compile on CPU with torch {version} gives wrong energies and "
+            "forces. Upgrade torch to >= 2.7, or run without compile_mode."
+        )
+    from torch._inductor import list_mode_options
+
+    # torch.compile takes mode or options, not both. Options stay with this
+    # model and apply to every (re)compile, whatever the thread count then is.
+    return {"options": {**list_mode_options(mode), "cpp.threads": 1}}
+
+
+def configure_autograd_for_compile(allow_autograd: bool = True) -> None:
+    """Align Dynamo autograd settings with MACE's compile strategy.
+
+    Recent PyTorch releases require `trace_autograd_ops=True` when
+    `torch.autograd.grad` is traced into the compiled graph.
+    """
+    if dynamo is None:
+        return
+
+    if allow_autograd:
+        dynamo.allow_in_graph(autograd.grad)
+        if hasattr(dynamo.config, "trace_autograd_ops"):
+            dynamo.config.trace_autograd_ops = True
+    else:
+        dynamo.disallow_in_graph(autograd.grad)
 
 
 @contextmanager
@@ -34,10 +79,7 @@ def prepare(func: ModuleFactory, allow_autograd: bool = True) -> ModuleFactory:
     Returns:
         ModuleFactory: Decorated function that creates a torch.compile compatible module
     """
-    if allow_autograd:
-        dynamo.allow_in_graph(autograd.grad)
-    else:
-        dynamo.disallow_in_graph(autograd.grad)
+    configure_autograd_for_compile(allow_autograd=allow_autograd)
 
     @wraps(func)
     def wrapper(*args, **kwargs):
@@ -56,7 +98,7 @@ _SIMPLIFY_REGISTRY = set()
 def simplify_if_compile(module: nn.Module) -> nn.Module:
     """Decorator to register a module for symbolic simplification
 
-    The decorated module will be simplifed using `torch.fx.symbolic_trace`.
+    The decorated module will be simplified using `torch.fx.symbolic_trace`.
     This constrains the module to not have any dynamic control flow, see:
 
     https://pytorch.org/docs/stable/fx.html#limitations-of-symbolic-tracing
