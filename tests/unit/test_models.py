@@ -732,6 +732,21 @@ def test_model_survives_the_checkpoint_config_round_trip(radial_type):
     modules.ScaleShiftMACE(**config).load_state_dict(model.state_dict())
 
 
+def test_extract_model_rebuilds_in_the_model_dtype():
+    """A float64 model rebuilt under a float32 default keeps its weights exact; plain MACE is refused."""
+    with tools.torch_tools.default_dtype(torch.float64):
+        model = modules.ScaleShiftMACE(**_energy_model_config())
+    with tools.torch_tools.default_dtype(torch.float32):
+        rebuilt = tools.scripts_utils.extract_model(model)
+    rebuilt_state = rebuilt.state_dict()
+    for name, tensor in model.state_dict().items():
+        assert torch.equal(rebuilt_state[name], tensor), name
+    config = _energy_model_config()
+    del config["atomic_inter_scale"], config["atomic_inter_shift"]
+    with pytest.raises(TypeError, match="Cannot rebuild MACE: Model is not a"):
+        tools.scripts_utils.extract_model(modules.MACE(**config))
+
+
 def test_non_linear_first_interaction_block_runs_and_is_equivariant():
     """`--interaction_first RealAgnosticResidualNonLinearInteractionBlock`:
     a gated non-linearity inside the first layer only."""

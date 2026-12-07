@@ -32,7 +32,12 @@ def setup_cueq(enable: bool, device: str):
     )
 
 
-def create_mace(device: str, seed: int = 1702, enable_cueq: bool = False):
+def create_mace(
+    device: str,
+    seed: int = 1702,
+    enable_cueq: bool = False,
+    hidden_irreps: str = "128x0e + 128x1o",
+):
     torch_geometric.seed_everything(seed)
 
     model_config = {
@@ -48,7 +53,7 @@ def create_mace(device: str, seed: int = 1702, enable_cueq: bool = False):
         ],
         "num_interactions": 2,
         "num_elements": 1,
-        "hidden_irreps": o3.Irreps("128x0e + 128x1o"),
+        "hidden_irreps": o3.Irreps(hidden_irreps),
         "MLP_irreps": o3.Irreps("16x0e"),
         "gate": F.silu,
         "atomic_energies": atomic_energies,
@@ -68,8 +73,10 @@ def create_batch(device: str):
     from ase import build
 
     size = 2
-    atoms = build.bulk("C", "diamond", a=3.567, cubic=True)
-    atoms_list = [atoms.repeat((size, size, size))]
+    atoms = build.bulk("C", "diamond", a=3.567, cubic=True).repeat((size,) * 3)
+    # rattled: perfect diamond has zero forces by symmetry, hiding force errors
+    atoms.rattle(0.1, seed=0)
+    atoms_list = [atoms]
     print("Number of atoms", len(atoms_list[0]))
 
     configs = [data.config_from_atoms(atoms) for atoms in atoms_list]
@@ -136,6 +143,7 @@ def run_compiled(model, *args, **kwargs):
         pytest.param("cuda", marks=pytest.mark.gpu),
     ],
 )
+@pytest.mark.usefixtures("cpu_inductor")
 def test_mace(device, default_dtype):  # pylint: disable=W0621
     print(f"using default dtype = {default_dtype}")
     if device == "cuda" and not torch.cuda.is_available():
@@ -143,7 +151,9 @@ def test_mace(device, default_dtype):  # pylint: disable=W0621
 
     model_defaults = create_mace(device)
     tmp_model = mace_compile.prepare(create_mace)(device)
-    model_compiled = torch.compile(tmp_model, mode="default", fullgraph=True)
+    model_compiled = torch.compile(
+        tmp_model, **mace_compile.compile_kwargs(device, "default"), fullgraph=True
+    )
 
     batch1 = create_batch(device)
     output1 = model_defaults(batch1, training=True)
@@ -156,9 +166,33 @@ def test_mace(device, default_dtype):  # pylint: disable=W0621
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Not supported on Windows")
+@pytest.mark.slow  # a second cold CPU Inductor build; PRs compile once
+@pytest.mark.usefixtures("cpu_inductor")
+def test_compiled_scalar_only_forces_match_eager():
+    """Compiled forces of a scalar-only model match eager to fp64 precision."""
+    with tools.torch_tools.default_dtype(torch.float64):
+        output_eager = create_mace("cpu", hidden_irreps="32x0e")(
+            create_batch("cpu"), training=True
+        )
+        model_compiled = torch.compile(
+            mace_compile.prepare(create_mace)("cpu", hidden_irreps="32x0e"),
+            **mace_compile.compile_kwargs("cpu", "default"),
+            fullgraph=True,
+        )
+        batch = create_batch("cpu")
+        batch["positions"].requires_grad_(True)
+        output_compiled = run_compiled(model_compiled, batch, training=True)
+    assert output_eager["forces"].abs().max() > 1e-2
+    # measured 6e-16; pytorch/pytorch#191861 gave 4e-2 on torch 2.13 with 10 threads
+    for key in ("energy", "forces"):
+        assert_close(output_compiled[key], output_eager[key], rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Not supported on Windows")
 @pytest.mark.parametrize(
     "device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)]
 )
+@pytest.mark.usefixtures("cpu_inductor")
 def test_mace_compile_stress(device, default_dtype):  # pylint: disable=W0621
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip(reason="cuda is not available")
@@ -168,7 +202,9 @@ def test_mace_compile_stress(device, default_dtype):  # pylint: disable=W0621
     output_eager = model_eager(batch_eager, compute_stress=True)
 
     tmp_model = mace_compile.prepare(create_mace)(device)
-    model_compiled = torch.compile(tmp_model, mode="default", fullgraph=True)
+    model_compiled = torch.compile(
+        tmp_model, **mace_compile.compile_kwargs(device, "default"), fullgraph=True
+    )
     batch_compiled = create_batch(device)
     batch_compiled["positions"].requires_grad_(True)
     output_compiled = run_compiled(
@@ -251,3 +287,42 @@ def test_graph_breaks(device):
     explanation.out_guards = None
     print(explanation)
     assert explanation.graph_break_count == 0
+
+
+@pytest.mark.parametrize(
+    ("version", "device", "pinned"),
+    [
+        ("2.5.1+cpu", torch.device("cpu"), None),
+        ("2.6.0", "cpu", None),
+        ("2.7.0", "cpu", True),
+        ("2.13.0", "cpu", True),
+        ("2.13.0", "cuda:0", False),
+        ("2.14.0.dev20260801", "cpu", True),
+        ("2.14.0", "cpu", False),
+        ("2.15.0.dev20261001", "cpu", False),
+    ],
+)
+def test_compile_kwargs(monkeypatch, version, device, pinned):
+    """CPU compile is refused below torch 2.7 and pinned to one Inductor thread below 2.14."""
+    monkeypatch.setattr(torch, "__version__", version)
+    if pinned is None:
+        with pytest.raises(RuntimeError, match="torch.compile on CPU"):
+            mace_compile.compile_kwargs(device, "default")
+    elif pinned:
+        kwargs = mace_compile.compile_kwargs(device, "max-autotune")
+        assert "mode" not in kwargs
+        assert kwargs["options"]["cpp.threads"] == 1
+        assert kwargs["options"]["max_autotune"]
+    else:
+        assert mace_compile.compile_kwargs(device, "default") == {"mode": "default"}
+
+
+def test_calculator_pins_buggy_cpu_compile(monkeypatch):
+    """MACECalculator compiles with the Inductor thread pin on affected torch versions."""
+    from mace.calculators import MACECalculator
+
+    calls = []
+    monkeypatch.setattr(torch, "__version__", "2.13.0")
+    monkeypatch.setattr(torch, "compile", lambda model, **kw: calls.append(kw) or model)
+    MACECalculator(models=create_mace("cpu"), device="cpu", compile_mode="default")
+    assert calls[0]["options"]["cpp.threads"] == 1

@@ -311,6 +311,20 @@ def fixture_pretraining_configs():
     return configs
 
 
+@pytest.fixture(name="cpu_inductor")
+def fixture_cpu_inductor(request):
+    """Skip CPU compile tests on torch versions where compile_kwargs refuses CPU.
+    A non-cpu `device` param opts out."""
+    from mace.tools.compile import compile_kwargs
+
+    callspec = getattr(request.node, "callspec", None)
+    device = callspec.params.get("device", "cpu") if callspec else "cpu"
+    try:
+        compile_kwargs(device, "default")
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+
+
 # ru_maxrss is in bytes on macOS and in kilobytes on Linux.
 _MAXRSS_TO_BYTES = 1 if sys.platform == "darwin" else 2**10
 

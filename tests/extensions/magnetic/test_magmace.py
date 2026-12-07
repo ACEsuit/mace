@@ -626,6 +626,17 @@ def test_magnetic_calculator_reports_missing_backend(
         )
 
 
+def test_magnetic_calculator_pins_buggy_cpu_compile(monkeypatch):
+    """MagneticMACECalculator compiles with the Inductor thread pin on affected torch versions."""
+    calls = []
+    monkeypatch.setattr(torch, "__version__", "2.13.0")
+    monkeypatch.setattr(torch, "compile", lambda model, **kw: calls.append(kw) or model)
+    MagneticMACECalculator(
+        models=[_tiny_magnetic_model()], device="cpu", compile_mode="default"
+    )
+    assert calls[0]["options"]["cpp.threads"] == 1
+
+
 def test_magnetic_calculator_converts_to_cueq_once(monkeypatch, tmp_path):
     """Loading from model_paths used to convert once on load and again later.
 
