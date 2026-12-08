@@ -610,8 +610,13 @@ def test_the_replay_configs_are_tagged_as_the_pretraining_head(tmp_path, monkeyp
     assert {atoms.info["pretrained"] for atoms in written} == {True}
 
 
-@pytest.mark.parametrize("content_type", ["application/octet-stream", "text/html"])
-def test_a_failed_replay_download_caches_nothing(tmp_path, monkeypatch, content_type):
+@pytest.mark.parametrize(
+    ("content_type", "cause"),
+    [("application/octet-stream", "timed out"), ("text/html", "check the URL")],
+)
+def test_a_failed_replay_download_caches_nothing(
+    tmp_path, monkeypatch, content_type, cause
+):
     """An interrupted or HTML replay download leaves no file for later runs to reuse."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.chdir(tmp_path)
@@ -619,7 +624,7 @@ def test_a_failed_replay_download_caches_nothing(tmp_path, monkeypatch, content_
     response.read = mock.Mock(side_effect=[b"partial", TimeoutError("timed out")])
     monkeypatch.setattr(urllib.request, "urlopen", lambda *_, **__: response)
 
-    with pytest.raises(RuntimeError, match="download failed"):
+    with pytest.raises(RuntimeError, match=f"download failed: .*{cause}"):
         _assemble_replay(tmp_path)
     assert os.listdir(tools.utils.get_cache_dir()) == []
 

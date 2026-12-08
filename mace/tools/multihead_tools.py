@@ -219,7 +219,8 @@ def assemble_replay_data(
         return collections_mp
     except Exception as exc:
         raise RuntimeError(
-            "Foundation model replay data or descriptors cached data not found and download failed"
+            "Foundation model replay data or descriptors cached data not found and "
+            f"download failed: {exc}"
         ) from exc
 
 
