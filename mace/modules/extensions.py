@@ -775,7 +775,6 @@ class PolarMACE(ScaleShiftMACE):
         kwargs.setdefault("heads", heads)
         kwargs.setdefault("readout_cls", NonLinearReadoutBlock)
         kwargs.setdefault("use_agnostic_product", True)
-        kwargs.setdefault("apply_cutoff", True)
         # Provide default atomic_inter_scale/shift if not passed
         kwargs.setdefault("atomic_inter_scale", [1.0] * len(heads))
         kwargs.setdefault("atomic_inter_shift", [0.0] * len(heads))
