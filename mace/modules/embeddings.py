@@ -44,6 +44,11 @@ def validate_embedding_spec(name: str, spec: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError(f"{unknown} do not apply to {feature_type} feature {name}")
     if spec["per"] not in ("atom", "graph"):
         raise ValueError(f"per of feature {name} must be atom or graph")
+    # a quoted "false" would build a bias, and offset 1.5 merge classes, silently
+    if spec.get("use_bias", True) not in (0, 1):
+        raise ValueError(f"use_bias of feature {name} must be a bool or 0/1")
+    if not float(spec.get("offset", 0)).is_integer():
+        raise ValueError(f"offset of feature {name} must be an integer")
     return embedding_spec_with_defaults(spec)
 
 

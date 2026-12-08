@@ -347,6 +347,8 @@ def test_generic_joint_embedding_depth(per, num_hidden_layers):
         ({**CATEGORICAL_SPEC, "num_hidden_layers": 2}, r"\['num_hidden_layers'\] do not apply to categorical"),
         ({"type": "continuous", "per": "atom", "emb_dim": 4}, r"missing \['in_dim'\]"),
         ({"type": "ordinal", "per": "atom"}, "Unknown type 'ordinal'"),
+        (continuous_spec("graph", use_bias="false"), "use_bias .* must be a bool or 0/1"),
+        ({**CATEGORICAL_SPEC, "offset": 1.5}, "offset .* must be an integer"),
     ],
 )
 def test_generic_joint_embedding_rejects_bad_specs(spec, match):

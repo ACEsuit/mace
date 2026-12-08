@@ -122,6 +122,19 @@ def test_stage_two_alias_maps_to_swa_dest():
     assert args2.swa_energy_weight == 88.0
 
 
+@pytest.mark.parametrize("start_swa, raises", [(0, True), (-2, True), (1, False)])
+def test_stage_two_from_epoch_zero_fails_before_training(start_swa, raises):
+    """A stage two starting at epoch 0 leaves stage one no epoch, so no model to save."""
+    args = build_default_arg_parser().parse_args(
+        MINIMAL_ARGV + ["--swa", f"--start_swa={start_swa}", "--max_num_epochs=4"]
+    )
+    if raises:
+        with pytest.raises(ValueError, match="--start_swa must be 1 or more"):
+            check_args(args)
+    else:
+        check_args(args)
+
+
 @pytest.mark.parametrize(
     "extra_argv, raises",
     [

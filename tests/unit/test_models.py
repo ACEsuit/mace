@@ -832,9 +832,10 @@ def test_rebuild_loads_every_key_in_the_model_dtype(rebuild, overrides, monkeypa
         # the allowlists stop at the legacy keys: real weights next to them raise
         (
             ["readouts.0.linear.weight", "products.0.symmetric_contractions.contractions.0.weights_max"],
-            {"pair_repulsion_fn.a_exp": torch.zeros(1)},
+            {"pair_repulsion_fn.a_exp": torch.zeros(1), "interactions.0.equivariant_nonlin.linear.weight": torch.zeros(1)},
             r"missing keys \['products.0.symmetric_contractions.contractions.0.weights_max', "
-            r"'readouts.0.linear.weight'\], unexpected keys \['pair_repulsion_fn.a_exp'\]",
+            r"'readouts.0.linear.weight'\], unexpected keys \['pair_repulsion_fn.a_exp', "
+            r"'interactions.0.equivariant_nonlin.linear.weight'\]",
         ),
     ],
 )

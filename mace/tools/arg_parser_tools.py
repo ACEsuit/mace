@@ -105,6 +105,8 @@ def check_args(args):
     if args.swa:
         if args.start_swa is None:
             args.start_swa = max(1, args.max_num_epochs // 4 * 3)
+        if args.start_swa < 1:  # stage one would train no epoch, so save no model
+            raise ValueError(f"--start_swa must be 1 or more, got {args.start_swa}")
         if args.start_swa > args.max_num_epochs:
             log_messages.append(
                 (
