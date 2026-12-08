@@ -13,17 +13,83 @@ def _zeros_with_size0(tensor: torch.Tensor, size0: int) -> torch.Tensor:
     return torch.zeros(shape, dtype=tensor.dtype, device=tensor.device)
 
 
-_GRAPH_LEVEL_TENSOR_KEYS = {
-    "cell",
-    "pbc",
-    "stress",
-    "virials",
-    "dipole",
-    "polarizability",
-    "polarizability_sh",
-    "polarizability_weight",
-    "dipole_weight",
-}
+def fake_atom_positions(
+    num_atoms: int, cell_scale: float, like: torch.Tensor
+) -> torch.Tensor:
+    """Fake atoms ``cell_scale`` apart along x, which their self-loop edges
+    (shifted by ``cell_scale``) never see. Stacked at one point they made the
+    les real-space sum 0/0, and the NaN reached every real force through
+    get_symmetric_displacement's positions.sum() * 0."""
+    positions = torch.zeros(num_atoms, 3, dtype=like.dtype, device=like.device)
+    positions[:, 0] = cell_scale * torch.arange(
+        num_atoms, dtype=like.dtype, device=like.device
+    )
+    return positions
+
+
+# Model outputs with one row per graph or per atom, the rows from which
+# consumers strip those of padding graphs and atoms; others pass through
+GRAPH_LEVEL_OUTPUTS = frozenset(
+    {
+        "energy",
+        "stress",
+        "virials",
+        "dipole",
+        "polarizability",
+        "polarizability_sh",
+        "displacement",
+        "contributions",
+        # PolarMACE energy terms and per-structure inputs
+        "interaction_energy",
+        "electrostatic_energy",
+        "electron_energy",
+        "total_charge",
+        "fermi_level",
+        "external_field",
+    }
+)
+ATOM_LEVEL_OUTPUTS = frozenset(
+    {
+        "node_energy",
+        "forces",
+        "charges",
+        "charges_history",
+        "atomic_stresses",
+        "atomic_virials",
+        "atomic_dipoles",
+        "node_feats",
+        "fukui_functions",
+        "spins",
+        "spin_density",
+        "density_coefficients",
+        "spin_charge_density",
+        # LES outputs. BEC, latent_alphas and latent_kappas are the three that
+        # reach MACECalculator.results; the rest are listed so a future
+        # consumer does not inherit padded rows.
+        "BEC",
+        "latent_alphas",
+        "latent_kappas",
+        "latent_charges",
+        "latent_dipoles",
+        "latent_quads",
+    }
+)
+
+
+# AtomicData's per-atom inputs; edge_index, shifts and unit_shifts are its
+# per-edge ones, and every other input is per graph
+ATOM_LEVEL_INPUTS = frozenset(
+    {
+        "positions",
+        "node_attrs",
+        "atomic_numbers",
+        "forces",
+        "charges",
+        "magmom",
+        "magforces",
+        "density_coefficients",
+    }
+)
 
 
 def build_fake_padding_graph(
@@ -31,20 +97,16 @@ def build_fake_padding_graph(
     num_atoms: int,
     num_edges: int,
     r_max: float,
-    graph_level_keys: Iterable[str] = (),
+    atom_level_keys: Iterable[str] = (),
 ):
     """Build a fake graph used to pad a batch to fixed atom/edge counts.
 
-    graph_level_keys names further per-graph tensors (e.g. the atoms.info
-    properties the graph was built from) that keep their shape: a per-graph
-    vector is otherwise mistaken for a per-atom one when its length equals
-    the atom count.
+    Per-atom inputs (ATOM_LEVEL_INPUTS and ``atom_level_keys``, the
+    atoms.arrays properties the graph was built from) get one zero row per
+    fake atom; per-graph inputs keep the reference graph's values.
     """
     if num_atoms <= 0:
         raise ValueError("Padding graph requires at least one fake atom.")
-
-    real_num_atoms = int(reference_graph["node_attrs"].shape[0])
-    real_num_edges = int(reference_graph["edge_index"].shape[1])
 
     fake_graph = torch_geometric.data.Data.from_dict(
         {
@@ -53,43 +115,13 @@ def build_fake_padding_graph(
         }
     )
 
-    node_attrs = _zeros_with_size0(fake_graph["node_attrs"], num_atoms)
-    node_attrs[:, 0] = 1.0
-    fake_graph["node_attrs"] = node_attrs
-    for key in ("positions", "forces", "charges"):
-        if (
-            key in fake_graph
-            and torch.is_tensor(fake_graph[key])
-            and fake_graph[key].dim() > 0
-        ):
-            fake_graph[key] = _zeros_with_size0(fake_graph[key], num_atoms)
-
-    # Pad other per-node / per-edge tensor fields generically so new AtomicData keys
-    # usually don't require changing this helper.
+    atom_level = ATOM_LEVEL_INPUTS.union(atom_level_keys)
     for key, value in fake_graph.to_dict().items():
-        if (
-            key
-            in {
-                "edge_index",
-                "node_attrs",
-                "positions",
-                "forces",
-                "charges",
-                "shifts",
-                "unit_shifts",
-            }
-            or key in _GRAPH_LEVEL_TENSOR_KEYS
-            or key in graph_level_keys
-            or not torch.is_tensor(value)
-            or value.dim() == 0
-        ):
-            continue
-        if value.shape[0] == real_num_edges and (
-            value.shape[0] != real_num_atoms or "edge" in key
-        ):
-            fake_graph[key] = _zeros_with_size0(value, num_edges)
-        elif value.shape[0] == real_num_atoms:
+        if key in atom_level and torch.is_tensor(value) and value.dim() > 0:
             fake_graph[key] = _zeros_with_size0(value, num_atoms)
+    node_attrs = _zeros_with_size0(reference_graph["node_attrs"], num_atoms)
+    node_attrs[:, 0] = 1.0  # every fake atom is of the first species
+    fake_graph["node_attrs"] = node_attrs
 
     # Self-loop edges on the last fake atom.  Combined with shifts at
     # 2*r_max the edge length is always >= r_max so PolynomialCutoff
@@ -107,6 +139,9 @@ def build_fake_padding_graph(
     fake_graph["edge_index"] = edge_index
 
     cell_scale = max(float(r_max) * 2.0, 1.0)
+    fake_graph["positions"] = fake_atom_positions(
+        num_atoms, cell_scale, like=fake_graph["positions"]
+    )
 
     for key in ("shifts", "unit_shifts"):
         if key in fake_graph and torch.is_tensor(fake_graph[key]):

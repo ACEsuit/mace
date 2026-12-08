@@ -19,6 +19,7 @@ from mace.modules.models import ScaleShiftMACE
 from mace.tools.arg_parser import build_default_arg_parser
 from mace.tools.scripts_utils import get_params_options
 from mace.tools.torch_tools import default_dtype
+from tests.golden import harness, maceles_surfaces
 from tests.helpers import (
     CUDA_AVAILABLE,
     CUET_AVAILABLE,
@@ -547,3 +548,65 @@ def test_maceles_use_last_readout_only_multipolar_readouts():
         ]:
             readout = getattr(model, container)[0]
             assert readout(node_feats).abs().max() > 0, container
+
+
+@pytest.mark.les
+@pytest.mark.skipif(not LES_AVAILABLE, reason="LES library is not available")
+@pytest.mark.parametrize("name", maceles_surfaces.FIELD_FIXTURES)
+def test_a_calculator_field_acts_as_the_atoms_info_field(name):
+    """Results and Hessians equal atoms.info's field, and match force differences."""
+    field = maceles_surfaces.FIELD_SETTINGS["external_field"]
+    atoms = harness.load_fixtures([name])[name]
+    with_info = atoms.copy()
+    with_info.info["external_field"] = np.array(field)
+    model = maceles_surfaces.load_anchor()
+    results = []
+    for kwargs, probe in (({"external_field": field}, atoms), ({}, with_info)):
+        calc = MACECalculator(
+            models=[model], device="cpu", default_dtype="float64", **kwargs
+        )
+        calc.calculate(probe)
+        operator = calc.get_hessian_operator(probe)
+        results.append(
+            {
+                **calc.results,
+                "hessian": calc.get_hessian(probe).reshape(operator.shape),
+                "operator": operator @ np.eye(operator.shape[0]),
+            }
+        )
+    by_calculator, by_info = results
+    assert by_calculator.keys() == by_info.keys()
+    # Measured identical, but the first MACELES evaluation in a process can
+    # differ from later ones by 1 ulp (forces, 0.5 eps * max|F|)
+    for key, value in by_calculator.items():
+        atol = 4 * np.finfo(float).eps * np.abs(value).max()
+        np.testing.assert_allclose(value, by_info[key], rtol=0, atol=atol, err_msg=key)
+
+    # Dropping the field moves Hessian entries by 2e-6 to 2e-5 and the products
+    # below by 2e-6 to 7e-6, far above these tolerances
+    dense = by_info["hessian"]
+    atol = 1e3 * np.finfo(float).eps * np.abs(dense).max()  # measured 4.6 eps
+    np.testing.assert_allclose(by_info["operator"], dense, rtol=0, atol=atol)
+    direction = np.linspace(-0.4, 0.7, len(dense))
+    step = 1e-5  # truncation error measured up to 8e-10
+    forces = []
+    for sign in (1, -1):
+        displaced = with_info.copy()
+        displaced.positions += sign * step * direction.reshape(-1, 3)
+        forces.append(calc.get_forces(displaced).ravel())
+    finite_difference = (forces[1] - forces[0]) / (2 * step)
+    np.testing.assert_allclose(dense @ direction, finite_difference, rtol=0, atol=1e-8)
+
+
+@pytest.mark.les
+@pytest.mark.skipif(not LES_AVAILABLE, reason="LES library is not available")
+def test_a_batch_with_different_fields_per_graph_is_refused():
+    """les takes one field per batch, so differing per-graph fields raise."""
+    model = maceles_surfaces.load_anchor()
+    atoms = harness.load_fixtures(["triclinic_bulk"])["triclinic_bulk"]
+    data = maceles_surfaces.graph_for(model, atoms)
+    data["external_field"] = torch.tensor(
+        [[0.1, 0.0, 0.0], [0.0, 0.1, 0.0]], dtype=torch.float64
+    )
+    with pytest.raises(ValueError, match="different fields per graph"):
+        model(data)
