@@ -8,6 +8,7 @@ GPU DDP (nccl) stays out of scope — it needs a multi-GPU runner.
 """
 
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -24,10 +25,32 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
+# Records which rank calls wandb.init and wandb.log; wandb itself need not be installed
+FAKE_WANDB = """
+import os
+
+run = type("Run", (), {"summary": {}})
+
+
+def _record(call):
+    with open(os.environ["FAKE_WANDB_CALLS"], "a") as file:
+        file.write(f"{os.environ['RANK']} {call}\\n")
+
+
+def init(**_):
+    _record("init")
+
+
+def log(_):
+    _record("log")
+"""
+
+
 @pytest.mark.parametrize("restart", [None, "resume", "corrupt", "stage_two_added"])
 def test_run_train_distributed_cpu(tmp_path, fitting_configs, restart):
-    """Both ranks train, resume and evaluate when only rank 0 sees the checkpoints it writes, and stop together without a stage-two checkpoint or a loadable one."""
+    """Two ranks train, resume and evaluate together when only rank 0 sees its checkpoints, only rank 0 logs to wandb, and both stop on a missing or unloadable checkpoint."""
     ase.io.write(tmp_path / "fit.xyz", fitting_configs)
+    (tmp_path / "wandb.py").write_text(FAKE_WANDB)
 
     params = base_mace_params()
     params.update(
@@ -47,6 +70,7 @@ def test_run_train_distributed_cpu(tmp_path, fitting_configs, restart):
             "distributed": None,
             "launcher": "torchrun",  # reads RANK/WORLD_SIZE from the env
             "device": "cpu",
+            "wandb": None,
         }
     )
 
@@ -58,13 +82,14 @@ def test_run_train_distributed_cpu(tmp_path, fitting_configs, restart):
         return [(f"--{k}={v}" if v is not None else f"--{k}") for k, v in rank_params.items()]
 
     base_env = os.environ.copy()
-    base_env["PYTHONPATH"] = str(REPO_ROOT) + ":" + base_env.get("PYTHONPATH", "")
+    base_env["PYTHONPATH"] = f"{tmp_path}:{REPO_ROOT}:" + base_env.get("PYTHONPATH", "")
     base_env.update(
         {
             "MASTER_ADDR": "127.0.0.1",
             "WORLD_SIZE": "2",
             # gloo must not try to resolve the host's external interface.
             "GLOO_SOCKET_IFNAME": "lo0" if sys.platform == "darwin" else "lo",
+            "FAKE_WANDB_CALLS": str(tmp_path / "wandb_calls.txt"),
         }
     )
 
@@ -120,6 +145,12 @@ def test_run_train_distributed_cpu(tmp_path, fitting_configs, restart):
         )
         assert "Plotting failed" not in out, out[-4000:]
         assert "Creating Plotter failed" not in out, out[-4000:]
+    log_line = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ [A-Z]+: ", re.M)
+    assert log_line.search(outputs[0])
+    assert not log_line.search(outputs[1]), outputs[1][-4000:]
+    calls = (tmp_path / "wandb_calls.txt").read_text().splitlines()
+    assert calls[0] == "0 init" and "0 log" in calls, calls
+    assert {line.split()[0] for line in calls} == {"0"}, calls
     assert (tmp_path / "ddp.model").exists()
     plots = list((tmp_path / "results").glob("*.png"))
     assert len(plots) == 2

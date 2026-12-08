@@ -208,9 +208,15 @@ def train(
             output_args=output_args,
             device=device,
         )
-        valid_err_log(
-            valid_loss_head, eval_metrics, logger, log_errors, None, valid_loader_name
-        )
+        if rank == 0:
+            valid_err_log(
+                valid_loss_head,
+                eval_metrics,
+                logger,
+                log_errors,
+                None,
+                valid_loader_name,
+            )
     valid_loss = valid_loss_head  # consider only the last head for the checkpoint
 
     # Rank 0 alone decides on early stopping and on jumping to Stage Two, by moving

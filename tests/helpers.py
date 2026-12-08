@@ -24,6 +24,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import torch
@@ -56,6 +57,7 @@ except (ImportError, ModuleNotFoundError):
     CUET_OPS_AVAILABLE = False
 
 from mace.modules.wrapper_ops import OEQ_AVAILABLE
+from mace.tools import utils
 
 try:
     import graph_longrange  # noqa: F401  # pylint: disable=unused-import
@@ -239,3 +241,12 @@ def destroy_process_group() -> None:
     del group
     torch.distributed.destroy_process_group()
     del backends
+
+
+def init_gloo_ranks(rank: int, init_method: str) -> None:
+    """Join a 2-rank gloo group whose waits, run_on_root_rank's included, end after 20 s."""
+    timeout = timedelta(seconds=20)
+    torch.distributed.init_process_group(
+        "gloo", init_method=init_method, rank=rank, world_size=2, timeout=timeout
+    )
+    utils._ROOT_RANK_TIMEOUT = timeout  # pylint: disable=protected-access

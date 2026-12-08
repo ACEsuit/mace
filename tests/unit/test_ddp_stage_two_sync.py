@@ -86,18 +86,21 @@ def _train_on_rank(rank, init_method, directory):
 
 @pytest.mark.parametrize("distributed", [False, True], ids=["serial", "ddp"])
 def test_patience_moves_every_rank_into_stage_two_and_out_early(tmp_path, distributed):
-    if not distributed:
+    if distributed:
+        # mp.spawn re-raises either rank's error: a wrong epoch list, or a collective
+        # timeout once the ranks disagree on the epoch
+        mp.spawn(
+            _train_on_rank,
+            args=((tmp_path / "rendezvous").as_uri(), str(tmp_path)),
+            nprocs=2,
+        )
+    else:
         assert _train(str(tmp_path)) == EXPECTED_EPOCHS
         # Each checkpoint is labelled with the epoch it was saved after
         checkpoints = sorted(path.name for path in tmp_path.glob("*.pt"))
         assert checkpoints == [f"run_epoch-{n}.pt" for n in (0, 1)] + [
             f"run_epoch-{n}_swa.pt" for n in (4, 5)
         ]
-        return
-    # mp.spawn re-raises either rank's error: a wrong epoch list, or a collective
-    # timeout once the ranks disagree on the epoch
-    mp.spawn(
-        _train_on_rank,
-        args=((tmp_path / "rendezvous").as_uri(), str(tmp_path)),
-        nprocs=2,
-    )
+    # Only rank 0 writes the metrics file, so the pre-training evaluation is logged once
+    metrics = (tmp_path / "run.txt").read_text(encoding="utf-8").splitlines()
+    assert sum('"epoch": null' in line for line in metrics) == 1, metrics
