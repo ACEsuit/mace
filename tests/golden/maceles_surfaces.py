@@ -123,9 +123,8 @@ def graph_for(model: torch.nn.Module, atoms, external_field=None) -> Dict[str, A
         for key, value in graph.items()
     }
     if external_field is not None:
-        # Written into the batch exactly as the calculator writes it
-        # (mace/calculators/mace.py:685-690), after the graph is built.
-        graph["external_field"] = torch.tensor(external_field, dtype=torch.float64)
+        # One row per graph, as MACECalculator._model_inputs writes it
+        graph["external_field"] = torch.tensor([external_field], dtype=torch.float64)
     return graph
 
 
