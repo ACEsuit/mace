@@ -18,9 +18,9 @@ from tests.helpers import destroy_process_group
 train_module = importlib.import_module("mace.tools.train")
 
 # Validation losses are 1.0 before training, 0.5 at epoch 0, then 1.0. With
-# patience=1, epoch 1 jumps to Stage Two (epoch 5 after swa.start=4), which resets
-# the best loss, so epoch 6 stops early instead of running on to epoch 9
-EXPECTED_EPOCHS = [0, 1, 5, 6]
+# patience=1, epoch 1 jumps to Stage Two at swa.start=4, which resets the best
+# loss, so epoch 5 stops early instead of running on to epoch 9
+EXPECTED_EPOCHS = [0, 1, 4, 5]
 
 
 def _train(directory, rank=0, distributed=False):
@@ -91,7 +91,7 @@ def test_patience_moves_every_rank_into_stage_two_and_out_early(tmp_path, distri
         # Each checkpoint is labelled with the epoch it was saved after
         checkpoints = sorted(path.name for path in tmp_path.glob("*.pt"))
         assert checkpoints == [f"run_epoch-{n}.pt" for n in (0, 1)] + [
-            f"run_epoch-{n}_swa.pt" for n in (5, 6)
+            f"run_epoch-{n}_swa.pt" for n in (4, 5)
         ]
         return
     # mp.spawn re-raises either rank's error: a wrong epoch list, or a collective

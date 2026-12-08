@@ -321,12 +321,18 @@ def test_restart_latest_trains_from_scratch_only_without_a_checkpoint(
 
 def test_final_evaluation_needs_a_checkpoint_of_each_stage(tmp_path, regression_set):
     """A stage without a checkpoint fails instead of saving whatever weights the model last held as that stage."""
-    # stage two from epoch 0 leaves stage one without a checkpoint
-    params = base_training_params(tmp_path, regression_set, swa=None, start_swa=0, ema=None)
-    completed = run_mace_train(params, check=False, capture_output=True, text=True)
+    first = base_training_params(tmp_path, regression_set, max_num_epochs=2, save_all_checkpoints=None)
+    run_mace_train(first)
+    # resuming the finished run with stage two added trains no epoch, so stage
+    # two gets no checkpoint, which no check of the arguments can foresee
+    resumed = base_training_params(
+        tmp_path, regression_set, max_num_epochs=2, start_swa=1, restart_latest=None
+    )
+    completed = run_mace_train(resumed, check=False, capture_output=True, text=True)
     printed = completed.stdout + completed.stderr
     assert completed.returncode != 0, printed[-2000:]
-    assert "No stage-one checkpoint in" in printed, printed[-2000:]
+    assert "No stage-two checkpoint in" in printed, printed[-2000:]
+    assert (tmp_path / "contract.model").exists()  # stage one is saved first
 
 
 # ---------------------------------------------------------------------------

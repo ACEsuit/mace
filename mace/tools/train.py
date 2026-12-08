@@ -338,7 +338,9 @@ def train(
                             logging.info(
                                 f"Stopping optimization after {patience_counter} epochs without improvement and starting Stage Two"
                             )
-                            epoch = swa.start
+                            # the epoch += 1 below lands on swa.start, whose
+                            # validation then saves stage two's first checkpoint
+                            epoch = swa.start - 1
                         else:
                             logging.info(
                                 f"Stopping optimization after {patience_counter} epochs without improvement"

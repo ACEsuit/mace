@@ -119,6 +119,25 @@ def check_args(args):
                 )
             )
             args.swa = False
+        # checkpoints are written on validation epochs (multiples of
+        # --eval_interval) only, and the final evaluation reloads each stage's
+        # latest one: a stage without a validation epoch has no model to save
+        if args.start_swa < 1:
+            raise ValueError(
+                f"--start_swa={args.start_swa} leaves stage one no epochs, so no "
+                "stage-one model would be saved. Use --start_swa 1 or later."
+            )
+        first_stage_two_validation = (
+            -(-args.start_swa // args.eval_interval) * args.eval_interval
+        )
+        if args.start_swa < args.max_num_epochs <= first_stage_two_validation:
+            raise ValueError(
+                f"Stage two runs epochs {args.start_swa} to "
+                f"{args.max_num_epochs - 1}, but validation, and with it "
+                f"checkpointing, runs every {args.eval_interval} epochs, so no "
+                "stage-two model would be saved. Lower --eval_interval or "
+                "--start_swa, or raise --max_num_epochs."
+            )
 
     # fail now rather than at the first step (or at stage two) of a run whose
     # loss weights forces the model was told not to predict

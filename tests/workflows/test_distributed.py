@@ -24,12 +24,8 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-# validation, and so checkpointing, runs at epochs 0 and 2: with start_swa 3,
-# stage two (epoch 3) saves none, and both ranks must stop, not only rank 0
-@pytest.mark.parametrize(
-    "start_swa, restart", [(2, None), (3, None), (2, "resume"), (2, "corrupt")]
-)
-def test_run_train_distributed_cpu(tmp_path, fitting_configs, start_swa, restart):
+@pytest.mark.parametrize("restart", [None, "resume", "corrupt", "stage_two_added"])
+def test_run_train_distributed_cpu(tmp_path, fitting_configs, restart):
     """Both ranks train, resume and evaluate when only rank 0 sees the checkpoints it writes, and stop together without a stage-two checkpoint or a loadable one."""
     ase.io.write(tmp_path / "fit.xyz", fitting_configs)
 
@@ -47,7 +43,7 @@ def test_run_train_distributed_cpu(tmp_path, fitting_configs, start_swa, restart
             "valid_batch_size": 1,
             "train_file": str(tmp_path / "fit.xyz"),
             "max_num_epochs": 4,
-            "start_swa": start_swa,
+            "start_swa": 2,
             "distributed": None,
             "launcher": "torchrun",  # reads RANK/WORLD_SIZE from the env
             "device": "cpu",
@@ -91,6 +87,16 @@ def test_run_train_distributed_cpu(tmp_path, fitting_configs, start_swa, restart
             for proc in procs:
                 proc.kill()
 
+    if restart == "stage_two_added":
+        # a finished run (stage two from epoch 2 never starts) resumed with stage
+        # two from epoch 1 trains no epoch, so stage two has no checkpoint, which
+        # no check of the arguments can foresee; both ranks must stop, not only 0
+        run_ranks(max_num_epochs=2, eval_interval=1, save_all_checkpoints=None)
+        procs, outputs = run_ranks(start_swa=1, restart_latest=None)
+        for proc, out in zip(procs, outputs):
+            assert proc.returncode != 0, out[-4000:]
+            assert "No stage-two checkpoint in" in out, out[-4000:]
+        return
     if restart:
         # rank 0 resumes from its checkpoint of epoch 0, and rank 1, which
         # cannot see it, must too, or the ranks run different epochs and hang
@@ -108,11 +114,6 @@ def test_run_train_distributed_cpu(tmp_path, fitting_configs, start_swa, restart
     else:
         procs, outputs = run_ranks()
 
-    if start_swa == 3:
-        for proc, out in zip(procs, outputs):
-            assert proc.returncode != 0, out[-4000:]
-            assert "No stage-two checkpoint in" in out, out[-4000:]
-        return
     for rank, (proc, out) in enumerate(zip(procs, outputs)):
         assert proc.returncode == 0, (
             f"rank {rank} failed (rc={proc.returncode})\n{out[-4000:]}"
