@@ -79,14 +79,15 @@ def calculator(model_path, **kwargs):
 # ---------------------------------------------------------------------------
 
 
-def test_the_default_info_keys_are_the_three_documented_ones(model_path):
+def test_the_default_info_keys_are_the_four_documented_ones(model_path):
     """Stated here so removing one is a test failure rather than a silent change
     in what the calculator reads off a structure."""
     calc = calculator(model_path)
 
-    assert calc.info_keys == {
+    assert calc.key_specification.info_keys == {
         "total_spin": "spin",
         "total_charge": "charge",
+        "elec_temp": "elec_temp",
         "external_field": "external_field",
     }
 
@@ -96,14 +97,14 @@ def test_info_keys_maps_property_name_to_the_info_key(model_path):
     second. Reversed, the property would silently never be found."""
     calc = calculator(model_path, info_keys={"total_charge": "Q"})
 
-    assert calc.info_keys["total_charge"] == "Q"
+    assert calc.key_specification.info_keys["total_charge"] == "Q"
 
 
-def test_an_override_replaces_the_defaults_rather_than_extending_them(model_path):
-    """The trap in overriding it: the entries not restated are gone."""
+def test_an_override_keeps_the_defaults_it_does_not_restate(model_path):
+    """Remapping one key must not silently drop the others, e.g. the spin."""
     calc = calculator(model_path, info_keys={"total_charge": "Q"})
 
-    assert "total_spin" not in calc.info_keys
+    assert calc.key_specification.info_keys["total_spin"] == "spin"
 
 
 def test_the_configured_info_key_is_the_one_read(model_path):
@@ -127,6 +128,7 @@ def test_the_configured_info_key_is_the_one_read(model_path):
 def test_the_default_key_is_not_read_once_it_has_been_remapped(model_path):
     """The other half: after remapping to `Q`, a value left under `charge` is
     ignored. Without this, a calculator that read both would pass the test above.
+    The model does not read the charge, so the leftover is not an error either.
     """
     calc = calculator(model_path, info_keys={"total_charge": "Q"})
     atoms = water()

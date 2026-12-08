@@ -120,3 +120,36 @@ def test_a_dtype_that_disagrees_with_the_checkpoint_is_converted_not_fatal(
     assert float(frames[0].info["MACE_energy"]) == pytest.approx(
         float(atoms.get_potential_energy()), rel=1e-5
     )
+
+
+def test_embedding_features_are_read_from_the_keys_the_model_was_trained_on(tmp_path):
+    """Like the calculator, the CLI reads custom features from their spec keys and the charge from atoms.info["charge"]."""
+    import torch
+
+    from mace.calculators import MACECalculator
+    from mace.tools.torch_tools import default_dtype
+    from tests.unit.test_finetuning_utils import build_mace_with_embeddings
+
+    embedding_specs = {
+        "field": {"type": "continuous", "per": "graph", "in_dim": 3, "emb_dim": 4},
+        "site": {"type": "continuous", "per": "atom", "in_dim": 1, "emb_dim": 4, "key": "site_values"},
+        "total_charge": {"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4},
+    }
+    with default_dtype(torch.float64):
+        model, _ = build_mace_with_embeddings([1, 8], seed=0, embedding_specs=embedding_specs)
+    torch.save(model, tmp_path / "embedding.model")
+    configs = [_water(1), _water(1)]
+    for scale, atoms in enumerate(configs, start=1):
+        atoms.info["field"] = np.array([0.5, -1.0, 2.0]) * scale
+        atoms.new_array("site_values", np.arange(3.0) * scale)
+        atoms.info["charge"] = 2.0 - scale
+    write(tmp_path / "embedding.xyz", configs)
+
+    frames, _ = _evaluate(
+        tmp_path / "embedding.model", tmp_path / "embedding.xyz", tmp_path / "out.xyz", default_dtype="float64"
+    )
+    calc = MACECalculator(models=model, device="cpu", default_dtype="float64")
+    expected = [calc.get_potential_energy(atoms) for atoms in configs]
+    # float64 in both processes: kernel choice may move the last bits only
+    np.testing.assert_allclose([frame.info["MACE_energy"] for frame in frames], expected, rtol=1e-12, atol=0)
+    assert expected[0] != expected[1]

@@ -276,8 +276,9 @@ def train(
         if distributed:
             torch.distributed.barrier()
 
-        # Validate
-        if epoch % eval_interval == 0:
+        # Validate every eval_interval epochs and on the last one, so every stage
+        # that trains an epoch saves a checkpoint (its first validation always does)
+        if epoch % eval_interval == 0 or epoch == max_num_epochs - 1:
             model_to_evaluate = (
                 model if distributed_model is None else distributed_model
             )
@@ -344,7 +345,9 @@ def train(
                             logging.info(
                                 f"Stopping optimization after {patience_counter} epochs without improvement and starting Stage Two"
                             )
-                            epoch = swa.start
+                            # the epoch += 1 below lands on swa.start, whose
+                            # validation then saves stage two's first checkpoint
+                            epoch = swa.start - 1
                         else:
                             logging.info(
                                 f"Stopping optimization after {patience_counter} epochs without improvement"

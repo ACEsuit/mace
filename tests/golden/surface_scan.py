@@ -739,11 +739,11 @@ def _calculator_keyspec_defaults(
 ) -> Dict[str, Tuple[str, Optional[str]]]:
     """The calculators' own keyspec defaults, as ``property -> (store, key)``.
 
-    Two shapes, both in ``mace/calculators/mace.py``: the literal
-    ``info_keys = {...}`` fallback in each ``__init__``, and the
-    ``arrays_keys.update({...})`` in the batch builder, whose values are the
-    ``*_key`` constructor arguments rather than constants -- so the spelling
-    is chased back to that argument's default.
+    Shapes in ``mace/calculators/mace.py``: a literal ``info_keys = {...}``,
+    an ``arrays_keys.update({...})``, and an ``.update(arrays_keys={...})``
+    keyword, whose values may be the ``*_key`` constructor arguments rather
+    than constants -- so the spelling is chased back to that argument's
+    default.
     """
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source)
@@ -758,40 +758,46 @@ def _calculator_keyspec_defaults(
         return None
 
     for node in ast.walk(tree):
-        store = None
-        mapping: Optional[ast.Dict] = None
+        found: List[Tuple[Optional[str], ast.Dict]] = []
         if (
             isinstance(node, ast.Assign)
             and len(node.targets) == 1
             and isinstance(node.targets[0], ast.Name)
             and isinstance(node.value, ast.Dict)
         ):
-            store = store_of(node.targets[0].id)
-            mapping = node.value
+            found.append((store_of(node.targets[0].id), node.value))
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "update"
-            and isinstance(node.func.value, ast.Attribute)
-            and node.args
-            and isinstance(node.args[0], ast.Dict)
         ):
-            store = store_of(node.func.value.attr)
-            mapping = node.args[0]
-        if store is None or mapping is None:
-            continue
-        for key, value in zip(mapping.keys, mapping.values):
-            if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
-                continue
-            spelling: Optional[str] = None
-            if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                spelling = value.value
-            elif isinstance(value, ast.Attribute) and isinstance(
-                value.value, ast.Name
+            if (
+                isinstance(node.func.value, ast.Attribute)
+                and node.args
+                and isinstance(node.args[0], ast.Dict)
             ):
-                # self.<something>_key -> the constructor default
-                spelling = defaults.get(value.attr)
-            out[key.value] = (store, spelling)
+                found.append((store_of(node.func.value.attr), node.args[0]))
+            found.extend(
+                (store_of(keyword.arg), keyword.value)
+                for keyword in node.keywords
+                if keyword.arg and isinstance(keyword.value, ast.Dict)
+            )
+        for store, mapping in found:
+            if store is None:
+                continue
+            for key, value in zip(mapping.keys, mapping.values):
+                if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+                    continue
+                spelling: Optional[str] = None
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    spelling = value.value
+                elif isinstance(value, ast.Attribute):
+                    # self.<something>_key -> the constructor default
+                    spelling = defaults.get(value.attr)
+                elif isinstance(value, ast.Name):
+                    # the <something>_key argument itself
+                    spelling = defaults.get(value.id)
+                out[key.value] = (store, spelling)
     return out
 
 

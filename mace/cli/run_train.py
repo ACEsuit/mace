@@ -970,27 +970,41 @@ def run(args) -> None:
     start_epoch = 0
     opt_start_epoch = None
     if args.restart_latest:
-        try:
-            opt_start_epoch = checkpoint_handler.load_latest(
-                state=tools.CheckpointState(model, optimizer, lr_scheduler),
-                swa=True,
-                device=device,
-            )
-        except Exception:  # pylint: disable=W0703
+        latest, load_error = None, None
+        if rank == 0:
+            # the latest stage-two checkpoint if there is one, else stage one; a
+            # checkpoint that exists but cannot be loaded raises. On the CPU, to
+            # send it to the other ranks: loading moves it to the model's device
             try:
-                opt_start_epoch = checkpoint_handler.load_latest(
-                    state=tools.CheckpointState(model, optimizer, lr_scheduler),
-                    swa=False,
-                    device=device,
-                )
-            except Exception:  # pylint: disable=W0703
-                # Both attempts raising used to set a flag for the reload below,
-                # so a run that asked to resume and could not started from
-                # scratch without saying so.
-                logging.warning(
-                    "--restart_latest was requested but no checkpoint could be "
-                    "loaded; training starts from scratch"
-                )
+                latest = checkpoint_handler.io.load_latest(
+                    swa=True, device="cpu"
+                ) or checkpoint_handler.io.load_latest(swa=False, device="cpu")
+            except Exception as exc:  # pylint: disable=broad-except
+                if not args.distributed:
+                    raise
+                load_error = exc
+        if args.distributed:
+            # every rank resumes from rank 0's checkpoint, also ranks that cannot
+            # see it: DDP syncs the weights but not the epoch or optimizer state.
+            # A failed load is sent too, so the other ranks raise instead of waiting
+            error = None if load_error is None else f"{type(load_error).__name__}: {load_error}"
+            shared = [latest, error]
+            torch.distributed.broadcast_object_list(shared, src=0)
+            latest, error = shared
+            if error is not None:
+                raise RuntimeError(
+                    f"rank 0 could not load the checkpoint: {error}"
+                ) from load_error
+        if latest is None:
+            logging.warning(
+                "--restart_latest was requested but no checkpoint was found; "
+                "training starts from scratch"
+            )
+        else:
+            checkpoint, opt_start_epoch = latest
+            checkpoint_handler.builder.load_checkpoint(
+                tools.CheckpointState(model, optimizer, lr_scheduler), checkpoint
+            )
         if opt_start_epoch is not None:
             # Checkpoint filenames identify the epoch already trained.
             start_epoch = opt_start_epoch + 1
@@ -1183,6 +1197,22 @@ def run(args) -> None:
             swa=swa_eval,
             device=device,
         )
+        # a run that wrote no checkpoint at all (e.g. --max_num_epochs 0) evaluates
+        # the model as it is; one that wrote some, but none of this stage, would
+        # save whatever weights the model last held (raw rather than EMA, or the
+        # other stage's) as this stage's model
+        stage_missing = [epoch is None and checkpoint_handler.io.has_checkpoint()]
+        if args.distributed:
+            # DDP below copies rank 0's weights to every rank, so rank 0 decides,
+            # also for ranks that cannot see its checkpoints, and all stop together
+            torch.distributed.broadcast_object_list(stage_missing, src=0)
+        if stage_missing[0]:
+            stage = "stage-two" if swa_eval else "stage-one"
+            raise RuntimeError(
+                f"No {stage} checkpoint in {args.checkpoints_dir} to evaluate: the "
+                "stage trained no epoch, as when a finished run is resumed with stage "
+                "two starting after its last epoch."
+            )
         model.to(device)
         if args.distributed:
             # re-enable gradients for distributed model for evaluation of stage-two model

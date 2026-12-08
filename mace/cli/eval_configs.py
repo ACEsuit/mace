@@ -23,7 +23,6 @@ from e3nn import o3  # pylint: disable=wrong-import-order
 from mace import data
 from mace.calculators.mace import get_model_dtype
 from mace.cli.convert_e3nn_cueq import run as run_e3nn_to_cueq
-from mace.data import KeySpecification, update_keyspec_from_kwargs
 from mace.modules.utils import extract_invariant
 from mace.tools import deprecation, torch_geometric, torch_tools, utils
 from mace.tools.arg_parser import str2bool
@@ -127,6 +126,30 @@ def parse_args() -> argparse.Namespace:
         default=DefaultKeys.MAGMOM.value,
     )
     parser.add_argument(
+        "--elec_temp_key",
+        help="atoms.info key of the electronic temperature",
+        type=str,
+        default=DefaultKeys.ELEC_TEMP.value,
+    )
+    parser.add_argument(
+        "--total_spin_key",
+        help="atoms.info key of the total spin multiplicity",
+        type=str,
+        default=DefaultKeys.TOTAL_SPIN.value,
+    )
+    parser.add_argument(
+        "--total_charge_key",
+        help="atoms.info key of the total charge",
+        type=str,
+        default=DefaultKeys.TOTAL_CHARGE.value,
+    )
+    parser.add_argument(
+        "--external_field_key",
+        help="atoms.info key of the external electric field",
+        type=str,
+        default=DefaultKeys.EXTERNAL_FIELD.value,
+    )
+    parser.add_argument(
         "--return_magforces",
         help="compute magnetic forces (dE/dm) from a magnetic MACE model and write them to atoms.arrays",
         action="store_true",
@@ -217,7 +240,7 @@ def run(args: argparse.Namespace) -> None:
         head_name = args.head
     else:
         head_name = "Default"
-    key_specification = update_keyspec_from_kwargs(KeySpecification(), vars(args))
+    key_specification = data.model_key_specification(model, vars(args))
     configs = [
         data.config_from_atoms(
             atoms, key_specification=key_specification, head_name=head_name

@@ -603,6 +603,34 @@ DISPOSITIONS: Tuple[Tuple[str, str, str, str], ...] = (
         "redeclaring it on the data-preparation command",
     ),
     (
+        "prep.elec_temp_key",
+        MERGE,
+        "--elec_temp_key",
+        "the v1 config system declares this once for the whole run instead of "
+        "redeclaring it on the data-preparation command",
+    ),
+    (
+        "prep.total_spin_key",
+        MERGE,
+        "--total_spin_key",
+        "the v1 config system declares this once for the whole run instead of "
+        "redeclaring it on the data-preparation command",
+    ),
+    (
+        "prep.total_charge_key",
+        MERGE,
+        "--total_charge_key",
+        "the v1 config system declares this once for the whole run instead of "
+        "redeclaring it on the data-preparation command",
+    ),
+    (
+        "prep.external_field_key",
+        MERGE,
+        "--external_field_key",
+        "the v1 config system declares this once for the whole run instead of "
+        "redeclaring it on the data-preparation command",
+    ),
+    (
         "prep.head_key",
         MERGE,
         "--head_key",
@@ -674,6 +702,30 @@ DISPOSITIONS: Tuple[Tuple[str, str, str, str], ...] = (
         "cli.eval_configs.magmom_key",
         MERGE,
         "--magmom_key",
+        "it becomes property-key convention",
+    ),
+    (
+        "cli.eval_configs.elec_temp_key",
+        MERGE,
+        "--elec_temp_key",
+        "it becomes property-key convention",
+    ),
+    (
+        "cli.eval_configs.total_spin_key",
+        MERGE,
+        "--total_spin_key",
+        "it becomes property-key convention",
+    ),
+    (
+        "cli.eval_configs.total_charge_key",
+        MERGE,
+        "--total_charge_key",
+        "it becomes property-key convention",
+    ),
+    (
+        "cli.eval_configs.external_field_key",
+        MERGE,
+        "--external_field_key",
         "it becomes property-key convention",
     ),
     (

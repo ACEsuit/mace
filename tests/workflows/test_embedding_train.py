@@ -78,6 +78,7 @@ embedding_specs:
         per: graph
         in_dim: 1
         emb_dim: 32
+        num_hidden_layers: 2
     total_charge:
         type: categorical
         per: graph
@@ -155,6 +156,10 @@ embedding_specs:
             "total_spin": "total_spin",
         },
     )
+
+    # the YAML's num_hidden_layers survives training and saving
+    elec_temp_mlp = calc.models[0].joint_embedding.embedders["elec_temp"]
+    assert [type(layer).__name__ for layer in elec_temp_mlp] == ["Linear", "SiLU"] * 2 + ["Linear"]
 
     # Create two test molecules with different temperatures
     test_mol1 = molecule("H2O")
