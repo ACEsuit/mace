@@ -53,22 +53,21 @@ def test_save_load():
 
 
 @pytest.mark.parametrize("saved_epochs", [[], [1], [3], [1, 3]])
-def test_load_latest_returns_none_without_a_checkpoint_of_the_stage(saved_epochs):
+def test_load_latest_returns_none_without_a_checkpoint_of_the_stage(saved_epochs, tmp_path):
     """load_latest returns the latest epoch of the requested stage, or None when that stage has none; has_checkpoint sees either stage."""
     model = MyModel()
     optimizer = optim.SGD(model.parameters(), lr=0.001)
     scheduler = optim.lr_scheduler.ExponentialLR(optimizer=optimizer, gamma=0.99)
     state = CheckpointState(model, optimizer, scheduler)
-    with tempfile.TemporaryDirectory() as directory:
-        # epochs from 2 on are stage two
-        handler = CheckpointHandler(directory=directory, tag="test", keep=True, swa_start=2)
-        for epochs in saved_epochs:
-            handler.save(state=state, epochs=epochs)
-        for swa in (False, True):
-            stage_epochs = [epochs for epochs in saved_epochs if (epochs >= 2) == swa]
-            expected = max(stage_epochs) if stage_epochs else None
-            assert handler.load_latest(state=state, swa=swa) == expected
-        assert handler.io.has_checkpoint() == bool(saved_epochs)
+    # epochs from 2 on are stage two
+    handler = CheckpointHandler(directory=str(tmp_path), tag="test", keep=True, swa_start=2)
+    for epochs in saved_epochs:
+        handler.save(state=state, epochs=epochs)
+    for swa in (False, True):
+        stage_epochs = [epochs for epochs in saved_epochs if (epochs >= 2) == swa]
+        expected = max(stage_epochs) if stage_epochs else None
+        assert handler.load_latest(state=state, swa=swa) == expected
+    assert handler.io.has_checkpoint() == bool(saved_epochs)
 
 
 def test_load_warns_and_resumes_on_optimizer_group_mismatch(caplog):

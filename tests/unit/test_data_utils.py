@@ -175,16 +175,8 @@ def test_model_key_specification_reads_keys_as_training_does(model, checked, ele
 )
 def test_config_from_atoms_requires_embedding_features(spec, present, match):
     """A structure without a custom-named embedding feature fails at loading; per-structure inputs keep their defaults."""
-    keyspec = update_keyspec_from_kwargs(
-        KeySpecification(),
-        {
-            "embedding_specs": {
-                "field": spec,
-                "total_charge": {"per": "graph"},
-                "elec_temp": {"per": "graph"},
-            }
-        },
-    )
+    specs = {"field": spec, "total_charge": {"per": "graph"}, "elec_temp": {"per": "graph"}}
+    keyspec = update_keyspec_from_kwargs(KeySpecification(), {"embedding_specs": specs})
     # the per-structure inputs default (total_charge to 0, ...), so they may be absent
     assert keyspec.required_keys == {"field"}
     atoms = make_water(config_type="solvated")

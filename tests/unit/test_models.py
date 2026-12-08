@@ -867,17 +867,9 @@ def test_calculator_reads_embedding_features_of_any_in_dim(pad_num_atoms):
         # read from the default key "charge", not the feature name
         "total_charge": {"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4},
         "field": {"type": "continuous", "per": "graph", "in_dim": 3, "emb_dim": 4},
-        "site": {
-            "type": "continuous",
-            "per": "atom",
-            "in_dim": 2,
-            "emb_dim": 4,
-            "key": "site_values",
-        },
+        "site": {"type": "continuous", "per": "atom", "in_dim": 2, "emb_dim": 4, "key": "site_values"},
     }
-    model = modules.ScaleShiftMACE(
-        **_energy_model_config(embedding_specs=embedding_specs)
-    )
+    model = modules.ScaleShiftMACE(**_energy_model_config(embedding_specs=embedding_specs))
     water = build.molecule("H2O")
     water.info["elec_temp"] = 3000.0
     water.info["charge"] = 1.0

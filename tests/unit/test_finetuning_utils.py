@@ -359,20 +359,10 @@ def test_joint_embedding_matching_spec_weights_are_copied(
 ):
     """Embedder parameters (all hidden layers) are copied for matching specs and re-initialised otherwise."""
     foundation, _ = build_mace_with_embeddings(
-        FOUNDATION_ZS,
-        seed=3,
-        embedding_specs={
-            "shared": {**spec_fn(4), **foundation_extra},
-            "dropped": spec_continuous(8),
-        },
+        FOUNDATION_ZS, seed=3, embedding_specs={"shared": {**spec_fn(4), **foundation_extra}, "dropped": spec_continuous(8)}
     )
     target, target_table = build_mace_with_embeddings(
-        TARGET_ZS,
-        seed=4,
-        embedding_specs={
-            "shared": {**spec_fn(4), **target_extra},
-            "extra": spec_continuous(8),
-        },
+        TARGET_ZS, seed=4, embedding_specs={"shared": {**spec_fn(4), **target_extra}, "extra": spec_continuous(8)}
     )
     paint_head_columns(foundation, {"dropped": 1.0, "shared": 2.0})
     foundation_shared = {
