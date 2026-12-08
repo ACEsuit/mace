@@ -119,7 +119,8 @@ def build_fake_padding_graph(
     for key, value in fake_graph.to_dict().items():
         if key in atom_level and torch.is_tensor(value) and value.dim() > 0:
             fake_graph[key] = _zeros_with_size0(value, num_atoms)
-    fake_graph["node_attrs"][:, 0] = 1.0
+    node_attrs = fake_graph["node_attrs"]
+    node_attrs[:, 0] = 1.0  # every fake atom is of the first species
 
     # Self-loop edges on the last fake atom.  Combined with shifts at
     # 2*r_max the edge length is always >= r_max so PolynomialCutoff
