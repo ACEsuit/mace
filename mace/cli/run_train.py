@@ -962,16 +962,12 @@ def run(args) -> None:
         latest, load_error = None, None
         if rank == 0:
             # the latest stage-two checkpoint if there is one, else stage one; a
-            # checkpoint that exists but cannot be loaded raises
+            # checkpoint that exists but cannot be loaded raises. On the CPU, to
+            # send it to the other ranks: loading moves it to the model's device
             try:
-                for swa_checkpoint in (True, False):
-                    latest = checkpoint_handler.io.load_latest(
-                        swa=swa_checkpoint,
-                        # on the CPU, to send it to the other ranks
-                        device="cpu" if args.distributed else device,
-                    )
-                    if latest is not None:
-                        break
+                latest = checkpoint_handler.io.load_latest(
+                    swa=True, device="cpu"
+                ) or checkpoint_handler.io.load_latest(swa=False, device="cpu")
             except Exception as exc:  # pylint: disable=broad-except
                 if not args.distributed:
                     raise
@@ -1193,7 +1189,7 @@ def run(args) -> None:
         # the model as it is; one that wrote some, but none of this stage, would
         # save whatever weights the model last held (raw rather than EMA, or the
         # other stage's) as this stage's model
-        stage_missing = [epoch is None and checkpoint_handler.has_checkpoint()]
+        stage_missing = [epoch is None and checkpoint_handler.io.has_checkpoint()]
         if args.distributed:
             # DDP below copies rank 0's weights to every rank, so rank 0 decides,
             # also for ranks that cannot see its checkpoints, and all stop together

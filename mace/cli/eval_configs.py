@@ -23,7 +23,6 @@ from e3nn import o3  # pylint: disable=wrong-import-order
 from mace import data
 from mace.calculators.mace import get_model_dtype
 from mace.cli.convert_e3nn_cueq import run as run_e3nn_to_cueq
-from mace.data import KeySpecification, update_keyspec_from_kwargs
 from mace.modules.utils import extract_invariant
 from mace.tools import deprecation, torch_geometric, torch_tools, utils
 from mace.tools.arg_parser import str2bool
@@ -241,10 +240,7 @@ def run(args: argparse.Namespace) -> None:
         head_name = args.head
     else:
         head_name = "Default"
-    cli_keys = update_keyspec_from_kwargs(KeySpecification(), vars(args))
-    key_specification = data.model_key_specification(
-        model, cli_keys.info_keys, cli_keys.arrays_keys
-    )
+    key_specification = data.model_key_specification(model, vars(args))
     configs = [
         data.config_from_atoms(
             atoms, key_specification=key_specification, head_name=head_name

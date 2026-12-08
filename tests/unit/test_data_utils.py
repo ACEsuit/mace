@@ -147,19 +147,22 @@ def test_config_from_atoms_refuses_conflicting_charge_and_spin_spellings(info, m
 
 
 @pytest.mark.parametrize(
-    "model, checked",
+    "model, checked, elec_temp_key",
     [
-        (torch.nn.Module(), set()),
-        (SimpleNamespace(embedding_specs={"total_spin": {"per": "graph"}}), {"total_spin"}),
-        (SimpleNamespace(graph_inputs=("total_charge", "total_spin")), {"total_charge", "total_spin"}),
+        (torch.nn.Module(), set(), "elec_temp"),
+        (SimpleNamespace(embedding_specs={"total_spin": {"per": "graph"}}), {"total_spin"}, "elec_temp"),
+        (SimpleNamespace(graph_inputs=("total_charge", "total_spin")), {"total_charge", "total_spin"}, "elec_temp"),
+        # a spec key wins over the flag's default, as in training
+        (SimpleNamespace(embedding_specs={"elec_temp": {"per": "graph", "key": "T"}}), {"elec_temp"}, "T"),
     ],
 )
-def test_model_key_specification_checks_only_the_inputs_the_model_reads(model, checked):
-    """Charge and spin spellings are only checked for models that read them."""
-    keyspec = model_key_specification(model, {"total_charge": "Q"}, {})
+def test_model_key_specification_reads_keys_as_training_does(model, checked, elec_temp_key):
+    """Flags override the default keys and spec keys override flags; spellings are only checked for inputs the model reads."""
+    keyspec = model_key_specification(model, {"total_charge_key": "Q", "elec_temp_key": "elec_temp"})
     assert keyspec.checked_inputs == checked
     assert keyspec.info_keys["total_charge"] == "Q"
     assert keyspec.info_keys["total_spin"] == "spin"
+    assert keyspec.info_keys["elec_temp"] == elec_temp_key
 
 
 @pytest.mark.parametrize(
@@ -171,18 +174,18 @@ def test_model_key_specification_checks_only_the_inputs_the_model_reads(model, c
     ],
 )
 def test_config_from_atoms_requires_embedding_features(spec, present, match):
-    """A structure without a custom-named embedding feature fails at loading; known properties keep their defaults."""
+    """A structure without a custom-named embedding feature fails at loading; per-structure inputs keep their defaults."""
     keyspec = update_keyspec_from_kwargs(
         KeySpecification(),
         {
             "embedding_specs": {
                 "field": spec,
                 "total_charge": {"per": "graph"},
-                "fermi_level": {"per": "graph"},
+                "elec_temp": {"per": "graph"},
             }
         },
     )
-    # AtomicData.from_config defaults total_charge and fermi_level to 0, so they may be absent
+    # the per-structure inputs default (total_charge to 0, ...), so they may be absent
     assert keyspec.required_keys == {"field"}
     atoms = make_water(config_type="solvated")
     if present:

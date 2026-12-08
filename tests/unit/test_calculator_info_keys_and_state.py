@@ -84,7 +84,7 @@ def test_the_default_info_keys_are_the_four_documented_ones(model_path):
     in what the calculator reads off a structure."""
     calc = calculator(model_path)
 
-    assert calc.info_keys == {
+    assert calc.key_specification.info_keys == {
         "total_spin": "spin",
         "total_charge": "charge",
         "elec_temp": "elec_temp",
@@ -97,14 +97,14 @@ def test_info_keys_maps_property_name_to_the_info_key(model_path):
     second. Reversed, the property would silently never be found."""
     calc = calculator(model_path, info_keys={"total_charge": "Q"})
 
-    assert calc.info_keys["total_charge"] == "Q"
+    assert calc.key_specification.info_keys["total_charge"] == "Q"
 
 
 def test_an_override_keeps_the_defaults_it_does_not_restate(model_path):
     """Remapping one key must not silently drop the others, e.g. the spin."""
     calc = calculator(model_path, info_keys={"total_charge": "Q"})
 
-    assert calc.info_keys["total_spin"] == "spin"
+    assert calc.key_specification.info_keys["total_spin"] == "spin"
 
 
 def test_the_configured_info_key_is_the_one_read(model_path):

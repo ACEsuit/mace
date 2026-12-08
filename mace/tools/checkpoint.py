@@ -239,10 +239,6 @@ class CheckpointHandler:
         checkpoint = self.builder.create_checkpoint(state)
         self.io.save(checkpoint, epochs, keep_last)
 
-    def has_checkpoint(self) -> bool:
-        """Whether a checkpoint with this tag exists, of either stage."""
-        return self.io.has_checkpoint()
-
     def load_latest(
         self,
         state: CheckpointState,

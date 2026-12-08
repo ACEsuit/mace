@@ -16,8 +16,6 @@ import numpy as np
 
 from mace.tools import AtomicNumberTable, DefaultKeys
 
-from .atomic_data import keys_with_defaults
-
 Positions = np.ndarray  # [..., 3]
 Cell = np.ndarray  # [3,3]
 Pbc = tuple  # (3,)
@@ -34,40 +32,27 @@ GRAPH_INPUT_KEYS = {
 }
 
 # The spellings structure files use for charge and spin, with the value a
-# structure gets without one. Reading one spelling while the other holds a
-# different value would silently score e.g. a cation as a neutral molecule.
+# structure gets without one. Reading one spelling (or a key a typo left
+# absent) while another holds a different value would silently score e.g. a
+# cation as a neutral molecule.
 _GRAPH_INPUT_SPELLINGS = {
     "total_charge": ((DefaultKeys.TOTAL_CHARGE.value, "total_charge"), 0.0),
     "total_spin": ((DefaultKeys.TOTAL_SPIN.value, "total_spin"), 1.0),
 }
 
 
-def _as_float(value: Any) -> Any:
-    try:
-        return float(np.squeeze(np.asarray(value, dtype=np.float64)))
-    except (TypeError, ValueError):
-        return value
-
-
-def _same_input(first: Any, second: Any) -> bool:
-    """Equal as numbers, to float32 round-off (6e-8 relative), as written by
-    tools that store charge or spin in single precision."""
-    first, second = _as_float(first), _as_float(second)
-    if isinstance(first, float) and isinstance(second, float):
-        return bool(np.isclose(first, second, rtol=1e-6, atol=0.0, equal_nan=True))
-    return first == second
-
-
 @dataclass
 class KeySpecification:
     info_keys: Dict[str, str] = field(default_factory=dict)
     arrays_keys: Dict[str, str] = field(default_factory=dict)
-    # properties every structure must carry: the embedding features that, unlike
-    # total_charge or fermi_level, AtomicData.from_config has no default for
+    # properties every structure must carry: the embedding features other than
+    # the per-structure inputs, which default (total_charge to 0, ...)
     required_keys: Set[str] = field(default_factory=set)
-    # the charge/spin inputs whose other spelling config_from_atoms checks: all
-    # of them (None) unless the consumer is a known model that reads only some
-    checked_inputs: Optional[Set[str]] = None
+    # the inputs whose other spelling config_from_atoms checks: both, unless the
+    # consumer is a known model that reads only some
+    checked_inputs: Set[str] = field(
+        default_factory=lambda: set(_GRAPH_INPUT_SPELLINGS)
+    )
 
     def update(
         self,
@@ -130,7 +115,7 @@ def update_keyspec_from_kwargs(
                 raise ValueError(
                     f"Unsupported embedding_specs per {embed_spec['per']} for {embed_name}"
                 )
-            if embed_name not in keys_with_defaults():
+            if embed_name not in GRAPH_INPUT_KEYS:
                 keyspec.required_keys.add(embed_name)
 
     keyspec.update(info_keys=info_keys, arrays_keys=arrays_keys)
@@ -138,22 +123,23 @@ def update_keyspec_from_kwargs(
 
 
 def model_key_specification(
-    model: Any, info_keys: Dict[str, str], arrays_keys: Dict[str, str]
+    model: Any, keydict: Optional[Dict[str, Any]] = None
 ) -> KeySpecification:
-    """The keys to read for ``model``: the default keys of the per-structure
-    inputs and those of its embedding features, overridden by ``info_keys`` /
-    ``arrays_keys`` where both map a feature. Only the inputs the model reads
-    are checked against their other spelling."""
+    """The keys to read for ``model``, built as training builds them: the
+    default keys of the per-structure inputs, then the ``--*_key`` style
+    entries of ``keydict``, then the model's embedding features. Only the
+    inputs the model reads are checked against their other spelling."""
     embedding_specs = getattr(model, "embedding_specs", None) or {}
+    defaults = {f"{name}_key": key for name, key in GRAPH_INPUT_KEYS.items()}
     key_specification = update_keyspec_from_kwargs(
-        KeySpecification(info_keys=dict(GRAPH_INPUT_KEYS)),
-        {"embedding_specs": embedding_specs},
+        KeySpecification(),
+        {**defaults, **(keydict or {}), "embedding_specs": embedding_specs},
     )
     key_specification.checked_inputs = {
         *embedding_specs,
         *getattr(model, "graph_inputs", ()),
     }
-    return key_specification.update(info_keys=info_keys, arrays_keys=arrays_keys)
+    return key_specification
 
 
 @dataclass
@@ -272,22 +258,26 @@ def config_from_atoms(
         if not atoms_key in atoms.arrays:
             property_weights[name] = 0.0
 
-    checked = key_specification.checked_inputs
     for name, (spellings, default) in _GRAPH_INPUT_SPELLINGS.items():
         atoms_key = key_specification.info_keys.get(name)
-        if atoms_key is None or (checked is not None and name not in checked):
+        if atoms_key is None or name not in key_specification.checked_inputs:
             continue
-        value = properties[name] if properties[name] is not None else default
+        read = "absent, so" if properties[name] is None else "="
+        value = np.asarray(
+            default if properties[name] is None else properties[name], dtype=float
+        )
         for other_key in spellings:
-            other = atoms.info.get(other_key)
-            if other_key == atoms_key or other is None or _same_input(other, value):
+            if other_key == atoms_key or atoms.info.get(other_key) is None:
                 continue
-            read = "=" if properties[name] is not None else "absent, so"
+            other = np.asarray(atoms.info[other_key], dtype=float)
+            # to float32 round-off, as tools storing charge in single precision write it
+            if np.allclose(other, value, rtol=1e-6, atol=0):
+                continue
             raise ValueError(
                 f"Structure {atoms.get_chemical_formula()} has "
-                f"atoms.info[{other_key!r}] = {_as_float(other)!r}, but {name} is "
-                f"read from atoms.info[{atoms_key!r}] ({read} {_as_float(value)!r}). "
-                f"Read it with --{name}_key={other_key} (info_keys={{{name!r}: "
+                f"atoms.info[{other_key!r}] = {other.tolist()}, but {name} is read "
+                f"from atoms.info[{atoms_key!r}] ({read} {value.tolist()}). Read it "
+                f"with --{name}_key={other_key} (info_keys={{{name!r}: "
                 f"{other_key!r}}} for the ASE calculator), or make the two agree."
             )
 

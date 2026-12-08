@@ -234,10 +234,6 @@ class MACECalculator(Calculator):
             )
 
         self.results = {}
-        # merged over the default keys (atoms.info["charge"], ["spin"], ...)
-        # in model_key_specification, so overriding one keeps the others
-        self.info_keys = dict(info_keys or {})
-        self.arrays_keys = dict(arrays_keys or {})
 
         self.model_type = model_type
         self.compute_atomic_stresses = False
@@ -359,14 +355,14 @@ class MACECalculator(Calculator):
         self.z_table = utils.AtomicNumberTable(
             [int(z) for z in self.models[0].atomic_numbers]
         )
-        key_specification = mace_data.model_key_specification(
-            self.models[0], self.info_keys, self.arrays_keys
+        # info_keys/arrays_keys override single entries of the model's keys
+        # (atoms.info["charge"], ["spin"], ...) and keep the others
+        self.key_specification = mace_data.model_key_specification(
+            self.models[0]
+        ).update(
+            info_keys=info_keys,
+            arrays_keys={**(arrays_keys or {}), "charges": charges_key},
         )
-        self.info_keys = key_specification.info_keys
-        self.arrays_keys = key_specification.arrays_keys
-        self.required_keys = key_specification.required_keys
-        self.checked_inputs = key_specification.checked_inputs
-        self.charges_key = charges_key
         # Only ScaleShiftMACE.forward takes the option. Overridden forwards
         # define their own energy terms and keep their own reductions.
         self.forwards_energy_accumulation = all(
@@ -519,7 +515,7 @@ class MACECalculator(Calculator):
         if (not state) and (not _info_equal(self.atoms.info, atoms.info)):
             state.append("info")
         if (not state) and not _arrays_equal(
-            self.atoms, atoms, self.arrays_keys.values()
+            self.atoms, atoms, self.key_specification.arrays_keys.values()
         ):
             state.append("arrays")
         return state
@@ -651,18 +647,9 @@ class MACECalculator(Calculator):
         )
 
     def _atoms_to_batch(self, atoms):
-        # arrays_keys maps property name -> atoms.arrays key, not the reverse:
-        # config_from_atoms reads atoms.arrays[value] into properties[key].
-        self.arrays_keys.update({"charges": self.charges_key})
-        keyspec = mace_data.KeySpecification(
-            info_keys=self.info_keys,
-            arrays_keys=self.arrays_keys,
-            required_keys=self.required_keys,
-            checked_inputs=self.checked_inputs,
-        )
         with torch_tools.default_dtype(self.default_dtype):
             config = mace_data.config_from_atoms(
-                atoms, key_specification=keyspec, head_name=self.head
+                atoms, key_specification=self.key_specification, head_name=self.head
             )
             real_graph = mace_data.AtomicData.from_config(
                 config,
@@ -707,7 +694,7 @@ class MACECalculator(Calculator):
                     num_atoms=pad_atoms,
                     num_edges=pad_edges,
                     r_max=self.r_max,
-                    graph_level_keys=self.info_keys,
+                    graph_level_keys=self.key_specification.info_keys,
                 )
             )
 
@@ -1232,8 +1219,6 @@ class MagneticMACECalculator(Calculator):
             )
 
         self.results = {}
-        self.info_keys = dict(info_keys or {})
-        self.arrays_keys = dict(arrays_keys or {})
 
         self.model_type = model_type
 
@@ -1330,15 +1315,16 @@ class MagneticMACECalculator(Calculator):
         if not np.all(r_maxs == r_maxs[0]):
             raise ValueError(f"committee r_max are not all the same {r_maxs.tolist()}")
         self.r_max = float(r_maxs[0])
-        key_specification = mace_data.model_key_specification(
-            getattr(self.models[0], "magmom_mace", self.models[0]),
-            self.info_keys,
-            self.arrays_keys,
+        self.key_specification = mace_data.model_key_specification(
+            getattr(self.models[0], "magmom_mace", self.models[0])
+        ).update(
+            info_keys=info_keys,
+            arrays_keys={
+                **(arrays_keys or {}),
+                "charges": charges_key,
+                "magmom": magmom_key,
+            },
         )
-        self.info_keys = key_specification.info_keys
-        self.arrays_keys = key_specification.arrays_keys
-        self.required_keys = key_specification.required_keys
-        self.checked_inputs = key_specification.checked_inputs
 
         self.device = torch_tools.init_device(device)
         self.energy_units_to_eV = energy_units_to_eV
@@ -1351,7 +1337,6 @@ class MagneticMACECalculator(Calculator):
                 ).atomic_numbers
             ]
         )
-        self.charges_key = charges_key
         self.magmom_key = magmom_key
 
         try:
@@ -1455,7 +1440,7 @@ class MagneticMACECalculator(Calculator):
         ):
             state.append(self.magmom_key)
         if (not state) and not _arrays_equal(
-            self.atoms, atoms, self.arrays_keys.values()
+            self.atoms, atoms, self.key_specification.arrays_keys.values()
         ):
             state.append("arrays")
         return state
@@ -1490,24 +1475,12 @@ class MagneticMACECalculator(Calculator):
         return dict_of_tensors
 
     def _atoms_to_batch(self, atoms):
-        self.arrays_keys.update(
-            {
-                "charges": self.charges_key,
-                "magmom": self.magmom_key,
-            }
-        )
-        keyspec = mace_data.KeySpecification(
-            info_keys=self.info_keys,
-            arrays_keys=self.arrays_keys,
-            required_keys=self.required_keys,
-            checked_inputs=self.checked_inputs,
-        )
         # The scope has to cover AtomicData.from_config too, not just the
         # config: that is where the tensors are built, and it reads the
         # process-wide default dtype for every one of them.
         with torch_tools.default_dtype(self.default_dtype):
             config = mace_data.config_from_atoms(
-                atoms, key_specification=keyspec, head_name=self.head
+                atoms, key_specification=self.key_specification, head_name=self.head
             )
             data_loader = torch_geometric.dataloader.DataLoader(
                 dataset=[
