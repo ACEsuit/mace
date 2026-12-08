@@ -825,6 +825,7 @@ def test_rebuild_loads_every_key_in_the_model_dtype(rebuild, overrides, monkeypa
             {
                 "pair_repulsion_fn.cutoff.p": torch.tensor(6),
                 "interactions.0.equivariant_nonlin.mul.output_mask": torch.ones(3),
+                "field_dependent_charges_maps.0.readout.equivariant_nonlin.mul.weight": torch.zeros(0),
             },
             None,
         ),

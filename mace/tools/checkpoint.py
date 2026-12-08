@@ -25,7 +25,8 @@ _LEGACY_MISSING_KEYS = re.compile(
 )
 _LEGACY_UNEXPECTED_KEYS = re.compile(
     r"pair_repulsion_fn\.(r_max|cutoff\.p|cutoff\.r_max)"
-    r"|interactions\.\d+\.equivariant_nonlin\.mul\.(output_mask|weight)"
+    # e3nn Gate leftovers, also in the readouts of MACE-Polar foundation models
+    r"|.+\.equivariant_nonlin\.mul\.(output_mask|weight)"
 )
 
 
