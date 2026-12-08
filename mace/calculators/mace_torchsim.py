@@ -8,7 +8,11 @@ from typing import Any, Callable, Dict, Optional, Union
 
 import torch
 
-from mace.data.padding_tools import fake_atom_positions
+from mace.data.padding_tools import (
+    ATOM_LEVEL_OUTPUTS,
+    GRAPH_LEVEL_OUTPUTS,
+    fake_atom_positions,
+)
 from mace.modules.extensions import PolarMACE
 from mace.tools import atomic_numbers_to_indices, torch_tools, utils
 
@@ -57,7 +61,7 @@ class MaceTorchSimModel(ModelInterface):
         self,
         model: Union[str, Path, torch.nn.Module],
         device: Optional[torch.device] = None,
-        dtype: torch.dtype = torch.float64,
+        dtype: Optional[torch.dtype] = torch.float64,
         neighbor_list_fn: Optional[Callable] = None,
         compute_forces: bool = True,
         compute_stress: bool = True,
@@ -374,7 +378,10 @@ class MaceTorchSimModel(ModelInterface):
         dt = self._dtype
         cell_scale = self.r_max * 2.0
 
-        self._buf_positions = torch.zeros(A, 3, device=dev, dtype=dt)
+        # padding atoms take rows n_real_atoms: of these, cell_scale apart
+        self._buf_positions = fake_atom_positions(
+            A, cell_scale, like=torch.empty(0, device=dev, dtype=dt)
+        )
         self._buf_node_attrs = torch.zeros(A, self._n_elements, device=dev, dtype=dt)
         self._buf_node_attrs[:, 0] = 1.0
         self._buf_batch = torch.zeros(A, dtype=torch.long, device=dev)
@@ -429,9 +436,9 @@ class MaceTorchSimModel(ModelInterface):
         self._buf_head.fill_(self._head_index)
         self._buf_head[:n_real_systems] = data_dict["head"]
 
-        positions = data_dict["positions"]
-        pad_pos = fake_atom_positions(A - n_real_atoms, cell_scale, like=positions)
-        padded_positions = torch.cat([positions, pad_pos])
+        padded_positions = torch.cat(
+            [data_dict["positions"], self._buf_positions[n_real_atoms:]]
+        )
 
         padded: Dict[str, torch.Tensor] = {
             "positions": padded_positions,
@@ -716,38 +723,14 @@ class MaceTorchSimModel(ModelInterface):
             results["stress"] = s.clone() if self._use_cudagraphs else s
 
         if self._is_polar:
-            per_system_keys = {
-                "dipole",
-                "electrostatic_energy",
-                "electron_energy",
-                "interaction_energy",
-                "total_charge",
-                "fermi_level",
-                "external_field",
-                "polarizability",
-                "polarizability_sh",
-                "displacement",
-                "virials",
-            }
-            per_atom_keys = {
-                "charges",
-                "charges_history",
-                "density_coefficients",
-                "fukui_functions",
-                "node_feats",
-                "spin_density",
-                "spin_charge_density",
-                "spins",
-                "node_energy",
-            }
             for key, val in out.items():
                 if key in ("energy", "forces", "stress") or not isinstance(
                     val, torch.Tensor
                 ):
                     continue
-                if key in per_system_keys:
+                if key in GRAPH_LEVEL_OUTPUTS:
                     v = val[:n_systems].detach()
-                elif key in per_atom_keys:
+                elif key in ATOM_LEVEL_OUTPUTS:
                     v = val[:n_real_atoms].detach()
                 else:
                     v = val.detach()

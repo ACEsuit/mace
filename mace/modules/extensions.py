@@ -367,17 +367,14 @@ class MACELES(ScaleShiftMACE):
         # Setting LES cell input to zero when boundary conditions are not periodic
         pbc_tensor = data["pbc"].to(device=data["cell"].device)
         no_pbc_mask_cfg = ~pbc_tensor.any(dim=-1)
-        no_pbc_mask_rows = no_pbc_mask_cfg.repeat_interleave(3)
-        cell_les = cell.reshape(-1, 3).masked_fill(no_pbc_mask_rows[:, None], 0.0)
+        cell_les = cell.reshape(-1, 3, 3).masked_fill(
+            no_pbc_mask_cfg[:, None, None], 0.0
+        )
         if displacement is not None:
             symmetric_displacement = 0.5 * (
                 displacement + displacement.transpose(-1, -2)
             )
-            cell_les_view = cell_les.view(-1, 3, 3)
-            cell_les_view = cell_les_view + torch.matmul(
-                cell_les_view, symmetric_displacement
-            )
-            cell_les = cell_les_view.view_as(cell_les)
+            cell_les = cell_les + cell_les @ symmetric_displacement
 
         # Atomic energies
         node_e0 = self.atomic_energies_fn(data["node_attrs"])[
@@ -640,7 +637,7 @@ class MACELES(ScaleShiftMACE):
             latent_alphas=les_alpha,
             latent_kappas=les_kappa,
             positions=les_positions,
-            cell=cell_les.view(-1, 3, 3),
+            cell=cell_les,
             batch=data["batch"],
             compute_energy=True,
             compute_bec=(compute_bec or self.compute_bec),

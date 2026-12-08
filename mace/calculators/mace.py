@@ -11,7 +11,7 @@ import logging
 import os
 from glob import glob
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import torch
@@ -21,6 +21,7 @@ from e3nn import o3
 from scipy.sparse.linalg import LinearOperator
 
 from mace import data as mace_data
+from mace.data.padding_tools import ATOM_LEVEL_OUTPUTS, GRAPH_LEVEL_OUTPUTS
 from mace.modules.models import ScaleShiftMACE
 from mace.modules.utils import extract_invariant
 from mace.tools import torch_geometric, torch_tools, utils
@@ -291,7 +292,7 @@ class MACECalculator(Calculator):
                     "polarizability_sh",
                 ]
             )
-        if getattr(self, "compute_bec", False):
+        if self.compute_bec:
             self.implemented_properties.append("bec")
 
         if model_paths is not None:
@@ -516,49 +517,13 @@ class MACECalculator(Calculator):
         out: Dict[str, Union[torch.Tensor, None]], num_real_atoms: int
     ) -> Dict[str, Union[torch.Tensor, None]]:
         """Strip padding from model outputs, keeping only real-atom results."""
-        graph_level_keys = {
-            "energy",
-            "stress",
-            "virials",
-            "dipole",
-            "polarizability",
-            "polarizability_sh",
-            "displacement",
-            "contributions",
-            # PolarMACE energy terms
-            "interaction_energy",
-            "electrostatic_energy",
-            "electron_energy",
-        }
-        atom_level_keys = {
-            "node_energy",
-            "forces",
-            "charges",
-            "atomic_stresses",
-            "atomic_virials",
-            "atomic_dipoles",
-            "node_feats",
-            "fukui_functions",
-            "spins",
-            "density_coefficients",
-            "spin_charge_density",
-            # LES outputs are per-atom too. BEC, latent_alphas and
-            # latent_kappas are the three that reach self.results; the rest
-            # are listed so a future consumer does not inherit padded rows.
-            "BEC",
-            "latent_alphas",
-            "latent_kappas",
-            "latent_charges",
-            "latent_dipoles",
-            "latent_quads",
-        }
         sliced: Dict[str, Union[torch.Tensor, None]] = {}
         for key, value in out.items():
             if value is None or not torch.is_tensor(value):
                 sliced[key] = value
-            elif key in graph_level_keys and value.ndim > 0:
+            elif key in GRAPH_LEVEL_OUTPUTS and value.ndim > 0:
                 sliced[key] = value[0]
-            elif key in atom_level_keys:
+            elif key in ATOM_LEVEL_OUTPUTS:
                 sliced[key] = value[:num_real_atoms]
             else:
                 sliced[key] = value
@@ -727,15 +692,32 @@ class MACECalculator(Calculator):
             )
         return data
 
-    def _forward_each(self, atoms, **model_kwargs) -> List[Dict[str, Any]]:
-        """Every model's outputs on ``atoms``, each fed its inputs as calculate().
-        Grad is enabled, so the getters work under no_grad or inference mode."""
+    def _forward_each(
+        self, atoms, **model_kwargs
+    ) -> Tuple[torch.Tensor, List[Dict[str, Any]]]:
+        """The batch positions, which require grad, and every model's outputs on
+        ``atoms``, each fed its inputs as calculate(). Grad is enabled, so the
+        getters work under no_grad or inference mode."""
         with torch_tools.default_dtype(self.default_dtype), torch.inference_mode(False):
             batch = self._atoms_to_batch(atoms)
-            return [
+            positions = batch["positions"].requires_grad_(True)
+            return positions, [
                 model(self._model_inputs(model, batch), **model_kwargs)
                 for model in self.models
             ]
+
+    def _hessian_atoms(self, atoms):
+        """``atoms`` (or the calculator's), refusing models without a Hessian."""
+        if atoms is None and self.atoms is None:
+            raise ValueError("atoms not set")
+        if self.model_type not in ["MACE", "PolarMACE"]:
+            raise NotImplementedError("Only implemented for MACE/PolarMACE models")
+        if self.compute_bec and self.external_field is not None:
+            raise NotImplementedError(
+                "The Born effective charge force correction under an external "
+                "field is not an energy gradient, so it has no Hessian"
+            )
+        return self.atoms if atoms is None else atoms
 
     def set_electrostatic_pbcs(self, pbc_handling: str) -> None:
         """Set every Polar model's evaluator and invalidate cached ASE results.
@@ -822,7 +804,7 @@ class MACECalculator(Calculator):
                 "compute_edge_forces": self.compute_atomic_stresses,
                 "compute_atomic_stresses": self.compute_atomic_stresses,
             }
-            if getattr(self, "compute_bec", False):
+            if self.compute_bec:
                 model_kwargs["compute_bec"] = True
             if self.forwards_energy_accumulation:
                 model_kwargs["energy_accumulation_dtype"] = (
@@ -954,11 +936,11 @@ class MACECalculator(Calculator):
             self.results["LES_kappas"] = (
                 torch.mean(ret_tensors["latent_kappas"], dim=0).cpu().numpy()
             )
-        if getattr(self, "compute_bec", False) and "BEC" in ret_tensors:
+        if self.compute_bec and "BEC" in ret_tensors:
             self.results["bec"] = torch.mean(ret_tensors["BEC"], dim=0).cpu().numpy()
         if (
             self.external_field is not None
-            and getattr(self, "compute_bec", False)
+            and self.compute_bec
             and "bec" in self.results
         ):
             bec_output = self.results["bec"]  # [N_atoms, 2, 3, 3] or [N_atoms, 3, 3]
@@ -1016,7 +998,7 @@ class MACECalculator(Calculator):
             raise NotImplementedError(
                 "Only implemented for DipoleMACE or DipolePolarizabilityMACE models"
             )
-        outputs = self._forward_each(
+        _, outputs = self._forward_each(
             atoms, compute_dielectric_derivatives=True, training=self.use_compile
         )
         num_atoms = len(atoms)  # [component, atom, direction], minus padding
@@ -1037,14 +1019,8 @@ class MACECalculator(Calculator):
         return dipole_derivatives
 
     def get_hessian(self, atoms=None):
-        if atoms is None and self.atoms is None:
-            raise ValueError("atoms not set")
-        if atoms is None:
-            atoms = self.atoms
-        if self.model_type not in ["MACE", "PolarMACE"]:
-            raise NotImplementedError("Only implemented for MACE/PolarMACE models")
-        self._refuse_bec_field_hessian()
-        outputs = self._forward_each(
+        atoms = self._hessian_atoms(atoms)
+        _, outputs = self._forward_each(
             atoms, compute_hessian=True, compute_stress=False, training=self.use_compile
         )
         unit_conv = self.energy_units_to_eV / self.length_units_to_A**2
@@ -1066,25 +1042,15 @@ class MACECalculator(Calculator):
         force graph of ``atoms`` at call time alive, so later changes to
         ``atoms`` do not reach it.
         """
-        if atoms is None and self.atoms is None:
-            raise ValueError("atoms not set")
-        if atoms is None:
-            atoms = self.atoms
-        if self.model_type not in ["MACE", "PolarMACE"] or self.use_compile:
-            raise NotImplementedError(
-                "Only implemented for uncompiled MACE/PolarMACE models"
-            )
-        self._refuse_bec_field_hessian()
+        atoms = self._hessian_atoms(atoms)
+        if self.use_compile:
+            raise NotImplementedError("Not implemented for compiled models")
         num_atoms = len(atoms)
-        with torch.inference_mode(False):  # also enables grad
-            batch = self._atoms_to_batch(atoms)
-            positions = batch["positions"].requires_grad_(True)
-            forces = 0
-            for model in self.models:
-                data = self._model_inputs(model, batch)
-                with torch_tools.default_dtype(self.default_dtype):
-                    out = model(data, training=True, compute_stress=False)
-                forces = forces + out["forces"][:num_atoms]
+        positions, outputs = self._forward_each(
+            atoms, training=True, compute_stress=False
+        )
+        with torch.inference_mode(False):  # also enables grad, for the graph
+            forces = sum(out["forces"][:num_atoms] for out in outputs)
         unit_conv = (
             self.energy_units_to_eV / self.length_units_to_A**2 / self.num_models
         )
@@ -1105,13 +1071,6 @@ class MACECalculator(Calculator):
         shape = (3 * num_atoms, 3 * num_atoms)
         dtype = np.dtype(self.default_dtype)
         return LinearOperator(shape, matvec=matvec, rmatvec=matvec, dtype=dtype)
-
-    def _refuse_bec_field_hessian(self) -> None:
-        if self.compute_bec and self.external_field is not None:
-            raise NotImplementedError(
-                "The Born effective charge force correction under an external "
-                "field is not an energy gradient, so it has no Hessian"
-            )
 
     def get_polarizability(self, atoms=None, method: str = "dipole"):
         """Polarizability tensor alpha_ij = d(dipole_i)/d(field_j), shape (3, 3),
@@ -1141,7 +1100,7 @@ class MACECalculator(Calculator):
                 "dipole is not well defined under periodic boundary conditions "
                 f"(got pbc={tuple(bool(flag) for flag in atoms.pbc)})"
             )
-        outputs = self._forward_each(
+        _, outputs = self._forward_each(
             atoms,
             compute_polarizability=True,
             polarizability_method=method,
@@ -1174,7 +1133,7 @@ class MACECalculator(Calculator):
         if num_layers == -1:
             num_layers = num_interactions
         descriptors = [
-            out["node_feats"][: len(atoms)] for out in self._forward_each(atoms)
+            out["node_feats"][: len(atoms)] for out in self._forward_each(atoms)[1]
         ]
 
         irreps_out = o3.Irreps(str(self.models[0].products[0].linear.irreps_out))

@@ -25,6 +25,55 @@ def fake_atom_positions(
     return positions
 
 
+# Model outputs with one row per graph or per atom, the rows from which
+# consumers strip those of padding graphs and atoms; others pass through
+GRAPH_LEVEL_OUTPUTS = frozenset(
+    {
+        "energy",
+        "stress",
+        "virials",
+        "dipole",
+        "polarizability",
+        "polarizability_sh",
+        "displacement",
+        "contributions",
+        # PolarMACE energy terms and per-structure inputs
+        "interaction_energy",
+        "electrostatic_energy",
+        "electron_energy",
+        "total_charge",
+        "fermi_level",
+        "external_field",
+    }
+)
+ATOM_LEVEL_OUTPUTS = frozenset(
+    {
+        "node_energy",
+        "forces",
+        "charges",
+        "charges_history",
+        "atomic_stresses",
+        "atomic_virials",
+        "atomic_dipoles",
+        "node_feats",
+        "fukui_functions",
+        "spins",
+        "spin_density",
+        "density_coefficients",
+        "spin_charge_density",
+        # LES outputs. BEC, latent_alphas and latent_kappas are the three that
+        # reach MACECalculator.results; the rest are listed so a future
+        # consumer does not inherit padded rows.
+        "BEC",
+        "latent_alphas",
+        "latent_kappas",
+        "latent_charges",
+        "latent_dipoles",
+        "latent_quads",
+    }
+)
+
+
 # Graph-level keys whose leading axis can equal a graph's atom or edge count:
 # rcell (3, 3) for 3 atoms, external_field (1, 3) for one atom
 _GRAPH_LEVEL_TENSOR_KEYS = {
@@ -62,7 +111,7 @@ def build_fake_padding_graph(
     node_attrs = _zeros_with_size0(fake_graph["node_attrs"], num_atoms)
     node_attrs[:, 0] = 1.0
     fake_graph["node_attrs"] = node_attrs
-    for key in ("positions", "forces", "charges"):
+    for key in ("forces", "charges"):
         if (
             key in fake_graph
             and torch.is_tensor(fake_graph[key])

@@ -1078,13 +1078,8 @@ def test_polar_calculator_field_is_the_atoms_info_field(padding):
         )
     by_calculator, by_info = results
     assert by_calculator.keys() == by_info.keys()
-    # Measured identical; 4 eps * max|value| allows the 1 ulp first-evaluation
-    # differences MACELES shows
     for key, value in by_calculator.items():
-        atol = 4 * np.finfo(float).eps * np.abs(value).max()
-        np.testing.assert_allclose(
-            value, by_info[key], rtol=0, atol=atol, err_msg=key
-        )
+        np.testing.assert_array_equal(value, by_info[key], err_msg=key)
     hessian = by_calculator["hessian"].reshape(by_calculator["operator"].shape)
     atol = 1e3 * np.finfo(float).eps * np.abs(hessian).max()  # measured 6 eps
     np.testing.assert_allclose(by_calculator["operator"], hessian, rtol=0, atol=atol)
