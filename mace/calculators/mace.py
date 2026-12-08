@@ -663,6 +663,7 @@ class MACECalculator(Calculator):
                     num_atoms=pad_atoms,
                     num_edges=pad_edges,
                     r_max=self.r_max,
+                    atom_level_keys=self.arrays_keys,
                 )
             )
 

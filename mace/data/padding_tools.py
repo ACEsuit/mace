@@ -1,3 +1,5 @@
+from typing import Iterable
+
 import torch
 
 from mace.tools import torch_geometric
@@ -74,32 +76,37 @@ ATOM_LEVEL_OUTPUTS = frozenset(
 )
 
 
-# Graph-level keys whose leading axis can equal a graph's atom or edge count:
-# rcell (3, 3) for 3 atoms, external_field (1, 3) for one atom
-_GRAPH_LEVEL_TENSOR_KEYS = {
-    "cell",
-    "rcell",
-    "external_field",
-    "pbc",
-    "stress",
-    "virials",
-    "dipole",
-    "polarizability",
-    "polarizability_sh",
-    "polarizability_weight",
-    "dipole_weight",
-}
+# AtomicData's per-atom inputs; edge_index, shifts and unit_shifts are its
+# per-edge ones, and every other input is per graph
+ATOM_LEVEL_INPUTS = frozenset(
+    {
+        "positions",
+        "node_attrs",
+        "atomic_numbers",
+        "forces",
+        "charges",
+        "magmom",
+        "magforces",
+        "density_coefficients",
+    }
+)
 
 
 def build_fake_padding_graph(
-    reference_graph, num_atoms: int, num_edges: int, r_max: float
+    reference_graph,
+    num_atoms: int,
+    num_edges: int,
+    r_max: float,
+    atom_level_keys: Iterable[str] = (),
 ):
-    """Build a fake graph used to pad a batch to fixed atom/edge counts."""
+    """Build a fake graph used to pad a batch to fixed atom/edge counts.
+
+    Per-atom inputs (ATOM_LEVEL_INPUTS and ``atom_level_keys``, the
+    atoms.arrays properties the graph was built from) get one zero row per
+    fake atom; per-graph inputs keep the reference graph's values.
+    """
     if num_atoms <= 0:
         raise ValueError("Padding graph requires at least one fake atom.")
-
-    real_num_atoms = int(reference_graph["node_attrs"].shape[0])
-    real_num_edges = int(reference_graph["edge_index"].shape[1])
 
     fake_graph = torch_geometric.data.Data.from_dict(
         {
@@ -108,42 +115,11 @@ def build_fake_padding_graph(
         }
     )
 
-    node_attrs = _zeros_with_size0(fake_graph["node_attrs"], num_atoms)
-    node_attrs[:, 0] = 1.0
-    fake_graph["node_attrs"] = node_attrs
-    for key in ("forces", "charges"):
-        if (
-            key in fake_graph
-            and torch.is_tensor(fake_graph[key])
-            and fake_graph[key].dim() > 0
-        ):
-            fake_graph[key] = _zeros_with_size0(fake_graph[key], num_atoms)
-
-    # Pad other per-node / per-edge tensor fields generically so new AtomicData keys
-    # usually don't require changing this helper.
+    atom_level = ATOM_LEVEL_INPUTS.union(atom_level_keys)
     for key, value in fake_graph.to_dict().items():
-        if (
-            key
-            in {
-                "edge_index",
-                "node_attrs",
-                "positions",
-                "forces",
-                "charges",
-                "shifts",
-                "unit_shifts",
-            }
-            or key in _GRAPH_LEVEL_TENSOR_KEYS
-            or not torch.is_tensor(value)
-            or value.dim() == 0
-        ):
-            continue
-        if value.shape[0] == real_num_edges and (
-            value.shape[0] != real_num_atoms or "edge" in key
-        ):
-            fake_graph[key] = _zeros_with_size0(value, num_edges)
-        elif value.shape[0] == real_num_atoms:
+        if key in atom_level and torch.is_tensor(value) and value.dim() > 0:
             fake_graph[key] = _zeros_with_size0(value, num_atoms)
+    fake_graph["node_attrs"][:, 0] = 1.0
 
     # Self-loop edges on the last fake atom.  Combined with shifts at
     # 2*r_max the edge length is always >= r_max so PolynomialCutoff
