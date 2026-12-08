@@ -75,7 +75,7 @@ from mace.tools.scripts_utils import (
     setup_wandb,
 )
 from mace.tools.tables_utils import create_error_table
-from mace.tools.utils import AtomicNumberTable
+from mace.tools.utils import AtomicNumberTable, run_on_root_rank
 
 
 def main() -> None:
@@ -175,7 +175,7 @@ def run(args) -> None:
             "MDP fine-tuning mode: loss=dipole_polar, multiheads_finetuning disabled"
         )
 
-    if args.foundation_model is not None:
+    def load_foundation_model() -> torch.nn.Module:
         if args.foundation_model in polar_model_names:
             logging.info(
                 f"Using Polar foundation model {args.foundation_model} as initial checkpoint."
@@ -223,6 +223,13 @@ def run(args) -> None:
             logging.info(
                 f"Using foundation model {args.foundation_model} as initial checkpoint."
             )
+        return model_foundation
+
+    if args.foundation_model is not None:
+        # Rank 0 downloads an uncached model first, the others then load it from the cache
+        model_foundation = run_on_root_rank(load_foundation_model)
+        if model_foundation is None:
+            model_foundation = load_foundation_model()
         args.r_max = model_foundation.r_max.item()
         inherited_magnetic_args = inherit_magnetic_hyperparameters_from_foundation(
             args, model_foundation
@@ -1007,7 +1014,8 @@ def run(args) -> None:
                           max_iter=20,
                           line_search_fn="strong_wolfe")
 
-    if args.wandb:
+    log_wandb = args.wandb and rank == 0
+    if log_wandb:
         setup_wandb(args)
     if args.distributed:
         # device_ids is only valid for single-device accelerator modules;
@@ -1075,7 +1083,7 @@ def run(args) -> None:
         ema=ema,
         max_grad_norm=args.clip_grad,
         log_errors=args.error_table,
-        log_wandb=args.wandb,
+        log_wandb=log_wandb,
         distributed=args.distributed,
         distributed_model=distributed_model,
         plotter=plotter,
@@ -1279,7 +1287,7 @@ def run(args) -> None:
             model=model_to_evaluate,
             loss_fn=loss_fn,
             output_args=output_args,
-            log_wandb=args.wandb,
+            log_wandb=log_wandb,
             device=device,
             distributed=args.distributed,
             skip_heads=skip_heads,
@@ -1293,7 +1301,7 @@ def run(args) -> None:
                 model=model_to_evaluate,
                 loss_fn=loss_fn,
                 output_args=output_args,
-                log_wandb=args.wandb,
+                log_wandb=log_wandb,
                 device=device,
                 distributed=args.distributed,
             )

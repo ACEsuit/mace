@@ -1,6 +1,7 @@
 import os
 import urllib.parse
 import urllib.request
+import uuid
 import warnings
 from pathlib import Path
 from typing import Any, Literal, Optional, Union, overload
@@ -59,7 +60,8 @@ def _urlretrieve_with_timeout(url, filename, timeout=_DOWNLOAD_TIMEOUT):
     interrupted downloads never leave a truncated file at *filename* (which
     would later make ``torch.load`` fail with a confusing zip-archive error).
     """
-    tmp = filename + ".part"
+    # Unique per call, so concurrent downloads never share it; mkstemp would set 0600
+    tmp = f"{filename}.{uuid.uuid4().hex}.part"
     success = False
     try:
         with urllib.request.urlopen(
@@ -71,6 +73,7 @@ def _urlretrieve_with_timeout(url, filename, timeout=_DOWNLOAD_TIMEOUT):
                 raise RuntimeError(f"Model download failed, please check the URL {url}")
             total = int(response.headers.get("Content-Length", 0))
             downloaded = 0
+            printed_pct = -1  # print per whole percent, not per block
             block_size = 256 * 1024  # 256 KB
             with open(tmp, "wb") as out:
                 while True:
@@ -79,8 +82,9 @@ def _urlretrieve_with_timeout(url, filename, timeout=_DOWNLOAD_TIMEOUT):
                         break
                     out.write(block)
                     downloaded += len(block)
-                    if total > 0:
+                    if total > 0 and int(downloaded * 100 / total) > printed_pct:
                         pct = min(100, downloaded * 100 / total)
+                        printed_pct = int(pct)
                         print(
                             f"\rDownloading: {pct:.1f}% "
                             f"({downloaded / 1024 / 1024:.1f} MB / "

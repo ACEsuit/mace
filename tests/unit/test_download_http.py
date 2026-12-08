@@ -48,7 +48,7 @@ def test_html_is_rejected_before_reading_or_replacing_checkpoint(
     urlopen.assert_called_once_with(url, timeout=fm._DOWNLOAD_TIMEOUT)
     response.read.assert_not_called()
     assert response.closed
-    assert not destination.with_suffix(".model.part").exists()
+    assert list(tmp_path.iterdir()) == ([destination] if existing else [])
     if existing:
         assert destination.read_bytes() == b"existing checkpoint"
     else:
@@ -86,7 +86,7 @@ def test_loader_retries_html_then_reuses_successful_cache(
     saved = Path(calculator.call_args.kwargs["model_paths"])
     assert saved.parent == tmp_path
     assert saved.read_bytes() == b"checkpoint bytes"
-    assert not Path(str(saved) + ".part").exists()
+    assert list(tmp_path.iterdir()) == [saved]
     assert urlopen.call_count == 2
 
     loader(device="cpu", **kwargs)
@@ -112,12 +112,22 @@ def test_binary_download_preserves_bytes_headers_timeout_and_progress(
     assert path == str(destination)
     assert info is response.headers
     assert destination.read_bytes() == body
-    assert not Path(str(destination) + ".part").exists()
+    assert list(tmp_path.iterdir()) == [destination]
     assert response.closed
     urlopen.assert_called_once_with(
         "https://raw.githubusercontent.com/example/models/main/model.model", timeout=17
     )
     assert "Downloading: 100.0%" in capsys.readouterr().out
+
+
+def test_progress_is_printed_once_per_whole_percent(tmp_path, monkeypatch, capsys):
+    """A multi-GB download prints about a hundred progress updates, not one per block."""
+    body = bytes(64 * 1024 * 1024)  # 256 blocks of 256 KB
+    monkeypatch.setattr(fm.urllib.request, "urlopen", Mock(return_value=Response(body)))
+
+    fm._urlretrieve_with_timeout("https://example.test/m", str(tmp_path / "m"))
+
+    assert capsys.readouterr().out.count("Downloading:") == 101  # 0% to 100%
 
 
 def test_interrupted_binary_download_is_cleaned_up_and_can_retry(tmp_path, monkeypatch):
@@ -139,5 +149,24 @@ def test_interrupted_binary_download_is_cleaned_up_and_can_retry(tmp_path, monke
     assert interrupted.closed
     fm._urlretrieve_with_timeout(url, str(destination))
     assert destination.read_bytes() == b"complete checkpoint"
-    assert not Path(str(destination) + ".part").exists()
+    assert list(tmp_path.iterdir()) == [destination]
     assert urlopen.call_count == 2
+
+
+def test_overlapping_downloads_of_one_file_both_succeed(tmp_path, monkeypatch):
+    """Downloads of one file, e.g. by several ranks, must not share a temporary file."""
+    destination = str(tmp_path / "model.model")
+
+    class Outer(Response):
+        def read(self, size=-1):
+            if self.tell() == 0:  # another download runs while this one is open
+                fm._urlretrieve_with_timeout("https://example.test/m", destination)
+            return super().read(size)
+
+    urlopen = Mock(side_effect=[Outer(b"outer"), Response(b"inner")])
+    monkeypatch.setattr(fm.urllib.request, "urlopen", urlopen)
+
+    fm._urlretrieve_with_timeout("https://example.test/m", destination)
+
+    assert list(tmp_path.iterdir()) == [Path(destination)]
+    assert Path(destination).read_bytes() == b"outer"

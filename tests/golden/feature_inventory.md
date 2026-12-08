@@ -171,7 +171,7 @@ Group default: KEEP as the `runtime` / `output` config sections. The four `*_dir
 | `train.device` | `--device` | `mace/tools/arg_parser.py:65` | KEEP | `tests/workflows/test_cli_contracts.py::test_select_head_honours_output_file_and_target_device` |
 | `train.default_dtype` | `--default_dtype` | `mace/tools/arg_parser.py:72` | MERGE — `PrecisionConfig` | `tests/workflows/test_cli_contracts.py::test_eval_at_float32_reproduces_float64_within_the_fp32_row` + `tests/golden/test_harness.py::test_tolerance_table_rows` |
 | `train.distributed` | `--distributed` | `mace/tools/arg_parser.py:79` | KEEP | `tests/workflows/test_distributed.py` |
-| `train.launcher` | `--launcher` | `mace/tools/arg_parser.py:85` | KEEP | `tests/workflows/test_distributed.py` |
+| `train.launcher` | `--launcher` | `mace/tools/arg_parser.py:85` | KEEP | `tests/workflows/test_distributed.py` + `tests/unit/test_tools.py::test_the_none_launcher_cannot_start_a_distributed_run` (`none` is refused with `--distributed`) |
 | `train.log_level` | `--log_level` | `mace/tools/arg_parser.py:90` | KEEP | `tests/unit/test_logging_setup.py` |
 | `train.plot` | `--plot` | `mace/tools/arg_parser.py:93` | KEEP | `tests/workflows/test_training_plots.py::test_a_default_run_draws_a_plot` + `tests/workflows/test_training_plots.py::test_turning_it_off_draws_nothing` |
 | `train.plot_frequency` | `--plot_frequency` | `mace/tools/arg_parser.py:100` | KEEP | `tests/workflows/test_training_plots.py::test_a_periodic_frequency_also_ends_with_a_plot` |
