@@ -101,7 +101,7 @@ def configure_model(
 
         if args.foundation_model_elements:
             foundation_z_table = AtomicNumberTable(
-                [int(z) for z in model_foundation.atomic_numbers]
+                sorted(int(z) for z in model_foundation.atomic_numbers)
             )
             model_config_foundation["atomic_numbers"] = foundation_z_table.zs
             model_config_foundation["num_elements"] = len(foundation_z_table)
