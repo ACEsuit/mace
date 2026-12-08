@@ -1209,9 +1209,9 @@ def run(args) -> None:
         if stage_missing[0]:
             stage = "stage-two" if swa_eval else "stage-one"
             raise RuntimeError(
-                f"No {stage} checkpoint in {args.checkpoints_dir} to evaluate. "
-                "Checkpoints are saved on validation epochs (every --eval_interval) "
-                "only, so the stage needs at least one."
+                f"No {stage} checkpoint in {args.checkpoints_dir} to evaluate: the "
+                "stage trained no epoch, as when a finished run is resumed with stage "
+                "two starting after its last epoch."
             )
         model.to(device)
         if args.distributed:

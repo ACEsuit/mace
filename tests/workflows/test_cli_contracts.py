@@ -319,6 +319,17 @@ def test_restart_latest_trains_from_scratch_only_without_a_checkpoint(
     assert ("training starts from scratch" in printed) == (damage == "missing")
 
 
+@pytest.mark.timeout(900)
+def test_a_stage_two_between_validation_epochs_still_saves_its_model(tmp_path, regression_set):
+    """Stage two holding no multiple of --eval_interval validates its last epoch, so its model is saved."""
+    run_mace_train(
+        base_training_params(
+            tmp_path, regression_set, max_num_epochs=4, start_swa=3, eval_interval=2, save_all_checkpoints=None
+        )
+    )
+    assert (tmp_path / "contract_stagetwo.model").exists()
+
+
 def test_final_evaluation_needs_a_checkpoint_of_each_stage(tmp_path, regression_set):
     """A stage without a checkpoint fails instead of saving whatever weights the model last held as that stage."""
     first = base_training_params(tmp_path, regression_set, max_num_epochs=2, save_all_checkpoints=None)
