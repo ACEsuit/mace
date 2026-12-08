@@ -7,7 +7,7 @@
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import ase.data
 import ase.io
@@ -15,6 +15,7 @@ import h5py
 import numpy as np
 
 from mace.tools import AtomicNumberTable, DefaultKeys
+from mace.tools.utils import is_root_rank
 
 Positions = np.ndarray  # [..., 3]
 Cell = np.ndarray  # [3,3]
@@ -23,11 +24,36 @@ Pbc = tuple  # (3,)
 DEFAULT_CONFIG_TYPE = "Default"
 DEFAULT_CONFIG_TYPE_WEIGHTS = {DEFAULT_CONFIG_TYPE: 1.0}
 
+# Per-structure model inputs with a key flag (--total_charge_key, ...). Every
+# entry point reads them from DefaultKeys unless told otherwise, also when an
+# embedding feature of the same name consumes them, unless its spec sets a key.
+GRAPH_INPUT_KEYS = {
+    name: DefaultKeys[name.upper()].value
+    for name in ("total_charge", "total_spin", "elec_temp", "external_field")
+}
+
+# The spellings structure files use for charge and spin, with the value a
+# structure gets without one. Reading one spelling (or a key a typo left
+# absent) while another holds a different value would silently score e.g. a
+# cation as a neutral molecule.
+_GRAPH_INPUT_SPELLINGS = {
+    "total_charge": ((DefaultKeys.TOTAL_CHARGE.value, "total_charge"), 0.0),
+    "total_spin": ((DefaultKeys.TOTAL_SPIN.value, "total_spin"), 1.0),
+}
+
 
 @dataclass
 class KeySpecification:
     info_keys: Dict[str, str] = field(default_factory=dict)
     arrays_keys: Dict[str, str] = field(default_factory=dict)
+    # properties every structure must carry: the embedding features other than
+    # the per-structure inputs, which default (total_charge to 0, ...)
+    required_keys: Set[str] = field(default_factory=set)
+    # the inputs whose other spelling config_from_atoms checks: both, unless the
+    # consumer is a known model that reads only some
+    checked_inputs: Set[str] = field(
+        default_factory=lambda: set(_GRAPH_INPUT_SPELLINGS)
+    )
 
     def update(
         self,
@@ -60,6 +86,7 @@ def update_keyspec_from_kwargs(
         "total_charge_key",
         "polarizability_key",
         "total_spin_key",
+        "external_field_key",
     ]
     arrays = ["forces_key", "charges_key", "magmom_key", "magforces_key"]
     info_keys = {}
@@ -74,6 +101,12 @@ def update_keyspec_from_kwargs(
     # automagically add properties for embeddings
     if keydict.get("embedding_specs") is not None:
         for embed_name, embed_spec in keydict["embedding_specs"].items():
+            # a built-in input without an explicit spec key keeps the key its
+            # flag or the defaults give it, not the feature name
+            if embed_name in GRAPH_INPUT_KEYS and "key" not in embed_spec:
+                if embed_name not in info_keys and embed_name not in keyspec.info_keys:
+                    info_keys[embed_name] = GRAPH_INPUT_KEYS[embed_name]
+                continue
             key = embed_spec.get("key", embed_name)
             if embed_spec["per"] == "atom":
                 arrays_keys[embed_name] = key
@@ -83,9 +116,31 @@ def update_keyspec_from_kwargs(
                 raise ValueError(
                     f"Unsupported embedding_specs per {embed_spec['per']} for {embed_name}"
                 )
+            if embed_name not in GRAPH_INPUT_KEYS:
+                keyspec.required_keys.add(embed_name)
 
     keyspec.update(info_keys=info_keys, arrays_keys=arrays_keys)
     return keyspec
+
+
+def model_key_specification(
+    model: Any, keydict: Optional[Dict[str, Any]] = None
+) -> KeySpecification:
+    """The keys to read for ``model``, built as training builds them: the
+    default keys of the per-structure inputs, then the ``--*_key`` style
+    entries of ``keydict``, then the model's embedding features. Only the
+    inputs the model reads are checked against their other spelling."""
+    embedding_specs = getattr(model, "embedding_specs", None) or {}
+    defaults = {f"{name}_key": key for name, key in GRAPH_INPUT_KEYS.items()}
+    key_specification = update_keyspec_from_kwargs(
+        KeySpecification(),
+        {**defaults, **(keydict or {}), "embedding_specs": embedding_specs},
+    )
+    key_specification.checked_inputs = {
+        *embedding_specs,
+        *getattr(model, "graph_inputs", ()),
+    }
+    return key_specification
 
 
 @dataclass
@@ -132,9 +187,10 @@ def random_train_valid_split(
         if prefix is not None and len(prefix) > 0:
             filename = f"{prefix}_" + filename
         path = os.path.join(work_dir, filename)
-        with open(path, "w", encoding="utf-8") as f:
-            for index in indices[train_size:]:
-                f.write(f"{index}\n")
+        if is_root_rank():  # every rank computes the same indices
+            with open(path, "w", encoding="utf-8") as f:
+                for index in indices[train_size:]:
+                    f.write(f"{index}\n")
 
         logging.info(
             f"Using random {100 * valid_fraction:.0f}% of training set for validation with indices saved in: {path}"
@@ -203,6 +259,41 @@ def config_from_atoms(
         properties[name] = atoms.arrays.get(atoms_key, None)
         if not atoms_key in atoms.arrays:
             property_weights[name] = 0.0
+
+    for name, (spellings, default) in _GRAPH_INPUT_SPELLINGS.items():
+        atoms_key = key_specification.info_keys.get(name)
+        if atoms_key is None or name not in key_specification.checked_inputs:
+            continue
+        read = "absent, so" if properties[name] is None else "="
+        value = np.asarray(
+            default if properties[name] is None else properties[name], dtype=float
+        )
+        for other_key in spellings:
+            if other_key == atoms_key or atoms.info.get(other_key) is None:
+                continue
+            other = np.asarray(atoms.info[other_key], dtype=float)
+            # to float32 round-off, as tools storing charge in single precision write it
+            if np.allclose(other, value, rtol=1e-6, atol=0):
+                continue
+            raise ValueError(
+                f"Structure {atoms.get_chemical_formula()} has "
+                f"atoms.info[{other_key!r}] = {other.tolist()}, but {name} is read "
+                f"from atoms.info[{atoms_key!r}] ({read} {value.tolist()}). Read it "
+                f"with --{name}_key={other_key} (info_keys={{{name!r}: "
+                f"{other_key!r}}} for the ASE calculator), or make the two agree."
+            )
+
+    for name in sorted(key_specification.required_keys):
+        if properties[name] is None:
+            source = (
+                f"atoms.info[{key_specification.info_keys[name]!r}]"
+                if name in key_specification.info_keys
+                else f"atoms.arrays[{key_specification.arrays_keys[name]!r}]"
+            )
+            raise ValueError(
+                f"Structure {atoms.get_chemical_formula()} (config_type "
+                f"{config_type}) lacks embedding feature {name!r} ({source})"
+            )
 
     return Configuration(
         atomic_numbers=atomic_numbers,

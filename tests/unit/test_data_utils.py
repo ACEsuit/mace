@@ -8,9 +8,12 @@ on a hand-solvable linear system, test_config_types grouping, and
 random_train_valid_split. No network, no subprocesses.
 """
 
+from types import SimpleNamespace
+
 import ase.io
 import numpy as np
 import pytest
+import torch
 from ase.atoms import Atoms
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.constraints import FixAtoms
@@ -22,6 +25,7 @@ from mace.data.utils import (
     config_from_atoms,
     config_from_atoms_list,
     load_from_xyz,
+    model_key_specification,
     random_train_valid_split,
     update_keyspec_from_kwargs,
 )
@@ -97,6 +101,94 @@ def test_update_keyspec_from_kwargs_embedding_specs():
         update_keyspec_from_kwargs(
             KeySpecification(), {"embedding_specs": {"bad": {"per": "bond"}}}
         )
+    # a built-in input is read from its flag or default key, never its name,
+    # unless its spec names a key, as models saved by older releases may
+    specs = {
+        "total_charge": {"per": "graph"},
+        "total_spin": {"per": "graph"},
+        "elec_temp": {"per": "graph", "key": "T"},
+    }
+    keyspec = update_keyspec_from_kwargs(
+        KeySpecification(info_keys={"total_spin": "S"}),
+        {"total_charge_key": "q", "embedding_specs": specs},
+    )
+    assert keyspec.info_keys == {"total_charge": "q", "total_spin": "S", "elec_temp": "T"}
+
+
+@pytest.mark.parametrize(
+    "info, match",
+    [
+        ({}, None),
+        ({"charge": 1, "spin": 2}, None),
+        ({"total_charge": 0.0, "total_spin": 1}, None),  # the defaults: no conflict
+        ({"charge": 1, "total_charge": 1.0}, None),
+        ({"charge": np.float32(0.1), "total_charge": 0.1}, None),  # float32 round-off
+        ({"charge": np.array([1.0]), "total_charge": np.int64(1)}, None),
+        ({"total_charge": None}, None),
+        ({"total_charge": 1}, r"\['total_charge'\] = 1.0, but total_charge is read from atoms.info\['charge'\] \(absent, so 0.0\)"),
+        ({"spin": 1, "total_spin": 3}, r"\['total_spin'\] = 3.0, but total_spin is read from atoms.info\['spin'\] \(= 1.0\)"),
+    ],
+)
+def test_config_from_atoms_refuses_conflicting_charge_and_spin_spellings(info, match):
+    """A charge or spin under the other spelling raises unless it equals the value read."""
+    atoms = make_water()
+    atoms.info.update(info)
+    keyspec = KeySpecification.from_defaults()
+    if match is None:
+        properties = config_from_atoms(atoms, key_specification=keyspec).properties
+        assert properties["total_charge"] is info.get("charge")
+        assert properties["total_spin"] is info.get("spin")
+    else:
+        with pytest.raises(ValueError, match=match):
+            config_from_atoms(atoms, key_specification=keyspec)
+        # a model that does not read the input does not care which key holds it
+        keyspec.checked_inputs = set()
+        config_from_atoms(atoms, key_specification=keyspec)
+
+
+@pytest.mark.parametrize(
+    "model, checked, elec_temp_key",
+    [
+        (torch.nn.Module(), set(), "elec_temp"),
+        (SimpleNamespace(embedding_specs={"total_spin": {"per": "graph"}}), {"total_spin"}, "elec_temp"),
+        (SimpleNamespace(graph_inputs=("total_charge", "total_spin")), {"total_charge", "total_spin"}, "elec_temp"),
+        # a spec key wins over the flag's default, as in training
+        (SimpleNamespace(embedding_specs={"elec_temp": {"per": "graph", "key": "T"}}), {"elec_temp"}, "T"),
+    ],
+)
+def test_model_key_specification_reads_keys_as_training_does(model, checked, elec_temp_key):
+    """Flags override the default keys and spec keys override flags; spellings are only checked for inputs the model reads."""
+    keyspec = model_key_specification(model, {"total_charge_key": "Q", "elec_temp_key": "elec_temp"})
+    assert keyspec.checked_inputs == checked
+    assert keyspec.info_keys["total_charge"] == "Q"
+    assert keyspec.info_keys["total_spin"] == "spin"
+    assert keyspec.info_keys["elec_temp"] == elec_temp_key
+
+
+@pytest.mark.parametrize(
+    "spec, present, match",
+    [
+        ({"per": "graph"}, True, None),
+        ({"per": "graph"}, False, r"lacks embedding feature 'field' \(atoms.info\['field'\]\)"),
+        ({"per": "atom", "key": "site"}, False, r"lacks embedding feature 'field' \(atoms.arrays\['site'\]\)"),
+    ],
+)
+def test_config_from_atoms_requires_embedding_features(spec, present, match):
+    """A structure without a custom-named embedding feature fails at loading; per-structure inputs keep their defaults."""
+    specs = {"field": spec, "total_charge": {"per": "graph"}, "elec_temp": {"per": "graph"}}
+    keyspec = update_keyspec_from_kwargs(KeySpecification(), {"embedding_specs": specs})
+    # the per-structure inputs default (total_charge to 0, ...), so they may be absent
+    assert keyspec.required_keys == {"field"}
+    atoms = make_water(config_type="solvated")
+    if present:
+        atoms.info["field"] = [1.0, 2.0]
+    if match is None:
+        config = config_from_atoms(atoms, key_specification=keyspec)
+        assert config.properties["field"] == [1.0, 2.0]
+        assert config.properties["total_charge"] is None
+    else:
+        with pytest.raises(ValueError, match=r"H2O \(config_type solvated\) " + match):
+            config_from_atoms(atoms, key_specification=keyspec)
 
 
 # ---------------------------------------------------------------------------
@@ -410,15 +502,16 @@ DEFAULT_KEY_NAMES = {
     "POLARIZABILITY": "polarizability",
     "HEAD": "head",
     "CHARGES": "REF_charges",
-    "TOTAL_CHARGE": "total_charge",
-    "TOTAL_SPIN": "total_spin",
+    "TOTAL_CHARGE": "charge",
+    "TOTAL_SPIN": "spin",
     "ELEC_TEMP": "elec_temp",
+    "EXTERNAL_FIELD": "external_field",
     "MAGMOM": "REF_magmom",
     "MAGFORCES": "REF_magforces",
 }
 
 
-def test_default_keys_are_exactly_these_thirteen():
+def test_default_keys_are_exactly_these_fourteen():
     assert {member.name: member.value for member in DefaultKeys} == DEFAULT_KEY_NAMES
     # spelled out again, so a bulk edit of the dict above still fails
     assert DefaultKeys.ENERGY.value == "REF_energy"
@@ -429,9 +522,10 @@ def test_default_keys_are_exactly_these_thirteen():
     assert DefaultKeys.POLARIZABILITY.value == "polarizability"
     assert DefaultKeys.HEAD.value == "head"
     assert DefaultKeys.CHARGES.value == "REF_charges"
-    assert DefaultKeys.TOTAL_CHARGE.value == "total_charge"
-    assert DefaultKeys.TOTAL_SPIN.value == "total_spin"
+    assert DefaultKeys.TOTAL_CHARGE.value == "charge"
+    assert DefaultKeys.TOTAL_SPIN.value == "spin"
     assert DefaultKeys.ELEC_TEMP.value == "elec_temp"
+    assert DefaultKeys.EXTERNAL_FIELD.value == "external_field"
     assert DefaultKeys.MAGMOM.value == "REF_magmom"
     assert DefaultKeys.MAGFORCES.value == "REF_magforces"
 
@@ -451,7 +545,7 @@ def test_every_default_key_reaches_the_keyspec():
     """`update_keyspec_from_kwargs` routes each `<name>_key` into info_keys or
     arrays_keys from two hardcoded lists. A member missing from both is
     silently dropped -- the property is then never parsed and no error says
-    so -- so assert the partition covers all thirteen."""
+    so -- so assert the partition covers all fourteen."""
     keyspec = KeySpecification.from_defaults()
     routed = set(keyspec.info_keys) | set(keyspec.arrays_keys)
     assert routed == {member.name.lower() for member in DefaultKeys}
@@ -459,8 +553,9 @@ def test_every_default_key_reaches_the_keyspec():
     # per-atom quantities are arrays, per-graph ones are info
     assert set(keyspec.arrays_keys) == {"forces", "charges", "magmom", "magforces"}
     assert keyspec.info_keys["elec_temp"] == "elec_temp"
-    assert keyspec.info_keys["total_spin"] == "total_spin"
-    assert keyspec.info_keys["total_charge"] == "total_charge"
+    assert keyspec.info_keys["total_spin"] == "spin"
+    assert keyspec.info_keys["total_charge"] == "charge"
+    assert keyspec.info_keys["external_field"] == "external_field"
     assert keyspec.info_keys["polarizability"] == "polarizability"
 
 
@@ -470,16 +565,17 @@ def test_every_default_key_reaches_the_keyspec():
 
 
 def labelled_water():
-    """A water molecule carrying a value under all thirteen default keys."""
+    """A water molecule carrying a value under all fourteen default keys."""
     atoms = make_water()
     atoms.info["REF_energy"] = -14.5
     atoms.info["REF_stress"] = np.linspace(0.1, 0.6, 6)
     atoms.info["REF_virials"] = np.linspace(-0.3, 0.3, 6)
     atoms.info["dipole"] = np.array([0.1, -0.2, 0.3])
     atoms.info["polarizability"] = np.arange(9.0).reshape(3, 3)
-    atoms.info["total_charge"] = -1.0
-    atoms.info["total_spin"] = 2.0
+    atoms.info["charge"] = -1.0
+    atoms.info["spin"] = 2.0
     atoms.info["elec_temp"] = 300.0
+    atoms.info["external_field"] = np.array([0.0, 0.0, 0.1])
     atoms.new_array("REF_forces", np.arange(9.0).reshape(3, 3) / 10.0)
     atoms.new_array("REF_charges", np.array([-0.8, 0.4, 0.4]))
     atoms.new_array("REF_magmom", np.array([[0.0, 0.0, 2.2]] * 3))
@@ -510,12 +606,13 @@ def test_all_default_keys_survive_a_write_read_roundtrip(tmp_path):
     assert properties["total_charge"] == pytest.approx(-1.0)
     assert properties["total_spin"] == pytest.approx(2.0)
     assert properties["elec_temp"] == pytest.approx(300.0)
+    assert np.allclose(properties["external_field"], [0.0, 0.0, 0.1])
     # the two magnetic per-atom arrays
     assert np.allclose(properties["magmom"], [[0.0, 0.0, 2.2]] * 3)
     assert np.allclose(properties["magforces"], [[0.1, 0.2, 0.3]] * 3)
     # head is written by load_from_xyz itself, not read from the file
     assert config.head == "Default"
-    # twelve of the thirteen came back; `dipole` is the exception, below
+    # thirteen of the fourteen came back; `dipole` is the exception, below
     assert set(config.property_weights) == set(properties)
     assert {
         name for name, weight in config.property_weights.items() if weight == 1.0
@@ -573,6 +670,7 @@ def test_the_default_dipole_key_does_not_survive_extxyz(tmp_path):
         ("total_charge", "total_charge_key", "qtot", "info"),
         ("total_spin", "total_spin_key", "multiplicity", "info"),
         ("elec_temp", "elec_temp_key", "smearing_T", "info"),
+        ("external_field", "external_field_key", "field", "info"),
         ("magmom", "magmom_key", "spins", "arrays"),
         ("magforces", "magforces_key", "spin_forces", "arrays"),
     ],

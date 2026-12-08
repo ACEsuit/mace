@@ -668,7 +668,7 @@ def test_apply_cutoff_true_returns_the_product_and_no_envelope(
         radial_type=radial_type,
         distance_transform=distance_transform,
     )
-    assert block.apply_cutoff is True  # the CLI default
+    assert block.apply_cutoff is True  # the block's default
     radial, envelope = block(*_embedding_inputs())
     assert envelope is None
     assert radial.shape == (3, 4)

@@ -30,7 +30,8 @@ def saved(directory):
 # ---------------------------------------------------------------------------
 
 
-def test_without_keep_only_the_latest_checkpoint_survives(tmp_path):
+def test_without_keep_only_the_latest_checkpoint_survives(tmp_path, monkeypatch):
+    """Also when a save fails halfway, or rewrites the epoch it last saved."""
     io = CheckpointIO(directory=str(tmp_path), tag="run", keep=False)
 
     io.save(state(1), epochs=1)
@@ -39,6 +40,22 @@ def test_without_keep_only_the_latest_checkpoint_survives(tmp_path):
 
     assert len(saved(tmp_path)) == 1, saved(tmp_path)
     assert "epoch-3" in saved(tmp_path)[0]
+
+    def crash_mid_write(obj, f):
+        with open(f, "wb") as file:
+            file.write(b"half a checkpoint")
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(torch, "save", crash_mid_write)
+        with pytest.raises(OSError, match="disk full"):
+            io.save(state(4), epochs=4)
+    assert sorted(p.name for p in tmp_path.iterdir()) == saved(tmp_path)  # no .tmp
+    checkpoint, epochs = io.load_latest()
+    assert (epochs, checkpoint["weights"].item()) == (3, 3.0)
+
+    io.save(state(5), epochs=3)
+    assert io.load_latest()[0]["weights"].item() == 5.0
 
 
 def test_with_keep_every_epoch_is_kept(tmp_path):

@@ -24,6 +24,23 @@ def _copy_radial_weights(
     getattr(dst, attr).data.copy_(getattr(src, attr).data)
 
 
+def _same_embedding_spec(spec: dict, other: dict) -> bool:
+    """Whether two joint-embedding specs build the same embedder.
+
+    Optional keys count with their defaults (e.g. a foundation saved before
+    num_hidden_layers existed omits it), and the data key a feature is read
+    from does not change the embedder, so it is left out.
+    """
+    # mace.modules imports mace.tools, which imports this module
+    from mace.modules.embeddings import embedding_spec_with_defaults
+
+    def embedder_fields(spec: dict) -> dict:
+        spec = embedding_spec_with_defaults(spec)
+        return {name: value for name, value in spec.items() if name != "key"}
+
+    return embedder_fields(spec) == embedder_fields(other)
+
+
 def load_foundations_elements(
     model: torch.nn.Module,
     model_foundations: torch.nn.Module,
@@ -118,15 +135,17 @@ def load_foundations_elements_default(
                 dim = spec["emb_dim"]
                 head_slices[name] = slice(head_start, head_start + dim)
                 head_start += dim
-            for embedding_spec in model_specs.items():
+            for spec_name, spec in model_specs.items():
 
-                spec_name = embedding_spec[0]
+                # embedding spec is the same as that in foundation model (ideal)
+                matches = spec_name in foundation_specs and _same_embedding_spec(
+                    spec, foundation_specs[spec_name]
+                )
                 submodule = model.joint_embedding.embedders[spec_name]
                 model_params = dict(submodule.named_parameters())
 
                 for param_name, param in model_params.items():
-                    # embedding spec is the *exactly* the same as that in foundation model (ideal)
-                    if embedding_spec in foundation_specs.items():
+                    if matches:
 
                         foundation_submodule = foundation_embedding.embedders[spec_name]
                         foundation_params = dict(
@@ -137,7 +156,7 @@ def load_foundations_elements_default(
                         torch.nn.init.uniform_(param.data, -0.05, 0.05)
 
                 # Which specs the foundation can supply weights for.
-                if embedding_spec in foundation_specs.items():
+                if matches:
                     spec_names.append(spec_name)
 
             # update head.

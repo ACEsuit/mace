@@ -16,6 +16,45 @@ from .torch_tools import TensorDict
 
 Checkpoint = Dict[str, TensorDict]
 
+# Keys that checkpoints of older MACE / e3nn versions lack or still carry, which
+# a rebuilt model does without: symmetric-contraction flags it derives from its
+# config, and buffers that ZBL pair repulsion and e3nn's elementwise tensor
+# product no longer store.
+_LEGACY_MISSING_KEYS = re.compile(
+    r"products\.\d+\.symmetric_contractions\.contractions\.\d+\.weights_(\d+|max)_zeroed"
+)
+_LEGACY_UNEXPECTED_KEYS = re.compile(
+    r"pair_repulsion_fn\.(r_max|cutoff\.p|cutoff\.r_max)"
+    # e3nn Gate leftovers, also in the readouts of MACE-Polar foundation models
+    r"|.+\.equivariant_nonlin\.mul\.(output_mask|weight)"
+)
+
+
+def load_model_state(
+    model: torch.nn.Module, state_dict: Dict[str, torch.Tensor]
+) -> None:
+    """Load a model's state into ``model``, built from that model's config.
+
+    Raises on every missing or unexpected key besides the legacy ones above, so
+    weights a rebuild lost (e.g. an embedding layer) cannot vanish silently. Keys
+    are counted by torch, so modules that accept older layouts (e.g. interactions
+    without an avg_num_neighbors buffer) still load.
+    """
+    result = model.load_state_dict(state_dict, strict=False)
+    missing = [
+        key for key in result.missing_keys if not _LEGACY_MISSING_KEYS.fullmatch(key)
+    ]
+    unexpected = [
+        key
+        for key in result.unexpected_keys
+        if not _LEGACY_UNEXPECTED_KEYS.fullmatch(key)
+    ]
+    if missing or unexpected:
+        raise RuntimeError(
+            f"{type(model).__name__} does not match the state it loads: "
+            f"missing keys {missing}, unexpected keys {unexpected}"
+        )
+
 
 @dataclasses.dataclass
 class CheckpointState:
@@ -34,10 +73,8 @@ class CheckpointBuilder:
         }
 
     @staticmethod
-    def load_checkpoint(
-        state: CheckpointState, checkpoint: Checkpoint, strict: bool
-    ) -> None:
-        state.model.load_state_dict(checkpoint["model"], strict=strict)  # type: ignore
+    def load_checkpoint(state: CheckpointState, checkpoint: Checkpoint) -> None:
+        load_model_state(state.model, checkpoint["model"])  # type: ignore
         try:
             state.optimizer.load_state_dict(checkpoint["optimizer"])
             state.lr_scheduler.load_state_dict(checkpoint["lr_scheduler"])
@@ -121,56 +158,51 @@ class CheckpointIO:
             swa=swa,
         )
 
-    def _get_latest_checkpoint_path(self, swa) -> Optional[str]:
-        all_file_paths = self._list_file_paths()
-        checkpoint_info_list = [
-            self._parse_checkpoint_path(path) for path in all_file_paths
-        ]
-        selected_checkpoint_info_list = [
-            info for info in checkpoint_info_list if info and info.tag == self.tag
+    def _checkpoint_infos(self) -> List[CheckpointPathInfo]:
+        """Every checkpoint with this tag, of either stage."""
+        return [
+            info
+            for info in map(self._parse_checkpoint_path, self._list_file_paths())
+            if info and info.tag == self.tag
         ]
 
-        if len(selected_checkpoint_info_list) == 0:
-            logging.warning(
-                f"Cannot find checkpoint with tag '{self.tag}' in '{self.directory}'"
+    def has_checkpoint(self) -> bool:
+        return bool(self._checkpoint_infos())
+
+    def _get_latest_checkpoint_path(self, swa) -> Optional[str]:
+        """The latest stage-two (``swa``) or stage-one checkpoint, or None if
+        there is none of that kind."""
+        checkpoint_infos = [
+            info for info in self._checkpoint_infos() if info.swa == bool(swa)
+        ]
+        if not checkpoint_infos:
+            stage = "stage-two" if swa else "stage-one"
+            logging.info(
+                f"Cannot find {stage} checkpoint with tag '{self.tag}' in "
+                f"'{self.directory}'"
             )
             return None
-
-        selected_checkpoint_info_list_swa = []
-        selected_checkpoint_info_list_no_swa = []
-
-        for ckp in selected_checkpoint_info_list:
-            if ckp.swa:
-                selected_checkpoint_info_list_swa.append(ckp)
-            else:
-                selected_checkpoint_info_list_no_swa.append(ckp)
-        if swa:
-            try:
-                latest_checkpoint_info = max(
-                    selected_checkpoint_info_list_swa, key=lambda info: info.epochs
-                )
-            except ValueError:
-                logging.warning(
-                    "No SWA checkpoint found, while SWA is enabled. Compare the swa_start parameter and the latest checkpoint."
-                )
-        else:
-            latest_checkpoint_info = max(
-                selected_checkpoint_info_list_no_swa, key=lambda info: info.epochs
-            )
-        return latest_checkpoint_info.path
+        return max(checkpoint_infos, key=lambda info: info.epochs).path
 
     def save(
         self, checkpoint: Checkpoint, epochs: int, keep_last: bool = False
     ) -> None:
-        if not self.keep and self.old_path and not keep_last:
-            logging.debug(f"Deleting old checkpoint file: {self.old_path}")
-            os.remove(self.old_path)
-
         filename = self._get_checkpoint_filename(epochs, self.swa_start)
         path = os.path.join(self.directory, filename)
         logging.debug(f"Saving checkpoint: {path}")
         os.makedirs(self.directory, exist_ok=True)
-        torch.save(obj=checkpoint, f=path)
+        # the old checkpoint goes only once the new one is complete, so a save
+        # that fails halfway leaves it rather than a truncated file
+        try:
+            torch.save(obj=checkpoint, f=f"{path}.tmp")
+            os.replace(f"{path}.tmp", path)
+        except BaseException:
+            if os.path.isfile(f"{path}.tmp"):
+                os.remove(f"{path}.tmp")
+            raise
+        if not self.keep and self.old_path not in (None, path) and not keep_last:
+            logging.debug(f"Deleting old checkpoint file: {self.old_path}")
+            os.remove(self.old_path)
         self.old_path = path
 
     def load_latest(
@@ -213,23 +245,21 @@ class CheckpointHandler:
         state: CheckpointState,
         swa: Optional[bool] = False,
         device: Optional[torch.device] = None,
-        strict=False,
     ) -> Optional[int]:
         result = self.io.load_latest(swa=swa, device=device)
         if result is None:
             return None
 
         checkpoint, epochs = result
-        self.builder.load_checkpoint(state=state, checkpoint=checkpoint, strict=strict)
+        self.builder.load_checkpoint(state=state, checkpoint=checkpoint)
         return epochs
 
     def load(
         self,
         state: CheckpointState,
         path: str,
-        strict=False,
         device: Optional[torch.device] = None,
     ) -> int:
         checkpoint, epochs = self.io.load(path, device=device)
-        self.builder.load_checkpoint(state=state, checkpoint=checkpoint, strict=strict)
+        self.builder.load_checkpoint(state=state, checkpoint=checkpoint)
         return epochs

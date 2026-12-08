@@ -595,3 +595,88 @@ def test_polar_model_is_detected_when_compiled():
     )
     # polar inputs (charges, spin, k-space data) are only built when this is set
     assert sim_model._is_polar  # pylint: disable=protected-access
+
+
+def _maceles_case():
+    from tests.golden import harness, maceles_surfaces
+
+    atoms = harness.load_fixtures(["triclinic_bulk"])["triclinic_bulk"]
+    return maceles_surfaces.load_anchor(), [atoms, atoms.copy()]
+
+
+def _polar_case():
+    from tests.extensions.polar.test_polar_models import (
+        _build_minimal_model,
+        _water_atoms,
+    )
+
+    torch.manual_seed(0)
+    return _build_minimal_model(DEVICE, DTYPE).eval(), [_water_atoms()] * 2
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(_maceles_case, marks=pytest.mark.les, id="maceles"),
+        pytest.param(_polar_case, marks=pytest.mark.polar, id="polar"),
+    ],
+)
+def test_long_range_padding_matches_unpadded(case):
+    """Padding atoms and empty systems leave every long-range result unchanged."""
+    from mace.calculators.mace_torchsim import MaceTorchSimModel
+
+    model, atoms_list = case()
+    # concatenated states hold a non-contiguous row-vector cell
+    states = [ts.io.atoms_to_state(at, device=DEVICE, dtype=DTYPE) for at in atoms_list]
+    state = ts.concatenate_states(states)
+    results = []
+    for padded in (False, True):
+        sim_model = MaceTorchSimModel(
+            model=model, device=DEVICE, dtype=DTYPE, compute_stress=True
+        )
+        sim_model._use_compile = padded  # pylint: disable=protected-access
+        results.append(sim_model(state))
+    plain, padded = results
+    assert plain.keys() == padded.keys()
+    scales = {key: value.abs().max().item() for key, value in plain.items()}
+    if "charges" in plain:  # near-zero sums: their round-off is their terms'
+        scales["total_charge"] = plain["charges"].abs().sum().item()
+        # 33 eps * its own size with 1 thread, 0.01 eps * energy (measured)
+        scales["electron_energy"] = scales["energy"]
+    for key, value in plain.items():
+        assert padded[key].shape == value.shape, key
+        # Measured up to 13 eps * scale: padding changes the row count, and with
+        # it the summation order of matmuls and scatters, never which atoms count
+        atol = 100 * torch.finfo(DTYPE).eps * scales[key]
+        torch.testing.assert_close(
+            padded[key],
+            value,
+            rtol=0,
+            atol=atol,
+            msg=lambda msg, key=key: f"{key}: {msg}",
+        )
+
+
+@pytest.mark.parametrize("sim_dtype", [DTYPE, None])
+def test_float64_results_ignore_a_float32_process_default(sim_dtype):
+    """A float64 model gives the calculator's results under a float32 default dtype."""
+    from mace.calculators import MACECalculator
+    from mace.calculators.mace_torchsim import MaceTorchSimModel
+    from mace.tools import torch_tools
+    from tests.golden import harness
+    from tests.golden.anchors import load_anchor
+
+    atoms = harness.load_fixtures(["dimer_short"])["dimer_short"]
+    model = load_anchor("tiny_scaleshift")
+    calc = MACECalculator(models=model, device="cpu", default_dtype="float64")
+    calc.calculate(atoms)
+    # dtype=None keeps the model's own precision
+    sim_model = MaceTorchSimModel(model=model, device=DEVICE, dtype=sim_dtype)
+    with torch_tools.default_dtype(torch.float32):
+        out = sim_model(ts.io.atoms_to_state(atoms, device=DEVICE, dtype=DTYPE))
+    # Measured identical; unscoped, the energy was 1e-7 off (float32 constants)
+    eps = np.finfo(np.float64).eps
+    for key, value in (("energy", out["energy"][0]), ("forces", out["forces"])):
+        expected = calc.results[key]
+        atol = 100 * eps * np.abs(expected).max()
+        np.testing.assert_allclose(value.numpy(), expected, rtol=0, atol=atol)

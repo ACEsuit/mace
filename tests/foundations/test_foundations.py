@@ -14,6 +14,7 @@ from tests.helpers import REPO_ROOT
 from mace.calculators import mace_mp, mace_off, mace_omol
 from mace.calculators.foundations_models import mace_polar, polar_model_paths
 from mace.tools import torch_geometric
+from mace.tools.checkpoint import load_model_state
 from mace.tools.finetuning_utils import load_foundations_elements
 from mace.tools.scripts_utils import extract_config_mace_model, remove_pt_head
 from mace.tools.torch_tools import default_dtype
@@ -479,7 +480,7 @@ def test_extract_config(model_spec):
         },
     )
     model_copy = modules.ScaleShiftMACE(**extract_config_mace_model(model))
-    model_copy.load_state_dict(model.state_dict(), strict=False)
+    load_model_state(model_copy, model.state_dict())
     z_table = AtomicNumberTable([int(z) for z in model.atomic_numbers])
     atomic_data = data.AtomicData.from_config(config, z_table=z_table, cutoff=6.0)
     data_loader = torch_geometric.dataloader.DataLoader(

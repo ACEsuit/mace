@@ -75,7 +75,7 @@ from mace.tools.scripts_utils import (
     setup_wandb,
 )
 from mace.tools.tables_utils import create_error_table
-from mace.tools.utils import AtomicNumberTable
+from mace.tools.utils import AtomicNumberTable, run_on_root_rank
 
 
 def main() -> None:
@@ -175,7 +175,7 @@ def run(args) -> None:
             "MDP fine-tuning mode: loss=dipole_polar, multiheads_finetuning disabled"
         )
 
-    if args.foundation_model is not None:
+    def load_foundation_model() -> torch.nn.Module:
         if args.foundation_model in polar_model_names:
             logging.info(
                 f"Using Polar foundation model {args.foundation_model} as initial checkpoint."
@@ -223,7 +223,18 @@ def run(args) -> None:
             logging.info(
                 f"Using foundation model {args.foundation_model} as initial checkpoint."
             )
+        return model_foundation
+
+    if args.foundation_model is not None:
+        # Rank 0 downloads an uncached model first, the others then load it from the cache
+        model_foundation = run_on_root_rank(load_foundation_model)
+        if model_foundation is None:
+            model_foundation = load_foundation_model()
         args.r_max = model_foundation.r_max.item()
+        if args.apply_cutoff is None:
+            # models built from args (MDP fine-tuning) must place the envelope like
+            # the foundation, whose checkpoint may predate storing apply_cutoff (True)
+            args.apply_cutoff = getattr(model_foundation, "apply_cutoff", True)
         inherited_magnetic_args = inherit_magnetic_hyperparameters_from_foundation(
             args, model_foundation
         )
@@ -959,27 +970,41 @@ def run(args) -> None:
     start_epoch = 0
     opt_start_epoch = None
     if args.restart_latest:
-        try:
-            opt_start_epoch = checkpoint_handler.load_latest(
-                state=tools.CheckpointState(model, optimizer, lr_scheduler),
-                swa=True,
-                device=device,
-            )
-        except Exception:  # pylint: disable=W0703
+        latest, load_error = None, None
+        if rank == 0:
+            # the latest stage-two checkpoint if there is one, else stage one; a
+            # checkpoint that exists but cannot be loaded raises. On the CPU, to
+            # send it to the other ranks: loading moves it to the model's device
             try:
-                opt_start_epoch = checkpoint_handler.load_latest(
-                    state=tools.CheckpointState(model, optimizer, lr_scheduler),
-                    swa=False,
-                    device=device,
-                )
-            except Exception:  # pylint: disable=W0703
-                # Both attempts raising used to set a flag for the reload below,
-                # so a run that asked to resume and could not started from
-                # scratch without saying so.
-                logging.warning(
-                    "--restart_latest was requested but no checkpoint could be "
-                    "loaded; training starts from scratch"
-                )
+                latest = checkpoint_handler.io.load_latest(
+                    swa=True, device="cpu"
+                ) or checkpoint_handler.io.load_latest(swa=False, device="cpu")
+            except Exception as exc:  # pylint: disable=broad-except
+                if not args.distributed:
+                    raise
+                load_error = exc
+        if args.distributed:
+            # every rank resumes from rank 0's checkpoint, also ranks that cannot
+            # see it: DDP syncs the weights but not the epoch or optimizer state.
+            # A failed load is sent too, so the other ranks raise instead of waiting
+            error = None if load_error is None else f"{type(load_error).__name__}: {load_error}"
+            shared = [latest, error]
+            torch.distributed.broadcast_object_list(shared, src=0)
+            latest, error = shared
+            if error is not None:
+                raise RuntimeError(
+                    f"rank 0 could not load the checkpoint: {error}"
+                ) from load_error
+        if latest is None:
+            logging.warning(
+                "--restart_latest was requested but no checkpoint was found; "
+                "training starts from scratch"
+            )
+        else:
+            checkpoint, opt_start_epoch = latest
+            checkpoint_handler.builder.load_checkpoint(
+                tools.CheckpointState(model, optimizer, lr_scheduler), checkpoint
+            )
         if opt_start_epoch is not None:
             # Checkpoint filenames identify the epoch already trained.
             start_epoch = opt_start_epoch + 1
@@ -1007,7 +1032,8 @@ def run(args) -> None:
                           max_iter=20,
                           line_search_fn="strong_wolfe")
 
-    if args.wandb:
+    log_wandb = args.wandb and rank == 0
+    if log_wandb:
         setup_wandb(args)
     if args.distributed:
         # device_ids is only valid for single-device accelerator modules;
@@ -1075,7 +1101,7 @@ def run(args) -> None:
         ema=ema,
         max_grad_norm=args.clip_grad,
         log_errors=args.error_table,
-        log_wandb=args.wandb,
+        log_wandb=log_wandb,
         distributed=args.distributed,
         distributed_model=distributed_model,
         plotter=plotter,
@@ -1175,6 +1201,22 @@ def run(args) -> None:
             swa=swa_eval,
             device=device,
         )
+        # a run that wrote no checkpoint at all (e.g. --max_num_epochs 0) evaluates
+        # the model as it is; one that wrote some, but none of this stage, would
+        # save whatever weights the model last held (raw rather than EMA, or the
+        # other stage's) as this stage's model
+        stage_missing = [epoch is None and checkpoint_handler.io.has_checkpoint()]
+        if args.distributed:
+            # DDP below copies rank 0's weights to every rank, so rank 0 decides,
+            # also for ranks that cannot see its checkpoints, and all stop together
+            torch.distributed.broadcast_object_list(stage_missing, src=0)
+        if stage_missing[0]:
+            stage = "stage-two" if swa_eval else "stage-one"
+            raise RuntimeError(
+                f"No {stage} checkpoint in {args.checkpoints_dir} to evaluate: the "
+                "stage trained no epoch, as when a finished run is resumed with stage "
+                "two starting after its last epoch."
+            )
         model.to(device)
         if rank == 0:
             # Save entire model
@@ -1291,7 +1333,7 @@ def run(args) -> None:
             model=model_to_evaluate,
             loss_fn=loss_fn,
             output_args=output_args,
-            log_wandb=args.wandb,
+            log_wandb=log_wandb,
             device=device,
             distributed=args.distributed,
             skip_heads=skip_heads,
@@ -1305,7 +1347,7 @@ def run(args) -> None:
                 model=model_to_evaluate,
                 loss_fn=loss_fn,
                 output_args=output_args,
-                log_wandb=args.wandb,
+                log_wandb=log_wandb,
                 device=device,
                 distributed=args.distributed,
             )

@@ -335,15 +335,36 @@ def test_joint_embedding_head_columns_follow_the_model_layout():
     assert not torch.any(extra_cols == 2.0)
 
 
-def test_joint_embedding_matching_spec_weights_are_copied():
-    """Embedder parameters are copied for matching specs and re-initialised otherwise."""
-    shared = spec_continuous(4)
+def spec_categorical(emb_dim):
+    return {"type": "categorical", "per": "graph", "num_classes": 5, "emb_dim": emb_dim}
+
+
+@pytest.mark.parametrize(
+    "spec_fn, foundation_extra, target_extra, copied",
+    [
+        (spec_continuous, {"num_hidden_layers": 3}, {"num_hidden_layers": 3}, True),
+        # optional keys count with their defaults (foundations saved before
+        # num_hidden_layers existed omit it)
+        (spec_continuous, {}, {"num_hidden_layers": 1}, True),
+        # the data key a feature is read from does not change its embedder
+        (spec_continuous, {"key": "temp_dft"}, {"key": "temp"}, True),
+        (spec_continuous, {"num_hidden_layers": 2}, {}, False),
+        # MACE-OMOL spells out in_dim 1 and offset 0 on its categorical specs
+        (spec_categorical, {"in_dim": 1, "offset": 0}, {}, True),
+        (spec_categorical, {"offset": 2}, {}, False),
+    ],
+)
+def test_joint_embedding_matching_spec_weights_are_copied(
+    spec_fn, foundation_extra, target_extra, copied
+):
+    """Embedder parameters (all hidden layers) are copied for matching specs and re-initialised otherwise."""
     foundation, _ = build_mace_with_embeddings(
-        FOUNDATION_ZS, seed=3, embedding_specs={"shared": shared, "dropped": spec_continuous(8)}
+        FOUNDATION_ZS, seed=3, embedding_specs={"shared": {**spec_fn(4), **foundation_extra}, "dropped": spec_continuous(8)}
     )
     target, target_table = build_mace_with_embeddings(
-        TARGET_ZS, seed=4, embedding_specs={"shared": shared, "extra": spec_continuous(8)}
+        TARGET_ZS, seed=4, embedding_specs={"shared": {**spec_fn(4), **target_extra}, "extra": spec_continuous(8)}
     )
+    paint_head_columns(foundation, {"dropped": 1.0, "shared": 2.0})
     foundation_shared = {
         name: param.detach().clone()
         for name, param in foundation.joint_embedding.embedders["shared"].named_parameters()
@@ -357,8 +378,14 @@ def test_joint_embedding_matching_spec_weights_are_copied():
         target, foundation, table=target_table, max_L=MAX_L, load_readout=False
     )
 
-    for name, param in target.joint_embedding.embedders["shared"].named_parameters():
-        assert torch.allclose(param.data, foundation_shared[name])
+    target_shared = dict(target.joint_embedding.embedders["shared"].named_parameters())
+    if copied:
+        assert list(target_shared) == list(foundation_shared)
+    for name, param in target_shared.items():
+        same = name in foundation_shared and torch.equal(param.data, foundation_shared[name])
+        assert same == copied, name
+    shared_cols = head_columns_for(target, "shared")
+    assert torch.all(shared_cols == 2.0) == copied
     # "extra" has no counterpart, so it is re-initialised rather than left alone
     for name, param in target.joint_embedding.embedders["extra"].named_parameters():
         assert not torch.allclose(param.data, target_extra_before[name])

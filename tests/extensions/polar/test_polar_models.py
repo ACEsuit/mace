@@ -1047,6 +1047,63 @@ def test_polar_calculator_polarizability_energy_method_is_symmetric():
         calc.get_polarizability(atoms, method="hessian")
 
 
+@pytest.mark.parametrize("padding", [{}, {"pad_num_atoms": 8, "pad_num_edges": 64}])
+def test_polar_calculator_field_is_the_atoms_info_field(padding):
+    """A calculator-level field gives exactly what the same atoms.info field does."""
+    field = [0.02, -0.01, 0.03]
+    calc, atoms = _polar_calc_and_atoms()
+    model = calc.models[0]
+    with_info = atoms.copy()
+    with_info.info["external_field"] = np.array(field)
+    results = []
+    for kwargs, probe in (({"external_field": field}, atoms), ({}, with_info)):
+        calc = MACECalculator(
+            models=model,
+            device="cpu",
+            default_dtype="float64",
+            model_type="PolarMACE",
+            **kwargs,
+            **padding,
+        )
+        calc.calculate(probe)
+        operator = calc.get_hessian_operator(probe)
+        results.append(
+            {
+                **calc.results,
+                "hessian": calc.get_hessian(probe),
+                "operator": operator @ np.eye(operator.shape[0]),
+                "alpha_dipole": calc.get_polarizability(probe),
+                "alpha_energy": calc.get_polarizability(probe, method="energy"),
+            }
+        )
+    by_calculator, by_info = results
+    assert by_calculator.keys() == by_info.keys()
+    for key, value in by_calculator.items():
+        np.testing.assert_array_equal(value, by_info[key], err_msg=key)
+    hessian = by_calculator["hessian"].reshape(by_calculator["operator"].shape)
+    atol = 1e3 * np.finfo(float).eps * np.abs(hessian).max()  # measured 6 eps
+    np.testing.assert_allclose(by_calculator["operator"], hessian, rtol=0, atol=atol)
+
+
+@pytest.mark.parametrize("method", ["dipole", "energy"])
+def test_polar_committee_polarizability_is_each_member_s_in_its_dtype(method):
+    """A mixed-precision committee returns what each member returns alone."""
+    torch.manual_seed(0)
+    model = _build_minimal_model(torch.device("cpu"), torch.float64).eval()
+    models = [model, copy.deepcopy(model).float()]
+    atoms = _water_atoms()
+    atoms.info["external_field"] = np.array([0.02, -0.01, 0.03])
+    committee = MACECalculator(models=models, device="cpu", model_type="PolarMACE")
+    for alpha, member in zip(committee.get_polarizability(atoms, method), models):
+        alone = MACECalculator(models=member, device="cpu", model_type="PolarMACE")
+        expected = alone.get_polarizability(atoms, method)
+        assert alpha.dtype == expected.dtype
+        # Measured bit-identical; 10 eps of the member's dtype allows for
+        # summation order
+        atol = 10 * np.finfo(expected.dtype).eps * np.abs(expected).max()
+        np.testing.assert_allclose(alpha, expected, rtol=0, atol=atol)
+
+
 def test_polar_model_polarizability_is_opt_in():
     """A plain forward leaves the field alone and returns no polarizability."""
     calc, atoms = _polar_calc_and_atoms()
@@ -1654,3 +1711,38 @@ def test_polar_dimer_repels_at_short_range():
 
     assert all(force > 0.0 for force in bond_forces), bond_forces
     assert all(np.diff(energies) > 0.0), energies
+
+
+def test_eval_configs_reads_charge_and_spin_like_the_calculator(tmp_path):
+    """eval_configs feeds PolarMACE atoms.info["charge"] and ["spin"], as the calculator does."""
+    from tests.helpers import REPO_ROOT, run_mace_train
+
+    torch.manual_seed(0)
+    with torch_tools.default_dtype(torch.float64):
+        model = _build_minimal_model("cpu", torch.float64).eval()
+    torch.save(model, tmp_path / "polar.model")
+    configs = []
+    for charge, spin in ((0, 1), (1, 2)):
+        atoms = _water_atoms()
+        atoms.info.update(charge=charge, spin=spin)
+        configs.append(atoms)
+    ase.io.write(tmp_path / "in.xyz", configs)
+    params = {
+        "configs": str(tmp_path / "in.xyz"),
+        "model": str(tmp_path / "polar.model"),
+        "output": str(tmp_path / "out.xyz"),
+        "device": "cpu",
+        "default_dtype": "float64",
+    }
+    script = REPO_ROOT / "mace" / "cli" / "eval_configs.py"
+    result = run_mace_train(params, script=script, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr[-2000:]
+
+    calc = MACECalculator(
+        models=model, device="cpu", default_dtype="float64", model_type="PolarMACE"
+    )
+    expected = [calc.get_potential_energy(atoms) for atoms in configs]
+    evaluated = [frame.info["MACE_energy"] for frame in read(tmp_path / "out.xyz", ":")]
+    # float64 in both processes; extxyz writes energies to full precision
+    np.testing.assert_allclose(evaluated, expected, rtol=1e-12, atol=0)
+    assert expected[0] != expected[1]  # the charge reached both

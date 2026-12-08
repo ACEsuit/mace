@@ -131,7 +131,7 @@ def test_the_full_arguments_are_recorded_as_json(captured_init, monkeypatch):
     from mace.data.utils import KeySpecification  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
 
     args = args_for()
-    args.key_specification = KeySpecification()
+    args.key_specification = KeySpecification(required_keys={"field"})
     args.atomic_energies = np.array([1.0, 2.0])
 
     scripts_utils.setup_wandb(args)
@@ -141,7 +141,7 @@ def test_the_full_arguments_are_recorded_as_json(captured_init, monkeypatch):
     recorded = json.loads(wandb.run.summary["params"])
     assert recorded["wandb_project"] == "a-project"
     assert recorded["atomic_energies"] == [1.0, 2.0], "an ndarray must be listified"
-    assert isinstance(recorded["key_specification"], dict)
+    assert recorded["key_specification"]["required_keys"] == ["field"]
 
 
 # ---------------------------------------------------------------------------

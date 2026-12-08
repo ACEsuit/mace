@@ -345,9 +345,14 @@ class MACELES(ScaleShiftMACE):
         lammps_class = interaction_kwargs.lammps_class
 
         e_ext = data.get("external_field", None)
-        # external_field may default to zeros(1,3) from atomic_data.py; treat as None
-        if e_ext is not None and not e_ext.any():
-            e_ext = None
+        if e_ext is not None:  # one row per graph, zeros if unset
+            e_ext = e_ext.reshape(-1, 3)
+            if bool((e_ext != e_ext[0]).any()):  # les takes one field per batch
+                raise ValueError(
+                    "MACELES applies one external field to every graph of a "
+                    "batch; got different fields per graph"
+                )
+            e_ext = e_ext[0] if e_ext[0].any() else None
 
         # for backward compatibility
         if not hasattr(self, "les_output_scale"):
@@ -362,17 +367,14 @@ class MACELES(ScaleShiftMACE):
         # Setting LES cell input to zero when boundary conditions are not periodic
         pbc_tensor = data["pbc"].to(device=data["cell"].device)
         no_pbc_mask_cfg = ~pbc_tensor.any(dim=-1)
-        no_pbc_mask_rows = no_pbc_mask_cfg.repeat_interleave(3)
-        cell_les = cell.masked_fill(no_pbc_mask_rows[:, None], 0.0)
+        cell_les = cell.reshape(-1, 3, 3).masked_fill(
+            no_pbc_mask_cfg[:, None, None], 0.0
+        )
         if displacement is not None:
             symmetric_displacement = 0.5 * (
                 displacement + displacement.transpose(-1, -2)
             )
-            cell_les_view = cell_les.view(-1, 3, 3)
-            cell_les_view = cell_les_view + torch.matmul(
-                cell_les_view, symmetric_displacement
-            )
-            cell_les = cell_les_view.view_as(cell_les)
+            cell_les = cell_les + cell_les @ symmetric_displacement
 
         # Atomic energies
         node_e0 = self.atomic_energies_fn(data["node_attrs"])[
@@ -408,6 +410,7 @@ class MACELES(ScaleShiftMACE):
             node_feats += self.joint_embedding(
                 data["batch"],
                 embedding_features,
+                num_graphs,
             )
             if hasattr(self, "embedding_readout"):
                 embedding_node_energy = self.embedding_readout(
@@ -628,25 +631,26 @@ class MACELES(ScaleShiftMACE):
 
         les_positions = data["positions"] if displacement is not None else positions
         les_result = self.les(
-            atomic_numbers=data["atomic_numbers"],
+            atomic_numbers=self.atomic_numbers[data["node_attrs"].argmax(dim=-1)],
             latent_charges=les_q,
             latent_dipoles=les_u,
             latent_quads=les_quad,
             latent_alphas=les_alpha,
             latent_kappas=les_kappa,
             positions=les_positions,
-            cell=cell_les.view(-1, 3, 3),
+            cell=cell_les,
             batch=data["batch"],
             compute_energy=True,
             compute_bec=(compute_bec or self.compute_bec),
             bec_output_index=self.bec_output_index,
             e_ext=e_ext,
         )
-        les_energy_opt = les_result["E_lr"]
-        if les_energy_opt is None:
-            les_energy = torch.zeros_like(total_energy)
-        else:
-            les_energy = les_energy_opt
+        les_energy = torch.zeros_like(total_energy)
+        if les_result["E_lr"] is not None:  # one entry per graph with atoms
+            les_energy = les_energy.index_put(
+                (torch.unique(data["batch"]),),
+                les_result["E_lr"].to(les_energy.dtype),
+            )
         total_energy += les_energy
 
         forces, virials, stress, hessian, edge_forces, _ = get_outputs(
@@ -721,6 +725,9 @@ class PolarMACE(ScaleShiftMACE):
     energy and its force and stress derivatives, as in ScaleShiftMACE.
     """
 
+    # per-structure inputs read from the batch, besides embedding features
+    graph_inputs = ("total_charge", "total_spin", "external_field")
+
     def __init__(
         self,
         kspace_cutoff_factor: float = 1.5,
@@ -775,7 +782,6 @@ class PolarMACE(ScaleShiftMACE):
         kwargs.setdefault("heads", heads)
         kwargs.setdefault("readout_cls", NonLinearReadoutBlock)
         kwargs.setdefault("use_agnostic_product", True)
-        kwargs.setdefault("apply_cutoff", True)
         # Provide default atomic_inter_scale/shift if not passed
         kwargs.setdefault("atomic_inter_scale", [1.0] * len(heads))
         kwargs.setdefault("atomic_inter_shift", [0.0] * len(heads))
@@ -2017,6 +2023,27 @@ class MagneticScaleShiftMACE(MagneticMACE):
 
         # node embedding on species
         node_feats = self.node_embedding(data["node_attrs"])
+
+        # Embeddings of additional features, as in ScaleShiftMACE
+        if hasattr(self, "joint_embedding"):
+            embedding_features: Dict[str, torch.Tensor] = {}
+            for name, _ in self.embedding_specs.items():
+                embedding_features[name] = data[name]
+            node_feats += self.joint_embedding(
+                data["batch"],
+                embedding_features,
+                num_graphs,
+            )
+            if hasattr(self, "embedding_readout"):
+                embedding_node_energy = self.embedding_readout(node_feats, node_heads)[
+                    num_atoms_arange, node_heads
+                ]
+                e0 += scatter_sum(
+                    src=embedding_node_energy,
+                    index=data["batch"],
+                    dim=0,
+                    dim_size=num_graphs,
+                )
 
         # prepare the Rnl and Ylm
         vectors, lengths = get_edge_vectors_and_lengths(
