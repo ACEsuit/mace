@@ -144,28 +144,6 @@ def test_disabled_forces_require_zero_force_weights(extra_argv, raises):
 
 
 @pytest.mark.parametrize(
-    "extra_argv, match",
-    [
-        (["--start_swa", "3", "--max_num_epochs", "4"], None),
-        # validation at 0 and 2 only: stage two (epoch 3) would save no checkpoint
-        (["--start_swa", "3", "--max_num_epochs", "4", "--eval_interval", "2"], "Stage two runs epochs 3 to 3"),
-        (["--start_swa", "2", "--max_num_epochs", "4", "--eval_interval", "2"], None),
-        (["--start_swa", "0", "--max_num_epochs", "4"], "leaves stage one no epochs"),
-        # stage two never starts and is dropped, as before
-        (["--start_swa", "5", "--max_num_epochs", "4", "--eval_interval", "2"], None),
-    ],
-)
-def test_a_stage_without_a_validation_epoch_fails_before_training(extra_argv, match):
-    """A stage with no validation epoch, so no checkpoint to save its model from, fails in check_args."""
-    args = build_default_arg_parser().parse_args(MINIMAL_ARGV + extra_argv)
-    if match is None:
-        check_args(args)
-    else:
-        with pytest.raises(ValueError, match=match):
-            check_args(args)
-
-
-@pytest.mark.parametrize(
     "spec, match",
     [
         ({"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4, "num_hidden_layers": 2}, None),

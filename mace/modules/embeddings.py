@@ -1,4 +1,3 @@
-import numbers
 import re
 from typing import Any, Dict, Optional
 
@@ -18,18 +17,6 @@ _SPEC_DEFAULTS = {
     # a categorical feature is one class index per atom or graph
     "categorical": {"in_dim": 1, "offset": 0},
 }
-# smallest valid value of each integer key
-_MIN_SPEC_INTS = {
-    "in_dim": 1,
-    "emb_dim": 1,
-    "num_classes": 1,
-    "num_hidden_layers": 0,
-}
-
-
-def _is_integer(value: Any) -> bool:
-    # numpy integers count; bool is an Integral too, but True is no count or shift
-    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
 
 
 def embedding_spec_with_defaults(spec: Dict[str, Any]) -> Dict[str, Any]:
@@ -55,26 +42,9 @@ def validate_embedding_spec(name: str, spec: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError(f"{feature_type} feature {name} is missing {missing}")
     if unknown := sorted(set(spec) - {"type", "key", *required, *defaults}):
         raise ValueError(f"{unknown} do not apply to {feature_type} feature {name}")
-    if not isinstance(spec.get("key", name), str):
-        raise ValueError(f"key of feature {name} must be a string")
-    spec = embedding_spec_with_defaults(spec)
     if spec["per"] not in ("atom", "graph"):
         raise ValueError(f"per of feature {name} must be atom or graph")
-    for key, minimum in _MIN_SPEC_INTS.items():
-        value = spec.get(key, minimum)
-        if not _is_integer(value) or value < minimum:
-            raise ValueError(
-                f"{key} of feature {name} must be an integer >= {minimum}, "
-                f"got {value!r}"
-            )
-    if spec["in_dim"] != 1 and feature_type == "categorical":
-        raise ValueError(f"categorical feature {name} takes in_dim 1")
-    # a JSON/YAML "false" or 1.5 would otherwise pass as a truthy flag or a shift
-    if spec.get("use_bias", True) not in (0, 1):
-        raise ValueError(f"use_bias of feature {name} must be a bool or 0/1")
-    if not _is_integer(spec.get("offset", 0)):
-        raise ValueError(f"offset of feature {name} must be an integer")
-    return spec
+    return embedding_spec_with_defaults(spec)
 
 
 class GenericJointEmbedding(nn.Module):

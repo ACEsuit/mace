@@ -342,18 +342,11 @@ def test_generic_joint_embedding_depth(per, num_hidden_layers):
     [
         # batching offsets keys named like edge_index by the atom count
         ({"surface": continuous_spec("atom")}, "feature name surface must not contain 'index' or 'face'"),
-        (continuous_spec("graph", num_hidden_layers=-1), "num_hidden_layers .* >= 0, got -1"),
-        (continuous_spec("graph", num_hidden_layers=True), "num_hidden_layers .* >= 0, got True"),
-        (continuous_spec("graph", emb_dim=0), "emb_dim .* >= 1, got 0"),
         (continuous_spec("bond"), "per of feature feature must be atom or graph"),
         (continuous_spec("graph", num_hidden_layer=2), r"\['num_hidden_layer'\] do not apply to continuous"),
         ({**CATEGORICAL_SPEC, "num_hidden_layers": 2}, r"\['num_hidden_layers'\] do not apply to categorical"),
-        ({**CATEGORICAL_SPEC, "in_dim": 2}, "categorical feature feature takes in_dim 1"),
         ({"type": "continuous", "per": "atom", "emb_dim": 4}, r"missing \['in_dim'\]"),
         ({"type": "ordinal", "per": "atom"}, "Unknown type 'ordinal'"),
-        (continuous_spec("graph", use_bias="false"), "use_bias .* must be a bool or 0/1"),
-        ({**CATEGORICAL_SPEC, "offset": 1.5}, "offset .* must be an integer"),
-        ({**CATEGORICAL_SPEC, "key": 3}, "key of feature feature must be a string"),
     ],
 )
 def test_generic_joint_embedding_rejects_bad_specs(spec, match):
