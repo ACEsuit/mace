@@ -115,10 +115,10 @@ def test_a_stored_list_is_the_search_at_its_cutoff(tmp_path):
 def test_indices_are_int32_and_unit_shifts_int8_on_disk(tmp_path):
     directory = _stored(tmp_path)
     with h5py.File(directory / "shard_0.h5") as shard:
-        stored = shard["configs/0/neighbors"]
+        stored = shard["neighbors"]
         assert stored["edge_index"].dtype == np.int32
         assert stored["unit_shifts"].dtype == np.int8
-        assert set(stored) == {"edge_index", "unit_shifts"}
+        assert set(stored) == {"edge_offsets", "edge_index", "unit_shifts"}
 
 
 def test_unit_shifts_widen_when_int8_cannot_hold_them(tmp_path):
@@ -135,7 +135,7 @@ def test_unit_shifts_widen_when_int8_cannot_hold_them(tmp_path):
         [tiny, tiny], directory, shard_size=2, key_spec=KEY_SPEC, neighbor_cutoff=2.0
     )
     with h5py.File(directory / "shard_0.h5") as shard:
-        assert shard["configs/0/neighbors/unit_shifts"].dtype == np.int16
+        assert shard["neighbors/unit_shifts"].dtype == np.int16
     stored = _open(directory).stored_neighbors(0)
     assert stored.unit_shifts[:, 0].max() == 199
 
@@ -172,7 +172,7 @@ def test_without_a_cutoff_nothing_is_stored_and_the_manifest_says_null(tmp_path)
     shards = json.loads((directory / MANIFEST_NAME).read_text())["shards"]
     assert [s["neighbors"] for s in shards] == [None] * len(shards)
     with h5py.File(directory / "shard_0.h5") as shard:
-        assert "neighbors" not in shard["configs/0"]
+        assert "neighbors" not in shard
     backend = _open(directory)
     assert backend.stored_neighbors(0) is None
 
@@ -205,28 +205,34 @@ def test_the_writer_refuses_a_list_it_cannot_search(tmp_path, options, message):
         )
 
 
-def _out_of_range(stored, n_atoms):
-    edges = stored["edge_index"][()]
-    edges[1, 0] = n_atoms
-    return "edge_index", edges
+def _three_rows(edges, shifts, start, stop, n_atoms):
+    return np.concatenate([edges, edges[:1]]), shifts
 
 
-def _aperiodic_image(stored, n_atoms):
-    shifts = stored["unit_shifts"][()]
-    shifts[0, 2] = 1
-    return "unit_shifts", shifts
+def _not_integer(edges, shifts, start, stop, n_atoms):
+    return edges + 0.5, shifts
+
+
+def _out_of_range(edges, shifts, start, stop, n_atoms):
+    edges[1, start] = n_atoms
+    return edges, shifts
+
+
+def _aperiodic_image(edges, shifts, start, stop, n_atoms):
+    shifts[start, 2] = 1
+    return edges, shifts
 
 
 @pytest.mark.parametrize(
     ("index", "corrupt"),
     [
-        (0, lambda stored, n: ("edge_index", stored["edge_index"][()].T)),
-        (0, lambda stored, n: ("edge_index", stored["edge_index"][()] + 0.5)),
+        (0, _three_rows),
+        (0, _not_integer),
         (0, _out_of_range),
         # The slab is periodic in x and y only.
         (2, _aperiodic_image),
     ],
-    ids=["transposed", "not-integer", "out-of-range", "aperiodic-image"],
+    ids=["three-rows", "not-integer", "out-of-range", "aperiodic-image"],
 )
 def test_a_malformed_stored_list_raises_rather_than_reading_as_edges(
     tmp_path, index, corrupt
@@ -234,13 +240,32 @@ def test_a_malformed_stored_list_raises_rather_than_reading_as_edges(
     directory = _stored(tmp_path)
     shard, local = divmod(index, 2)
     with h5py.File(directory / f"shard_{shard}.h5", "a") as handle:
-        group = handle[f"configs/{local}"]
-        name, replacement = corrupt(group["neighbors"], len(group["atomic_numbers"]))
-        del group["neighbors"][name]
-        group["neighbors"][name] = replacement
+        stored = handle["neighbors"]
+        start, stop = stored["edge_offsets"][local : local + 2]
+        atoms = handle["atom_offsets"][local : local + 2]
+        edges, shifts = corrupt(
+            stored["edge_index"][()],
+            stored["unit_shifts"][()],
+            start,
+            stop,
+            int(atoms[1] - atoms[0]),
+        )
+        del stored["edge_index"], stored["unit_shifts"]
+        stored["edge_index"], stored["unit_shifts"] = edges, shifts
     with pytest.raises(DataBackendError, match="stored neighbour list") as error:
         _open(directory).stored_neighbors(index)
     assert error.value.index == index
+
+
+def test_edge_offsets_that_do_not_partition_the_edges_are_refused(tmp_path):
+    directory = _stored(tmp_path)
+    with h5py.File(directory / "shard_0.h5", "a") as handle:
+        offsets = handle["neighbors/edge_offsets"][()]
+        offsets[-1] += 1
+        del handle["neighbors/edge_offsets"]
+        handle["neighbors/edge_offsets"] = offsets
+    with pytest.raises(DataBackendError, match="edge_offsets does not partition"):
+        _open(directory).stored_neighbors(0)
 
 
 def test_the_writer_refuses_a_backend_that_cannot_search_before_writing(tmp_path):

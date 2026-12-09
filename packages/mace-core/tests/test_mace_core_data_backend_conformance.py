@@ -451,7 +451,7 @@ def test_a_structure_error_names_the_dataset_and_its_index(tmp_path):
     the structure sits in is named in the reason."""
     directory = write_prepared(tmp_path)
     with h5py.File(directory / "train_1.h5", "a") as shard:
-        del shard["configs/1/positions"]
+        del shard["positions"]
     with pytest.raises(DataBackendError) as error:
         _open(str(directory), "hdf5")[3]
     assert error.value.source == str(directory)

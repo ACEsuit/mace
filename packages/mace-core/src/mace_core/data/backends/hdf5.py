@@ -18,8 +18,6 @@ from itertools import accumulate
 from pathlib import Path
 from typing import Any, TypeVar
 
-import h5py
-
 from mace_core.data.backend import REQUIRED_LABELS, DataBackendError
 from mace_core.data.backends.parts import iterate_by_index, locate_in_parts
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
@@ -28,10 +26,9 @@ from mace_core.data.statistics import DatasetStatistics
 from mace_core.data_spec.shard_format import (
     MANIFEST_NAME,
     DatasetManifest,
+    Shard,
     open_shard,
-    read_configuration,
     read_manifest,
-    read_neighbors,
 )
 from mace_core.neighbors import NeighborList
 
@@ -211,14 +208,15 @@ class HDF5Backend:
         return self._manifest.n_structures
 
     def _read(
-        self, index: int, what: str, read: Callable[[h5py.Group], _Read]
+        self, index: int, what: str, read: Callable[[Shard, int], _Read]
     ) -> _Read:
-        """``read`` applied to the group of structure ``index``.
+        """``read`` applied to the shard of structure ``index`` and its index
+        within it.
 
         Raises:
             DataBackendError: with the dataset and the index, naming the shard
-                and the structure within it, if the shard or the group cannot
-                be read.
+                and the structure within it, if the shard or the structure
+                cannot be read.
         """
         shard, local = locate_in_parts(self._ends, index, self.source)
         entry = self._manifest.shards[shard]
@@ -229,10 +227,11 @@ class HDF5Backend:
                 lambda: open_shard(
                     path,
                     n_structures=entry.n_structures,
+                    recorded_names=self._recorded_names,
                     neighbors=entry.neighbors,
                 ),
             )
-            return read(handle["configs"][str(local)])
+            return read(handle, local)
         except (KeyError, OSError, ValueError, TypeError) as failure:
             raise DataBackendError(
                 self.source,
@@ -245,11 +244,8 @@ class HDF5Backend:
         return self._read(
             index,
             "the configuration",
-            lambda group: read_configuration(
-                group,
-                property_names=self._property_names,
-                recorded_names=self._recorded_names,
-                head=self._head,
+            lambda shard, local: shard.configuration(
+                local, property_names=self._property_names, head=self._head
             ),
         )
 
@@ -278,7 +274,7 @@ class HDF5Backend:
         return self._read(
             index,
             "the neighbour list",
-            lambda group: read_neighbors(group, stored.cutoff),
+            lambda shard, local: shard.neighbors(local, stored.cutoff),
         )
 
     def isolated_atom_energies(self) -> dict[int, float]:
