@@ -3,7 +3,8 @@
 This module is the format, written down once: where each field of a
 :class:`~mace_core.data.configuration.Configuration` lives inside a shard, how
 a missing value and a piece of text are told apart from an array, and what the
-manifest beside the shards holds. :func:`write_shards` writes it and
+manifest beside the shards holds.
+:func:`~mace_core.data_spec.shard_writer.write_shards` writes it and
 :mod:`mace_core.data.backends.hdf5` reads it through the functions here, so
 neither decides any of it.
 
@@ -67,20 +68,18 @@ error when the dataset is opened.
 
 **Neighbour lists are stored only on request.** They are tens of times larger
 than the structures, and a list searched at one cutoff serves no model of
-another, so the manifest records per shard the cutoff it was searched at and
-the backend that searched, or ``null``. The shard records the cutoff too, and
-a shard put under a manifest that names another is refused. ``shifts`` are not
-stored: they are ``unit_shifts @ cell`` of the parsed cell.
+another. Every shard of a dataset stores them or none does, searched at the
+dataset's cutoff, and the manifest names the backend that searched them in
+``stored_neighbors_backend``, or ``null``. The shard records the cutoff too,
+and a shard put under a manifest that names another is refused. ``shifts`` are
+not stored: they are ``unit_shifts @ cell`` of the parsed cell.
 """
 
 from __future__ import annotations
 
 import numbers
 import os
-import uuid
-from collections import deque
-from collections.abc import Iterable, Iterator, Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Final
@@ -98,20 +97,14 @@ from pydantic import (
 )
 
 from mace_core.config.base import ConfigError, ConfigSection, read_config_file
-from mace_core.data.backend import DataBackend, DataBackendError
+from mace_core.data.backend import DataBackendError
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
 from mace_core.data.statistics import DatasetStatistics
 from mace_core.metadata import is_readable_schema_version
-from mace_core.neighbors import (
-    DEFAULT_NEIGHBOR_BACKEND,
-    NeighborList,
-    NeighborListConfig,
-    get_neighborhood,
-    periodicity,
-    resolve_neighbor_backend,
-)
+from mace_core.neighbors import NeighborList, periodicity
 from mace_core.neighbors.neighborhood import checked_edges
+from mace_core.quantities import AtomicNumberKey, Cutoff, ElementTable
 
 __all__ = [
     "MANIFEST_NAME",
@@ -121,10 +114,9 @@ __all__ = [
     "ReadOptions",
     "Shard",
     "ShardEntry",
-    "ShardNeighbors",
     "open_shard",
     "read_manifest",
-    "write_shards",
+    "write_shard_file",
 ]
 
 #: The manifest's file name, inside the dataset directory.
@@ -140,10 +132,6 @@ SCHEMA_VERSION: Final = "1.0"
 #: A shard's root ``format`` attribute, so a shard is recognisable without its
 #: manifest.
 SHARD_FORMAT: Final = "mace-v2-shard"
-
-#: A length in Angstrom: positive and finite. Strict takes an int or a float
-#: and refuses a bool or a numeric string.
-_Length = Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)]
 
 
 def _version_problem(version: object) -> str | None:
@@ -175,31 +163,16 @@ class ReadOptions(ConfigSection):
     keep_isolated_atoms: bool = False
 
 
-class ShardNeighbors(ConfigSection):
-    """How the neighbour lists one shard stores were searched.
-
-    Args:
-        cutoff: The strict distance bound, in Angstrom.
-        backend: The registered name of the backend that searched.
-    """
-
-    cutoff: _Length
-    backend: Annotated[str, Field(min_length=1)]
-
-
 class ShardEntry(ConfigSection):
     """One shard file of the dataset.
 
     Args:
         name: The file name, inside the dataset directory.
         n_structures: How many structures it holds.
-        neighbors: How its neighbour lists were searched, ``None`` when it
-            stores none.
     """
 
     name: Annotated[str, Field(min_length=1)]
     n_structures: PositiveInt
-    neighbors: ShardNeighbors | None = None
 
     @field_validator("name")
     @classmethod
@@ -221,11 +194,13 @@ class DatasetManifest(ConfigSection):
         shards: The shard files, in reading order. Listed rather than globbed,
             so a missing one is an error.
         key_spec: The key specification the configurations were parsed with.
-        atomic_numbers: Every element of the dataset's table, sorted.
+        atomic_numbers: The dataset's element table.
         cutoff: The cutoff the dataset was prepared for, in Angstrom, or
-            ``None`` when it was prepared for none.
-        e0_provenance: Where the isolated-atom energies of ``statistics``
-            came from, in words, such as ``"average"`` or a file name.
+            ``None`` when it was prepared for none. The statistics were
+            counted and any stored neighbour list searched at it.
+        stored_neighbors_backend: The registered name of the backend that
+            searched the neighbour lists every shard stores, or ``None`` when
+            the shards store none.
         statistics: The training statistics, measured when the dataset was
             prepared and never recomputed when it is read.
         label_counts: Per property of ``key_spec``, how many structures carry
@@ -238,12 +213,14 @@ class DatasetManifest(ConfigSection):
     schema_version: str = SCHEMA_VERSION
     shards: Annotated[list[ShardEntry], Field(min_length=1)]
     key_spec: KeySpecification
-    atomic_numbers: list[PositiveInt]
-    cutoff: _Length | None = None
-    e0_provenance: str | None = None
+    atomic_numbers: ElementTable
+    cutoff: Cutoff | None = None
+    stored_neighbors_backend: Annotated[str, Field(min_length=1)] | None = None
     statistics: DatasetStatistics | None = None
     label_counts: dict[str, NonNegativeInt]
-    isolated_atom_energies: dict[PositiveInt, FiniteFloat] = Field(default_factory=dict)
+    isolated_atom_energies: dict[AtomicNumberKey, FiniteFloat] = Field(
+        default_factory=dict
+    )
     read_options: ReadOptions = Field(default_factory=ReadOptions)
 
     @model_validator(mode="before")
@@ -274,15 +251,6 @@ class DatasetManifest(ConfigSection):
         # the dataset was written with.
         return key_spec.copy()
 
-    @field_validator("atomic_numbers")
-    @classmethod
-    def _sorted_and_unique(cls, atomic_numbers: list[int]) -> list[int]:
-        if atomic_numbers != sorted(set(atomic_numbers)):
-            raise ValueError(
-                f"atomic_numbers {atomic_numbers} are not sorted and unique."
-            )
-        return atomic_numbers
-
     @model_validator(mode="after")
     def _consistent(self) -> DatasetManifest:
         names = [shard.name for shard in self.shards]
@@ -294,13 +262,10 @@ class DatasetManifest(ConfigSection):
                 f"the statistics were measured at cutoff {self.statistics.cutoff} "
                 f"A and the dataset records cutoff {self.cutoff} A."
             )
-        searched = sorted(
-            {shard.neighbors.cutoff for shard in self.shards if shard.neighbors}
-        )
-        if self.cutoff is not None and searched and searched != [self.cutoff]:
+        if self.stored_neighbors_backend is not None and self.cutoff is None:
             raise ValueError(
-                f"the stored neighbour lists were searched at {searched} A and the "
-                f"dataset records cutoff {self.cutoff} A."
+                "the shards store neighbour lists and the dataset records no "
+                "cutoff they were searched at."
             )
         declared = set(self.key_spec.property_names())
         if set(self.label_counts) != declared:
@@ -630,6 +595,7 @@ class Shard:
         # A list searched at a smaller cutoff lacks every pair between the two,
         # so one labelled with the manifest's cutoff alone could be wrong.
         searched = handle.attrs.get("neighbor_cutoff")
+        self._neighbor_cutoff = neighbor_cutoff
         self._edge_offsets = None
         if neighbor_cutoff is not None:
             if searched != neighbor_cutoff:
@@ -700,10 +666,61 @@ class Shard:
             head: The head the structure trains.
 
         Raises:
-            ValueError: if a property names a kind or a layout this version
-                does not know, or a value breaks a rule of
-                :class:`Configuration`.
+            ValueError: if a value breaks a rule of :class:`Configuration`.
         """
+        return self._configuration(local, self._structures[local], property_names, head)
+
+    def configuration_with_neighbors(
+        self,
+        local: int,
+        *,
+        property_names: Sequence[str],
+        head: str = DEFAULT_HEAD,
+    ) -> tuple[Configuration, NeighborList | None]:
+        """Structure ``local`` as :meth:`configuration` reads it, and the
+        neighbour list the shard stores for it, or ``None`` when it stores
+        none.
+
+        The list is decoded against the structure just read: its periodicity,
+        its cell and its atom count. The stored arrays are checked as a
+        searched list is (shapes, integer dtypes, indices inside the
+        structure, no image along an aperiodic axis) before they are widened
+        to int64, and ``shifts`` are computed as ``unit_shifts @ cell`` in
+        float64.
+
+        Raises:
+            ValueError: if a value breaks a rule of :class:`Configuration`, or
+                the stored list fails a check.
+        """
+        configuration = self._configuration(
+            local, self._structures[local], property_names, head
+        )
+        if self._edge_offsets is None or self._neighbor_cutoff is None:
+            return configuration, None
+        start, stop = self._edge_offsets[local], self._edge_offsets[local + 1]
+        pbc = periodicity(configuration.pbc)
+        edge_index, unit_shifts = checked_edges(
+            self._edge_index[:, start:stop],
+            self._unit_shifts[start:stop],
+            len(configuration),
+            pbc,
+            origin="the stored neighbour list",
+        )
+        return configuration, NeighborList.from_edges(
+            edge_index,
+            unit_shifts,
+            pbc=pbc,
+            cell=configuration.cell,
+            cutoff=self._neighbor_cutoff,
+        )
+
+    def _configuration(
+        self,
+        local: int,
+        row: np.void,
+        property_names: Sequence[str],
+        head: str,
+    ) -> Configuration:
         properties: dict[str, Any] = {}
         property_weights: dict[str, float] = {}
         for name in property_names:
@@ -712,7 +729,6 @@ class Shard:
             else:
                 properties[name], property_weights[name] = None, 0.0
         start, stop = self._atom_offsets[local], self._atom_offsets[local + 1]
-        row = self._structures[local]
         return Configuration(
             atomic_numbers=self._atomic_numbers[start:stop].astype(np.int64),
             positions=self._positions[start:stop],
@@ -725,49 +741,13 @@ class Shard:
             head=head,
         )
 
-    def neighbors(self, local: int, cutoff: float) -> NeighborList | None:
-        """The neighbour list of structure ``local``, as a search returns it,
-        or ``None`` when the shard stores none.
-
-        The stored arrays are checked as a searched list is (shapes, integer
-        dtypes, indices inside the structure, no image along an aperiodic
-        axis) before they are widened to int64, and ``shifts`` are computed as
-        ``unit_shifts @ cell`` in float64 from the structure's parsed cell.
-
-        Args:
-            local: Its index within the shard.
-            cutoff: The cutoff the manifest records for the shard, in Angstrom.
-
-        Raises:
-            ValueError: if the stored list fails a check.
-        """
-        if self._edge_offsets is None:
-            return None
-        start, stop = self._edge_offsets[local], self._edge_offsets[local + 1]
-        row = self._structures[local]
-        pbc = periodicity(row["pbc"] if row["has_pbc"] else None)
-        edge_index, unit_shifts = checked_edges(
-            self._edge_index[:, start:stop],
-            self._unit_shifts[start:stop],
-            int(self._atom_offsets[local + 1] - self._atom_offsets[local]),
-            pbc,
-            origin="the stored neighbour list",
-        )
-        return NeighborList.from_edges(
-            edge_index,
-            unit_shifts,
-            pbc=pbc,
-            cell=np.array(row["cell"]) if row["has_cell"] else None,
-            cutoff=cutoff,
-        )
-
 
 def open_shard(
     path: str | os.PathLike[str],
     *,
     n_structures: int,
     recorded_names: frozenset[str],
-    neighbors: ShardNeighbors | None = None,
+    neighbor_cutoff: float | None = None,
 ) -> Shard:
     """A shard opened read-only, checked against what the manifest says of it.
 
@@ -776,8 +756,8 @@ def open_shard(
         n_structures: How many structures the manifest says it holds.
         recorded_names: The property names of the manifest's key
             specification.
-        neighbors: How the manifest says its stored lists were searched, if it
-            says they were.
+        neighbor_cutoff: The cutoff the manifest says the stored lists were
+            searched at, or ``None`` when it says the shard stores none.
 
     Raises:
         OSError: if it is not a readable HDF5 file.
@@ -790,48 +770,62 @@ def open_shard(
             handle,
             n_structures=n_structures,
             recorded_names=recorded_names,
-            neighbor_cutoff=None if neighbors is None else neighbors.cutoff,
+            neighbor_cutoff=neighbor_cutoff,
         )
     except BaseException:
         handle.close()
         raise
 
 
-@dataclass(frozen=True)
-class _ShardTask:
-    path: Path
-    start: int
-    configurations: list[Configuration]
-    property_names: tuple[str, ...]
-    neighbor_cutoff: float | None
-    neighbor_list: NeighborListConfig | None
+def write_shard_file(
+    path: Path,
+    configurations: Sequence[Configuration],
+    *,
+    property_names: Sequence[str],
+    first_index: int = 0,
+    neighbor_cutoff: float | None = None,
+    neighbor_lists: Sequence[NeighborList] | None = None,
+) -> dict[str, int]:
+    """Write ``configurations`` as one shard at ``path``.
 
+    Args:
+        path: The shard file, created or truncated.
+        configurations: The structures, in order. Each declares every name of
+            ``property_names``.
+        property_names: The properties stored, the key specification's.
+        first_index: The dataset index of the first structure, which errors
+            name.
+        neighbor_cutoff: The cutoff ``neighbor_lists`` were searched at, in
+            Angstrom; ``None`` stores no lists.
+        neighbor_lists: One list per structure, searched at
+            ``neighbor_cutoff``.
 
-@dataclass(frozen=True)
-class _ShardResult:
-    label_counts: dict[str, int]
-    atomic_numbers: frozenset[int]
+    Returns:
+        Per name of ``property_names``, how many structures hold a value.
 
-
-def _write_shard(task: _ShardTask) -> _ShardResult:
-    """Write one shard. Runs in a writer process when there are several."""
-    search = (
-        None
-        if task.neighbor_cutoff is None
-        else resolve_neighbor_backend(task.neighbor_list)
-    )
-    n = len(task.configurations)
-    counts = dict.fromkeys(task.property_names, 0)
+    Raises:
+        ValueError: naming the structure, for a property it does not declare
+            or a value a shard cannot store; or for lists given without a
+            cutoff, or not one per structure.
+    """
+    if (neighbor_cutoff is None) != (neighbor_lists is None) or (
+        neighbor_lists is not None and len(neighbor_lists) != len(configurations)
+    ):
+        raise ValueError(
+            "neighbour lists are stored one per structure, with the cutoff they "
+            "were searched at."
+        )
+    n = len(configurations)
+    counts = dict.fromkeys(property_names, 0)
     entries: dict[str, list[tuple[str, Any] | None]] = {
-        name: [] for name in task.property_names
+        name: [] for name in property_names
     }
-    weights = {name: np.zeros(n) for name in task.property_names}
+    weights = {name: np.zeros(n) for name in property_names}
     structures = np.zeros(n, _STRUCTURE_DTYPE)
     config_types: dict[str, int] = {}
-    lists: list[NeighborList] = []
-    for local, configuration in enumerate(task.configurations):
+    for local, configuration in enumerate(configurations):
         try:
-            for name in task.property_names:
+            for name in property_names:
                 if not configuration.is_labelled(name):
                     entries[name].append(None)
                     continue
@@ -844,18 +838,8 @@ def _write_shard(task: _ShardTask) -> _ShardResult:
                 weights[name][local] = float(
                     configuration.property_weights.get(name, 1.0)
                 )
-            if search is not None and task.neighbor_cutoff is not None:
-                lists.append(
-                    get_neighborhood(
-                        configuration.positions,
-                        task.neighbor_cutoff,
-                        pbc=configuration.pbc,
-                        cell=configuration.cell,
-                        backend=search,
-                    )
-                )
         except ValueError as error:
-            raise ValueError(f"structure {task.start + local}: {error}") from error
+            raise ValueError(f"structure {first_index + local}: {error}") from error
         row = structures[local]
         row["weight"] = float(configuration.weight)
         row["config_type"] = config_types.setdefault(
@@ -868,12 +852,11 @@ def _write_shard(task: _ShardTask) -> _ShardResult:
         if configuration.pbc is not None:
             row["pbc"] = np.asarray(configuration.pbc, dtype=bool)
 
-    atom_offsets = _offsets([len(c.atomic_numbers) for c in task.configurations])
+    atom_offsets = _offsets([len(c.atomic_numbers) for c in configurations])
     atomic_numbers = np.concatenate(
-        [np.asarray(c.atomic_numbers) for c in task.configurations]
+        [np.asarray(c.atomic_numbers) for c in configurations]
     ).astype(np.int64)
-    # The file is the empty one write_shards created for this shard.
-    with h5py.File(task.path, "w") as shard:
+    with h5py.File(path, "w") as shard:
         shard.attrs["format"] = SHARD_FORMAT
         shard.attrs["schema_version"] = SCHEMA_VERSION
         shard["structures"] = structures
@@ -883,11 +866,11 @@ def _write_shard(task: _ShardTask) -> _ShardResult:
             _narrowest_signed(atomic_numbers)
         )
         shard["positions"] = np.concatenate(
-            [np.asarray(c.positions, dtype=np.float64) for c in task.configurations]
+            [np.asarray(c.positions, dtype=np.float64) for c in configurations]
         ).reshape(-1, 3)
         properties = shard.create_group("properties")
         absent = []
-        for name in task.property_names:
+        for name in property_names:
             if not counts[name]:
                 absent.append(name)
                 continue
@@ -898,279 +881,7 @@ def _write_shard(task: _ShardTask) -> _ShardResult:
                 atom_offsets,
             )
         shard.attrs["absent_properties"] = _string_list(absent)
-        if task.neighbor_cutoff is not None:
-            shard.attrs["neighbor_cutoff"] = float(task.neighbor_cutoff)
-            _write_neighbors(shard.create_group("neighbors"), lists)
-    return _ShardResult(
-        label_counts=counts, atomic_numbers=frozenset(int(z) for z in atomic_numbers)
-    )
-
-
-def _create(path: Path) -> int:
-    """A descriptor of ``path``, created for writing; one that exists is
-    refused.
-
-    ``O_EXCL`` creates the file or refuses it in one step, so a file another
-    writer made is never claimed or truncated. The mode is the one ``open``
-    gives, ``0o666`` less the umask.
-    """
-    return os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
-
-
-def _publish(staging: Path, manifest: Path) -> None:
-    """Put the complete manifest at ``staging`` in place as ``manifest``.
-
-    A hard link refuses a manifest another writer put there, where a rename
-    would replace it. A filesystem without hard links (exFAT, some FUSE and
-    NFS mounts) is published by a rename after one more check.
-    """
-    refused = FileExistsError(
-        f"{manifest} was written by another writer while this one ran. Write "
-        f"to a new directory."
-    )
-    try:
-        os.link(staging, manifest)
-    except FileExistsError:
-        raise refused from None
-    except OSError:
-        if manifest.exists():
-            raise refused from None
-        os.replace(staging, manifest)
-
-
-def _write_all(
-    tasks: Iterator[_ShardTask], processes: int, n_shards: int
-) -> list[_ShardResult]:
-    """Write every shard, in ``processes`` writers when there are several.
-
-    A writer waits for the oldest pending shard before it reads the next, so
-    at most ``processes + 1`` shards of structures are in memory at once.
-    """
-    if processes == 1 or n_shards == 1:
-        return [_write_shard(task) for task in tasks]
-    results = []
-    with ProcessPoolExecutor(max_workers=min(processes, n_shards)) as pool:
-        pending: deque = deque()
-        for task in tasks:
-            pending.append(pool.submit(_write_shard, task))
-            if len(pending) > processes:
-                results.append(pending.popleft().result())
-        results.extend(future.result() for future in pending)
-    return results
-
-
-def write_shards(
-    configs: Sequence[Configuration] | DataBackend,
-    out_dir: str | os.PathLike[str],
-    *,
-    shard_size: int,
-    key_spec: KeySpecification,
-    prefix: str = "shard",
-    statistics: DatasetStatistics | None = None,
-    atomic_numbers: Iterable[int] | None = None,
-    cutoff: float | None = None,
-    e0_provenance: str | None = None,
-    isolated_atom_energies: Mapping[int, float] | None = None,
-    read_options: ReadOptions | None = None,
-    processes: int = 1,
-    neighbor_cutoff: float | None = None,
-    neighbor_list: NeighborListConfig | None = None,
-) -> DatasetManifest:
-    """Write ``configs`` as v2 shards and the manifest that describes them.
-
-    The manifest is written last, so a directory holds a dataset only once
-    every shard is complete, and a write that fails removes the shards it
-    wrote.
-
-    Args:
-        configs: The structures, in the order they are read back: a list, or
-            any sized and indexable source such as an opened backend. Every
-            one declares every property of ``key_spec``, and all share one
-            head, which is not stored.
-        out_dir: The dataset directory, created if missing. One that already
-            holds a manifest or a file of a shard's name is refused rather
-            than overwritten.
-        shard_size: At most this many structures per shard; the last holds
-            the remainder.
-        key_spec: The key specification the structures were parsed with. The
-            labelled structures are counted per property it declares.
-        prefix: The shards are named ``<prefix>_<i>.h5``.
-        statistics: The training statistics, embedded so a reader gets them
-            without recomputing.
-        atomic_numbers: The element table; it must cover every element of
-            ``configs``. Defaults to the elements present.
-        cutoff: The cutoff the dataset is prepared for, in Angstrom. Defaults
-            to the statistics' cutoff, else to ``neighbor_cutoff``; the
-            statistics and the stored lists must agree with it.
-        e0_provenance: Where the statistics' isolated-atom energies came from.
-        isolated_atom_energies: ``{atomic number: eV}`` from the source's
-            isolated-atom references.
-        read_options: The parsing options ``configs`` were read with.
-        processes: How many processes write shards at once; each shard is
-            written by one of them.
-        neighbor_cutoff: Store every structure's neighbour list, searched at
-            this cutoff in Angstrom. ``None`` stores none.
-        neighbor_list: Which backend searches, resolved by name in each writer
-            process. Defaults to the framework-free default.
-
-    Returns:
-        The manifest, as written.
-
-    Raises:
-        ValueError: for a non-positive ``shard_size``, ``processes`` or
-            ``neighbor_cutoff``; a ``prefix`` that is not a file-name stem;
-            nothing to write; ``neighbor_list`` without ``neighbor_cutoff``; a
-            cutoff the statistics or the stored lists disagree with; a
-            property name with a ``/``; structures of more than one head;
-            an element outside
-            ``atomic_numbers``; or, naming the structure, a property it does
-            not declare or a value a shard cannot store.
-        NeighborBackendNotAvailableError: if ``neighbor_list`` names a
-            backend that cannot be built.
-        FileExistsError: if ``out_dir`` already holds a manifest or a file
-            of a shard's name, or another writer writes a manifest there while
-            this one runs.
-    """
-    if shard_size < 1:
-        raise ValueError(f"shard_size must be at least 1, not {shard_size}.")
-    if processes < 1:
-        raise ValueError(f"processes must be at least 1, not {processes}.")
-    if not prefix or Path(prefix).name != prefix:
-        raise ValueError(
-            f"prefix {prefix!r} is not a file-name stem; the shards are written "
-            f"into out_dir itself."
-        )
-    if not len(configs):
-        raise ValueError("there are no structures to write.")
-    if neighbor_cutoff is None and neighbor_list is not None:
-        raise ValueError(
-            "neighbor_list is given without neighbor_cutoff, so no list would be "
-            "stored. Give the cutoff to search at, or leave both out."
-        )
-    if neighbor_cutoff is not None:
-        # Resolved here once to refuse an unknown name before any file is
-        # written; each writer process resolves it again by name.
-        resolve_neighbor_backend(neighbor_list)
-    if cutoff is None:
-        cutoff = statistics.cutoff if statistics is not None else neighbor_cutoff
-
-    directory = Path(out_dir)
-    if (directory / MANIFEST_NAME).exists():
-        raise FileExistsError(
-            f"{directory / MANIFEST_NAME} already exists. Write to a new "
-            f"directory; a dataset is not appended to in place."
-        )
-    property_names = key_spec.property_names()
-    starts = range(0, len(configs), shard_size)
-    searched = None
-    if neighbor_cutoff is not None:
-        try:
-            searched = ShardNeighbors(
-                cutoff=neighbor_cutoff,
-                backend=(neighbor_list.kind if neighbor_list else None)
-                or DEFAULT_NEIGHBOR_BACKEND,
-            )
-        except ValidationError:
-            raise ValueError(
-                f"neighbor_cutoff is {neighbor_cutoff!r}. Expected a positive, "
-                f"finite distance in Angstrom."
-            ) from None
-    # Everything but the counts and the element table is known before a shard
-    # is written, so a value the manifest refuses is refused before any file.
-    draft: dict[str, Any] = {
-        "shards": [
-            ShardEntry(
-                name=f"{prefix}_{number}.h5",
-                n_structures=min(shard_size, len(configs) - start),
-                neighbors=searched,
-            )
-            for number, start in enumerate(starts)
-        ],
-        "key_spec": key_spec,
-        "atomic_numbers": sorted(
-            {int(z) for z in (() if atomic_numbers is None else atomic_numbers)}
-        ),
-        "cutoff": cutoff,
-        "e0_provenance": e0_provenance,
-        "statistics": statistics,
-        "label_counts": dict.fromkeys(property_names, 0),
-        "isolated_atom_energies": dict(isolated_atom_energies or {}),
-        "read_options": read_options or ReadOptions(),
-    }
-    DatasetManifest.model_validate(draft)
-
-    def tasks() -> Iterator[_ShardTask]:
-        # One shard's structures are read when its task is made, so the source
-        # is never held in memory whole.
-        head = None
-        for shard, start in zip(draft["shards"], starts, strict=True):
-            configurations = [
-                configs[index] for index in range(start, start + shard.n_structures)
-            ]
-            for local, configuration in enumerate(configurations):
-                head = configuration.head if head is None else head
-                if configuration.head != head:
-                    raise ValueError(
-                        f"structure {start + local}: its head is "
-                        f"{configuration.head!r} where the earlier structures' is "
-                        f"{head!r}. A dataset stores no head, so one holds one "
-                        f"head's structures: write each head to its own directory."
-                    )
-            yield _ShardTask(
-                path=directory / shard.name,
-                start=start,
-                configurations=configurations,
-                property_names=property_names,
-                neighbor_cutoff=neighbor_cutoff,
-                neighbor_list=neighbor_list,
-            )
-
-    directory.mkdir(parents=True, exist_ok=True)
-    # Every file this write removes on failure is one it created.
-    ours: list[Path] = []
-    try:
-        for shard in draft["shards"]:
-            path = directory / shard.name
-            try:
-                os.close(_create(path))
-            except FileExistsError:
-                raise FileExistsError(
-                    f"{path} already exists. Write to a new directory; a file "
-                    f"of a shard's name is not overwritten."
-                ) from None
-            ours.append(path)
-        results = _write_all(tasks(), processes, len(starts))
-        present = sorted(set().union(*(result.atomic_numbers for result in results)))
-        outside = sorted(set(present) - set(draft["atomic_numbers"]))
-        if atomic_numbers is not None and outside:
-            raise ValueError(
-                f"the structures hold elements {outside} outside the table "
-                f"{draft['atomic_numbers']}."
-            )
-        manifest = DatasetManifest.model_validate(
-            draft
-            | {
-                "atomic_numbers": (
-                    present if atomic_numbers is None else draft["atomic_numbers"]
-                ),
-                "label_counts": {
-                    name: sum(result.label_counts[name] for result in results)
-                    for name in property_names
-                },
-            }
-        )
-        staging = directory / f".{MANIFEST_NAME}.{uuid.uuid4().hex}.partial"
-        handle = _create(staging)
-        ours.append(staging)
-        with os.fdopen(handle, "w", encoding="utf-8") as file:
-            file.write(manifest.model_dump_json(indent=2) + "\n")
-        _publish(staging, directory / MANIFEST_NAME)
-    except BaseException:
-        # A directory holds a dataset only with its manifest; shards left
-        # without one would be files nothing can open.
-        for path in ours:
-            path.unlink(missing_ok=True)
-        raise
-    # Gone already when the manifest was published by a rename.
-    staging.unlink(missing_ok=True)
-    return manifest
+        if neighbor_cutoff is not None and neighbor_lists is not None:
+            shard.attrs["neighbor_cutoff"] = float(neighbor_cutoff)
+            _write_neighbors(shard.create_group("neighbors"), neighbor_lists)
+    return counts

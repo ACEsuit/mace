@@ -22,8 +22,15 @@ import numpy as np
 from ase import Atoms
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.db.row import AtomsRow
-from mace_core.data import Configuration, DatasetStatistics, KeySpecification
-from mace_core.data_spec import ReadOptions, write_shards
+from mace_core.data import (
+    Configuration,
+    DatasetStatistics,
+    InMemoryBackend,
+    KeySpecification,
+)
+from mace_core.data_spec import DatasetManifest, ReadOptions
+from mace_core.data_spec.shard_writer import ShardWriterConfig, write_shards
+from mace_core.neighbors import NeighborListConfig
 
 #: The default keys and one text property, so every kind a shard stores is
 #: exercised.
@@ -107,6 +114,34 @@ def configurations(count: int = 5) -> list[Configuration]:
     return items
 
 
+def write_dataset(
+    items: Sequence[Configuration],
+    out_dir: Path,
+    *,
+    shard_size: int,
+    key_spec: KeySpecification = KEY_SPEC,
+    prefix: str = "shard",
+    processes: int = 1,
+    neighbor_list: NeighborListConfig | None = None,
+    isolated_atom_energies: dict[int, float] | None = None,
+    **manifest: Any,
+) -> DatasetManifest:
+    """``items`` written through :func:`write_shards`, from an in-memory
+    source reporting ``isolated_atom_energies``."""
+    return write_shards(
+        InMemoryBackend(items, isolated_atom_energies=isolated_atom_energies),
+        out_dir,
+        ShardWriterConfig(
+            shard_size=shard_size,
+            prefix=prefix,
+            processes=processes,
+            neighbor_list=neighbor_list,
+        ),
+        key_spec=key_spec,
+        **manifest,
+    )
+
+
 def write_prepared(tmp_path: Path, **options: Any) -> Path:
     """Five structures as v2 shards of (2, 2, 1), with everything recorded."""
     directory = tmp_path / "prepared"
@@ -115,11 +150,10 @@ def write_prepared(tmp_path: Path, **options: Any) -> Path:
         "key_spec": KEY_SPEC,
         "prefix": "train",
         "statistics": STATISTICS,
-        "e0_provenance": "isolated atoms in train.xyz",
         "isolated_atom_energies": ISOLATED_ATOM_ENERGIES,
         "read_options": READ_OPTIONS,
     }
-    write_shards(configurations(), directory, **{**arguments, **options})
+    write_dataset(configurations(), directory, **{**arguments, **options})
     return directory
 
 
