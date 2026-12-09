@@ -22,7 +22,7 @@ model is built for, and keeps one rule of its own:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import torch
 from mace_core.data import ResolvedE0s, ResolvedScaleShift
@@ -46,7 +46,8 @@ class EnergyObservable(ObservableModule):
     Args:
         declaration: The energy's declaration, one ``0e`` per structure.
         readout: Its readout, which gives each layer's site energies as
-            ``[n_nodes, 1]``; see
+            ``[n_nodes, 1]``, or ``None`` when it is read out with other
+            observables; see
             :class:`~mace_torch.models.readouts.ObservableModule`.
         e0s: The isolated-atom energies of every head.
         scale_shift: Every head's scale and shift. Its head order is the order
@@ -84,7 +85,7 @@ class EnergyObservable(ObservableModule):
     def __init__(
         self,
         declaration: ObservableSpec,
-        readout: nn.Module,
+        readout: nn.Module | None,
         e0s: ResolvedE0s,
         scale_shift: ResolvedScaleShift,
         atomic_numbers: Tensor,
@@ -139,11 +140,12 @@ class EnergyObservable(ObservableModule):
             self.scale.copy_(state["scale"])
             self.shift.copy_(state["shift"])
 
-    def forward(
+    def values(
         self,
         graph: Mapping[str, Tensor],
         features: NodeFeatures,
         node_head: Tensor,
+        contributions: Sequence[Tensor],
     ) -> dict[str, Tensor]:
         """The energies of a batch, by the name the output stores each under.
 
@@ -153,6 +155,8 @@ class EnergyObservable(ObservableModule):
                 ``node_atomic_numbers``.
             features: The backbone's output.
             node_head: ``[n_nodes]``, each node's head.
+            contributions: The readout's site energies, ``[n_nodes, 1]`` per
+                layer read.
 
         Returns:
             ``energy``, ``[n_graphs]``, in the model's dtype and summed at the
@@ -165,10 +169,9 @@ class EnergyObservable(ObservableModule):
             back in float32, where the subtraction cancels the digits the
             separate sum kept.
         """
-        site_energies = self.readout(features.layers, node_head)
         num_nodes = node_head.shape[0]
         scale = self.scale[node_head]
-        node_interaction = torch.stack(list(site_energies)).sum(0).squeeze(-1)
+        node_interaction = torch.stack(list(contributions)).sum(0).squeeze(-1)
         node_interaction = scale * node_interaction + self.shift[node_head]
         pair_node_energy = self._pair_node_energy(graph, num_nodes)
         if pair_node_energy is not None:

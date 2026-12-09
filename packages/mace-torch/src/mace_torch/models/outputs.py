@@ -6,8 +6,26 @@ one :class:`~mace_torch.models.readouts.ObservableModule` per observable the
 model declares. A new observable is a new declaration and no new code: its
 irreps decide the readout, its ``per_atom`` whether the result is summed over
 each structure, and its name the field of the output it fills, or the entry
-of ``extras``. The energy is one such module, which adds the isolated-atom
-energies, the scale and shift and the pair repulsion.
+of ``extras``. An observable with a single scalar component is reported
+without a component axis, as the energy is. The energy is one such module,
+which adds the isolated-atom energies, the scale and shift and the pair
+repulsion.
+
+Observables read out together share one readout (``readout.groups``), held
+by an :class:`~mace_torch.models.readouts.ObservableGroup`: the frozen
+dielectric model reads its charge, dipole and polarizability out of one map,
+and its weights only convert to one map.
+
+Three things follow a readout, each chosen in ``readout``, none of them a
+class of model:
+
+* **The dipole's charge part**, ``sum_i q_i r_i``, from the structure's own
+  charges or from the ``charges`` observable. Predicted charges are shifted
+  first, every atom of a structure by one constant, so they sum to the
+  structure's total charge.
+* **A symmetric matrix** read out as its ``0e+2e`` components is reported as
+  the ``3 x 3`` matrix too.
+* **The per-atom values** of an observable of a structure, before the sum.
 
 No derivative is taken here.
 """
@@ -19,12 +37,19 @@ from collections.abc import Mapping, Sequence
 import torch
 from mace_core.config import ModelConfig
 from mace_core.data import ResolvedE0s, ResolvedScaleShift
+from mace_core.observables import ObservableSpec
 from mace_core.outputs import ENERGY, MACEOutput
+from mace_core.units import DEBYE_FROM_SI
 from torch import Tensor, nn
 
+from mace_torch.kernels import segment_sum
 from mace_torch.kernels.dtypes import ModelDtypes
 from mace_torch.models.energy import EnergyObservable
-from mace_torch.models.readouts import ObservableModule, ObservableReadout
+from mace_torch.models.readouts import (
+    ObservableGroup,
+    ObservableModule,
+    ObservableReadout,
+)
 from mace_torch.nn.backbone import NodeFeatures
 from mace_torch.nn.radial import ZBLBasis
 
@@ -53,6 +78,11 @@ class MACEOutputs(nn.Module):
             head's scale; see
             :class:`~mace_torch.models.energy.EnergyObservable`.
 
+    ``observables`` holds one module per observable read out on its own, under
+    its name, and one :class:`~mace_torch.models.readouts.ObservableGroup` per
+    group, under its members' names joined by ``+``, in the order the first
+    member of each is declared.
+
     Raises:
         ValueError: If the energy values are given without the energy
             declared or the other way round, if their heads are not the
@@ -75,7 +105,10 @@ class MACEOutputs(nn.Module):
     ) -> None:
         super().__init__()
         heads = tuple(config.scale_shift)
-        declared = [observable.name for observable in config.observables.observables]
+        declarations = {
+            declaration.name: declaration
+            for declaration in config.observables.observables
+        }
         energy_values = {
             "atomic_numbers": atomic_numbers,
             "e0s": e0s,
@@ -86,10 +119,10 @@ class MACEOutputs(nn.Module):
         given = sorted(
             name for name, value in energy_values.items() if value is not None
         )
-        if ENERGY not in declared and given:
+        if ENERGY not in declarations and given:
             raise ValueError(
-                f"{given} was given and the observables {declared} have no "
-                f"energy, the only one that reads them."
+                f"{given} was given and the observables {list(declarations)} "
+                f"have no energy, the only one that reads them."
             )
         if scale_shift is not None and scale_shift.heads != heads:
             raise ValueError(
@@ -97,25 +130,25 @@ class MACEOutputs(nn.Module):
                 f"and the config's scale_shift names {list(heads)}; resolve them "
                 f"from that config, which keeps its order."
             )
-        observables: dict[str, ObservableModule] = {}
-        for declaration in config.observables.observables:
-            if hasattr(nn.ModuleDict(), declaration.name):
+        for name in declarations:
+            if hasattr(nn.ModuleDict(), name):
                 raise ValueError(
-                    f"the observable {declaration.name!r} is named like an "
-                    f"attribute of the module holding the observables; declare "
-                    f"it under another name."
+                    f"the observable {name!r} is named like an attribute of the "
+                    f"module holding the observables; declare it under another "
+                    f"name."
                 )
-            readout = ObservableReadout(
-                backend,
-                declaration,
-                layer_irreps,
-                len(heads),
-                config.readout,
-                precision=dtypes.precision,
-            )
+        reporting = config.readout
+
+        def module(
+            declaration: ObservableSpec, readout: nn.Module | None
+        ) -> ObservableModule:
             if declaration.name != ENERGY:
-                observables[declaration.name] = ObservableModule(declaration, readout)
-                continue
+                return ObservableModule(
+                    declaration,
+                    readout,
+                    symmetric_matrix=declaration.name in reporting.symmetric_matrices,
+                    per_atom_name=reporting.atomic_contributions.get(declaration.name),
+                )
             if atomic_numbers is None or e0s is None or scale_shift is None:
                 missing = [
                     name
@@ -127,7 +160,7 @@ class MACEOutputs(nn.Module):
                     f"isolated-atom energies, scale and shift are built from "
                     f"them."
                 )
-            observables[ENERGY] = EnergyObservable(
+            return EnergyObservable(
                 declaration,
                 readout,
                 e0s,
@@ -137,7 +170,34 @@ class MACEOutputs(nn.Module):
                 dtypes=dtypes,
                 pair_repulsion=pair_repulsion,
             )
+
+        group_of = {name: group for group in reporting.groups for name in group}
+        observables: dict[str, nn.Module] = {}
+        for name, declaration in declarations.items():
+            group = group_of.get(name, (name,))
+            key = "+".join(group)
+            if key in observables:
+                continue
+            readout = ObservableReadout(
+                backend,
+                [declarations[member] for member in group],
+                layer_irreps,
+                len(heads),
+                reporting,
+                precision=dtypes.precision,
+            )
+            if len(group) == 1:
+                observables[key] = module(declaration, readout)
+                continue
+            observables[key] = ObservableGroup(
+                readout,
+                {member: module(declarations[member], None) for member in group},
+            )
         self.observables = nn.ModuleDict(observables)
+        self.dipole_charges = reporting.dipole_charges
+        self.dipole_charge_factor = (
+            1.0 / DEBYE_FROM_SI if reporting.dipole_charges == "input" else 1.0
+        )
 
     def forward(
         self, graph: Mapping[str, Tensor], features: NodeFeatures
@@ -147,7 +207,9 @@ class MACEOutputs(nn.Module):
         Args:
             graph: The flat dict. Reads ``batch``, ``ptr`` and ``head``, an
                 absent ``head`` being head 0 for every structure, and what the
-                pair repulsion reads.
+                pair repulsion reads; with a dipole charge part,
+                ``positions`` and the input it reads: ``charges`` for input
+                charges, ``total_charge`` for predicted ones.
             features: The backbone's output.
         """
         num_nodes = features.element_index.shape[0]
@@ -158,4 +220,36 @@ class MACEOutputs(nn.Module):
         for observable in self.observables.values():
             for name, value in observable(graph, features, node_head).items():
                 output.set(name, value)
+        if self.dipole_charges != "none":
+            self._add_charge_dipole(output, graph, batch)
         return output
+
+    def _add_charge_dipole(
+        self, output: MACEOutput[Tensor], graph: Mapping[str, Tensor], batch: Tensor
+    ) -> None:
+        """Add ``sum_i q_i r_i`` to each structure's dipole, shifting predicted
+        charges first so each structure's sum to its ``total_charge``."""
+        dipole = output.get("dipole")
+        assert dipole is not None, "the config declares the dipole"
+        num_nodes, num_graphs = batch.shape[0], dipole.shape[0]
+        if self.dipole_charges == "predicted":
+            predicted = output.get("charges")
+            assert predicted is not None, "the config declares the charges"
+            charges = _charges_summing_to_total(predicted, graph, batch, num_graphs)
+            output.set("charges", charges)
+        else:
+            charges = graph["charges"][:num_nodes].to(dipole.dtype)
+        positions = graph["positions"][:num_nodes].to(dipole.dtype)
+        charge_dipoles = positions * charges.unsqueeze(-1) * self.dipole_charge_factor
+        output.set("dipole", dipole + segment_sum(charge_dipoles, batch, num_graphs))
+
+
+def _charges_summing_to_total(
+    charges: Tensor, graph: Mapping[str, Tensor], batch: Tensor, num_graphs: int
+) -> Tensor:
+    """``[n_nodes]``: every atom of a structure shifted by one constant so the
+    structure's charges sum to its ``total_charge``."""
+    counts = segment_sum(torch.ones_like(charges), batch, num_graphs)
+    total = graph["total_charge"].to(charges.dtype)
+    excess = segment_sum(charges, batch, num_graphs) / counts - total / counts
+    return charges - excess[batch]

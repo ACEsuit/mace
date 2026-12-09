@@ -89,6 +89,11 @@ def live_model(
     ).double()
 
 
+def heads_of(legacy) -> list[str]:
+    """The legacy model's heads. The dipole classes keep none, and have one."""
+    return list(getattr(legacy, "heads", ["Default"]))
+
+
 def resolved_e0s(legacy, heads) -> ResolvedE0s:
     """The legacy model's isolated-atom energies, one row per head."""
     table = torch.atleast_2d(legacy.atomic_energies_fn.atomic_energies).double()
@@ -121,7 +126,7 @@ def energy_values_from(legacy, precision: str = "float64") -> dict:
     and accumulates the per-atom energies in float64; a plain `MACE` has no
     scale or shift of its own and keeps its own dtype.
     """
-    heads = list(legacy.heads)
+    heads = heads_of(legacy)
     scale_shift = hasattr(legacy, "scale_shift")
     if scale_shift:
         scale = _per_head(legacy.scale_shift.scale, len(heads))
@@ -182,7 +187,7 @@ class V1Model:
         names = [spec.name for spec in config.observables.observables]
         config = ModelConfig.model_validate(
             config.model_dump()
-            | {"scale_shift": {head: ScaleShiftConfig() for head in legacy.heads}}
+            | {"scale_shift": {head: ScaleShiftConfig() for head in heads_of(legacy)}}
         )
         self.backbone = MACEBackbone(
             BACKEND,
@@ -191,11 +196,13 @@ class V1Model:
             avg_num_neighbors=float(legacy.interactions[0].avg_num_neighbors),
         )
         carry_weights(legacy, self.backbone)
-        values = energy_values_from(legacy)
-        values["atomic_numbers"] = self.backbone.element_embedding.atomic_numbers
-        dtypes = values.pop("dtypes")
-        if "energy" not in names:
-            values = {}
+        values = (
+            energy_values_from(legacy)
+            | {"atomic_numbers": self.backbone.element_embedding.atomic_numbers}
+            if "energy" in names
+            else {}
+        )
+        dtypes = values.pop("dtypes", model_dtypes("float64", "float64", "cpu"))
         self.outputs = MACEOutputs(
             BACKEND, config, self.backbone.layer_irreps, dtypes, **values
         )

@@ -287,10 +287,10 @@ def test_a_declared_observable_round_trips_with_the_model_section():
 @pytest.mark.parametrize(
     ("mlp_irreps", "message"),
     [
-        ("8x0e+8x1o", "more than even scalars"),
-        ("8x0o", "more than even scalars"),
-        ("8xq", "mlp_irreps='8xq'"),
+        ("8x0o", "has an odd scalar"),
+        ("8x1o+8x0e", "is not sorted"),
         ("8x0e+8x0e", "one term per irrep"),
+        ("8xq", "mlp_irreps='8xq'"),
     ],
 )
 def test_a_middle_the_gate_cannot_hold_is_refused(mlp_irreps, message):
@@ -388,3 +388,180 @@ def test_the_last_layer_alone_is_refused_for_a_one_layer_model():
     ModelConfig(num_interactions=2, readout=ReadoutConfig(layers="last"))
     with pytest.raises(ValidationError, match="nothing else to leave out"):
         ModelConfig(num_interactions=1, readout=ReadoutConfig(layers="last"))
+
+
+# ---------------------------------------------------------------------------
+# The last layer and the reporting of observables
+# ---------------------------------------------------------------------------
+
+_DIPOLE = {"name": "dipole", "irreps": "1o", "per_atom": False, "units": "e*A"}
+_CHARGES = {"name": "charges", "irreps": "0e", "per_atom": True, "units": "e"}
+_ALPHA = {"name": "polarizability", "irreps": "0e+2e", "per_atom": False, "units": "1"}
+_TOTAL_IN = {"name": "total_charge", "irreps": "0e", "per_atom": False, "units": "e"}
+
+
+def _document(observables, inputs=(), **readout):
+    return {
+        "observables": {"inputs": list(inputs), "observables": observables},
+        "readout": readout,
+    }
+
+
+@pytest.mark.parametrize("kept", ["0e", "1o", "0e+1o+2e", "0e+2e"])
+def test_the_last_layer_keeps_a_sorted_choice_of_node_irreps(kept):
+    assert ModelConfig(max_L=2, last_layer_irreps=kept).last_layer_irreps == kept
+
+
+@pytest.mark.parametrize("kept", ["1e", "0e+0e", "1o+0e", "2x1o", "3o", "0e+q"])
+def test_a_last_layer_the_node_features_cannot_give_is_refused(kept):
+    with pytest.raises(ValidationError, match="last_layer_irreps"):
+        ModelConfig(max_L=2, last_layer_irreps=kept)
+
+
+@pytest.mark.parametrize(
+    ("document", "message"),
+    [
+        (
+            _document([_DIPOLE], groups=[["dipole", "spin"]]),
+            "'spin' is not a declared observable",
+        ),
+        (
+            _document([_CHARGES], dipole_charges="input"),
+            "'dipole' is not a declared observable",
+        ),
+        (
+            _document([_DIPOLE | {"per_atom": True}], dipole_charges="input"),
+            "is not declared '1o' per structure",
+        ),
+        (
+            _document([_DIPOLE], dipole_charges="input"),
+            "'charges' is not a declared input",
+        ),
+        (
+            _document([_DIPOLE], dipole_charges="predicted"),
+            "'charges' is not a declared observable",
+        ),
+        (
+            _document(
+                [_DIPOLE, _CHARGES | {"irreps": "1o"}], dipole_charges="predicted"
+            ),
+            "is not declared '0e' per atom",
+        ),
+        (
+            _document([_DIPOLE, _CHARGES], dipole_charges="predicted"),
+            "'total_charge' is not a declared input",
+        ),
+        (
+            _document(
+                [{"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"}],
+                atomic_contributions={"energy": "site_energies"},
+            ),
+            "node_energies already",
+        ),
+        (_document([_DIPOLE], symmetric_matrices=["dipole"]), "'0e+2e' per structure"),
+        (
+            _document([_CHARGES], atomic_contributions={"charges": "atomic_charges"}),
+            "'charges', which is not declared per structure",
+        ),
+    ],
+)
+def test_the_readout_names_observables_the_model_declares(document, message):
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        ModelConfig.model_validate(document)
+
+
+def test_the_dielectric_readout_is_a_configuration():
+    config = ModelConfig.model_validate(
+        _document(
+            [_CHARGES, _DIPOLE, _ALPHA],
+            [_TOTAL_IN],
+            mlp_irreps="4x0e+4x1o+4x2e",
+            groups=[["charges", "polarizability", "dipole"]],
+            dipole_charges="predicted",
+            symmetric_matrices=["polarizability"],
+            atomic_contributions={"dipole": "atomic_dipoles"},
+        )
+    )
+    assert ModelConfig.model_validate(config.model_dump(mode="json")) == config
+
+
+@pytest.mark.parametrize(
+    ("readout", "message"),
+    [
+        ({"groups": [["dipole"]]}, "two members at least"),
+        ({"groups": [["dipole", "charges"], ["charges", "x"]]}, "more than one"),
+        ({"groups": [["dipole", "dipole"]]}, "names ['dipole'] twice"),
+        (
+            {"symmetric_matrices": ["polarizability", "polarizability"]},
+            "symmetric_matrices names ['polarizability'] twice",
+        ),
+    ],
+)
+def test_a_readout_that_contradicts_itself_is_refused(readout, message):
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        ReadoutConfig.model_validate(readout)
+
+
+def test_an_irreps_spelled_with_its_multiplicity_is_the_same_irreps():
+    ModelConfig.model_validate(
+        _document(
+            [_DIPOLE | {"irreps": "1x1o", "units": "Debye"}],
+            [_CHARGES],
+            dipole_charges="input",
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("a.b", "is not usable"),
+        ("", "is not usable"),
+        ("d_dipole_d_pos", "spelled like a generated derivative"),
+    ],
+)
+def test_a_contribution_is_reported_under_a_usable_name(name, message):
+    with pytest.raises(ValidationError, match=message):
+        ReadoutConfig(atomic_contributions={"dipole": name})
+
+
+@pytest.mark.parametrize(("mode", "units"), [("input", "e*A"), ("predicted", "Debye")])
+def test_the_dipole_is_declared_in_the_unit_its_charge_part_is_added_in(mode, units):
+    inputs = [_CHARGES] if mode == "input" else [_TOTAL_IN]
+    observables = [_DIPOLE | {"units": units}]
+    if mode == "predicted":
+        observables.append(_CHARGES)
+    with pytest.raises(ValidationError, match="'dipole' is declared in"):
+        ModelConfig.model_validate(_document(observables, inputs, dipole_charges=mode))
+
+
+def test_a_contribution_named_like_a_derivative_is_refused():
+    dipole = _DIPOLE | {
+        "derivatives": [{"wrt": "pos", "name": "atomic_dipoles", "sign": 1}]
+    }
+    with pytest.raises(ValidationError, match="would both be reported"):
+        ModelConfig.model_validate(
+            _document(
+                [dipole],
+                [{"name": "pos", "irreps": "1o", "per_atom": True, "units": "A"}],
+                atomic_contributions={"dipole": "atomic_dipoles"},
+            )
+        )
+
+
+def test_a_middle_irrep_no_observable_has_is_refused():
+    """A gated readout keeps the middle's irreps its output has, so a vector
+    in the middle of an energy model would be dropped without a word."""
+    energy = {"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"}
+    with pytest.raises(ValidationError, match=re.escape("has ['8x1o']")):
+        ModelConfig.model_validate(_document([energy], mlp_irreps="8x0e+8x1o"))
+    ModelConfig.model_validate(_document([_DIPOLE], mlp_irreps="8x0e+8x1o"))
+
+
+def test_the_dipoles_unit_is_read_whatever_its_case():
+    inputs = [_TOTAL_IN]
+    observables = [_DIPOLE | {"units": "debye"}, _CHARGES]
+    with pytest.raises(ValidationError, match="'dipole' is declared in 'debye'"):
+        ModelConfig.model_validate(
+            _document(observables, inputs, dipole_charges="predicted")
+        )
