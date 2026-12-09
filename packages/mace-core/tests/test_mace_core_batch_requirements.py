@@ -339,30 +339,39 @@ def test_a_nested_record_reads_back_and_must_name_its_kind(nested_registered):
         )
 
 
-@pytest.mark.parametrize("value", ["5", True, 5.0, [5]])
+@pytest.mark.parametrize("value", ["5", True, 5.0, [5], "five"])
 def test_a_record_value_is_checked_as_strictly_as_on_construction(registered, value):
     del registered
-    with pytest.raises(BatchRequirementError, match="as declared"):
+    with pytest.raises(BatchRequirementError, match="does not match"):
         requirement_from_record({"kind": "test_pairs", "max_atoms": value})
 
 
 @pytest.mark.parametrize(
     ("field", "value", "message"),
     [
-        ("pair", [1, "a", 3], "holds 3 elements"),
-        ("pair", [1], "holds 1 elements"),
-        ("scales", "1.5", "as a list"),
-        ("scales", ["1.5"], "as declared"),
-        ("names", "x", "as a list"),
+        ("pair", [1, "a", 3], "pair"),
+        ("pair", [1], "pair"),
+        ("scales", "1.5", "scales"),
+        ("scales", ["1.5"], "scales"),
+        ("names", "x", "names"),
+        ("child", {"kind": "test_pairs", "max_atoms": 3, "extra": 1}, "declares"),
     ],
 )
-def test_a_nested_record_with_a_malformed_container_is_refused(
+def test_a_nested_record_with_a_malformed_value_is_refused(
     nested_registered, field, value, message
 ):
     del nested_registered
     record = requirement_record(Nested(Pairs(3), (1.5,), frozenset({"x"})))
     with pytest.raises(BatchRequirementError, match=message):
         requirement_from_record({**record, field: value})
+
+
+def test_a_record_reads_floats_back_as_floats_and_keeps_infinity(nested_registered):
+    del nested_registered
+    record = requirement_record(Nested(Pairs(3), (1.0, float("inf"))))
+    read = requirement_from_record({**record, "scales": [1, float("inf")]})
+    assert read.scales == (1.0, float("inf"))
+    assert all(type(scale) is float for scale in read.scales)
 
 
 # --- collection -----------------------------------------------------------------------

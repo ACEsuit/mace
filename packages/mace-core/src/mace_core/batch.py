@@ -245,14 +245,14 @@ def _encode(value: Any) -> Any:
 
 def requirement_from_record(record: Mapping[str, Any]) -> BatchRequirement:
     """The requirement :func:`requirement_record` wrote, rebuilt through its
-    kind's registered type. Lists become the tuples and frozensets the fields
-    declare and nothing else is converted, so every value meets the same
-    strict check as on construction.
+    kind's registered type. The record is validated as JSON in strict mode:
+    lists become the tuples and frozensets the fields declare, and nothing
+    else is converted, so a value meets the same check as on construction.
 
     Raises:
         BatchRequirementError: for a record without a kind, with fields its
-            type does not declare, or with a value that is not of its
-            declared type.
+            type does not declare at any level, a nested record naming
+            another kind, or a value that is not of its declared type.
         RequirementBuilderNotAvailableError: if the kind is not registered.
     """
     if not isinstance(record, Mapping) or "kind" not in record:
@@ -261,10 +261,19 @@ def requirement_from_record(record: Mapping[str, Any]) -> BatchRequirement:
         )
     fields = dict(record)
     cls = get_requirement_builder(fields.pop("kind")).requirement_type
-    return _from_fields(fields, cls)
+    _check_record(fields, cls)
+    try:
+        return TypeAdapter(cls).validate_json(json.dumps(fields), strict=True)
+    except (TypeError, ValidationError) as error:
+        raise BatchRequirementError(
+            f"the record of a {cls.kind!r} requirement does not match "
+            f"{cls.__name__}: {error}"
+        ) from error
 
 
-def _from_fields(fields: Mapping[str, Any], cls: type[BatchRequirement]) -> Any:
+def _check_record(fields: Mapping[str, Any], cls: type[BatchRequirement]) -> None:
+    """What validation would ignore: fields ``cls`` does not declare, at any
+    level, and a nested record naming another kind."""
     declared = {item.name for item in dataclasses.fields(cls)}
     if set(fields) != declared:
         raise BatchRequirementError(
@@ -272,46 +281,26 @@ def _from_fields(fields: Mapping[str, Any], cls: type[BatchRequirement]) -> Any:
             f"{cls.__name__} declares {sorted(declared)}."
         )
     hints = _field_hints(cls)
-    return cls(
-        **{
-            name: _decode(value, hints[name], f"{cls.__name__}.{name}")
-            for name, value in fields.items()
-        }
-    )
+    for name, value in fields.items():
+        _check_nested(value, hints[name], f"{cls.__name__}.{name}")
 
 
-def _decode(value: Any, hint: Any, where: str) -> Any:
-    """``value`` as read from a record, in the container its ``hint`` names."""
+def _check_nested(value: Any, hint: Any, where: str) -> None:
     origin = get_origin(hint)
-    if origin in (tuple, frozenset):
-        if not isinstance(value, list | tuple):
-            raise BatchRequirementError(
-                f"{where} holds {value!r}; a record writes a {hint!r} as a list."
-            )
+    if origin in (tuple, frozenset) and isinstance(value, list):
         arguments = get_args(hint)
-        if origin is frozenset or Ellipsis in arguments:
-            elements = [arguments[0]] * len(value)
-        elif len(value) != len(arguments):
-            raise BatchRequirementError(
-                f"{where} holds {len(value)} elements; it is declared as "
-                f"{hint!r}, which holds {len(arguments)}."
-            )
-        else:
-            elements = list(arguments)
-        return origin(
-            _decode(element, argument, where)
-            for element, argument in zip(value, elements, strict=True)
-        )
-    if isinstance(hint, type) and issubclass(hint, BatchRequirement):
+        variadic = origin is frozenset or Ellipsis in arguments
+        # A length that differs from the declared one is validation's to refuse.
+        for index, element in enumerate(value):
+            if variadic or index < len(arguments):
+                _check_nested(element, arguments[0 if variadic else index], where)
+    elif isinstance(hint, type) and issubclass(hint, BatchRequirement):
         if not isinstance(value, Mapping) or value.get("kind") != hint.kind:
             raise BatchRequirementError(
                 f"{where} holds the record {value!r}; it is declared as a "
                 f"{hint.kind!r} requirement, so its record names that kind."
             )
-        return _from_fields(
-            {key: item for key, item in value.items() if key != "kind"}, hint
-        )
-    return value
+        _check_record({key: item for key, item in value.items() if key != "kind"}, hint)
 
 
 # --- collection -------------------------------------------------------------------
