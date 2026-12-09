@@ -21,7 +21,7 @@ different objects raise wherever discovery runs.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any
 
 from mace_core.entry_points import FRAMEWORKS, plugin_group, registered
 
@@ -33,8 +33,6 @@ __all__ = [
     "available_backends",
     "get_backend",
 ]
-
-Framework = Literal["torch", "jax"]
 
 #: One group per framework. A torch backend is not a jax backend, and the
 #: separation is in the group name rather than in a field nobody checks.

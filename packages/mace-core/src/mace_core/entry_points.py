@@ -13,11 +13,14 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from importlib.metadata import EntryPoint, entry_points
+from typing import Literal, get_args
 
-__all__ = ["FRAMEWORKS", "describe", "plugin_group", "registered"]
+__all__ = ["FRAMEWORKS", "Framework", "describe", "plugin_group", "registered"]
 
 #: The frameworks a plugin may be registered for, each in its own group.
-FRAMEWORKS: frozenset[str] = frozenset({"torch", "jax"})
+Framework = Literal["torch", "jax"]
+
+FRAMEWORKS: frozenset[str] = frozenset(get_args(Framework))
 
 
 def plugin_group(base: str, framework: str | None = None) -> str:

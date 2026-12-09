@@ -28,7 +28,7 @@ def build(
     permutation that sorts the edges by sender, on the edges' device."""
     edge_index = graph["edge_index"]
     built: dict[str, torch.Tensor] = {}
-    if "sort_by_sender" in requirement.plan:
+    if requirement.permutes_edges():
         permutation = torch.argsort(edge_index[0], stable=True)
         built[EDGE_PERMUTATION] = permutation
         edge_index = edge_index[:, permutation]

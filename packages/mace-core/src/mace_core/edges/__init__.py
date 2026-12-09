@@ -62,9 +62,12 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+#: The row of ``edge_index`` each side of an edge is in.
+SIDE_ROWS: Mapping[str, int] = {"sender": 0, "receiver": 1}
+
 #: The features an edge list can carry by itself. Runs are fields an
 #: :class:`EdgeOrder` builds on the batch, not a property of a list.
-_LIST_FEATURES: frozenset[str] = frozenset({"sorted_by_sender"})
+_LIST_FEATURES: frozenset[str] = EDGE_FEATURES - {f"{side}_runs" for side in SIDE_ROWS}
 
 
 @dataclass(frozen=True)
@@ -195,10 +198,6 @@ def plan_edges(required: Iterable[str], guaranteed: Iterable[str]) -> EdgePlan:
         f"no adapter supplies the edge features {sorted(required - reachable)} "
         f"from {sorted(guaranteed)}."
     )
-
-
-#: The row of ``edge_index`` each side of an edge is in.
-SIDE_ROWS: Mapping[str, int] = {"sender": 0, "receiver": 1}
 
 
 @dataclass(frozen=True)

@@ -33,7 +33,7 @@ def build(
     permutation that sorts the edges by sender."""
     edge_index = view["edge_index"]
     built: dict[str, np.ndarray] = {}
-    if "sort_by_sender" in requirement.plan:
+    if requirement.permutes_edges():
         permutation = np.argsort(edge_index[0], kind="stable")
         built[EDGE_PERMUTATION] = permutation
         edge_index = edge_index[:, permutation]
@@ -70,7 +70,7 @@ def check_fields(
         BatchRequirementError: naming the field that disagrees.
     """
     edge_index = host_array(graph["edge_index"])
-    if "sort_by_sender" in requirement.plan and np.any(np.diff(edge_index[0]) < 0):
+    if requirement.permutes_edges() and np.any(np.diff(edge_index[0]) < 0):
         raise BatchRequirementError(
             f"{requirement!r} sorts the edges by sender, and 'edge_index' row 0 "
             f"decreases."
