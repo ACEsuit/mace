@@ -7,6 +7,7 @@ import torch.nn.functional as F
 from e3nn import o3
 from e3nn.nn._fc import _Layer as E3NNFCLayer
 from torch import nn
+from torch.func import functional_call
 
 from mace.modules.symmetric_contraction import Contraction
 
@@ -394,30 +395,10 @@ class LoRAContraction(nn.Module):
                 self._cached_delta = self.compute_delta()
             delta = self._cached_delta
 
+        # Run the base layer itself with the adapted weights_max, so this stays in
+        # step with Contraction.forward
         effective = self.base.weights_max + self.scaling * delta
-
-        out = self.base.graph_opt_main(
-            self.base.U_tensors(self.base.correlation),
-            effective,
-            x,
-            y,
-        )
-        for i, (weight, contract_weights, contract_features) in enumerate(
-            zip(
-                self.base.weights,
-                self.base.contractions_weighting,
-                self.base.contractions_features,
-            )
-        ):
-            c_tensor = contract_weights(
-                self.base.U_tensors(self.base.correlation - i - 1),
-                weight,
-                y,
-            )
-            c_tensor = c_tensor + out
-            out = contract_features(c_tensor, x)
-
-        return out.view(out.shape[0], -1)
+        return functional_call(self.base, {"weights_max": effective}, (x, y))
 
     def merge_into_base(self) -> Contraction:
         """Permanently merge LoRA weights into base and return the base layer."""
