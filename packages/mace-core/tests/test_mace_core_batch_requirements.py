@@ -370,6 +370,7 @@ def test_a_record_reads_floats_back_as_floats_and_keeps_infinity(nested_register
     del nested_registered
     record = requirement_record(Nested(Pairs(3), (1.0, float("inf"))))
     read = requirement_from_record({**record, "scales": [1, float("inf")]})
+    assert isinstance(read, Nested)
     assert read.scales == (1.0, float("inf"))
     assert all(type(scale) is float for scale in read.scales)
 
