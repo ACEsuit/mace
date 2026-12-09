@@ -5,7 +5,7 @@ import warnings
 import pytest
 import torch
 from conftest import PRECISIONS, fp32_only, fp64_only
-from mace_torch.kernels.dtypes import ModelDtypes, holds_float64, model_dtypes
+from mace_torch.kernels.dtypes import ModelDtypes, model_dtypes
 
 
 @pytest.mark.parametrize("node_energy_dtype", ["model", "float64"])
@@ -25,7 +25,7 @@ def test_the_e0_table_is_float64_on_a_device_that_holds_it(dtype, node_energy_dt
 @fp64_only
 def test_per_atom_energies_narrower_than_the_model_are_refused(dtype):
     with pytest.raises(ValueError, match="narrower than precision='float64'"):
-        model_dtypes("float64", "float32")
+        model_dtypes("float64", "float32", "cpu")
 
 
 @pytest.mark.parametrize(
@@ -36,15 +36,15 @@ def test_per_atom_energies_narrower_than_the_model_are_refused(dtype):
     ],
 )
 def test_a_dtype_a_model_does_not_compute_in_is_refused(options, message):
+    names = {"precision": "float32", "node_energy_dtype": "float64", **options}
     with pytest.raises(ValueError, match=message):
-        model_dtypes(**options)
+        model_dtypes(**names, device="cpu")
 
 
 @fp32_only
 def test_a_device_without_float64_holds_everything_in_the_model_dtype_and_says_so(
     dtype,
 ):
-    assert not holds_float64("mps")
     with pytest.warns(UserWarning, match="mps has no float64"):
         dtypes = model_dtypes("float32", "float64", "mps")
     assert dtypes == ModelDtypes(dtype, dtype, dtype)

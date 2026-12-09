@@ -15,7 +15,6 @@ from mace_core.data.configuration import (
     DEFAULT_HEAD,
     Configuration,
 )
-from mace_core.data.e0s import E0Source, ResolvedE0s
 from mace_core.data.keys import (
     ATOM_CONVENTION_NAMES,
     GRAPH_CONVENTION_NAMES,
@@ -28,7 +27,7 @@ from mace_core.data.registry import (
     available_data_backends,
     open_dataset,
 )
-from mace_core.data.scale_shift import ResolvedScaleShift, scale_and_shift
+from mace_core.data.scale_shift import resolve_scale_shift
 from mace_core.data.splitting import group_by_config_type, random_train_valid_split
 from mace_core.data.statistics import (
     DatasetStatistics,
@@ -58,13 +57,10 @@ __all__ = [
     "DatasetStatistics",
     "DefaultKeys",
     "DuplicateDataBackendError",
-    "E0Source",
     "EmbeddingFeatureSpec",
     "InMemoryBackend",
     "KeySpecification",
     "ParsedConfigurations",
-    "ResolvedE0s",
-    "ResolvedScaleShift",
     "available_data_backends",
     "collect_atomic_numbers",
     "compute_statistics",
@@ -75,5 +71,5 @@ __all__ = [
     "open_dataset",
     "random_train_valid_split",
     "read_configurations",
-    "scale_and_shift",
+    "resolve_scale_shift",
 ]

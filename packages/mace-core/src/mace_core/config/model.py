@@ -157,7 +157,7 @@ class ScaleShiftConfig(ConfigSection):
     """How one head's interaction energy is scaled and shifted.
 
     The methods only. The two numbers they give are computed from the head's
-    training data by :func:`mace_core.data.scale_and_shift` before the model
+    training data by :func:`mace_core.data.resolve_scale_shift` before the model
     is built, and the model saves them with its weights.
 
     The default is the legacy command line's: `--model MACE` scales by the

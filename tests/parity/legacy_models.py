@@ -9,7 +9,7 @@ so that no parameter sits at a value that hides it.
 import numpy as np
 import torch
 from e3nn import o3
-from mace_core.data import ResolvedE0s, ResolvedScaleShift
+from mace_core.heads import ResolvedE0s, ResolvedScaleShift
 from mace_torch.kernels.dtypes import model_dtypes
 from mace_torch.models import EnergyOutputHead
 
@@ -105,7 +105,7 @@ def energy_head_from(legacy, precision: str = "float64") -> EnergyOutputHead:
         ResolvedScaleShift(heads=heads, scale=scale, shift=shift),
         sorted(int(z) for z in legacy.atomic_numbers),
         zbl_in_scale_shift=scale_shift,
-        dtypes=model_dtypes(precision, "float64" if scale_shift else precision),
+        dtypes=model_dtypes(precision, "float64" if scale_shift else precision, "cpu"),
     )
 
 

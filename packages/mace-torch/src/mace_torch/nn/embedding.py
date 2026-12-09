@@ -152,27 +152,21 @@ class ElementEmbedding(torch.nn.Module):
         )
 
 
-def element_table(
-    atomic_numbers: Iterable[SupportsIndex], name: str = "atomic_numbers"
-) -> tuple[int, ...]:
+def element_table(atomic_numbers: Iterable[SupportsIndex]) -> tuple[int, ...]:
     """The elements ``atomic_numbers`` names, ascending and each once.
 
     Raises:
-        ValueError: Naming ``name``, if ``atomic_numbers`` is not an iterable
-            of atomic numbers, names no element, or holds an entry that is
-            not an integer from 1 to 118. Zero marks a padding atom and is
-            never an element, and a boolean is not an integer here. A
-            mapping, a string and bytes are refused rather than read as their
-            keys, characters or bytes.
+        ValueError: Naming ``atomic_numbers``, for the reasons
+            :func:`_element_table` gives.
     """
     try:
-        return _ascending_elements(atomic_numbers)
+        return _element_table(atomic_numbers)
     except ValueError as error:
-        raise ValueError(f"{name}: {error}") from None
+        raise ValueError(f"atomic_numbers: {error}") from None
 
 
-def _ascending_elements(atomic_numbers: Iterable[SupportsIndex]) -> tuple[int, ...]:
-    """:func:`element_table` without the name.
+def _element_table(atomic_numbers: Iterable[SupportsIndex]) -> tuple[int, ...]:
+    """The elements ``atomic_numbers`` names, ascending and each once.
 
     Raises:
         ValueError: If ``atomic_numbers`` is not an iterable of atomic
@@ -234,7 +228,7 @@ def _check_saved_table(table: Tensor, name: str) -> None:
     element once."""
     entries = table.tolist()
     try:
-        elements = _ascending_elements(entries)
+        elements = _element_table(entries)
         if list(entries) != list(elements):
             raise ValueError(
                 f"the element table {entries} is not strictly ascending, so "

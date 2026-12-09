@@ -5,7 +5,8 @@ import re
 
 import pytest
 from mace_core.config import ScaleShiftConfig
-from mace_core.data import DatasetStatistics, ResolvedScaleShift, scale_and_shift
+from mace_core.data import DatasetStatistics, resolve_scale_shift
+from mace_core.heads import ResolvedScaleShift
 from pydantic import ValidationError
 
 STATISTICS = {
@@ -26,6 +27,11 @@ def _statistics(**overrides) -> DatasetStatistics:
     )
 
 
+def _one_head(config: ScaleShiftConfig, statistics: DatasetStatistics):
+    resolved = resolve_scale_shift({"pbe": config}, {"pbe": statistics})
+    return resolved.scale[0], resolved.shift[0]
+
+
 @pytest.mark.parametrize(
     ("scale", "shift", "expected"),
     [
@@ -40,7 +46,7 @@ def _statistics(**overrides) -> DatasetStatistics:
 )
 def test_each_method_takes_its_value_from_its_statistic(scale, shift, expected):
     config = ScaleShiftConfig(scale=scale, shift=shift)
-    assert scale_and_shift(config, _statistics()) == expected
+    assert _one_head(config, _statistics()) == expected
 
 
 @pytest.mark.parametrize(
@@ -57,8 +63,9 @@ def test_a_statistic_a_method_needs_and_the_data_lacks_is_an_error(
     scale, shift, absent
 ):
     config = ScaleShiftConfig(scale=scale, shift=shift)
-    with pytest.raises(ValueError, match=re.escape(f"needs [{absent!r}]")):
-        scale_and_shift(config, _statistics(**{absent: None}))
+    message = f"head 'pbe': scale {scale!r} and shift {shift!r} need [{absent!r}]"
+    with pytest.raises(ValueError, match=re.escape(message)):
+        _one_head(config, _statistics(**{absent: None}))
 
 
 def test_no_scale_and_no_shift_need_no_statistics():
@@ -66,22 +73,39 @@ def test_no_scale_and_no_shift_need_no_statistics():
         cutoff=5.0, atomic_energies={}, n_edges=0, n_receivers=0
     )
     config = ScaleShiftConfig(scale="none", shift="none")
-    assert scale_and_shift(config, unlabelled) == (1.0, 0.0)
+    assert _one_head(config, unlabelled) == (1.0, 0.0)
 
 
 def test_a_zero_scale_becomes_one_and_says_so(caplog):
     config = ScaleShiftConfig(scale="rms_forces", shift="mean")
     with caplog.at_level("WARNING"):
-        result = scale_and_shift(config, _statistics(rms_forces=0.0))
+        result = _one_head(config, _statistics(rms_forces=0.0))
     assert result == (1.0, -0.25)
-    assert "measured zero" in caplog.text
+    assert "head 'pbe': scale 'rms_forces' measured zero" in caplog.text
 
 
-def test_the_record_keeps_the_head_order():
+def test_the_heads_come_in_the_order_the_config_names_them():
+    configs = {
+        "mp2": ScaleShiftConfig(scale="std", shift="mean"),
+        "pbe": ScaleShiftConfig(scale="rms_forces", shift="none"),
+    }
+    statistics = {"pbe": _statistics(rms_forces=0.6), "mp2": _statistics()}
+    assert resolve_scale_shift(configs, statistics) == ResolvedScaleShift(
+        heads=("mp2", "pbe"), scale=(0.5, 0.6), shift=(-0.25, 0.0)
+    )
+
+
+@pytest.mark.parametrize("measured", [(), ("pbe", "mp2")])
+def test_statistics_for_other_heads_than_the_config_are_refused(measured):
+    statistics = {head: _statistics() for head in measured}
+    with pytest.raises(ValueError, match="every head has exactly one of each"):
+        resolve_scale_shift({"pbe": ScaleShiftConfig()}, statistics)
+
+
+def test_the_record_round_trips_through_json():
     resolved = ResolvedScaleShift(
         heads=("mp2", "pbe"), scale=(1.7, 0.6), shift=(0.3, -0.4)
     )
-    assert resolved.heads == ("mp2", "pbe")
     assert (
         ResolvedScaleShift.model_validate_json(resolved.model_dump_json()) == resolved
     )

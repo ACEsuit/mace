@@ -6,13 +6,10 @@ each energy model class; the classes differ in where the pair repulsion is
 added and in the dtype of the per-atom energies, and both become arguments
 here.
 
-The head is handed its dtypes, resolved once for the device the model is built
-for by :func:`~mace_torch.kernels.dtypes.model_dtypes`, and two rules follow
-from them:
+The head is handed its dtypes, which
+:func:`~mace_torch.kernels.dtypes.model_dtypes` resolves for the device the
+model is built for, and keeps one rule of its own:
 
-* **The E0 table is float64 wherever the device holds it.** Held at a narrower
-  type it rounds an isolated-atom energy of thousands of eV when the model is
-  built, and no later cast recovers it.
 * **Two sums, then one add.** The isolated-atom energies and the interaction
   energies are summed over a structure's atoms separately and added per
   structure. Summed together, the small interaction energies lose their digits
@@ -27,7 +24,7 @@ from dataclasses import dataclass
 from typing import SupportsIndex
 
 import torch
-from mace_core.data import ResolvedE0s, ResolvedScaleShift
+from mace_core.heads import ResolvedE0s, ResolvedScaleShift
 from torch import Tensor, nn
 
 from mace_torch.kernels import segment_sum
@@ -166,7 +163,16 @@ class EnergyOutputHead(nn.Module):
             node_head: ``[n_nodes]``, each atom's head.
             batch: ``[n_nodes]``, each atom's structure.
             num_graphs: How many structures.
+
+        Raises:
+            ValueError: If ``node_energy_layers`` is empty; a model reads out
+                at least one layer.
         """
+        if not node_energy_layers:
+            raise ValueError(
+                "node_energy_layers is empty; the head needs the site energies "
+                "of at least one layer."
+            )
         contributions = list(node_energy_layers)
         if pair_node_energy is not None and self.zbl_in_scale_shift:
             contributions.insert(0, pair_node_energy)

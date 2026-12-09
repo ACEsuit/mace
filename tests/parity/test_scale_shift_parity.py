@@ -7,11 +7,13 @@ computed by the legacy functions on the same loader, and must give back the
 scale and the shift the built model holds.
 """
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import torch
 from mace_core.config import ScaleShiftConfig
-from mace_core.data import DatasetStatistics, scale_and_shift
+from mace_core.data import DatasetStatistics, resolve_scale_shift
 
 from mace import data, modules
 from mace.data.utils import KeySpecification, config_from_atoms
@@ -51,7 +53,7 @@ def fixture_loader():
     return torch_geometric.dataloader.DataLoader(graphs, batch_size=2, shuffle=False)
 
 
-def _configure(loader, model, scaling):
+def _configure(loader, model, scaling, head_configs=None):
     from mace.tools.arg_parser import build_default_arg_parser
     from mace.tools.model_script_utils import configure_model
 
@@ -64,7 +66,12 @@ def _configure(loader, model, scaling):
         args.compute_polarizability = False
         args.compute_magforces = False
         built, _ = configure_model(
-            args, loader, ATOMIC_ENERGIES, heads=["Default"], z_table=Z_TABLE
+            args,
+            loader,
+            ATOMIC_ENERGIES,
+            heads=["Default"],
+            z_table=Z_TABLE,
+            head_configs=head_configs,
         )
     return built
 
@@ -102,6 +109,22 @@ def test_the_config_gives_the_scale_and_shift_the_legacy_model_holds(
         energy_mean=float(np.asarray(mean).item()),
         **{statistic: float(np.asarray(spread).item())},
     )
-    scale, shift = scale_and_shift(config, statistics)
-    assert torch.atleast_1d(built.scale_shift.scale).tolist() == [scale]
-    assert torch.atleast_1d(built.scale_shift.shift).tolist() == [shift]
+    resolved = resolve_scale_shift({"Default": config}, {"Default": statistics})
+    assert torch.atleast_1d(built.scale_shift.scale).tolist() == list(resolved.scale)
+    assert torch.atleast_1d(built.scale_shift.shift).tolist() == list(resolved.shift)
+
+
+def test_no_scale_and_no_shift_give_what_the_legacy_model_holds(fp64, loader):
+    # Legacy reaches `no_scaling` only through the per-head configurations, and
+    # only for `--model MACE`: `ScaleShiftMACE` with it fails to build, so
+    # `scale: none, shift: mean` has no legacy counterpart.
+    head = SimpleNamespace(std=None, mean=None)
+    built = _configure(loader, "MACE", "no_scaling", head_configs=[head])
+    statistics = DatasetStatistics(
+        cutoff=4.0, atomic_energies={}, n_edges=0, n_receivers=0
+    )
+    resolved = resolve_scale_shift(
+        {"Default": ScaleShiftConfig(scale="none")}, {"Default": statistics}
+    )
+    assert torch.atleast_1d(built.scale_shift.scale).tolist() == list(resolved.scale)
+    assert torch.atleast_1d(built.scale_shift.shift).tolist() == list(resolved.shift)

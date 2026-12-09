@@ -16,7 +16,6 @@ import torch
 __all__ = [
     "TORCH_DTYPES",
     "ModelDtypes",
-    "holds_float64",
     "model_dtypes",
     "torch_dtype",
 ]
@@ -43,11 +42,6 @@ def torch_dtype(name: str, argument: str = "precision") -> torch.dtype:
     return TORCH_DTYPES[name]
 
 
-def holds_float64(device: torch.device | str) -> bool:
-    """Whether a tensor on ``device`` can be float64. MPS cannot."""
-    return torch.device(device).type not in _NO_FLOAT64
-
-
 @dataclass(frozen=True)
 class ModelDtypes:
     """The dtypes a model is built with, for one device.
@@ -69,16 +63,14 @@ class ModelDtypes:
 
 
 def model_dtypes(
-    precision: str = "float64",
-    node_energy_dtype: str = "float64",
-    device: torch.device | str = "cpu",
+    precision: str, node_energy_dtype: str, device: torch.device | str
 ) -> ModelDtypes:
     """A model's dtypes on ``device``, from the names it is configured with.
 
-    On a device without float64, float64 per-atom energies fall back to
+    On a device without float64 (MPS), float64 per-atom energies fall back to
     ``precision`` with a warning, as the frozen tree's ``safe_double`` does,
-    and the E0 table is held at ``precision`` too. A model computed in float64
-    cannot fall back, and is refused there.
+    and so does the E0 table. A model computed in float64 cannot fall back,
+    and is refused there.
 
     Raises:
         ValueError: If a name is not one a model computes in, if
@@ -93,9 +85,9 @@ def model_dtypes(
             f"precision={precision!r}; the per-atom energies are added up at "
             f"least as wide as they are computed."
         )
-    if holds_float64(device):
-        return ModelDtypes(compute, node_energies, torch.float64)
     device_type = torch.device(device).type
+    if device_type not in _NO_FLOAT64:
+        return ModelDtypes(compute, node_energies, torch.float64)
     if compute == torch.float64:
         raise ValueError(
             f"precision='float64' on {device_type}, which has no float64; "

@@ -7,7 +7,7 @@ import inspect
 import pytest
 import torch
 from conftest import PRECISIONS, assert_close, fp32_only, precision
-from mace_core.data import ResolvedE0s, ResolvedScaleShift
+from mace_core.heads import ResolvedE0s, ResolvedScaleShift
 from mace_torch.kernels import canonical_state, load_canonical_state, segment_sum
 from mace_torch.kernels.dtypes import ModelDtypes, model_dtypes
 from mace_torch.models import EnergyOutputHead, energy
@@ -28,7 +28,7 @@ def _head(dtype, *, zbl_in_scale_shift=True, node_energy_dtype="float64", dtypes
         SCALE_SHIFT,
         ATOMIC_NUMBERS,
         zbl_in_scale_shift=zbl_in_scale_shift,
-        dtypes=dtypes or model_dtypes(PRECISIONS[dtype], node_energy_dtype),
+        dtypes=dtypes or model_dtypes(PRECISIONS[dtype], node_energy_dtype, "cpu"),
     )
 
 
@@ -80,7 +80,7 @@ def test_the_table_columns_are_the_element_embeddings(dtype):
         SCALE_SHIFT,
         embedding.atomic_numbers,
         zbl_in_scale_shift=True,
-        dtypes=model_dtypes(precision()),
+        dtypes=model_dtypes(precision(), "float64", "cpu"),
     )
     columns = embedding.atomic_numbers.tolist()
     assert head.e0_table.tolist() == RESOLVED.to_array(HEADS, columns)
@@ -103,7 +103,7 @@ def test_a_table_that_is_not_an_element_embeddings_is_refused(atomic_numbers, me
             SCALE_SHIFT,
             atomic_numbers,
             zbl_in_scale_shift=True,
-            dtypes=model_dtypes(precision()),
+            dtypes=model_dtypes(precision(), "float64", "cpu"),
         )
 
 
@@ -212,7 +212,7 @@ def test_the_saved_state_is_the_table_and_the_scale_and_shift(dtype):
         ResolvedScaleShift(heads=HEADS, scale=(1.0, 1.0), shift=(0.0, 0.0)),
         ATOMIC_NUMBERS,
         zbl_in_scale_shift=True,
-        dtypes=model_dtypes(precision()),
+        dtypes=model_dtypes(precision(), "float64", "cpu"),
     )
     load_canonical_state(other, canonical_state(head))
     for name in ("e0_table", "scale", "shift"):
@@ -237,8 +237,14 @@ def test_a_head_without_energies_is_an_error_at_build(dtype):
             ResolvedScaleShift(heads=("pbe", "ccsd"), scale=SCALE, shift=SHIFT),
             ATOMIC_NUMBERS,
             zbl_in_scale_shift=True,
-            dtypes=model_dtypes(precision()),
+            dtypes=model_dtypes(precision(), "float64", "cpu"),
         )
+
+
+def test_a_batch_without_layers_is_an_error(dtype):
+    _, element_index, node_head, batch = _batch(dtype)
+    with pytest.raises(ValueError, match="node_energy_layers is empty"):
+        _head(dtype)([], None, element_index, node_head, batch, 3)
 
 
 def test_the_head_writes_no_double_cast():
