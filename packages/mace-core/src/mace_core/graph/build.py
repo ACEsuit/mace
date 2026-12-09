@@ -147,7 +147,7 @@ def _validate_requirements(
         try:
             builder.validate(requirement, structure)
         except BatchRequirementError as error:
-            raise BatchRequirementError(f"{where}: {error}") from None
+            raise BatchRequirementError(f"{where}: {error}") from error
 
 
 def _where(config: Configuration, source: str | None) -> str:

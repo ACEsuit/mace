@@ -106,13 +106,21 @@ def get_neighborhood(
 class StructureSearchError(ValueError):
     """One structure of :func:`get_neighborhoods` could not be searched.
 
-    Attributes:
-        index: Its position in the sequence.
+    Args:
+        reason: What went wrong, the message.
+        index: Its position in the sequence, or ``None`` when built from a
+            message alone, as a loader re-raises a worker's exception.
+
+    It pickles with both fields, so it reaches another process whole.
     """
 
-    def __init__(self, index: int, error: ValueError) -> None:
-        super().__init__(str(error))
+    def __init__(self, reason: str, index: int | None = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
         self.index = index
+
+    def __reduce__(self) -> tuple[type[StructureSearchError], tuple[str, int | None]]:
+        return type(self), (self.reason, self.index)
 
 
 def get_neighborhoods(
@@ -142,7 +150,7 @@ def get_neighborhoods(
         try:
             inputs.append(_search_input(positions, cutoff, pbc, cell))
         except ValueError as error:
-            raise StructureSearchError(index, error) from None
+            raise StructureSearchError(str(error), index) from error
     if isinstance(backend, BatchedNeighborListBackend):
         found = list(
             backend.search_batch(
@@ -160,7 +168,7 @@ def get_neighborhoods(
             try:
                 found.append(backend.search(positions, float(cutoff), geometry))
             except ValueError as error:
-                raise StructureSearchError(index, error) from None
+                raise StructureSearchError(str(error), index) from error
     lists = []
     for index, (
         (edge_index, unit_shifts),
@@ -174,7 +182,7 @@ def get_neighborhoods(
                 )
             )
         except ValueError as error:
-            raise StructureSearchError(index, error) from None
+            raise StructureSearchError(str(error), index) from error
     return lists
 
 

@@ -85,6 +85,9 @@ class EdgeBudgetExceededError(PaddingOverflowError):
     Attributes:
         n_edges: The real edges of the batch.
         edges_budget: The grown budget to search into.
+        old_budget: The budget it was searched into.
+
+    It pickles with its three fields, so it reaches another process whole.
     """
 
     def __init__(self, n_edges: int, edges_budget: int, old_budget: int) -> None:
@@ -94,6 +97,10 @@ class EdgeBudgetExceededError(PaddingOverflowError):
         )
         self.n_edges = n_edges
         self.edges_budget = edges_budget
+        self.old_budget = old_budget
+
+    def __reduce__(self) -> tuple[type[EdgeBudgetExceededError], tuple[int, int, int]]:
+        return type(self), (self.n_edges, self.edges_budget, self.old_budget)
 
 
 @dataclass(frozen=True)

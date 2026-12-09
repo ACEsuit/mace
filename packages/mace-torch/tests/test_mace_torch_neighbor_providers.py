@@ -10,6 +10,7 @@ whose edges a device search joined must be the batch host edges give.
 from __future__ import annotations
 
 import dataclasses
+import pickle
 import sys
 from typing import ClassVar
 
@@ -441,6 +442,8 @@ def test_an_overflow_grows_the_budget_and_the_redone_step_fits():
         join.resolve()
     _, host_info = _host(LAYOUT, NoPadding())
     assert raised.value.edges_budget == host_info.num_edges
+    back = pickle.loads(pickle.dumps(raised.value))
+    assert vars(back) == vars(raised.value) and str(back) == str(raised.value)
     _, join = join_device_edges(
         graph,
         info,

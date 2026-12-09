@@ -161,11 +161,11 @@ class BatchRequirement:
         for name, hint in _field_hints(cls).items():
             try:
                 TypeAdapter(hint).validate_python(getattr(self, name), strict=True)
-            except ValidationError:
+            except ValidationError as error:
                 raise BatchRequirementError(
                     f"{cls.__name__}.{name} is {getattr(self, name)!r}, which is "
                     f"not a {hint!r} as declared."
-                ) from None
+                ) from error
 
     def fields(self) -> Mapping[str, FieldSpec]:
         """The fields its builder writes, by name, each ``<prefix>_<name>``.

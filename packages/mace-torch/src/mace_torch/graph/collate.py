@@ -202,7 +202,7 @@ def build_batch(
     except StructureSearchError as error:
         raise SampleError(
             f"the structure from batch position {error.index}: {error}"
-        ) from None
+        ) from error
     pairs = [
         graph_sample(configuration, neighbors, layout, source=f"batch position {index}")
         for index, (configuration, neighbors) in enumerate(

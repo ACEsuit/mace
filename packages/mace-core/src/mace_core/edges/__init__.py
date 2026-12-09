@@ -292,7 +292,7 @@ def edge_order_for(
         raise EdgeRequirementError(
             f"the neighbour-list provider {provider.name!r} cannot serve the "
             f"kernel backend: {error}"
-        ) from None
+        ) from error
     if not plan:
         return None
     if named:

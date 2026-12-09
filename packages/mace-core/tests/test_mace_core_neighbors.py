@@ -9,6 +9,7 @@ against an independent oracle on the committed fixtures in
 
 from __future__ import annotations
 
+import pickle
 import sys
 import textwrap
 from typing import Any
@@ -33,6 +34,7 @@ from mace_core.neighbors import (
 from mace_core.neighbors import geometry as geometry_module
 from mace_core.neighbors.conformance import CONFORMANCE_CASES, canonical_edges
 from mace_core.neighbors.matscipy_backend import MatscipyBackend
+from mace_core.neighbors.neighborhood import StructureSearchError
 from mace_core_plugins import install_distribution
 
 MATSCIPY = MatscipyBackend()
@@ -570,6 +572,46 @@ def test_a_missing_matscipy_names_the_extra_to_install(monkeypatch):
     monkeypatch.delitem(sys.modules, "mace_core.neighbors.matscipy_backend")
     with pytest.raises(ImportError, match=r"mace-core\[matscipy\]"):
         importlib.import_module("mace_core.neighbors.matscipy_backend")
+
+
+class _FailsOnSecond(AllPairsBackend):
+    """Refuses, or returns a malformed list for, the second structure."""
+
+    def __init__(self, failure):
+        self.failure = failure
+        self.calls = 0
+
+    def search(self, positions, cutoff, geometry):
+        self.calls += 1
+        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
+        if self.calls != 2:
+            return edge_index, unit_shifts
+        if self.failure == "refused":
+            raise ValueError("the search refused this structure")
+        return edge_index + len(positions), unit_shifts
+
+
+@pytest.mark.parametrize("failure", ["input", "refused", "malformed"])
+def test_a_failed_structure_is_named_and_the_error_crosses_processes(failure):
+    second = (
+        (_cluster(4), (True, True, True), None)
+        if failure == "input"
+        else (
+            _cluster(4),
+            None,
+            None,
+        )
+    )
+    structures = [(_cluster(3), None, None), second, (_cluster(2), None, None)]
+    with pytest.raises(StructureSearchError) as raised:
+        get_neighborhoods(structures, 2.0, backend=_FailsOnSecond(failure))
+    error = raised.value
+    assert error.index == 1
+    assert isinstance(error.__cause__, ValueError)
+    back = pickle.loads(pickle.dumps(error))
+    assert (type(back), back.index, str(back)) == (type(error), 1, str(error))
+    # How a loader re-raises a worker's exception: from its message alone.
+    assert str(StructureSearchError(f"in worker 0: {error}")).endswith(str(error))
 
 
 def test_a_batched_search_returning_too_few_lists_is_refused():

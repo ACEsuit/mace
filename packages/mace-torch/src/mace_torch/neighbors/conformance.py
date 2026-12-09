@@ -99,7 +99,7 @@ class _OnHost:
         try:
             check_neighbor_tensors(found, cutoff, self.device, where)
         except ValueError as error:
-            raise AssertionError(str(error)) from None
+            raise AssertionError(str(error)) from error
         unit_shifts = found.unit_shifts.cpu().numpy()
         assert np.allclose(
             found.shifts.cpu().numpy(),
