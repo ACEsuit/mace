@@ -66,6 +66,7 @@ from mace.tools.scripts_utils import (
     get_config_type_weights,
     get_dataset_from_xyz,
     get_files_with_suffix,
+    get_foundation_e0s,
     get_loss_fn,
     get_optimizer,
     get_params_options,
@@ -533,43 +534,17 @@ def run(args) -> None:
                 )
             elif head_config.E0s.lower() == "foundation":
                 assert args.foundation_model is not None
-                z_table_foundation = AtomicNumberTable(
-                    [int(z) for z in model_foundation.atomic_numbers]
-                )
-                foundation_atomic_energies = model_foundation.atomic_energies_fn.atomic_energies
-                if foundation_atomic_energies.ndim > 1:
-                    foundation_atomic_energies = foundation_atomic_energies.squeeze()
-                    if foundation_atomic_energies.ndim == 2:
-                        foundation_atomic_energies = foundation_atomic_energies[0]
-                        logging.info("Foundation model has multiple heads, using the first head as foundation E0s.")
+                foundation_e0s = get_foundation_e0s(model_foundation)
                 atomic_energies_dict[head_config.head_name] = {
-                    z: foundation_atomic_energies[
-                        z_table_foundation.z_to_index(z)
-                    ].item()
-                    for z in z_table.zs
+                    z: foundation_e0s[z] for z in z_table.zs
                 }
             elif head_config.E0s.lower() == "estimated":
                 assert args.foundation_model is not None, "Foundation model must be provided for E0s estimation"
                 assert all(check_path_ase_read(f) for f in head_config.train_file), "E0s estimation requires training data in .xyz format"
                 logging.info("Estimating E0s from foundation model predictions on training data")
-                z_table_foundation = AtomicNumberTable(
-                    [int(z) for z in model_foundation.atomic_numbers]
-                )
-                foundation_atomic_energies = model_foundation.atomic_energies_fn.atomic_energies
-                if foundation_atomic_energies.ndim > 1:
-                    foundation_atomic_energies = foundation_atomic_energies.squeeze()
-                    if foundation_atomic_energies.ndim == 2:
-                        foundation_atomic_energies = foundation_atomic_energies[0]
-                        logging.info("Foundation model has multiple heads, using the first head for E0 estimation.")
-                foundation_e0s = {
-                    z: foundation_atomic_energies[
-                        z_table_foundation.z_to_index(z)
-                    ].item()
-                    for z in z_table_foundation.zs
-                }
                 atomic_energies_dict[head_config.head_name] = data.estimate_e0s_from_foundation(
                     foundation_model=model_foundation,
-                    foundation_e0s=foundation_e0s,
+                    foundation_e0s=get_foundation_e0s(model_foundation),
                     collections_train=head_config.collections.train,
                     z_table=head_config.z_table,
                     device=device,
@@ -584,31 +559,25 @@ def run(args) -> None:
         assert (
             model_foundation is not None
         ), "Model foundation must be provided for multiheads finetuning"
-        z_table_foundation = AtomicNumberTable(
-            [int(z) for z in model_foundation.atomic_numbers]
-        )
-        foundation_atomic_energies = model_foundation.atomic_energies_fn.atomic_energies
-        if foundation_atomic_energies.ndim > 1:
-            foundation_atomic_energies = foundation_atomic_energies.squeeze()
-            if foundation_atomic_energies.ndim == 2:
-                foundation_atomic_energies = foundation_atomic_energies[0]
-                logging.info("Foundation model has multiple heads, using the first head as foundation E0s.")
-        atomic_energies_dict["pt_head"] = {
-            z: foundation_atomic_energies[
-                z_table_foundation.z_to_index(z)
-            ].item()
-            for z in z_table.zs
-        }
+        foundation_e0s = get_foundation_e0s(model_foundation)
+        atomic_energies_dict["pt_head"] = {z: foundation_e0s[z] for z in z_table.zs}
     heads = sorted(heads, key=lambda x: -1000 if x == "pt_head" else 0)
     # Padding atomic energies if keeping all elements of the foundation model
     if args.foundation_model_elements and model_foundation:
-        atomic_energies_dict_padded = {}
+        # elements absent from a head's data keep the foundation's E0s, so the
+        # fine-tuned model still predicts them on the foundation's energy scale
+        foundation_e0s = get_foundation_e0s(model_foundation)
         for head_name, head_energies in atomic_energies_dict.items():
-            energy_head_padded = {}
-            for z in z_table.zs:
-                energy_head_padded[z] = head_energies.get(z, 0.0)
-            atomic_energies_dict_padded[head_name] = energy_head_padded
-        atomic_energies_dict = atomic_energies_dict_padded
+            missing = [z for z in z_table.zs if z not in head_energies]
+            if missing:
+                logging.info(
+                    f"Head {head_name}: using the foundation model's E0s for elements "
+                    f"absent from its data: {missing}"
+                )
+            atomic_energies_dict[head_name] = {
+                z: head_energies[z] if z in head_energies else foundation_e0s[z]
+                for z in z_table.zs
+            }
 
     if args.model == "AtomicDipolesMACE":
         atomic_energies = None

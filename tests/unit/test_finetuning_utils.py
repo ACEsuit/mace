@@ -17,19 +17,28 @@ import torch.nn.functional
 from e3nn import o3
 
 from mace import data, modules, tools
-from mace.tools import torch_geometric
+from mace.tools import build_default_arg_parser, torch_geometric
 from mace.tools.finetuning_utils import load_foundations, load_foundations_elements
+from mace.tools.model_script_utils import configure_model
 
 torch.set_default_dtype(torch.float64)
 
 FOUNDATION_ZS = [1, 6, 8]
 TARGET_ZS = [1, 8]
 R_MAX = 5.0
-MAX_L = 1  # matches hidden_irreps "16x0e + 16x1o"
 
 
 def build_scale_shift_mace(
-    zs, seed, r_max=R_MAX, scale=1.0, shift=0.0, avg_num_neighbors=None
+    zs,
+    seed,
+    r_max=R_MAX,
+    scale=1.0,
+    shift=0.0,
+    avg_num_neighbors=None,
+    atomic_energies=None,
+    interaction="RealAgnosticResidualInteractionBlock",
+    hidden_irreps="16x0e + 16x1o",
+    keep_last_layer_irreps=False,
 ):
     torch.manual_seed(seed)
     table = tools.AtomicNumberTable(zs)
@@ -38,18 +47,16 @@ def build_scale_shift_mace(
         num_bessel=8,
         num_polynomial_cutoff=6,
         max_ell=3,
-        interaction_cls=modules.interaction_classes[
-            "RealAgnosticResidualInteractionBlock"
-        ],
-        interaction_cls_first=modules.interaction_classes[
-            "RealAgnosticResidualInteractionBlock"
-        ],
+        interaction_cls=modules.interaction_classes[interaction],
+        interaction_cls_first=modules.interaction_classes[interaction],
         num_interactions=2,
         num_elements=len(zs),
-        hidden_irreps=o3.Irreps("16x0e + 16x1o"),
+        hidden_irreps=o3.Irreps(hidden_irreps),
         MLP_irreps=o3.Irreps("16x0e"),
         gate=torch.nn.functional.silu,
-        atomic_energies=np.zeros(len(zs), dtype=float),
+        atomic_energies=np.zeros(len(zs))
+        if atomic_energies is None
+        else np.asarray(atomic_energies, dtype=float),
         # distinct per model by default, so the transfer is observable
         avg_num_neighbors=(
             avg_num_neighbors if avg_num_neighbors is not None else 3.0 + seed
@@ -60,21 +67,21 @@ def build_scale_shift_mace(
         atomic_inter_scale=scale,
         atomic_inter_shift=shift,
         use_reduced_cg=False,
+        keep_last_layer_irreps=keep_last_layer_irreps,
     )
     return modules.ScaleShiftMACE(**model_config), table
 
 
 def water_batch(table, cutoff):
+    positions = [[0.0, -2.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+    return molecule_batch(table, cutoff, [8, 1, 1], positions)
+
+
+def molecule_batch(table, cutoff, numbers, positions):
     config = data.Configuration(
-        atomic_numbers=np.array([8, 1, 1]),
-        positions=np.array(
-            [
-                [0.0, -2.0, 0.0],
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-            ]
-        ),
-        properties={"energy": -1.5, "forces": np.zeros((3, 3))},
+        atomic_numbers=np.array(numbers),
+        positions=np.array(positions, dtype=float),
+        properties={"energy": -1.5, "forces": np.zeros((len(numbers), 3))},
         property_weights={"energy": 1.0, "forces": 1.0},
     )
     atomic_data = data.AtomicData.from_config(config, z_table=table, cutoff=cutoff)
@@ -96,7 +103,6 @@ def fixture_loaded_pair():
         load_readout=True,
         use_shift=True,
         use_scale=True,
-        max_L=MAX_L,
     )
     return foundation, target, target_table
 
@@ -158,7 +164,7 @@ def test_load_foundations_elements_r_max_mismatch_raises():
     foundation, _ = build_scale_shift_mace(FOUNDATION_ZS, seed=1)
     target, target_table = build_scale_shift_mace(TARGET_ZS, seed=2, r_max=4.0)
     with pytest.raises(AssertionError):
-        load_foundations_elements(target, foundation, table=target_table, max_L=MAX_L)
+        load_foundations_elements(target, foundation, table=target_table)
 
 
 def test_load_foundations_copies_matching_shapes_and_skips_readouts():
@@ -321,7 +327,7 @@ def test_joint_embedding_head_columns_follow_the_model_layout():
     paint_head_columns(foundation, {"dropped": 1.0, "shared": 2.0})
 
     load_foundations_elements(
-        target, foundation, table=target_table, max_L=MAX_L, load_readout=False
+        target, foundation, table=target_table, load_readout=False
     )
 
     shared_cols = head_columns_for(target, "shared")
@@ -375,7 +381,7 @@ def test_joint_embedding_matching_spec_weights_are_copied(
     }
 
     load_foundations_elements(
-        target, foundation, table=target_table, max_L=MAX_L, load_readout=False
+        target, foundation, table=target_table, load_readout=False
     )
 
     target_shared = dict(target.joint_embedding.embedders["shared"].named_parameters())
@@ -392,11 +398,10 @@ def test_joint_embedding_matching_spec_weights_are_copied(
 
 
 def test_joint_embedding_survives_the_blanket_state_dict_copy():
-    """The spec-by-spec head transfer must not be undone at the end.
+    """The spec-by-spec head transfer must win over the shape-matched state-dict copy.
 
-    load_foundations_elements finishes with a shape-matched state-dict copy.
-    Both heads here are [16, 12], so an unguarded copy would overwrite the
-    carefully sliced columns with the foundation's raw column order.
+    Both heads here are [16, 12], so a copy applied after the transfer would
+    overwrite the carefully sliced columns with the foundation's raw column order.
     """
     shared = spec_continuous(4)
     foundation, _ = build_mace_with_embeddings(
@@ -416,7 +421,7 @@ def test_joint_embedding_survives_the_blanket_state_dict_copy():
     paint_head_columns(foundation, {"dropped": 1.0, "shared": 2.0})
 
     load_foundations_elements(
-        target, foundation, table=target_table, max_L=MAX_L, load_readout=False
+        target, foundation, table=target_table, load_readout=False
     )
 
     # "extra" has no counterpart in the foundation, so it must keep its own init
@@ -434,7 +439,160 @@ def test_joint_embedding_foundation_without_embeddings_initialises():
     )
 
     load_foundations_elements(
-        target, foundation, table=target_table, max_L=MAX_L, load_readout=False
+        target, foundation, table=target_table, load_readout=False
     )
 
     assert torch.all(torch.isfinite(target.joint_embedding.project[0].weight.data))
+
+
+def test_target_atomic_energies_survive_a_same_shape_foundation():
+    """The target keeps its own E0s when the foundation's have the same shape."""
+    target_e0s = [[-13.6, -1029.0, -2042.0]]
+    foundation, _ = build_scale_shift_mace(
+        FOUNDATION_ZS, seed=11, atomic_energies=[[-1.0, -38.0, -75.0]]
+    )
+    target, table = build_scale_shift_mace(
+        FOUNDATION_ZS, seed=12, atomic_energies=target_e0s
+    )
+    load_foundations_elements(target, foundation, table=table)
+    assert target.atomic_energies_fn.atomic_energies.tolist() == target_e0s
+
+
+@pytest.mark.parametrize(
+    "use_scale,use_shift", [(False, False), (False, True), (True, False)]
+)
+def test_use_scale_and_use_shift_are_honoured(use_scale, use_shift):
+    """use_scale=False and use_shift=False keep the target's own scale and shift."""
+    foundation, _ = build_scale_shift_mace(
+        FOUNDATION_ZS, seed=13, scale=2.5, shift=-0.75
+    )
+    target, table = build_scale_shift_mace(TARGET_ZS, seed=14, scale=1.25, shift=0.35)
+    load_foundations_elements(
+        target,
+        foundation,
+        table=table,
+        use_scale=use_scale,
+        use_shift=use_shift,
+    )
+    assert target.scale_shift.scale.item() == (2.5 if use_scale else 1.25)
+    assert target.scale_shift.shift.item() == (-0.75 if use_shift else 0.35)
+
+
+@pytest.mark.parametrize(
+    "interaction,hidden_irreps,keep_last_layer_irreps",
+    [
+        ("RealAgnosticResidualInteractionBlock", "16x0e + 16x1o", False),
+        ("RealAgnosticResidualNonLinearInteractionBlock", "16x0e + 16x1o", False),
+        # an L=2 model has a contraction per output irrep up to L=2
+        ("RealAgnosticResidualInteractionBlock", "16x0e + 16x1o + 16x2e", False),
+        # the last layer keeps its L>0 irreps: more contractions, a wider skip_tp
+        ("RealAgnosticResidualInteractionBlock", "16x0e + 16x1o", True),
+    ],
+)
+def test_reordered_elements_predict_like_the_foundation(
+    interaction, hidden_irreps, keep_last_layer_irreps
+):
+    """A foundation storing elements [8, 1, 6] loaded into a target over [1, 6, 8] predicts the same."""
+    model_kwargs = dict(
+        interaction=interaction,
+        hidden_irreps=hidden_irreps,
+        keep_last_layer_irreps=keep_last_layer_irreps,
+    )
+    foundation, foundation_table = build_scale_shift_mace(
+        [8, 1, 6], seed=15, atomic_energies=[-75.0, -1.5, -38.0], **model_kwargs
+    )
+    target, table = build_scale_shift_mace(
+        [1, 6, 8], seed=16, atomic_energies=[-1.5, -38.0, -75.0], **model_kwargs
+    )
+    if interaction == "RealAgnosticResidualNonLinearInteractionBlock":
+        # distinct rows per element, so an unreordered copy changes the prediction
+        with torch.no_grad():
+            for idx, block in enumerate(foundation.interactions):
+                rows = torch.tensor([[1.0], [-2.0], [3.5]]) * (idx + 1)
+                block.source_embedding.weight.copy_(rows.repeat(1, 16).flatten())
+                block.target_embedding.weight.copy_((-0.5 * rows).repeat(1, 16).flatten())
+
+    load_foundations_elements(
+        target, foundation, table=table, load_readout=True
+    )
+
+    assert target.atomic_numbers.tolist() == [1, 6, 8]
+    # a shared skip_tp would let fine-tuning write into the foundation's weights
+    assert (
+        target.interactions[0].skip_tp.weight.data_ptr()
+        != foundation.interactions[0].skip_tp.weight.data_ptr()
+    )
+    positions = [[0, 0, 0], [0, 1.21, 0], [0.94, -0.54, 0], [-0.94, -0.54, 0]]
+    out_foundation, out_target = (
+        model(
+            molecule_batch(z_table, R_MAX, [6, 8, 1, 1], positions).to_dict(),
+            compute_force=True,
+        )
+        for model, z_table in ((foundation, foundation_table), (target, table))
+    )
+    for key in ("energy", "forces"):
+        torch.testing.assert_close(
+            out_target[key], out_foundation[key], rtol=0, atol=1e-10
+        )
+
+
+class _ExtraBlock(torch.nn.Module):
+    """An extension block with an element embedding, like PolarMACE's field blocks."""
+
+    def __init__(self, num_species, num_channels):
+        super().__init__()
+        self.source_embedding = torch.nn.Module()
+        self.source_embedding.weight = torch.nn.Parameter(
+            torch.zeros(num_species * num_channels)
+        )
+        self.extra_scale = torch.nn.Parameter(torch.tensor(0.0))
+
+
+def test_extra_block_embeddings_are_reordered_and_other_weights_copied():
+    """An extension block's element embedding is reordered and its other weights copied."""
+    foundation, _ = build_scale_shift_mace([8, 1, 6], seed=17)
+    target, table = build_scale_shift_mace([1, 6, 8], seed=18)
+    foundation.extra_maps = torch.nn.ModuleList([_ExtraBlock(3, 16)])
+    target.extra_maps = torch.nn.ModuleList([_ExtraBlock(3, 16)])
+    with torch.no_grad():
+        rows = torch.tensor([[80.0], [10.0], [60.0]])  # one marker per element 8, 1, 6
+        foundation.extra_maps[0].source_embedding.weight.copy_(rows.repeat(1, 16).flatten())
+        foundation.extra_maps[0].extra_scale.fill_(4.25)
+
+    load_foundations_elements(target, foundation, table=table)
+
+    transferred = target.extra_maps[0].source_embedding.weight.view(3, 16)
+    assert transferred[:, 0].tolist() == [10.0, 60.0, 80.0]
+    assert target.extra_maps[0].extra_scale.item() == 4.25
+
+
+def test_configure_model_with_foundation_elements_sorts_them_and_keeps_e0s():
+    """--foundation_model_elements builds a sorted element table and keeps the requested E0s."""
+    foundation, _ = build_scale_shift_mace(
+        [8, 1, 6], seed=19, atomic_energies=[-75.0, -1.0, -38.0]
+    )
+    # E0s over the sorted elements [1, 6, 8], as run_train builds them
+    atomic_energies = np.array([[-13.6, 0.0, -2042.0]])
+    args = build_default_arg_parser().parse_args(
+        [
+            "--name=ft",
+            "--train_file=unused.xyz",
+            "--foundation_model_elements=True",
+            "--default_dtype=float64",
+        ]
+    )
+    args.compute_energy, args.compute_dipole = True, False
+    args.compute_polarizability, args.compute_magforces = False, False
+    args.mean, args.std = 0.0, 1.0  # so configure_model reads no training data
+
+    model, _ = configure_model(
+        args,
+        train_loader=None,
+        atomic_energies=atomic_energies,
+        model_foundation=foundation,
+        heads=["Default"],
+        z_table=tools.AtomicNumberTable([1, 8]),
+    )
+
+    assert model.atomic_numbers.tolist() == [1, 6, 8]
+    assert model.atomic_energies_fn.atomic_energies.tolist() == atomic_energies.tolist()

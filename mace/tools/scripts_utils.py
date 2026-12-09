@@ -736,6 +736,22 @@ def resolve_m_max(
     return values
 
 
+def get_foundation_e0s(model_foundation: torch.nn.Module) -> Dict[int, float]:
+    """The foundation model's E0s by atomic number, from its first head."""
+    atomic_energies = model_foundation.atomic_energies_fn.atomic_energies
+    if atomic_energies.ndim > 1:
+        atomic_energies = atomic_energies.squeeze()
+        if atomic_energies.ndim == 2:
+            atomic_energies = atomic_energies[0]
+            logging.info(
+                "Foundation model has multiple heads, using the first head's E0s."
+            )
+    return {
+        int(z): atomic_energies[idx].item()
+        for idx, z in enumerate(model_foundation.atomic_numbers)
+    }
+
+
 def get_atomic_energies(E0s, train_collection, z_table) -> dict:
     if E0s is not None:
         logging.info(

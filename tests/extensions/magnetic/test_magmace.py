@@ -447,39 +447,69 @@ def _make_magnetic_cluster_data(dtype=torch.float32):
     }
 
 
-def _build_small_magnetic_model(seed=42, **overrides):
+def _build_small_magnetic_model(seed=42, atomic_numbers=(26,), **overrides):
     torch.manual_seed(seed)
+    num_elements = len(atomic_numbers)
+    params = dict(
+        r_max=3.5,
+        num_bessel=4,
+        num_polynomial_cutoff=4,
+        max_ell=2,
+        interaction_cls=interaction_classes[
+            "MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"
+        ],
+        interaction_cls_first=interaction_classes[
+            "MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"
+        ],
+        num_interactions=1,
+        num_elements=num_elements,
+        hidden_irreps=o3.Irreps("8x0e"),
+        MLP_irreps=o3.Irreps("4x0e"),
+        atomic_energies=np.zeros(num_elements),
+        avg_num_neighbors=1.0,
+        atomic_numbers=list(atomic_numbers),
+        correlation=[1],
+        gate=torch.nn.functional.silu,
+        atomic_inter_shift=0.0,
+        atomic_inter_scale=1.0,
+        m_max=[3.0] * num_elements,
+        num_mag_radial_basis=8,
+        num_mag_radial_basis_one_body=10,
+        max_m_ell=1,
+        use_magmom_one_body=False,
+    )
+    params.update(overrides)
     with default_dtype(torch.float32):
-        return MagneticScaleShiftMACE(
-            r_max=3.5,
-            num_bessel=4,
-            num_polynomial_cutoff=4,
-            max_ell=2,
-            interaction_cls=interaction_classes[
-                "MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"
-            ],
-            interaction_cls_first=interaction_classes[
-                "MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"
-            ],
-            num_interactions=1,
-            num_elements=1,
-            hidden_irreps=o3.Irreps("8x0e"),
-            MLP_irreps=o3.Irreps("4x0e"),
-            atomic_energies=np.zeros(1),
-            avg_num_neighbors=1.0,
-            atomic_numbers=[26],
-            correlation=[1],
-            gate=torch.nn.functional.silu,
-            atomic_inter_shift=0.0,
-            atomic_inter_scale=1.0,
-            m_max=[3.0],
-            num_mag_radial_basis=8,
-            num_mag_radial_basis_one_body=10,
-            max_m_ell=1,
-            use_magmom_one_body=False,
-            **overrides,
+        return MagneticScaleShiftMACE(**params)
+
+
+
+def test_load_foundations_elements_transfers_one_body_magmom_terms():
+    """The per-element one-body magmom terms follow their elements into the target."""
+    from mace.tools.finetuning_utils import (  # pylint: disable=import-outside-toplevel
+        load_foundations_elements,
+    )
+
+    foundation = _build_small_magnetic_model(
+        seed=1, atomic_numbers=(26, 27, 28), use_magmom_one_body=True
+    )
+    target = _build_small_magnetic_model(
+        seed=2, atomic_numbers=(26, 28), use_magmom_one_body=True
+    )
+    with torch.no_grad():  # one marker per element 26, 27, 28
+        foundation.onebody_magmombasis_coeffs.copy_(
+            torch.tensor([1.0, 2.0, 3.0]).view(3, 1, 1).expand(3, 10, 1)
+        )
+        foundation.one_body_magmom_const_correction.copy_(
+            torch.tensor([[0.1], [0.2], [0.3]])
         )
 
+    load_foundations_elements(target, foundation, utils.AtomicNumberTable([26, 28]))
+
+    assert target.onebody_magmombasis_coeffs[:, 0, 0].tolist() == [1.0, 3.0]
+    assert target.one_body_magmom_const_correction.flatten().tolist() == (
+        torch.tensor([0.1, 0.3]).tolist()
+    )
 
 @pytest.mark.parametrize("use_embedding_readout", [False, True])
 def test_magnetic_mace_applies_embeddings(use_embedding_readout):
