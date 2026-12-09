@@ -12,12 +12,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
-from mace_core.config import ScaleShiftConfig
-from mace_core.data import DatasetStatistics, resolve_scale_shift
-
 from mace import data, modules
 from mace.data.utils import KeySpecification, config_from_atoms
 from mace.tools import torch_geometric, torch_tools, utils
+from mace_core.config import ScaleShiftConfig
+from mace_core.data import DatasetStatistics, resolve_scale_shift
+
 from tests.golden.anchors import load_training_structures
 
 Z_TABLE = utils.AtomicNumberTable([1, 6, 8])

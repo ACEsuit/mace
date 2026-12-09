@@ -14,9 +14,9 @@ head takes two sums. The float32 case is compared at the fp32 row.
 import numpy as np
 import pytest
 import torch
+from mace import modules
 from mace_torch.models import EnergyOutputHead
 
-from mace import modules
 from tests.golden import anchors, harness
 from tests.parity.legacy_models import ELEMENTS, energy_head_from, live_model
 

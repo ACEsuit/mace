@@ -9,11 +9,10 @@ so that no parameter sits at a value that hides it.
 import numpy as np
 import torch
 from e3nn import o3
+from mace import modules
 from mace_core.heads import ResolvedE0s, ResolvedScaleShift
 from mace_torch.kernels.dtypes import model_dtypes
 from mace_torch.models import EnergyOutputHead
-
-from mace import modules
 
 #: The elements of the fixtures the parity suites run on.
 ELEMENTS = (1, 6, 8)
