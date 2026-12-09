@@ -212,3 +212,28 @@ def test_a_retired_spelling_is_refused_in_extras_even_when_the_field_is_empty():
     """
     with pytest.raises(ValueError, match="retired"):
         MACEOutput(extras={"node_energy": np.ones(4)})
+
+
+@pytest.mark.parametrize(
+    ("name", "field"),
+    [
+        ("energy", "total_energy"),
+        ("total_energy", "total_energy"),
+        ("dipole", "dipole"),
+    ],
+)
+def test_set_writes_where_get_reads(name, field):
+    output: MACEOutput = MACEOutput()
+    value = np.ones(2)
+    output.set(name, value)
+    assert getattr(output, field) is value
+    assert output.get(name) is value
+    assert not output.extras
+
+
+def test_set_writes_any_other_name_to_extras():
+    output: MACEOutput = MACEOutput()
+    value = np.ones(2)
+    output.set("interaction_energy", value)
+    assert output.extras == {"interaction_energy": value}
+    assert output.get("interaction_energy") is value

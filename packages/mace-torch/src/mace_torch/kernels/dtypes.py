@@ -13,6 +13,7 @@ import warnings
 from dataclasses import dataclass
 
 import torch
+from mace_core.kernels.precision import Precision
 
 __all__ = [
     "TORCH_DTYPES",
@@ -22,7 +23,10 @@ __all__ = [
 ]
 
 #: The torch dtype of each precision name a model computes in.
-TORCH_DTYPES = {"float64": torch.float64, "float32": torch.float32}
+TORCH_DTYPES: dict[Precision, torch.dtype] = {
+    "float64": torch.float64,
+    "float32": torch.float32,
+}
 
 #: Device types that cannot hold a float64 tensor.
 _NO_FLOAT64 = frozenset({"mps"})
@@ -62,6 +66,13 @@ class ModelDtypes:
     compute: torch.dtype
     node_energies: torch.dtype
     isolated_atom_energies: torch.dtype
+
+    @property
+    def precision(self) -> Precision:
+        """The name of ``compute``, which the ops a model builds take."""
+        return next(
+            name for name, dtype in TORCH_DTYPES.items() if dtype == self.compute
+        )
 
     def __post_init__(self) -> None:
         computed_in = set(TORCH_DTYPES.values())

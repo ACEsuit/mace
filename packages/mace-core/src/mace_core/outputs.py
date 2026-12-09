@@ -171,6 +171,16 @@ class MACEOutput(Generic[TensorT]):
             return getattr(self, field_name)
         return self.extras.get(name)
 
+    def set(self, name: str, value: TensorT) -> None:
+        """Store ``value`` under an observable or core field name: the inverse
+        of :meth:`get`. A name a core field owns fills that field, any other
+        name an entry of ``extras``."""
+        field_name = FIELD_BY_OBSERVABLE.get(name, name)
+        if field_name in CORE_FIELD_NAMES:
+            setattr(self, field_name, value)
+        else:
+            self.extras[name] = value
+
     def names(self) -> tuple[str, ...]:
         """Every **observable** name that carries a value, core fields first.
 

@@ -26,11 +26,13 @@ from collections.abc import Mapping
 
 import torch
 from mace_core.data import ResolvedE0s, ResolvedScaleShift
+from mace_core.observables import ObservableSpec
 from mace_core.outputs import ENERGY, INTERACTION_ENERGY
 from torch import Tensor, nn
 
 from mace_torch.kernels import segment_sum
 from mace_torch.kernels.dtypes import ModelDtypes
+from mace_torch.models.readouts import ObservableModule
 from mace_torch.nn.backbone import NodeFeatures
 from mace_torch.nn.edges import edge_vectors
 from mace_torch.nn.radial import ZBLBasis
@@ -38,14 +40,14 @@ from mace_torch.nn.radial import ZBLBasis
 __all__ = ["EnergyObservable"]
 
 
-class EnergyObservable(nn.Module):
+class EnergyObservable(ObservableModule):
     """The energy of each structure, each atom's, and the interaction energy.
 
     Args:
-        readout: What reads each layer's site energies out of the node
-            features. Called with every layer's features and each node's
-            head, it returns one ``[n_nodes, 1]`` tensor per layer it reads,
-            in the model's dtype.
+        declaration: The energy's declaration, one ``0e`` per structure.
+        readout: Its readout, which gives each layer's site energies as
+            ``[n_nodes, 1]``; see
+            :class:`~mace_torch.models.readouts.ObservableModule`.
         e0s: The isolated-atom energies of every head.
         scale_shift: Every head's scale and shift. Its head order is the order
             a graph's ``head`` index counts, and the rows of the E0 table.
@@ -81,6 +83,7 @@ class EnergyObservable(nn.Module):
 
     def __init__(
         self,
+        declaration: ObservableSpec,
         readout: nn.Module,
         e0s: ResolvedE0s,
         scale_shift: ResolvedScaleShift,
@@ -90,7 +93,7 @@ class EnergyObservable(nn.Module):
         dtypes: ModelDtypes,
         pair_repulsion: ZBLBasis | None = None,
     ) -> None:
-        super().__init__()
+        super().__init__(declaration, readout)
         columns = atomic_numbers.tolist()
         assert atomic_numbers.dtype == torch.int64 and columns == sorted(
             set(columns)
@@ -98,7 +101,6 @@ class EnergyObservable(nn.Module):
             f"atomic_numbers {atomic_numbers} is not the element embedding's "
             f"table, which is int64 and ascending with each element once"
         )
-        self.readout = readout
         self.pair_repulsion = (
             None if pair_repulsion is None else pair_repulsion.to(dtypes.compute)
         )

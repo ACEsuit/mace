@@ -7,8 +7,9 @@ by `kind` (`radial_basis: {kind: gaussian, num_basis: 16}`); "no transform" is
 the kind `none`, not an absent key. The envelope has one kind, so its section
 is a plain section without a tag.
 
-The model section also holds, per head, how that head's interaction energy is
-scaled and shifted (`scale_shift`). It holds the methods only: the scale and
+The model section also holds the observables the model reads out and how
+(`observables`, `readout`), and, per head, how that head's interaction energy
+is scaled and shifted (`scale_shift`). It holds the methods only: the scale and
 the shift are computed from the data before the model is built and are saved
 with the weights.
 
@@ -31,6 +32,17 @@ from pydantic import Field, model_validator
 from mace_core.clebsch_gordan.irreps import Irrep, Irreps, IrrepsError
 from mace_core.config.base import ConfigSection
 from mace_core.heads import DEFAULT_HEAD, HeadName
+from mace_core.observables import (
+    DEFAULT_CATALOGUE,
+    ObservableCatalogue,
+    declared_as,
+)
+from mace_core.outputs import (
+    CORE_FIELD_NAMES,
+    ENERGY,
+    FIELD_BY_OBSERVABLE,
+    INTERACTION_ENERGY,
+)
 
 __all__ = [
     "AgnesiTransformConfig",
@@ -43,6 +55,7 @@ __all__ = [
     "NoDistanceTransformConfig",
     "PolynomialCutoffConfig",
     "RadialBasisConfig",
+    "ReadoutConfig",
     "ScaleShiftConfig",
     "ScalingMethod",
     "ShiftMethod",
@@ -179,6 +192,52 @@ class ScaleShiftConfig(ConfigSection):
 
 
 # ---------------------------------------------------------------------------
+# Readouts
+# ---------------------------------------------------------------------------
+
+
+class ReadoutConfig(ConfigSection):
+    """How each declared observable is read out of the node features.
+
+    Each layer read is mapped to the observable, linearly or through a gated
+    middle (a linear map to ``mlp_irreps`` per head, a SiLU, and a linear map
+    to the observable), and the values of the layers are summed.
+    """
+
+    #: The gated middle's irreps per head, the legacy `--MLP_irreps`. Even
+    #: scalars only, in one term.
+    mlp_irreps: str = "16x0e"
+    #: Which layers are read out, and which of them through the gated middle.
+    #: `all` reads every layer, linearly except the last of a model with more
+    #: than one, which goes through the gated middle: the frozen tree's
+    #: readout. `last` reads the last layer only, the same way, as the legacy
+    #: `--use_last_readout_only`. `all_gated` reads every layer through the
+    #: gated middle, a one-layer model included.
+    layers: Literal["all", "last", "all_gated"] = "all"
+
+    @model_validator(mode="after")
+    def _the_middle_holds_even_scalars(self) -> "ReadoutConfig":
+        try:
+            terms = Irreps.parse(self.mlp_irreps).terms
+        except IrrepsError as error:
+            raise ValueError(f"mlp_irreps={self.mlp_irreps!r}: {error}") from None
+        if any(irrep != Irrep(0, 1) for _, irrep in terms):
+            raise ValueError(
+                f"mlp_irreps={self.mlp_irreps!r} holds more than even scalars; "
+                f"the gated middle applies a SiLU, which only even scalars "
+                f"pass through unchanged in parity."
+            )
+        if len(terms) > 1:
+            width = sum(mul for mul, _ in terms)
+            raise ValueError(
+                f"mlp_irreps={self.mlp_irreps!r} is not one term per irrep; "
+                f"each head owns one block of the middle, so write it as "
+                f"'{width}x0e'."
+            )
+        return self
+
+
+# ---------------------------------------------------------------------------
 # The model
 # ---------------------------------------------------------------------------
 
@@ -201,7 +260,8 @@ InteractionKind = Literal[
 
 
 class ModelConfig(ConfigSection):
-    """The model: the backbone's architecture and each head's scale and shift.
+    """The model: the backbone's architecture, what it reads out and how,
+    and each head's scale and shift.
 
     Defaults are the legacy command-line defaults. The node features of every
     layer but the last carry `num_channels` copies of each irrep up to `max_L`
@@ -245,6 +305,11 @@ class ModelConfig(ConfigSection):
     #: against. Recorded with the model and never inferred from what is
     #: installed; `full` builds only on a backend that declares it.
     clebsch_gordan_basis: Literal["reduced", "full"] = "reduced"
+    #: What the model computes: the observables it reads out and the inputs
+    #: they are differentiated against.
+    observables: ObservableCatalogue = DEFAULT_CATALOGUE
+    #: How the observables are read out.
+    readout: ReadoutConfig = ReadoutConfig()
     #: How each head's interaction energy is scaled and shifted, by head name.
     scale_shift: dict[HeadName, ScaleShiftConfig] = Field(
         default_factory=lambda: {DEFAULT_HEAD: ScaleShiftConfig()}, min_length=1
@@ -289,6 +354,66 @@ class ModelConfig(ConfigSection):
                 )
         return self
 
+    @model_validator(mode="after")
+    def _observables_fit_the_output(self) -> "ModelConfig":
+        """Refuse an observable whose value would land where another one does.
+
+        A core field of the output has one shape and one source, and the
+        energy also writes `node_energies` and `interaction_energy`. An
+        observable written to any of them would overwrite a value or break
+        the shape, depending on the order of the declarations.
+        """
+        names = [spec.name for spec in self.observables.observables]
+        if not names:
+            raise ValueError(
+                "the model declares no observable, so it would compute nothing; "
+                "declare at least one, or leave `observables` out for the "
+                "default catalogue."
+            )
+        if self.readout.layers == "last" and self.num_interactions == 1:
+            raise ValueError(
+                "readout.layers='last' reads the last layer only, and a model "
+                "of one layer has nothing else to leave out; use "
+                "layers='all'."
+            )
+        for spec in self.observables.observables:
+            field = FIELD_BY_OBSERVABLE.get(spec.name, spec.name)
+            if spec.name == ENERGY:
+                if not declared_as(spec, "0e", per_atom=False):
+                    raise ValueError(
+                        f"the observable 'energy' is declared {spec.irreps!r}, "
+                        f"{_per(spec.per_atom)}; the energy is one '0e' per "
+                        f"structure, which its isolated-atom energies, scale and "
+                        f"shift are added to."
+                    )
+            elif field == "dipole":
+                if not declared_as(spec, "1o", per_atom=False):
+                    raise ValueError(
+                        f"the observable {spec.name!r} fills the output's "
+                        f"'dipole' field, which holds one '1o' vector per "
+                        f"structure; it is declared {spec.irreps!r}, "
+                        f"{_per(spec.per_atom)}. Declare it '1o' per structure, "
+                        f"or under another name."
+                    )
+            elif field in ("forces", "stress", "virials"):
+                raise ValueError(
+                    f"the observable {spec.name!r} names the output's {field!r} "
+                    f"field, which the derivatives of the energy fill; declare "
+                    f"it under another name."
+                )
+            elif field in CORE_FIELD_NAMES:
+                raise ValueError(
+                    f"the observable {spec.name!r} names the output's {field!r} "
+                    f"field, which only the energy fills; declare it under "
+                    f"another name."
+                )
+            elif spec.name == INTERACTION_ENERGY and ENERGY in names:
+                raise ValueError(
+                    f"the observable {spec.name!r} is an entry the declared "
+                    f"energy writes; declare it under another name."
+                )
+        return self
+
     def interaction_of(self, layer: int) -> InteractionKind:
         """The interaction block layer `layer` builds, counting from 0."""
         if isinstance(layer, bool) or not isinstance(layer, int):
@@ -301,3 +426,7 @@ class ModelConfig(ConfigSection):
         if layer == 0 and self.interaction_first is not None:
             return self.interaction_first
         return self.interaction
+
+
+def _per(per_atom: bool) -> str:
+    return "per atom" if per_atom else "per structure"
