@@ -438,7 +438,9 @@ def inject_lora(
     """Recursively replace eligible linears with LoRA-wrapped versions."""
     for child_name, child in list(module.named_children()):
         # Skip already wrapped
-        if isinstance(child, (LoRAO3Linear, LoRADenseLinear, LoRAFCLayer, LoRAContraction)):
+        if isinstance(
+            child, (LoRAO3Linear, LoRADenseLinear, LoRAFCLayer, LoRAContraction)
+        ):
             continue
         # Equivariant o3.Linear / cuet.Linear
         if wrap_equivariant and (
@@ -471,7 +473,15 @@ def inject_lora(
             setattr(module, child_name, wrapped)
             continue
         # Recurse
-        inject_lora(child, rank, alpha, wrap_equivariant, wrap_dense, wrap_contraction, _is_root=False)
+        inject_lora(
+            child,
+            rank,
+            alpha,
+            wrap_equivariant,
+            wrap_dense,
+            wrap_contraction,
+            _is_root=False,
+        )
 
     if _is_root:
         for name, p in module.named_parameters():
@@ -479,7 +489,14 @@ def inject_lora(
 
 
 def inject_LoRAs(model: nn.Module, rank: int = 4, alpha: int = 1):
-    inject_lora(model, rank=rank, alpha=alpha, wrap_equivariant=True, wrap_dense=True, wrap_contraction=True)
+    inject_lora(
+        model,
+        rank=rank,
+        alpha=alpha,
+        wrap_equivariant=True,
+        wrap_dense=True,
+        wrap_contraction=True,
+    )
     return model
 
 
@@ -509,7 +526,9 @@ def merge_lora_weights(model: nn.Module, inplace: bool = True) -> nn.Module:
 
     def merge_recursive(module: nn.Module) -> None:
         for name, child in list(module.named_children()):
-            if isinstance(child, (LoRADenseLinear, LoRAFCLayer, LoRAO3Linear, LoRAContraction)):
+            if isinstance(
+                child, (LoRADenseLinear, LoRAFCLayer, LoRAO3Linear, LoRAContraction)
+            ):
                 setattr(module, name, child.merge_into_base())
             else:
                 merge_recursive(child)

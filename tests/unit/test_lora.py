@@ -296,6 +296,7 @@ def test_lora_merge_removes_wrappers(build_lora_model) -> None:
 
     wrappers_before = count_lora_wrappers(model)
     assert wrappers_before > 0, "Model should have LoRA wrappers before merge"
+    assert any(isinstance(child, LoRAContraction) for child in model.modules())
 
     # Merge
     merge_lora_weights(model)
