@@ -20,6 +20,7 @@ def _statistics(**overrides) -> DatasetStatistics:
     return DatasetStatistics(
         cutoff=5.0,
         atomic_energies={1: -13.6},
+        e0_source="table",
         n_edges=10,
         n_receivers=2,
         **{**STATISTICS, **overrides},
@@ -69,7 +70,7 @@ def test_a_statistic_a_method_needs_and_the_data_lacks_is_an_error(
 
 def test_no_scale_and_no_shift_need_no_statistics():
     unlabelled = DatasetStatistics(
-        cutoff=5.0, atomic_energies={}, n_edges=0, n_receivers=0
+        cutoff=5.0, atomic_energies={}, e0_source="table", n_edges=0, n_receivers=0
     )
     config = ScaleShiftConfig(scale="none", shift="none")
     assert _one_head(config, unlabelled) == (1.0, 0.0)

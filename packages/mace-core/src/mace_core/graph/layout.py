@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Annotated, Literal
+from typing import Literal
 
 from pydantic import Field, model_validator
 
@@ -47,6 +47,7 @@ from mace_core.heads import DEFAULT_HEAD, HeadName
 from mace_core.observables import InputSpec, ObservableSpec
 from mace_core.observables.defaults import DEFAULT_CATALOGUE
 from mace_core.observables.grammar import irreps_dimension, parse_irreps
+from mace_core.quantities import Cutoff, ElementTable
 
 __all__ = [
     "ENGINE_INPUTS",
@@ -267,11 +268,9 @@ class GraphLayout(ConfigSection):
             none, the latter until they are built.
     """
 
-    atomic_numbers: tuple[Annotated[int, Field(strict=True, ge=1, le=118)], ...] = (
-        Field(min_length=1)
-    )
+    atomic_numbers: ElementTable
     heads: tuple[HeadName, ...]
-    cutoff: float = Field(gt=0, allow_inf_nan=False, strict=True)
+    cutoff: Cutoff
     float_dtype: FloatDtype = "float64"
     inputs: dict[str, FieldSpec] = Field(default_factory=dict)
     features: dict[str, FieldSpec] = Field(default_factory=dict)

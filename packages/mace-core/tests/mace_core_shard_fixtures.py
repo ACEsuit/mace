@@ -34,6 +34,7 @@ KEY_SPEC = KeySpecification.from_defaults().add_embedding_features(
 STATISTICS = DatasetStatistics(
     cutoff=5.0,
     atomic_energies={1: -13.6, 8: -2041.5},
+    e0_source="table",
     n_edges=14,
     n_receivers=8,
     energy_mean=0.125,
