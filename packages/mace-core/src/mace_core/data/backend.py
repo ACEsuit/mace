@@ -74,7 +74,9 @@ class DataBackend(Protocol):
 
     A backend is picklable, so a loader worker or another rank can receive
     it: a backend holding an open file handle drops it in ``__getstate__`` and
-    reopens it on the next read.
+    reopens it on the next read. What it pickles stays small whatever the
+    dataset's length, since every worker receives a copy: an index of a
+    hundred million rows is a ``range`` or an array, not a list.
 
     The head is not read from the source. Every structure a backend yields
     carries the ``head`` its :meth:`open` was given, so one opened backend
