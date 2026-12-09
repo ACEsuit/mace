@@ -16,11 +16,11 @@ from pydantic import (
     ConfigDict,
     Field,
     FiniteFloat,
-    PositiveInt,
     model_validator,
 )
 
 from mace_core.heads import HeadName
+from mace_core.quantities import AtomicNumberKey
 
 __all__ = ["E0Source", "ResolvedE0s"]
 
@@ -43,7 +43,7 @@ class ResolvedE0s(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    values: dict[HeadName, dict[PositiveInt, FiniteFloat]] = Field(min_length=1)
+    values: dict[HeadName, dict[AtomicNumberKey, FiniteFloat]] = Field(min_length=1)
     provenance: dict[HeadName, E0Source]
 
     @model_validator(mode="after")

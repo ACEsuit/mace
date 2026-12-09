@@ -104,6 +104,7 @@ def test_the_config_gives_the_scale_and_shift_the_legacy_model_holds(
     statistics = DatasetStatistics(
         cutoff=4.0,
         atomic_energies=dict(zip(Z_TABLE.zs, ATOMIC_ENERGIES.tolist(), strict=True)),
+        e0_source="table",
         n_edges=0,
         n_receivers=0,
         energy_mean=float(np.asarray(mean).item()),
@@ -121,7 +122,7 @@ def test_no_scale_and_no_shift_give_what_the_legacy_model_holds(fp64, loader):
     head = SimpleNamespace(std=None, mean=None)
     built = _configure(loader, "MACE", "no_scaling", head_configs=[head])
     statistics = DatasetStatistics(
-        cutoff=4.0, atomic_energies={}, n_edges=0, n_receivers=0
+        cutoff=4.0, atomic_energies={}, e0_source="table", n_edges=0, n_receivers=0
     )
     resolved = resolve_scale_shift(
         {"Default": ScaleShiftConfig(scale="none")}, {"Default": statistics}

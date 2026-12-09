@@ -107,6 +107,7 @@ def test_the_statistics_are_the_legacy_ones(structures, fp64):
         _backend(structures),
         cutoff=CUTOFF,
         atomic_energies=e0s,
+        e0_source="table",
         neighbor_backend=get_neighbor_backend("matscipy"),
     )
     _close(statistics.energy_mean, legacy_mean)
@@ -130,6 +131,7 @@ def test_the_heads_combine_into_the_legacy_joint_neighbour_count(structures, fp6
             _backend(part, head),
             cutoff=CUTOFF,
             atomic_energies=dict.fromkeys(zs, 0.0),
+            e0_source="table",
             neighbor_backend=get_neighbor_backend("matscipy"),
         )
         for head, part in (("a", structures[:split]), ("b", structures[split:]))

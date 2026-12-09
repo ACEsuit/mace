@@ -83,6 +83,7 @@ def test_the_manifest_is_this_version_with_these_fields(tmp_path):
         "statistics": {
             "cutoff",
             "atomic_energies",
+            "e0_source",
             "n_edges",
             "n_receivers",
             "energy_mean",
