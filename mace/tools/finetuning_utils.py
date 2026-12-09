@@ -432,15 +432,10 @@ def load_foundations_elements_default(
         if attr_name not in dict(model_foundations.named_children()):
             continue
         if isinstance(module, torch.nn.ModuleList):
-            submodules = [
-                (f"{attr_name}.{sub_idx}", sub_new, sub_found)
-                for sub_idx, (sub_new, sub_found) in enumerate(
-                    zip(module, getattr(model_foundations, attr_name))
-                )
-            ]
+            submodules = list(zip(module, getattr(model_foundations, attr_name)))
         else:
-            submodules = [(attr_name, module, getattr(model_foundations, attr_name))]
-        for prefix, sub_new, sub_found in submodules:
+            submodules = [(module, getattr(model_foundations, attr_name))]
+        for sub_new, sub_found in submodules:
             for emb_name in ("source_embedding", "target_embedding"):
                 if not hasattr(sub_new, emb_name):
                     continue
