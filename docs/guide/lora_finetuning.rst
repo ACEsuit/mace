@@ -39,7 +39,7 @@ where :math:`r` is the rank, :math:`\alpha` is the scaling factor, and :math:`A`
 Supported Layer Types
 ---------------------
 
-LoRA wrappers are injected into three types of layers found in MACE models:
+LoRA wrappers are injected into four types of layers found in MACE models:
 
 - **Equivariant linear layers** (``o3.Linear`` and ``cuet.Linear``): Wrapped by ``LoRAO3Linear``, which preserves O(3) equivariance through symmetry-constrained bottleneck irreps.
 - **Dense linear layers** (``nn.Linear``): Wrapped by ``LoRADenseLinear``, which uses standard low-rank decomposition.
@@ -172,8 +172,29 @@ Tips for Successful LoRA Fine-tuning
 - **Saved models are standard MACE**: After training, the saved model has no LoRA layers — weights are merged automatically. You can use the model in all the same ways as a regular MACE model.
 
 Related Work
-=============
+============
 
-The original LoRA method was introduced in `Hu et al. (2022) <https://arxiv.org/abs/2106.09685>`_ for large language models.
+The original LoRA method was introduced in `Hu et al. (2022)
+<https://arxiv.org/abs/2106.09685>`_ for large language models.
 
-`Wang et al. (2025) <https://proceedings.mlr.press/v267/wang25al.html>`_ introduced **ELoRA** (*ELoRA: Low-Rank Adaptation for Equivariant GNNs*, ICML 2025), the first published study specifically addressing parameter-efficient fine-tuning for SO(3)-equivariant GNNs. ELoRA and MACE's implementation share the same broad direction of constructing low-rank updates that preserve SO(3) equivariance through symmetry-constrained bottleneck irreps, and were developed independently. ELoRA additionally covers ``SymmetricContraction`` layers, which are now also supported in MACE (see `Supported Layer Types`_ above).
+The equivariant-bottleneck LoRA implementation in MACE documented on this page
+was introduced by `Tompa et al. (2026)
+<https://arxiv.org/abs/2606.12704>`_ in *Fine-tuning MLIP foundation models:
+strategies for accuracy and transferability*. That work also compares the
+implementation with full-parameter fine-tuning, layer freezing and multihead
+replay, considering target accuracy, transferability and the preservation of
+physical behaviour. See :ref:`finetuning_guidance` for the resulting
+practical recommendations.
+
+`Wang et al. (2025) <https://proceedings.mlr.press/v267/wang25al.html>`_
+introduced **ELoRA** (*ELoRA: Low-Rank Adaptation for Equivariant GNNs*,
+ICML 2025), the first published study specifically addressing
+parameter-efficient fine-tuning for SO(3)-equivariant GNNs.
+
+ELoRA applies low-rank decomposition directly to path-dependent weight
+matrices, whereas MACE inserts an equivariant bottleneck in activation space
+and also adapts dense and readout MLP layers. For ``o3.Linear`` layers, both
+constructions reduce to an update of rank :math:`r` along each shared-irrep
+path. The two implementations were developed independently. Both also adapt
+``Contraction`` layers inside ``SymmetricContraction`` (see
+`Supported Layer Types`_ above).
