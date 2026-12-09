@@ -4,12 +4,20 @@ import os
 from typing import Dict, List, Tuple, Union
 
 import torch
-from e3nn import o3
+
+# isort: off
+# run as a file, this must import mace (which allowlists slice) before e3nn
+import mace  # noqa: F401  # pylint: disable=unused-import
+from e3nn import o3  # pylint: disable=wrong-import-order
+
+# isort: on
 
 from mace.modules.wrapper_ops import CuEquivarianceConfig
+from mace.tools import deprecation
 from mace.tools.cg import O3_e3nn
 from mace.tools.cg_cueq_tools import symmetric_contraction_proj
 from mace.tools.scripts_utils import extract_config_mace_model
+from mace.tools.torch_tools import restores_default_dtype
 
 try:
     import cuequivariance as cue
@@ -46,23 +54,42 @@ def get_kmax_pairs(
     correlation: int,
     num_layers: int,
     keep_last_layer_irreps: bool,
+    last_layer_kmax: Union[int, None] = None,
 ) -> List[Tuple[int, int]]:
     """Determine kmax pairs based on num_product_irreps and correlation"""
+    if last_layer_kmax is None:
+        last_layer_kmax = num_product_irreps if keep_last_layer_irreps else 0
     if correlation == 2:
         kmax_pairs = [[i, num_product_irreps] for i in range(num_layers - 1)]
-        if keep_last_layer_irreps:
-            kmax_pairs = kmax_pairs + [[num_layers - 1, num_product_irreps]]
-        else:
-            kmax_pairs = kmax_pairs + [[num_layers - 1, 0]]
+        kmax_pairs = kmax_pairs + [[num_layers - 1, last_layer_kmax]]
         return kmax_pairs
     if correlation == 3:
         kmax_pairs = [[i, num_product_irreps] for i in range(num_layers - 1)]
-        if keep_last_layer_irreps:
-            kmax_pairs = kmax_pairs + [[num_layers - 1, num_product_irreps]]
-        else:
-            kmax_pairs = kmax_pairs + [[num_layers - 1, 0]]
+        kmax_pairs = kmax_pairs + [[num_layers - 1, last_layer_kmax]]
         return kmax_pairs
     raise NotImplementedError(f"Correlation {correlation} not supported")
+
+
+def infer_product_kmax(
+    product: torch.nn.Module,
+    layer_idx: int,
+    num_product_irreps: int,
+    correlation: int,
+    num_layers: int,
+    keep_last_layer_irreps: bool,
+    last_layer_kmax: Union[int, None] = None,
+) -> int:
+    contractions = getattr(product.symmetric_contractions, "contractions", None)
+    if contractions is not None:
+        return len(contractions) - 1
+
+    return get_kmax_pairs(
+        num_product_irreps,
+        correlation,
+        num_layers,
+        keep_last_layer_irreps,
+        last_layer_kmax,
+    )[layer_idx][1]
 
 
 def transfer_symmetric_contractions(
@@ -74,13 +101,20 @@ def transfer_symmetric_contractions(
     num_layers: int,
     use_reduced_cg: bool,
     keep_last_layer_irreps: bool,
+    last_layer_kmax: Union[int, None] = None,
 ):
     """Transfer symmetric contraction weights"""
-    kmax_pairs = get_kmax_pairs(
-        num_product_irreps, correlation, num_layers, keep_last_layer_irreps
-    )
     suffixes = ["_max"] + [f".{i}" for i in range(correlation - 1)]
-    for i, kmax in kmax_pairs:
+    for i in range(num_layers):
+        kmax = infer_product_kmax(
+            products[i],
+            i,
+            num_product_irreps,
+            correlation,
+            num_layers,
+            keep_last_layer_irreps,
+            last_layer_kmax,
+        )
         irreps_in = o3.Irreps(
             irrep.ir for irrep in products[i].symmetric_contractions.irreps_in
         )
@@ -132,6 +166,7 @@ def transfer_weights(
     num_layers: int,
     use_reduced_cg: bool,
     keep_last_layer_irreps: bool,
+    last_layer_kmax: Union[int, None] = None,
 ):
     """Transfer weights with proper remapping"""
     # Get source state dict
@@ -149,6 +184,7 @@ def transfer_weights(
         num_layers,
         use_reduced_cg,
         keep_last_layer_irreps,
+        last_layer_kmax,
     )
 
     transferred_keys = set()
@@ -176,20 +212,22 @@ def transfer_weights(
                 )
     # Transfer avg_num_neighbors
     for i in range(num_layers):
-        target_model.interactions[i].avg_num_neighbors = source_model.interactions[
-            i
-        ].avg_num_neighbors
+        target_model.interactions[i].set_avg_num_neighbors(
+            source_model.interactions[i].avg_num_neighbors
+        )
 
     # Load state dict into target model
     target_model.load_state_dict(target_dict)
 
 
+@restores_default_dtype
 def run(
     input_model,
     output_model="_cueq.model",
     device="cpu",
     return_model=True,
     layout: str = "ir_mul",
+    conv_fusion: bool = True,
 ):
     # Setup logging
 
@@ -197,7 +235,7 @@ def run(
     # logging.warning(f"Loading model")
     # check if input_model is a path or a model
     if isinstance(input_model, str):
-        source_model = torch.load(input_model, map_location=device)
+        source_model = torch.load(input_model, map_location=device, weights_only=False)
     else:
         source_model = input_model
     default_dtype = next(source_model.parameters()).dtype
@@ -217,7 +255,7 @@ def run(
         layout=layout,
         group="O3_e3nn",
         optimize_all=True,
-        conv_fusion=(device == "cuda"),
+        conv_fusion=conv_fusion and torch.device(device).type == "cuda",
     )
 
     # Create new model with cuequivariance config
@@ -248,6 +286,7 @@ def run(
 
 
 def main():
+    deprecation.warn("ep.mace_e3nn_cueq")
     parser = argparse.ArgumentParser()
     parser.add_argument("input_model", help="Path to input MACE model")
     parser.add_argument(

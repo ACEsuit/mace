@@ -2,6 +2,7 @@ from .atomic_data import AtomicData
 from .hdf5_dataset import HDF5Dataset, dataset_from_sharded_hdf5
 from .lmdb_dataset import LMDBDataset
 from .neighborhood import get_neighborhood
+from .padding_tools import build_fake_padding_graph
 from .utils import (
     Configuration,
     Configurations,
@@ -11,6 +12,7 @@ from .utils import (
     config_from_atoms_list,
     estimate_e0s_from_foundation,
     load_from_xyz,
+    model_key_specification,
     random_train_valid_split,
     save_AtomicData_to_HDF5,
     save_configurations_as_HDF5,
@@ -38,5 +40,7 @@ __all__ = [
     "save_configurations_as_HDF5",
     "KeySpecification",
     "update_keyspec_from_kwargs",
+    "model_key_specification",
     "LMDBDataset",
+    "build_fake_padding_graph",
 ]

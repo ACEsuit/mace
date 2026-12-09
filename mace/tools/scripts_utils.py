@@ -21,6 +21,7 @@ from torch.optim.swa_utils import SWALR, AveragedModel
 
 from mace import data, modules, tools
 from mace.data import KeySpecification
+from mace.tools.checkpoint import load_model_state
 from mace.tools.train import SWAContainer
 
 
@@ -34,10 +35,13 @@ class SubsetCollection:
 def log_dataset_contents(dataset: data.Configurations, dataset_name: str) -> None:
     log_string = f"{dataset_name} ["
     for prop_name in dataset[0].properties.keys():
+        count = sum(
+            1 for config in dataset if config.properties.get(prop_name) is not None
+        )
         if prop_name == "dipole":
-            log_string += f"{prop_name} components: {int(np.sum([np.sum(config.property_weights[prop_name]) for config in dataset]))}, "
+            log_string += f"{prop_name} components: {count}, "
         else:
-            log_string += f"{prop_name}: {int(np.sum([config.property_weights[prop_name] for config in dataset]))}, "
+            log_string += f"{prop_name}: {count}, "
     log_string = log_string[:-2] + "]"
     logging.info(log_string)
 
@@ -224,9 +228,61 @@ def print_git_commit():
         return "None"
 
 
+def extract_les_arguments(model: torch.nn.Module) -> Dict[str, Any]:
+    """Recover a MACELES model's les_arguments, which its state dict doesn't hold."""
+    # Les stores each setting under its argument name
+    les_arguments = {
+        name: value
+        for name, value in vars(model.les).items()
+        if not name.startswith("_") and name != "training"
+    }
+    # Older checkpoints lack some of these attributes
+    for name, attribute in (
+        ("compute_bec", "compute_bec"),
+        ("bec_output_index", "bec_output_index"),
+        ("use_dipole", "use_dipoles"),
+        ("use_quad", "use_quads"),
+        ("use_induced_charge", "use_induced_charges"),
+        ("use_induced_dipole", "use_induced_dipoles"),
+        ("use_anisotropic_polarizability", "use_anisotropic_polarizability"),
+        ("alpha_irreps", "alpha_irreps"),
+        ("alpha_1o_nonlinear_readout", "alpha_1o_nonlinear_readout"),
+        ("alpha_1o_linear_w_pos", "alpha_1o_linear_w_pos"),
+        ("make_alpha_positive", "make_alpha_positive"),
+        ("make_kappa_positive", "make_kappa_positive"),
+    ):
+        if hasattr(model, attribute):
+            les_arguments[name] = getattr(model, attribute)
+    # MACELES.forward uses 1.0 for models saved without these scales
+    for name in ("output_scale", "kappa_scale", "alpha_scale"):
+        les_arguments[name] = getattr(model, f"les_{name}", 1.0)
+    return les_arguments
+
+
+def _use_edge_irreps_first(model: torch.nn.Module) -> bool:
+    if hasattr(model, "use_edge_irreps_first"):
+        return model.use_edge_irreps_first
+    # models pickled before the flag was stored (e.g. the HF mace-mh-1) may still
+    # have built their first interaction with the scalar part of edge_irreps;
+    # interactions without an edge_irreps attribute predate the option
+    first_interaction = model.interactions[0]
+    return getattr(first_interaction, "edge_irreps", None) not in (
+        None,
+        first_interaction.node_feats_irreps,
+    )
+
+
 def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
-    if model.__class__.__name__ not in ["ScaleShiftMACE", "MACELES", "PolarMACE"]:
-        return {"error": "Model is not a ScaleShiftMACE, MACELES, or PolarMACE model"}
+    if model.__class__.__name__ not in [
+        "ScaleShiftMACE",
+        "MACELES",
+        "PolarMACE",
+        "MagneticScaleShiftMACE",
+        "AtomicDielectricMACE",
+    ]:
+        return {
+            "error": "Model is not a ScaleShiftMACE, MACELES, PolarMACE, MagneticScaleShiftMACE, or AtomicDielectricMACE model"
+        }
 
     def radial_to_name(radial_type):
         if radial_type == "BesselBasis":
@@ -246,8 +302,9 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
             return "Soft"
         return radial.distance_transform.__class__.__name__
 
-    scale = model.scale_shift.scale
-    shift = model.scale_shift.shift
+    if hasattr(model, "scale_shift"):
+        scale = model.scale_shift.scale
+        shift = model.scale_shift.shift
     heads = model.heads if hasattr(model, "heads") else ["default"]
     if hasattr(model.readouts[-1], "hidden_irreps"):
         model_mlp_irreps = o3.Irreps(str(model.readouts[-1].hidden_irreps))
@@ -267,7 +324,7 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
         correlation = model.products[0].symmetric_contractions.contraction_degree
     config = {
         "r_max": model.r_max.item(),
-        "num_bessel": len(model.radial_embedding.bessel_fn.bessel_weights),
+        "num_bessel": model.radial_embedding.out_dim,
         "num_polynomial_cutoff": model.radial_embedding.cutoff_fn.p.item(),
         "max_ell": model.spherical_harmonics._lmax,  # pylint: disable=protected-access
         "interaction_cls": model.interactions[-1].__class__,
@@ -282,11 +339,7 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
             model.use_reduced_cg if hasattr(model, "use_reduced_cg") else False
         ),
         "use_so3": model.use_so3 if hasattr(model, "use_so3") else False,
-        "use_edge_irreps_first": (
-            model.use_edge_irreps_first
-            if hasattr(model, "use_edge_irreps_first")
-            else False
-        ),
+        "use_edge_irreps_first": _use_edge_irreps_first(model),
         "use_agnostic_product": (
             model.use_agnostic_product
             if hasattr(model, "use_agnostic_product")
@@ -300,7 +353,6 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
         "use_embedding_readout": (hasattr(model, "embedding_readout")),
         "readout_cls": model.readouts[-1].__class__,
         "cueq_config": model.cueq_config if hasattr(model, "cueq_config") else None,
-        "atomic_energies": model.atomic_energies_fn.atomic_energies.cpu().numpy(),
         "avg_num_neighbors": model.interactions[0].avg_num_neighbors,
         "atomic_numbers": model.atomic_numbers,
         "correlation": correlation,
@@ -314,14 +366,33 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
         "radial_MLP": extract_radial_MLP(model),
         "pair_repulsion": hasattr(model, "pair_repulsion_fn"),
         "distance_transform": radial_to_transform(model.radial_embedding),
-        "atomic_inter_scale": scale.cpu().numpy(),
-        "atomic_inter_shift": shift.cpu().numpy(),
         "heads": heads,
     }
+    if model.__class__.__name__ == "MagneticScaleShiftMACE":
+        config["m_max"] = model.m_max.cpu().tolist()
+        config["max_m_ell"] = int(model.mag_solid_harmoics.SH.l_max())
+        config["num_mag_radial_basis"] = int(model.mag_radial_embedding.num_basis)
+        config["use_magmom_one_body"] = bool(model.use_magmom_one_body)
+        if model.use_magmom_one_body and hasattr(model, "onebody_magmombasis_coeffs"):
+            config["num_mag_radial_basis_one_body"] = int(
+                model.onebody_magmombasis_coeffs.shape[1]
+            )
+    if hasattr(model, "atomic_energies_fn"):
+        config["atomic_energies"] = (
+            model.atomic_energies_fn.atomic_energies.cpu().numpy()
+        )
+    if hasattr(model, "scale_shift"):
+        config["atomic_inter_scale"] = scale.cpu().numpy()
+        config["atomic_inter_shift"] = shift.cpu().numpy()
+    if model.__class__.__name__ in ["ScaleShiftMACE", "MACELES"]:
+        config["MLP_irreps"] = o3.Irreps(f"{mlp_scalars_per_head}x0e")
+    if model.__class__.__name__ == "MACELES":
+        config["les_arguments"] = extract_les_arguments(model)
     if model.__class__.__name__ == "AtomicDielectricMACE":
         config["use_polarizability"] = model.use_polarizability
         config["only_dipole"] = False  # model.only_dipole
         config["gate"] = torch.nn.functional.silu
+        config["MLP_irreps"] = model_mlp_irreps
     if model.__class__.__name__ == "PolarMACE":
         if hasattr(model, "fukui_source_map") and hasattr(
             model.fukui_source_map, "hidden_irreps"
@@ -352,6 +423,7 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
         )
         config["field_norm_factor"] = model.field_norm_factor
         config["field_si"] = model.field_si
+        config["pbc_handling"] = getattr(model, "pbc_handling", "auto")
         config["fixedpoint_update_config"] = getattr(
             model, "_fixedpoint_update_config"
         ).copy()
@@ -362,7 +434,8 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
 
 def extract_load(f: str, map_location: str = "cpu") -> torch.nn.Module:
     return extract_model(
-        torch.load(f=f, map_location=map_location), map_location=map_location
+        torch.load(f=f, map_location=map_location, weights_only=False),
+        map_location=map_location,
     )
 
 
@@ -428,12 +501,17 @@ def remove_pt_head(
     model_config["atomic_inter_shift"] = model.scale_shift.shift[head_idx].item()
     mlp_count_irreps = model_config["MLP_irreps"].count((0, 1))
 
-    new_model = model.__class__(**model_config)
+    # build in the model's own dtype, or loading its state rounds it to the default
+    with tools.torch_tools.default_dtype(next(model.parameters()).dtype):
+        new_model = model.__class__(**model_config)
     state_dict = model.state_dict()
     new_state_dict = {}
 
     for name, param in state_dict.items():
-        if "atomic_energies" in name:
+        if param.numel() == 0:
+            # bias-free readouts keep empty biases, with no head to slice
+            new_state_dict[name] = param
+        elif "atomic_energies" in name:
             new_state_dict[name] = param[head_idx : head_idx + 1]
         elif "scale" in name or "shift" in name:
             new_state_dict[name] = param[head_idx : head_idx + 1]
@@ -457,8 +535,6 @@ def remove_pt_head(
                     -1, len(model.heads), mlp_count_irreps
                 )[:, head_idx, :].flatten()
             elif "linear_1.bias" in name:
-                if param.shape == torch.Size([0]):
-                    continue
                 new_state_dict[name] = param.reshape(
                     len(model.heads), mlp_count_irreps
                 )[head_idx, :].flatten()
@@ -470,8 +546,6 @@ def remove_pt_head(
                     mlp_count_irreps,
                 )[head_idx, :, head_idx, :].flatten() / (len(model.heads) ** 0.5)
             elif "linear_mid.bias" in name:
-                if param.shape == torch.Size([0]):
-                    continue
                 new_state_dict[name] = param.reshape(
                     len(model.heads),
                     mlp_count_irreps,
@@ -481,8 +555,6 @@ def remove_pt_head(
                     len(model.heads), -1, len(model.heads)
                 )[head_idx, :, head_idx].flatten() / (len(model.heads) ** 0.5)
             elif "linear_2.bias" in name:
-                if param.shape == torch.Size([0]):
-                    continue
                 new_state_dict[name] = param[head_idx].flatten()
             else:
                 new_state_dict[name] = param[start_idx:end_idx]
@@ -490,15 +562,19 @@ def remove_pt_head(
         else:
             new_state_dict[name] = param
 
-    # Load state dict into new model
-    new_model.load_state_dict(new_state_dict, strict=False)
+    load_model_state(new_model, new_state_dict)
 
     return new_model
 
 
 def extract_model(model: torch.nn.Module, map_location: str = "cpu") -> torch.nn.Module:
-    model_copy = model.__class__(**extract_config_mace_model(model))
-    model_copy.load_state_dict(model.state_dict())
+    config = extract_config_mace_model(model)
+    if "error" in config:
+        raise TypeError(f"Cannot rebuild {model.__class__.__name__}: {config['error']}")
+    # build in the model's own dtype, or loading its state rounds it to the default
+    with tools.torch_tools.default_dtype(next(model.parameters()).dtype):
+        model_copy = model.__class__(**config)
+    load_model_state(model_copy, model.state_dict())
     return model_copy.to(map_location)
 
 
@@ -575,6 +651,91 @@ def load_from_json(f: str, map_location: str = "cpu") -> torch.nn.Module:
     return model_load_yaml.to(map_location)
 
 
+def resolve_m_max(
+    m_max: Any,
+    atomic_numbers: List[int],
+    default: float = 1.0,
+) -> Optional[List[float]]:
+    """Turn --m_max into a per-element list ordered by atomic_numbers.
+
+    Accepts:
+      * None  -> returns None (caller decides on a default).
+      * A list[float]  -> validated against len(atomic_numbers) and returned as-is.
+        This covers the legacy ``nargs="+"`` form and the dict-of-floats already
+        populated by ``inherit_magnetic_hyperparameters_from_foundation``.
+      * A single-element list with a dict literal string, e.g. ``["{26: 1.8, 28: 1.2}"]``
+        as produced by ``argparse(nargs="+", type=str)`` when the user passes
+        ``--m_max '{26: 1.8, 28: 1.2}'``. Missing elements use ``default``.
+      * A list of float-like strings (legacy ``--m_max 0.51 0.109 …`` form) ->
+        parsed as floats, validated against len(atomic_numbers).
+
+    ``atomic_numbers`` is the per-element ordering the model expects, typically
+    ``z_table.zs``.
+    """
+    if m_max is None:
+        return None
+
+    # Fast path: already a list of numbers (e.g. inherited from foundation).
+    if isinstance(m_max, list) and all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) for v in m_max
+    ):
+        if len(m_max) != len(atomic_numbers):
+            raise ValueError(
+                f"--m_max float list has length {len(m_max)} but expected "
+                f"{len(atomic_numbers)} to match atomic_numbers {atomic_numbers}"
+            )
+        return [float(v) for v in m_max]
+
+    # argparse with nargs="+", type=str gives us a list of token strings.
+    tokens = m_max if isinstance(m_max, list) else [m_max]
+
+    if len(tokens) == 1:
+        token = tokens[0]
+        try:
+            parsed = ast.literal_eval(token)
+        except (ValueError, SyntaxError):
+            parsed = None
+        if isinstance(parsed, dict):
+            # Normalize keys to python ints to compare against atomic_numbers
+            # (which may be a list of np.int64).
+            normalized = {int(k): float(v) for k, v in parsed.items()}
+            atomic_numbers_int = [int(z) for z in atomic_numbers]
+            extras = sorted(set(normalized) - set(atomic_numbers_int))
+            if extras:
+                logging.info(
+                    f"--m_max dict has entries for atomic numbers {extras} not in the "
+                    f"current z_table; they are ignored. (This is normal when the dict "
+                    f"is a generic over-spec.)"
+                )
+            resolved = [normalized.get(z, default) for z in atomic_numbers_int]
+            logging.info(
+                f"Resolved --m_max dict to per-element list (default={default} for "
+                f"unspecified): {dict(zip(atomic_numbers_int, resolved))}"
+            )
+            return resolved
+        # Single non-dict token: assume a single float.
+        try:
+            return [float(token)] * len(atomic_numbers)
+        except ValueError as exc:
+            raise ValueError(
+                f"--m_max single token {token!r} is neither a dict literal nor a float"
+            ) from exc
+
+    # Multi-token: legacy space-separated float list.
+    try:
+        values = [float(t) for t in tokens]
+    except ValueError as exc:
+        raise ValueError(
+            f"--m_max values {tokens!r} could not be parsed as floats"
+        ) from exc
+    if len(values) != len(atomic_numbers):
+        raise ValueError(
+            f"--m_max has {len(values)} floats but expected {len(atomic_numbers)} "
+            f"to match atomic_numbers {atomic_numbers}"
+        )
+    return values
+
+
 def get_atomic_energies(E0s, train_collection, z_table) -> dict:
     if E0s is not None:
         logging.info(
@@ -584,7 +745,7 @@ def get_atomic_energies(E0s, train_collection, z_table) -> dict:
             logging.info(
                 "Computing average Atomic Energies using least squares regression"
             )
-            # catch if colections.train not defined above
+            # catch if collections.train not defined above
             try:
                 assert train_collection is not None
                 atomic_energies_dict = data.compute_average_E0s(
@@ -592,7 +753,7 @@ def get_atomic_energies(E0s, train_collection, z_table) -> dict:
                 )
             except Exception as e:
                 raise RuntimeError(
-                    f"Could not compute average E0s if no training xyz given, error {e} occured"
+                    f"Could not compute average E0s if no training xyz given, error {e} occurred"
                 ) from e
         else:
             if E0s.endswith(".json"):
@@ -615,7 +776,7 @@ def get_atomic_energies(E0s, train_collection, z_table) -> dict:
                     assert isinstance(atomic_energies_dict, dict)
                 except Exception as e:
                     raise RuntimeError(
-                        f"E0s specified invalidly, error {e} occured"
+                        f"E0s specified invalidly, error {e} occurred"
                     ) from e
     else:
         raise RuntimeError(
@@ -691,6 +852,7 @@ def get_loss_fn(
             energy_weight=args.energy_weight,
             forces_weight=args.forces_weight,
             stress_weight=args.stress_weight,
+            magforces_weight=args.magforces_weight,
             huber_delta=args.huber_delta,
         )
     elif args.loss == "l1l2energyforces":
@@ -781,10 +943,11 @@ def get_swa(
             energy_weight=args.swa_energy_weight,
             forces_weight=args.swa_forces_weight,
             stress_weight=args.swa_stress_weight,
+            magforces_weight=args.swa_magforces_weight,
             huber_delta=args.huber_delta,
         )
         logging.info(
-            f"Stage Two (after {args.start_swa} epochs) with loss function: {loss_fn_energy}, with energy weight : {args.swa_energy_weight}, forces weight : {args.swa_forces_weight}, stress weight : {args.swa_stress_weight} and learning rate : {args.swa_lr}"
+            f"Stage Two (after {args.start_swa} epochs) with loss function: {loss_fn_energy}, with energy weight : {args.swa_energy_weight}, forces weight : {args.swa_forces_weight}, stress weight : {args.swa_stress_weight}, magforces weight : {args.swa_magforces_weight} and learning rate : {args.swa_lr}"
         )
     else:
         loss_fn_energy = modules.WeightedEnergyForcesLoss(
@@ -881,29 +1044,89 @@ def get_params_options(
         amsgrad=args.amsgrad,
         betas=(args.beta, 0.999),
     )
-    if hasattr(model, "joint_embedding") and model.joint_embedding is not None:
+    # Optional submodules that only exist on some model classes (joint
+    # embeddings, MACELES, PolarMACE). Each gets its own named group so that
+    # every trainable parameter is registered explicitly; weight decay stays
+    # off because these blocks mix biases, gates, and physically meaningful
+    # scalars that must not be regularized toward zero.
+    optional_submodule_names = [
+        "radial_embedding",
+        "pair_repulsion_fn",
+        "joint_embedding",
+        "embedding_readout",
+        "les_readouts",
+        "les_u_readouts",
+        "les_quad_1o_readouts",
+        "les_quad_2e_readouts",
+        "les_alpha_readouts",
+        "les_alpha_1o_readouts",
+        "les_alpha_2e_readouts",
+        "les_kappa_readouts",
+        "les",
+        "lr_source_maps",
+        "fukui_source_map",
+        "field_dependent_charges_maps",
+        "local_electron_energy",
+        "layer_feature_mixer",
+    ]
+    group_names = ["embedding", "interactions", "products", "readouts"]
+    known_factors = {
+        f"{name}_lr_factor" for name in group_names + optional_submodule_names
+    }
+    if unknown := sorted(set(lr_params_factors) - known_factors):
+        raise ValueError(f"unknown --lr_params_factors keys {unknown}")
+    for submodule_name in optional_submodule_names:
+        submodule = getattr(model, submodule_name, None)
+        if submodule is None:
+            continue
+        submodule_parameters = list(submodule.parameters())
+        if not submodule_parameters:
+            continue
         param_options["params"].append(
             {
-                "name": "joint_embedding",
-                "params": model.joint_embedding.parameters(),
+                "name": submodule_name,
+                "params": submodule_parameters,
+                "weight_decay": 0.0,
+                "lr": lr_params_factors.get(f"{submodule_name}_lr_factor", 1.0)
+                * args.lr,
+            }
+        )
+
+    if (
+        hasattr(model, "onebody_magmombasis_coeffs")
+        and args.train_one_body_contribution
+    ):
+        param_options["params"].append(
+            {
+                "name": "onebody_magmombasis_coeffs",
+                "params": [model.onebody_magmombasis_coeffs],
                 "weight_decay": 0.0,
             }
         )
-    if hasattr(model, "embedding_readout") and model.embedding_readout is not None:
-        param_options["params"].append(
-            {
-                "name": "embedding_readout",
-                "params": model.embedding_readout.parameters(),
-                "weight_decay": 0.0,
-            }
-        )
-    if hasattr(model, "les_readouts") and model.les_readouts is not None:
-        param_options["params"].append(
-            {
-                "name": "les_readouts",
-                "params": model.les_readouts.parameters(),
-                "weight_decay": 0.0,
-            }
+
+    # Guard against silently untrained submodules: any trainable parameter
+    # that no group claims would never receive optimizer updates.Submodules
+    # that build their parameters lazily inside the first forward() (e.g. the
+    # external LES Atomwise MLP (created only when les_arguments
+    # ["use_atomwise"] is True) do not exist yet here, so they slip past both
+    # the parameter groups and this check. MACELES with the default
+    # use_atomwise=False has no such parameters.
+    claimed_parameter_ids = set()
+    for group in param_options["params"]:
+        group["params"] = list(group["params"])
+        claimed_parameter_ids.update(id(p) for p in group["params"])
+    unregistered_parameter_names = [
+        parameter_name
+        for parameter_name, parameter in model.named_parameters()
+        if parameter.requires_grad and id(parameter) not in claimed_parameter_ids
+    ]
+    if unregistered_parameter_names:
+        raise ValueError(
+            f"{len(unregistered_parameter_names)} trainable parameters of "
+            f"{type(model).__name__} are not registered in any optimizer "
+            "parameter group and would never be updated during training. Add "
+            "their submodules to the parameter groups in get_params_options:\n"
+            + "\n".join(unregistered_parameter_names)
         )
     return param_options
 
@@ -923,7 +1146,9 @@ def get_optimizer(
         _param_options = {k: v for k, v in param_options.items() if k != "amsgrad"}
         _param_options.pop("betas", None)
         optimizer = adamw_schedulefree.AdamWScheduleFree(
-            **_param_options, betas=(args.beta1_schedulefree, args.beta2_schedulefree)
+            **_param_options,
+            betas=(args.beta1_schedulefree, args.beta2_schedulefree),
+            warmup_steps=args.warmup_steps_schedulefree,
         )
     else:
         optimizer = torch.optim.Adam(**param_options)
@@ -945,6 +1170,8 @@ def setup_wandb(args: argparse.Namespace):
         def default(self, o):
             if isinstance(o, KeySpecification):
                 return o.__dict__
+            if isinstance(o, set):  # KeySpecification.required_keys
+                return sorted(o)
             return super().default(o)
 
     args_dict_json = json.dumps(args_dict, cls=CustomEncoder)

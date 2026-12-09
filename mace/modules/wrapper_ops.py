@@ -4,7 +4,7 @@ Wrapper class for o3.Linear that optionally uses cuet.Linear
 
 import dataclasses
 import types
-from typing import List, Optional
+from typing import Any, List, Optional
 
 import torch
 from e3nn import o3
@@ -25,7 +25,9 @@ try:
     import openequivariance as oeq
 
     OEQ_AVAILABLE = True
-except ImportError:
+except (ImportError, AssertionError, RuntimeError):
+    # openequivariance refuses to import on a torch build without GPU support
+    # (older releases assert, newer ones raise RuntimeError)
     OEQ_AVAILABLE = False
 
 
@@ -53,6 +55,13 @@ class CuEquivarianceConfig:
             )
         if not CUET_AVAILABLE:
             self.enabled = False
+
+
+def get_layout(cueq_config: Optional["CuEquivarianceConfig"] = None) -> str:
+    """Return the irreps layout string for the active backend."""
+    if cueq_config is not None and cueq_config.enabled:
+        return getattr(cueq_config, "layout_str", "mul_ir")
+    return "mul_ir"
 
 
 @dataclasses.dataclass
@@ -124,12 +133,48 @@ def with_scatter_sum(conv_tp: torch.nn.Module) -> torch.nn.Module:
     return conv_tp
 
 
-def with_cueq_conv_fusion(conv_tp: torch.nn.Module) -> torch.nn.Module:
-    """Wraps a cuet.ConvTensorProduct to use conv fusion"""
-    conv_tp.original_forward = conv_tp.forward
-    num_segment = conv_tp.m.buffer_num_segments[0]
-    num_operands = conv_tp.m.operand_extent
-    conv_tp.weight_numel = num_segment * num_operands
+class CueqConvFusionWrapper(torch.nn.Module):
+    """A serializable wrapper around cuet.SegmentedPolynomial / mptp.ff.
+
+    It adapts MACE conv-style forward:
+
+        forward(node_feats, edge_attrs, tp_weights, edge_index)
+
+    to cuEq SegmentedPolynomial forward:
+
+        forward([tp_weights, node_feats, edge_attrs], input_indices, output_shapes, output_indices)
+    """
+
+    def __init__(self, conv_tp: torch.nn.Module, polynomial: Any):
+        super().__init__()
+
+        # cuet.SegmentedPolynomial silently downgrades to SegmentedPolynomialNaive
+        # when cuequivariance_ops_torch cannot be imported: it warns and sets
+        # .method to "naive" even though uniform_1d was requested. The naive path
+        # has no fused conv, so refuse here instead of letting it surface later,
+        # far from the cause, as a missing attribute on the implementation object.
+        method = getattr(conv_tp, "method", None)
+        if method != "uniform_1d":
+            raise RuntimeError(
+                "cuEquivariance conv fusion needs the uniform_1d kernels, but "
+                f"cuequivariance selected method={method!r} "
+                f"({type(getattr(conv_tp, 'm', None)).__name__}). That means "
+                "cuequivariance_ops_torch could not be imported. Check that the "
+                "installed cueq-cuda-* extra matches torch.version.cuda, and note "
+                "the ops wheel links a specific cuBLAS while declaring only a "
+                "floor, so it can resolve against a cuBLAS it was not built for."
+            )
+
+        self.conv_tp = conv_tp
+        # operands[0] is the weight operand; its size is num_segments * extent,
+        # the same product the fused implementation exposes through
+        # buffer_num_segments/operand_extent. Reading it from the descriptor keeps
+        # this independent of which backend cuequivariance selected.
+        self.weight_numel = polynomial.operands[0].size
+
+    @property
+    def m(self):
+        return self.conv_tp.m
 
     def forward(
         self,
@@ -140,12 +185,85 @@ def with_cueq_conv_fusion(conv_tp: torch.nn.Module) -> torch.nn.Module:
     ) -> torch.Tensor:
         sender = edge_index[0]
         receiver = edge_index[1]
-        return self.original_forward(
+
+        return self.conv_tp(
             [tp_weights, node_feats, edge_attrs],
             {1: sender},
             {0: node_feats},
             {0: receiver},
         )[0]
+
+
+def with_cueq_conv_fusion(conv_tp: torch.nn.Module, polynomial: Any) -> torch.nn.Module:
+    """Wraps a cuet.SegmentedPolynomial / ConvTensorProduct to use conv fusion."""
+    return CueqConvFusionWrapper(conv_tp, polynomial)
+
+
+def with_oeq_conv_fusion(
+    conv_tp: torch.nn.Module,
+    transpose_in: Optional[torch.nn.Module] = None,
+    transpose_out: Optional[torch.nn.Module] = None,
+) -> torch.nn.Module:
+    """Wraps an oeq.TensorProductConv to match MACE's conv_tp calling convention.
+
+    oeq.TensorProductConv.forward(X, Y, W, rows, cols) performs a fused
+    tensor-product + scatter.  MACE interaction blocks call
+    conv_tp(node_feats, edge_attrs, tp_weights, edge_index) where
+    edge_index[0]=sender, edge_index[1]=receiver.
+
+    When cueq is active with ir_mul layout, optional transpose modules
+    convert node_feats from ir_mul → mul_ir before the oeq forward and
+    the output from mul_ir → ir_mul after, since oeq always uses mul_ir.
+    """
+    conv_tp.original_forward = conv_tp.forward
+    if not hasattr(conv_tp, "weight_numel"):
+        conv_tp.weight_numel = conv_tp.input_args["problem"].weight_numel
+    conv_tp.layout_transpose_in = transpose_in
+    conv_tp.layout_transpose_out = transpose_out
+
+    def forward(
+        self,
+        node_feats: torch.Tensor,
+        edge_attrs: torch.Tensor,
+        tp_weights: torch.Tensor,
+        edge_index: torch.Tensor,
+    ) -> torch.Tensor:
+        sender = edge_index[0]
+        receiver = edge_index[1]
+        if self.layout_transpose_in is not None:
+            node_feats = self.layout_transpose_in(node_feats)
+        out = self.original_forward(
+            node_feats,
+            edge_attrs,
+            tp_weights,
+            receiver,
+            sender,
+        )
+        if self.layout_transpose_out is not None:
+            out = self.layout_transpose_out(out)
+        return out
+
+    conv_tp.forward = types.MethodType(forward, conv_tp)
+    return conv_tp
+
+
+def with_oeq_scatter_sum(conv_tp: torch.nn.Module) -> torch.nn.Module:
+    """Wraps an oeq.TensorProduct (non-fused) to add scatter like e3nn path."""
+    conv_tp.original_forward = conv_tp.forward
+
+    def forward(
+        self,
+        node_feats: torch.Tensor,
+        edge_attrs: torch.Tensor,
+        tp_weights: torch.Tensor,
+        edge_index: torch.Tensor,
+    ) -> torch.Tensor:
+        sender = edge_index[0]
+        receiver = edge_index[1]
+        num_nodes = node_feats.shape[0]
+        mji = self.original_forward(node_feats[sender], edge_attrs, tp_weights)
+        message = scatter_sum(src=mji, index=receiver, dim=0, dim_size=num_nodes)
+        return message
 
     conv_tp.forward = types.MethodType(forward, conv_tp)
     return conv_tp
@@ -173,19 +291,23 @@ class TensorProduct:
             and (cueq_config.optimize_all or cueq_config.optimize_channelwise)
         ):
             if cueq_config.conv_fusion and use_conv_fusion:
+                polynomial = (
+                    cue.descriptors.channelwise_tensor_product(
+                        cue.Irreps(cueq_config.group, irreps_in1),
+                        cue.Irreps(cueq_config.group, irreps_in2),
+                        cue.Irreps(cueq_config.group, irreps_out),
+                    )
+                    .flatten_coefficient_modes()
+                    .squeeze_modes()
+                    .polynomial
+                )
                 return with_cueq_conv_fusion(
                     cuet.SegmentedPolynomial(
-                        cue.descriptors.channelwise_tensor_product(
-                            cue.Irreps(cueq_config.group, irreps_in1),
-                            cue.Irreps(cueq_config.group, irreps_in2),
-                            cue.Irreps(cueq_config.group, irreps_out),
-                        )
-                        .flatten_coefficient_modes()
-                        .squeeze_modes()
-                        .polynomial,
+                        polynomial,
                         math_dtype=torch.get_default_dtype(),
                         method="uniform_1d",
-                    )
+                    ),
+                    polynomial,
                 )
             return cuet.ChannelWiseTensorProduct(
                 cue.Irreps(cueq_config.group, irreps_in1),
@@ -216,9 +338,32 @@ class TensorProduct:
             )
 
             if oeq_config.conv_fusion is None:
-                return oeq.TensorProduct(tpp)
+                return with_oeq_scatter_sum(oeq.TensorProduct(tpp))
             if oeq_config.conv_fusion == "atomic":
-                return oeq.TensorProductConv(tpp, deterministic=False)
+                t_in, t_out = None, None
+                if (
+                    CUET_AVAILABLE
+                    and cueq_config is not None
+                    and cueq_config.enabled
+                    and cueq_config.layout_str == "ir_mul"
+                ):
+                    t_in = cuet.TransposeIrrepsLayout(
+                        cue.Irreps(cueq_config.group, irreps_in1),
+                        source=cue.ir_mul,
+                        target=cue.mul_ir,
+                        use_fallback=True,
+                    )
+                    t_out = cuet.TransposeIrrepsLayout(
+                        cue.Irreps(cueq_config.group, irreps_out),
+                        source=cue.mul_ir,
+                        target=cue.ir_mul,
+                        use_fallback=True,
+                    )
+                return with_oeq_conv_fusion(
+                    oeq.TensorProductConv(tpp, deterministic=False),
+                    transpose_in=t_in,
+                    transpose_out=t_out,
+                )
 
             raise ValueError(f"Unknown conv_fusion option: {oeq_config.conv_fusion}")
 

@@ -12,9 +12,13 @@ class DefaultKeys(Enum):
     POLARIZABILITY = "polarizability"
     HEAD = "head"
     CHARGES = "REF_charges"
-    TOTAL_CHARGE = "total_charge"
-    TOTAL_SPIN = "total_spin"
+    # the spellings ASE calculator users and OMol25-style files use
+    TOTAL_CHARGE = "charge"
+    TOTAL_SPIN = "spin"
     ELEC_TEMP = "elec_temp"
+    EXTERNAL_FIELD = "external_field"
+    MAGMOM = "REF_magmom"
+    MAGFORCES = "REF_magforces"
 
     @staticmethod
     def keydict() -> dict[str, str]:
