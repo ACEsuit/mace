@@ -17,8 +17,8 @@ from typing import ClassVar
 import numpy as np
 import pytest
 import torch
-from mace_core import batch as batch_module
 from mace_core.batch import BatchRequirement, BatchRequirementError, RequirementBuilder
+from mace_core.batch import registry as batch_registry
 from mace_core.data import Configuration
 from mace_core.edges import EdgeOrder, NeighborListCapabilities
 from mace_core.graph import (
@@ -207,7 +207,7 @@ ENTRY_POINTS = {
 
 @pytest.fixture(autouse=True)
 def _registered(monkeypatch, install_distribution):
-    monkeypatch.setattr(batch_module, "_RESOLVED", {})
+    monkeypatch.setattr(batch_registry, "_RESOLVED", {})
     install_distribution("test_providers", ENTRY_POINTS)
 
 

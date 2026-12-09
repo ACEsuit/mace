@@ -18,7 +18,6 @@ from typing import ClassVar
 import numpy as np
 import pytest
 import torch
-from mace_core import batch as batch_module
 from mace_core.batch import (
     BatchHostView,
     BatchRequirement,
@@ -26,6 +25,7 @@ from mace_core.batch import (
     RequirementBuilder,
     build_requirements,
 )
+from mace_core.batch import registry as batch_registry
 from mace_core.data import Configuration
 from mace_core.edges import EdgeOrder
 from mace_core.graph import (
@@ -128,7 +128,7 @@ class DummyModelConfig:
 
 @pytest.fixture(autouse=True)
 def _registered(monkeypatch, install_distribution):
-    monkeypatch.setattr(batch_module, "_RESOLVED", {})
+    monkeypatch.setattr(batch_registry, "_RESOLVED", {})
     install_distribution(
         "structure_pairs",
         {
@@ -328,7 +328,7 @@ def test_equal_requirements_of_the_model_and_the_backend_are_built_once(monkeypa
         return _build(requirement, view, budgets)
 
     monkeypatch.setitem(
-        batch_module._RESOLVED,
+        batch_registry._RESOLVED,
         ("mace.batch_requirements", "test_structure_pairs"),
         dataclasses.replace(STRUCTURE_PAIRS, build=counting),
     )
