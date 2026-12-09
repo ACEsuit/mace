@@ -94,7 +94,7 @@ class EnergyObservable(ObservableModule):
         dtypes: ModelDtypes,
         pair_repulsion: ZBLBasis | None = None,
     ) -> None:
-        super().__init__(declaration, readout)
+        super().__init__(declaration, readout, dtype=dtypes.compute)
         columns = atomic_numbers.tolist()
         assert atomic_numbers.dtype == torch.int64 and columns == sorted(
             set(columns)

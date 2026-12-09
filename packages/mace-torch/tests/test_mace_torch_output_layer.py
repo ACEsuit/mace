@@ -17,7 +17,12 @@ from conftest import (
     transform_features,
 )
 from mace_core.clebsch_gordan import symmetric_matrix_basis
-from mace_core.config import ModelConfig, ReadoutConfig, ScaleShiftConfig
+from mace_core.config import (
+    ModelConfig,
+    OutputsConfig,
+    ReadoutConfig,
+    ScaleShiftConfig,
+)
 from mace_core.data import ResolvedE0s, ResolvedScaleShift
 from mace_core.observables import (
     DEFAULT_CATALOGUE,
@@ -503,6 +508,8 @@ def _dielectric(num_heads=1):
         readout=ReadoutConfig(
             mlp_irreps="4x0e+4x1o+4x2e",
             groups=(("charges", "polarizability", "dipole"),),
+        ),
+        outputs=OutputsConfig(
             dipole_charges="predicted",
             symmetric_matrices=("polarizability",),
             atomic_contributions={"dipole": "atomic_dipoles"},
@@ -556,16 +563,21 @@ def test_predicted_charges_sum_to_each_structures_total_charge():
     assert_close(output.dipole, summed + charge_part, "dipole")
 
 
-def test_input_charges_add_their_dipole_in_debye():
-    """As the frozen dipole models add it: the structure's own charges, their
-    dipole converted from e*A by the SI Debye."""
+@pytest.mark.parametrize(
+    ("units", "factor"),
+    [("Debye", 1.0 / DEBYE_FROM_SI), ("e*A", 1.0)],
+)
+def test_the_charge_part_is_added_in_the_dipoles_unit(units, factor):
+    """The structure's own charges, their dipole converted from e*A by the
+    SI Debye for a dipole in Debye, as the frozen dipole models add it."""
     graph = _two_structures()
     graph["charges"] = torch.linspace(-0.5, 0.5, 12, dtype=graph["positions"].dtype)
-    in_debye = DIPOLE.model_copy(update={"units": "Debye"})
+    dipole = DIPOLE.model_copy(update={"units": units})
     output = _run(
         _model(
-            ObservableCatalogue(inputs=(CHARGES_INPUT,), observables=(in_debye,)),
-            readout=ReadoutConfig(
+            ObservableCatalogue(inputs=(CHARGES_INPUT,), observables=(dipole,)),
+            readout=ReadoutConfig(),
+            outputs=OutputsConfig(
                 dipole_charges="input",
                 atomic_contributions={"dipole": "atomic_dipoles"},
             ),
@@ -581,7 +593,7 @@ def test_input_charges_add_their_dipole_in_debye():
             (graph["charges"][6:, None] * graph["positions"][6:]).sum(0),
         ]
     )
-    assert_close(charge_part, expected / DEBYE_FROM_SI, "Debye")
+    assert_close(charge_part, expected * factor, units)
 
 
 def test_a_symmetric_matrix_is_its_components_in_the_basis_and_rotates():
@@ -638,7 +650,7 @@ def test_a_dielectric_model_under_inversion_and_translation(total_charge):
 
 
 @pytest.mark.parametrize(
-    ("readout", "message"),
+    ("outputs", "message"),
     [
         (
             {"symmetric_matrices": ("polarizability",)},
@@ -650,15 +662,16 @@ def test_a_dielectric_model_under_inversion_and_translation(total_charge):
         ),
     ],
 )
-def test_a_reported_value_that_would_overwrite_another_is_refused(readout, message):
+def test_a_reported_value_that_would_overwrite_another_is_refused(outputs, message):
     shadow = ObservableSpec(
         name="polarizability_sh", irreps="0e", per_atom=False, units="1"
     )
-    observables = (ALPHA, shadow) if "symmetric_matrices" in readout else (ALPHA,)
+    observables = (ALPHA, shadow) if "symmetric_matrices" in outputs else (ALPHA,)
     with pytest.raises(ValueError, match=re.escape(message)):
         _model(
             ObservableCatalogue(observables=observables),
-            readout=ReadoutConfig(**readout),
+            readout=ReadoutConfig(),
+            outputs=OutputsConfig(**outputs),
         )
 
 
@@ -672,7 +685,8 @@ def test_a_contribution_reported_as_the_interaction_energy_is_refused():
     ):
         _model(
             catalogue,
-            readout=ReadoutConfig(
+            readout=ReadoutConfig(),
+            outputs=OutputsConfig(
                 atomic_contributions={"polarizability": "interaction_energy"}
             ),
         )
@@ -683,7 +697,8 @@ def test_a_contribution_reported_under_an_observables_name_is_refused():
     with pytest.raises(ValueError, match="would both be reported as 'site_alpha'"):
         _model(
             ObservableCatalogue(observables=(ALPHA, shadow)),
-            readout=ReadoutConfig(
+            readout=ReadoutConfig(),
+            outputs=OutputsConfig(
                 atomic_contributions={"polarizability": "site_alpha"}
             ),
         )

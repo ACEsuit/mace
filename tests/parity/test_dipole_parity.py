@@ -28,6 +28,7 @@ from mace_core.clebsch_gordan.irreps import Irreps
 from mace_core.config import (
     BesselBasisConfig,
     ModelConfig,
+    OutputsConfig,
     PolynomialCutoffConfig,
     ReadoutConfig,
 )
@@ -109,8 +110,8 @@ def _dipole_v1():
         build_dipole_anchor.ANCHOR_CONFIG,
         last_layer_irreps="1o",
         observables=ObservableCatalogue(inputs=(CHARGES_INPUT,), observables=(DIPOLE,)),
-        readout=ReadoutConfig(
-            mlp_irreps="8x0e",
+        readout=ReadoutConfig(mlp_irreps="8x0e"),
+        outputs=OutputsConfig(
             dipole_charges="input",
             atomic_contributions={"dipole": "atomic_dipoles"},
         ),
@@ -183,6 +184,8 @@ def _dielectric_v1():
         readout=ReadoutConfig(
             mlp_irreps="4x0e+4x1o+4x2e",
             groups=(("charges", "polarizability", "dipole"),),
+        ),
+        outputs=OutputsConfig(
             dipole_charges="predicted",
             symmetric_matrices=("polarizability",),
             atomic_contributions={"dipole": "atomic_dipoles"},
@@ -268,6 +271,8 @@ def test_an_energy_and_dipole_model_is_reproduced(fp64, fixtures):
         readout=ReadoutConfig(
             mlp_irreps="8x0e+8x1o",
             groups=(("energy", "dipole"),),
+        ),
+        outputs=OutputsConfig(
             dipole_charges="input",
             atomic_contributions={"dipole": "atomic_dipoles"},
         ),

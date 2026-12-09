@@ -17,6 +17,7 @@ from mace_core.config import (
     GaussianBasisConfig,
     ModelConfig,
     NoDistanceTransformConfig,
+    OutputsConfig,
     PolynomialCutoffConfig,
     RadialBasisConfig,
     ReadoutConfig,
@@ -400,10 +401,14 @@ _ALPHA = {"name": "polarizability", "irreps": "0e+2e", "per_atom": False, "units
 _TOTAL_IN = {"name": "total_charge", "irreps": "0e", "per_atom": False, "units": "e"}
 
 
-def _document(observables, inputs=(), **readout):
+def _document(observables, inputs=(), **settings):
+    """A model document, each setting in the section that holds it."""
+    outputs = {k: v for k, v in settings.items() if k in OutputsConfig.model_fields}
+    readout = {k: v for k, v in settings.items() if k not in outputs}
     return {
         "observables": {"inputs": list(inputs), "observables": observables},
         "readout": readout,
+        "outputs": outputs,
     }
 
 
@@ -465,7 +470,7 @@ def test_a_last_layer_the_node_features_cannot_give_is_refused(kept):
         ),
     ],
 )
-def test_the_readout_names_observables_the_model_declares(document, message):
+def test_the_readout_and_outputs_name_what_the_model_declares(document, message):
     with pytest.raises(ValidationError, match=re.escape(message)):
         ModelConfig.model_validate(document)
 
@@ -491,15 +496,19 @@ def test_the_dielectric_readout_is_a_configuration():
         ({"groups": [["dipole"]]}, "two members at least"),
         ({"groups": [["dipole", "charges"], ["charges", "x"]]}, "more than one"),
         ({"groups": [["dipole", "dipole"]]}, "names ['dipole'] twice"),
-        (
-            {"symmetric_matrices": ["polarizability", "polarizability"]},
-            "symmetric_matrices names ['polarizability'] twice",
-        ),
     ],
 )
 def test_a_readout_that_contradicts_itself_is_refused(readout, message):
     with pytest.raises(ValidationError, match=re.escape(message)):
         ReadoutConfig.model_validate(readout)
+
+
+def test_a_matrix_named_twice_is_refused():
+    with pytest.raises(
+        ValidationError,
+        match=re.escape("symmetric_matrices names ['polarizability'] twice"),
+    ):
+        OutputsConfig(symmetric_matrices=("polarizability", "polarizability"))
 
 
 def test_an_irreps_spelled_with_its_multiplicity_is_the_same_irreps():
@@ -522,17 +531,31 @@ def test_an_irreps_spelled_with_its_multiplicity_is_the_same_irreps():
 )
 def test_a_contribution_is_reported_under_a_usable_name(name, message):
     with pytest.raises(ValidationError, match=message):
-        ReadoutConfig(atomic_contributions={"dipole": name})
+        OutputsConfig(atomic_contributions={"dipole": name})
 
 
-@pytest.mark.parametrize(("mode", "units"), [("input", "e*A"), ("predicted", "Debye")])
-def test_the_dipole_is_declared_in_the_unit_its_charge_part_is_added_in(mode, units):
+def _charged_dipole(mode, units):
     inputs = [_CHARGES] if mode == "input" else [_TOTAL_IN]
     observables = [_DIPOLE | {"units": units}]
     if mode == "predicted":
         observables.append(_CHARGES)
-    with pytest.raises(ValidationError, match="'dipole' is declared in"):
-        ModelConfig.model_validate(_document(observables, inputs, dipole_charges=mode))
+    return _document(observables, inputs, dipole_charges=mode)
+
+
+@pytest.mark.parametrize("mode", ["input", "predicted"])
+@pytest.mark.parametrize("units", ["e*A", "Debye"])
+def test_either_charge_source_adds_its_part_in_a_known_dipole_unit(mode, units):
+    ModelConfig.model_validate(_charged_dipole(mode, units))
+
+
+@pytest.mark.parametrize("mode", ["input", "predicted"])
+def test_a_dipole_unit_without_a_factor_from_e_angstrom_is_refused(mode):
+    with pytest.raises(ValidationError, match=re.escape("'a.u.' is not a dipole unit")):
+        ModelConfig.model_validate(_charged_dipole(mode, "a.u."))
+
+
+def test_a_dipole_without_a_charge_part_may_be_in_any_unit():
+    ModelConfig.model_validate(_document([_DIPOLE | {"units": "a.u."}]))
 
 
 def test_a_contribution_named_like_a_derivative_is_refused():
@@ -556,12 +579,3 @@ def test_a_middle_irrep_no_observable_has_is_refused():
     with pytest.raises(ValidationError, match=re.escape("has ['8x1o']")):
         ModelConfig.model_validate(_document([energy], mlp_irreps="8x0e+8x1o"))
     ModelConfig.model_validate(_document([_DIPOLE], mlp_irreps="8x0e+8x1o"))
-
-
-def test_the_dipoles_unit_is_read_whatever_its_case():
-    inputs = [_TOTAL_IN]
-    observables = [_DIPOLE | {"units": "debye"}, _CHARGES]
-    with pytest.raises(ValidationError, match="'dipole' is declared in 'debye'"):
-        ModelConfig.model_validate(
-            _document(observables, inputs, dipole_charges="predicted")
-        )

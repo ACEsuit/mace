@@ -12,6 +12,8 @@ trees. This file asserts what the statements say.
 
 from __future__ import annotations
 
+import re
+
 import ase.units
 import pytest
 from mace_core import units
@@ -72,6 +74,22 @@ def test_the_base_units_are_ase_s_base_units():
     assert ase.units.eV == 1.0
     assert ase.units.Ang == 1.0
     assert (units.ENERGY_UNIT, units.LENGTH_UNIT) == ("eV", "Angstrom")
+
+
+@pytest.mark.parametrize(
+    ("spelling", "in_e_angstrom"),
+    [("e*A", 1.0), ("DEBYE", units.DEBYE_FROM_SI)],
+)
+def test_a_dipole_unit_is_matched_in_any_case(spelling, in_e_angstrom):
+    assert units.dipole_unit(spelling) == in_e_angstrom
+
+
+def test_a_dipole_unit_not_known_here_is_refused_with_the_known_ones():
+    with pytest.raises(
+        ValueError, match=re.escape("'a.u.' is not a dipole unit")
+    ) as error:
+        units.dipole_unit("a.u.")
+    assert "'Debye'" in str(error.value)
 
 
 # ---------------------------------------------------------------------------

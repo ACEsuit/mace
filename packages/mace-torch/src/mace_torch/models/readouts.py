@@ -72,18 +72,19 @@ def group_irreps(
         for multiplicity, irrep in Irreps.parse(declaration.irreps).terms:
             copies[irrep] = copies.get(irrep, 0) + multiplicity
     order = sorted(copies, key=gate_order)
-    start, offset = {}, 0
+    # Per irrep, the first of its columns no observable has taken yet.
+    next_column: dict[Irrep, int] = {}
+    offset = 0
     for irrep in order:
-        start[irrep] = offset
+        next_column[irrep] = offset
         offset += copies[irrep] * irrep.dimension
-    taken = dict.fromkeys(order, 0)
     columns: dict[str, list[int]] = {}
     for declaration in declarations:
         own: list[int] = []
         for multiplicity, irrep in Irreps.parse(declaration.irreps).terms:
-            first = start[irrep] + taken[irrep] * irrep.dimension
-            own.extend(range(first, first + multiplicity * irrep.dimension))
-            taken[irrep] += multiplicity
+            width = multiplicity * irrep.dimension
+            own.extend(range(next_column[irrep], next_column[irrep] + width))
+            next_column[irrep] += width
         columns[declaration.name] = own
     return "+".join(f"{copies[irrep]}x{irrep}" for irrep in order), columns
 
@@ -286,11 +287,14 @@ class ObservableModule(nn.Module):
             each node's head, it returns one ``[n_nodes, dim]`` tensor per
             layer it reads. ``None`` for a member of an
             :class:`ObservableGroup`, which reads it out with the others.
+        dtype: The dtype of the readout's values, which the matrix basis of
+            a symmetric matrix is held in.
         symmetric_matrix: Report the observable, ``0e+2e`` per structure, as
             the ``3 x 3`` symmetric matrix it is, and its six components under
             ``<name>_sh``.
         per_atom_name: Report the per-atom values of an observable of a
-            structure under this name too, before the sum.
+            structure under this name too, before the sum and before anything
+            the output adds to the sum, such as the dipole's charge part.
     """
 
     matrix_basis: Tensor | None
@@ -300,6 +304,7 @@ class ObservableModule(nn.Module):
         declaration: ObservableSpec,
         readout: nn.Module | None,
         *,
+        dtype: torch.dtype,
         symmetric_matrix: bool = False,
         per_atom_name: str | None = None,
     ):
@@ -308,7 +313,7 @@ class ObservableModule(nn.Module):
         self.readout = readout
         self.per_atom_name = per_atom_name
         if symmetric_matrix:
-            basis = torch.tensor(symmetric_matrix_basis(), dtype=torch.float64)
+            basis = torch.tensor(symmetric_matrix_basis(), dtype=dtype)
             self.register_buffer("matrix_basis", basis, persistent=False)
         else:
             self.matrix_basis = None
@@ -356,8 +361,7 @@ class ObservableModule(nn.Module):
             values[name] = _squeezed(value)
             return values
         values[f"{name}_sh"] = value
-        basis = self.matrix_basis.to(value.dtype)
-        values[name] = torch.einsum("kij,gk->gij", basis, value)
+        values[name] = torch.einsum("kij,gk->gij", self.matrix_basis, value)
         return values
 
 
@@ -423,12 +427,13 @@ def _check_reachable(
     irreps: str,
     reachable_irreps: set[Irrep],
     read_irreps: Sequence[str],
-    middle: str | None,
+    gated_through: str | None,
 ) -> None:
     """Refuse observables some irrep of which no layer read out gives.
 
-    ``middle`` describes the gated middle, ``None`` when no layer read is
-    gated.
+    ``gated_through`` says, for the error, what the gated layers are read
+    through: the middle kept and the ``mlp_irreps`` it was kept of. ``None``
+    when no layer read is gated.
     """
     missing = [
         f"{irrep}"
@@ -448,11 +453,13 @@ def _check_reachable(
             for declaration in declarations
         )
         subject = f"the observables read out together, {declared},"
-    through = f", the gated ones through the middle {middle}" if middle else ""
+    through = (
+        f", the gated ones through the middle {gated_through}" if gated_through else ""
+    )
     fix = (
         "Widen the node features or the middle, or read more layers linearly "
         "(readout.layers='all')"
-        if middle
+        if gated_through
         else "Widen the node features"
     )
     raise ValueError(

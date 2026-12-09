@@ -16,7 +16,7 @@ by an :class:`~mace_torch.models.readouts.ObservableGroup`: the frozen
 dielectric model reads its charge, dipole and polarizability out of one map,
 and its weights only convert to one map.
 
-Three things follow a readout, each chosen in ``readout``, none of them a
+Three things follow a readout, each chosen in ``outputs``, none of them a
 class of model:
 
 * **The dipole's charge part**, ``sum_i q_i r_i``, from the structure's own
@@ -39,7 +39,7 @@ from mace_core.config import ModelConfig
 from mace_core.data import ResolvedE0s, ResolvedScaleShift
 from mace_core.observables import ObservableSpec
 from mace_core.outputs import ENERGY, MACEOutput
-from mace_core.units import DEBYE_FROM_SI
+from mace_core.units import dipole_unit
 from torch import Tensor, nn
 
 from mace_torch.kernels import segment_sum
@@ -62,7 +62,8 @@ class MACEOutputs(nn.Module):
     Args:
         backend: The kernel backend. Consulted at construction only.
         config: The model. Its observables are read out as its `readout`
-            says, once per head of its `scale_shift`.
+            says, once per head of its `scale_shift`, and followed by what
+            its `outputs` adds.
         layer_irreps: Each layer's node-feature declaration, as the backbone
             reports it in ``layer_irreps``.
         dtypes: The model's dtypes; every op is built at ``dtypes.compute``.
@@ -137,7 +138,7 @@ class MACEOutputs(nn.Module):
                     f"module holding the observables; declare it under another "
                     f"name."
                 )
-        reporting = config.readout
+        outputs = config.outputs
 
         def module(
             declaration: ObservableSpec, readout: nn.Module | None
@@ -146,8 +147,9 @@ class MACEOutputs(nn.Module):
                 return ObservableModule(
                     declaration,
                     readout,
-                    symmetric_matrix=declaration.name in reporting.symmetric_matrices,
-                    per_atom_name=reporting.atomic_contributions.get(declaration.name),
+                    dtype=dtypes.compute,
+                    symmetric_matrix=declaration.name in outputs.symmetric_matrices,
+                    per_atom_name=outputs.atomic_contributions.get(declaration.name),
                 )
             if atomic_numbers is None or e0s is None or scale_shift is None:
                 missing = [
@@ -171,7 +173,7 @@ class MACEOutputs(nn.Module):
                 pair_repulsion=pair_repulsion,
             )
 
-        group_of = {name: group for group in reporting.groups for name in group}
+        group_of = {name: group for group in config.readout.groups for name in group}
         observables: dict[str, nn.Module] = {}
         for name, declaration in declarations.items():
             group = group_of.get(name, (name,))
@@ -183,7 +185,7 @@ class MACEOutputs(nn.Module):
                 [declarations[member] for member in group],
                 layer_irreps,
                 len(heads),
-                reporting,
+                config.readout,
                 precision=dtypes.precision,
             )
             if len(group) == 1:
@@ -194,9 +196,11 @@ class MACEOutputs(nn.Module):
                 {member: module(declarations[member], None) for member in group},
             )
         self.observables = nn.ModuleDict(observables)
-        self.dipole_charges = reporting.dipole_charges
+        self.dipole_charges = outputs.dipole_charges
         self.dipole_charge_factor = (
-            1.0 / DEBYE_FROM_SI if reporting.dipole_charges == "input" else 1.0
+            1.0
+            if outputs.dipole_charges == "none"
+            else 1.0 / dipole_unit(declarations["dipole"].units)
         )
 
     def forward(
@@ -227,8 +231,9 @@ class MACEOutputs(nn.Module):
     def _add_charge_dipole(
         self, output: MACEOutput[Tensor], graph: Mapping[str, Tensor], batch: Tensor
     ) -> None:
-        """Add ``sum_i q_i r_i`` to each structure's dipole, shifting predicted
-        charges first so each structure's sum to its ``total_charge``."""
+        """Add ``sum_i q_i r_i``, in the dipole's unit, to each structure's
+        dipole, shifting predicted charges first so each structure's sum to
+        its ``total_charge``."""
         dipole = output.get("dipole")
         assert dipole is not None, "the config declares the dipole"
         num_nodes, num_graphs = batch.shape[0], dipole.shape[0]
