@@ -190,10 +190,15 @@ def join_device_edges(
             budget under ``on_overflow="error"``.
     """
     padding = info.padding
-    if "edge_index" in graph or padding is None:
+    if "edge_index" in graph:
         raise ValueError(
-            "join_device_edges takes a batch padded with pad_batch and built "
-            "without edges, from graph_sample(config, None, layout)."
+            "the batch already has edges; join_device_edges takes one built "
+            "without them, from graph_sample(config, None, layout)."
+        )
+    if padding is None:
+        raise ValueError(
+            "the batch is not padded; join_device_edges takes one padded with "
+            "pad_batch, which records where the padding edges go."
         )
     if not provider.on_device:
         raise ValueError(
