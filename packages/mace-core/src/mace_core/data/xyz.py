@@ -29,8 +29,8 @@ from mace_core.data.configuration import (
     DEFAULT_HEAD,
     Configuration,
 )
+from mace_core.data.default_keys import DefaultKeys, Storage
 from mace_core.data.keys import KeySpecification
-from mace_core.elements.default_keys import DefaultKeys, Storage
 
 __all__ = [
     "ISOLATED_ATOM_CONFIG_TYPE",

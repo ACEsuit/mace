@@ -5,8 +5,7 @@ consumes them; nothing in between passes a dictionary of tensors around. The
 key mapping that turns a file's own names into the stack's convention names is
 resolved here, at the parse, and goes no further.
 
-:class:`DefaultKeys` is re-exported from :mod:`mace_core.elements`. The XYZ
-parser is not re-exported: it loads ase's file readers, so it is imported from
+The XYZ parser is not re-exported: it loads ase's file readers, so it is imported from
 :mod:`mace_core.data.xyz` by the code that reads files, and the rest of the
 package stays cheap to import.
 """
@@ -18,6 +17,7 @@ from mace_core.data.configuration import (
     DEFAULT_HEAD,
     Configuration,
 )
+from mace_core.data.default_keys import DefaultKeys
 from mace_core.data.e0s import E0Source, ResolvedE0s
 from mace_core.data.keys import (
     ATOM_CONVENTION_NAMES,
@@ -40,7 +40,6 @@ from mace_core.data.statistics import (
     fit_atomic_energies,
     joint_avg_num_neighbors,
 )
-from mace_core.elements import DefaultKeys
 
 __all__ = [
     "ATOM_CONVENTION_NAMES",

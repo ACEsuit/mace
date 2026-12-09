@@ -43,8 +43,9 @@ packages/mace-core/
 │   │   ├── loss.py                     # LossConfig (energy/forces/stress/virials/dipole weights)
 │   │   └── backend.py                  # BackendConfig (kernel backend name + options; replaces CuEquivarianceConfig/OEQConfig)
 │   │
-│   ├── elements/
-│   │   └── default_keys.py             # DefaultKeys (reimplemented; mirror of tools/default_keys.py)
+│   ├── data/
+│   │   ├── default_keys.py             # DefaultKeys (reimplemented; mirror of tools/default_keys.py)
+│   │   └── keys.py                     # KeySpecification: which file key each convention name is read from
 │   │
 │   ├── observables/                    # a property is a declaration, not a module per property
 │   │   ├── __init__.py                 # the public surface of the package

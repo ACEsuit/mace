@@ -30,7 +30,7 @@ from typing import Any
 import numpy as np
 from ase.stress import voigt_6_to_full_3x3_stress
 
-from mace_core.elements.default_keys import DefaultKeys
+from mace_core.data.default_keys import DefaultKeys
 from mace_core.heads import DEFAULT_HEAD
 
 __all__ = [
@@ -74,7 +74,7 @@ class Configuration:
             here as ``None`` rather than missing, so ``None`` is what says the
             label is unavailable. See :meth:`is_labelled`. A default convention
             name holds the shape its row of
-            :class:`~mace_core.elements.DefaultKeys` gives, checked on
+            :class:`~mace_core.data.default_keys.DefaultKeys` gives, checked on
             construction, and nothing is reshaped to fit it. The one exception
             is a stress or a virial given as six Voigt components, which is
             expanded to the ``[3, 3]`` matrix. Any other name (a

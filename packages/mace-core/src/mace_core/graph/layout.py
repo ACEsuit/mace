@@ -11,7 +11,7 @@ built for it.
 An input's or a target's level comes from ``per_atom`` and its trailing shape
 from the irreps, so a property declared in config becomes a batched, padded
 field with no new code. A default convention name (``forces``, ``stress``)
-keeps the shape its row of :class:`~mace_core.elements.DefaultKeys` gives, and
+keeps the shape its row of :class:`~mace_core.data.default_keys.DefaultKeys` gives, and
 its irreps must fill that shape: three components for a vector, nine for a 3x3
 tensor, or ``0e+2e`` for a symmetric one. An embedding feature is declared with
 where it is stored and the shape of one value, and never takes a default
@@ -31,7 +31,7 @@ from typing import Annotated, Literal
 from pydantic import Field, model_validator
 
 from mace_core.config.base import ConfigSection
-from mace_core.elements.default_keys import STORAGES, DefaultKeys, Storage
+from mace_core.data.default_keys import STORAGES, DefaultKeys, Storage
 from mace_core.graph.schema import (
     FLOAT,
     GRAPH_CORE,
