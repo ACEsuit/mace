@@ -1,12 +1,12 @@
-"""The energy head: isolated-atom energies, scale and shift, and two sums.
+"""The energy: its readout, the pair repulsion, the isolated-atom energies,
+the scale and shift, and two sums.
 
-Everything between the per-layer site energies and the energy of a structure,
-none of which the backbone sees. The frozen tree runs it inside the forward of
-each energy model class; the classes differ in whether the pair repulsion is
-scaled and in the dtype of the per-atom energies, and both become arguments
-here.
+Everything between the backbone's node features and the energy of a
+structure. The frozen tree runs it inside the forward of each energy model
+class; the classes differ in whether the pair repulsion is scaled and in the
+dtype of the per-atom energies, and both become arguments here.
 
-The head is handed its dtypes, which
+The observable is handed its dtypes, which
 :func:`~mace_torch.kernels.dtypes.model_dtypes` resolves for the device the
 model is built for, and keeps one rule of its own:
 
@@ -23,47 +23,31 @@ model is built for, and keeps one rule of its own:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from typing import SupportsIndex
 
 import torch
 from mace_core.data import ResolvedE0s, ResolvedScaleShift
+from mace_core.outputs import ENERGY, INTERACTION_ENERGY
 from torch import Tensor, nn
 
 from mace_torch.kernels import segment_sum
 from mace_torch.kernels.dtypes import ModelDtypes
+from mace_torch.nn.backbone import NodeFeatures
+from mace_torch.nn.edges import edge_vectors
 from mace_torch.nn.embedding import element_table
+from mace_torch.nn.radial import ZBLBasis
 
-__all__ = ["EnergyOutputHead", "EnergyTerms"]
-
-
-@dataclass(frozen=True)
-class EnergyTerms:
-    """The energies of a batch, before any derivative is taken.
-
-    Attributes:
-        total_energy: ``[n_graphs]``, in the model's dtype, summed at the
-            per-atom energies' dtype. The quantity a derivative engine
-            differentiates.
-        node_energies: ``[n_nodes]``, each atom's isolated-atom energy plus its
-            interaction energy, in the head's ``node_energy_dtype``.
-        interaction_energy: ``[n_graphs]``, in the model's dtype and summed
-            at the per-atom energies' dtype: the total without the
-            isolated-atom energies, summed apart from them. Taking
-            the isolated-atom energies off the total afterwards does not give
-            it back in float32, where the subtraction cancels the digits the
-            separate sum kept.
-    """
-
-    total_energy: Tensor
-    node_energies: Tensor
-    interaction_energy: Tensor
+__all__ = ["EnergyObservable"]
 
 
-class EnergyOutputHead(nn.Module):
-    """Isolated-atom energies, scale and shift, and the two reductions.
+class EnergyObservable(nn.Module):
+    """The energy of each structure, each atom's, and the interaction energy.
 
     Args:
+        readout: What reads each layer's site energies out of the node
+            features. Called with every layer's features and each node's
+            head, it returns one ``[n_nodes, 1]`` tensor per layer it reads,
+            in the model's dtype.
         e0s: The isolated-atom energies of every head.
         scale_shift: Every head's scale and shift. Its head order is the order
             a graph's ``head`` index counts, and the rows of the E0 table.
@@ -83,6 +67,10 @@ class EnergyOutputHead(nn.Module):
             isolated-atom energy is taken at ``compute`` first, as the frozen
             tree takes it; a wider ``node_energies`` keeps the digits the sums
             would round away.
+        pair_repulsion: The pair repulsion, for a model with one. It is
+            computed from the graph's positions, so the forces and the stress
+            see it with the rest of the energy, and is moved to ``compute``
+            whatever dtype it was built in.
 
     Raises:
         ValueError: If ``atomic_numbers`` is not an element table as the
@@ -96,12 +84,14 @@ class EnergyOutputHead(nn.Module):
 
     def __init__(
         self,
+        readout: nn.Module,
         e0s: ResolvedE0s,
         scale_shift: ResolvedScaleShift,
         atomic_numbers: Sequence[SupportsIndex] | Tensor,
         *,
         zbl_in_scale_shift: bool,
         dtypes: ModelDtypes,
+        pair_repulsion: ZBLBasis | None = None,
     ) -> None:
         super().__init__()
         if isinstance(atomic_numbers, Tensor):
@@ -114,6 +104,10 @@ class EnergyOutputHead(nn.Module):
                 f"ElementEmbedding.atomic_numbers, whose order the E0 table's "
                 f"columns follow."
             )
+        self.readout = readout
+        self.pair_repulsion = (
+            None if pair_repulsion is None else pair_repulsion.to(dtypes.compute)
+        )
         self.zbl_in_scale_shift = zbl_in_scale_shift
         self.node_energy_dtype = dtypes.node_energies
         table = e0s.to_array(scale_shift.heads, columns)
@@ -128,7 +122,7 @@ class EnergyOutputHead(nn.Module):
         )
 
     def to_canonical(self) -> dict[str, Tensor]:
-        """What a checkpoint keeps of this head.
+        """What a checkpoint keeps of the energy besides its readout.
 
         The table ``[n_heads, n_elements]``, the scale and the shift
         ``[n_heads]`` are fitted to the training data, not learned and not
@@ -143,7 +137,7 @@ class EnergyOutputHead(nn.Module):
 
     def load_canonical(self, state: Mapping[str, Tensor]) -> None:
         """Put a saved table, scale and shift back, each converted to the dtype
-        this head holds it in."""
+        this observable holds it in."""
         with torch.no_grad():
             self.e0_table.copy_(state["e0_table"])
             self.scale.copy_(state["scale"])
@@ -151,38 +145,36 @@ class EnergyOutputHead(nn.Module):
 
     def forward(
         self,
-        node_energy_layers: Sequence[Tensor],
-        pair_node_energy: Tensor | None,
-        element_index: Tensor,
+        graph: Mapping[str, Tensor],
+        features: NodeFeatures,
         node_head: Tensor,
-        batch: Tensor,
-        num_graphs: int,
-    ) -> EnergyTerms:
-        """The energies of a batch from its per-layer site energies.
+    ) -> dict[str, Tensor]:
+        """The energies of a batch, by the name the output stores each under.
 
         Args:
-            node_energy_layers: One ``[n_nodes]`` tensor per layer read out, in
-                the model's dtype.
-            pair_node_energy: ``[n_nodes]``, each atom's pair repulsion, or
-                ``None`` for a model without it.
-            element_index: ``[n_nodes]``, each atom's column of the element
-                table.
-            node_head: ``[n_nodes]``, each atom's head.
-            batch: ``[n_nodes]``, each atom's structure.
-            num_graphs: How many structures.
+            graph: The flat dict. Reads ``batch`` and ``ptr``, and for the
+                pair repulsion ``positions``, ``shifts``, ``edge_index`` and
+                ``node_atomic_numbers``.
+            features: The backbone's output.
+            node_head: ``[n_nodes]``, each node's head.
 
-        Raises:
-            ValueError: If ``node_energy_layers`` is empty; a model reads out
-                at least one layer.
+        Returns:
+            ``energy``, ``[n_graphs]``, in the model's dtype and summed at the
+            per-atom energies' dtype: the quantity a derivative engine
+            differentiates. ``node_energies``, ``[n_nodes]``, each atom's
+            isolated-atom energy plus its interaction energy, at the
+            per-atom energies' dtype. ``interaction_energy``, ``[n_graphs]``,
+            like ``energy`` without the isolated-atom energies, summed apart
+            from them: taking them off the total afterwards does not give it
+            back in float32, where the subtraction cancels the digits the
+            separate sum kept.
         """
-        if not node_energy_layers:
-            raise ValueError(
-                "node_energy_layers is empty; the head needs the site energies "
-                "of at least one layer."
-            )
+        site_energies = self.readout(features.layers, node_head)
+        num_nodes = node_head.shape[0]
         scale = self.scale[node_head]
-        node_interaction = torch.stack(list(node_energy_layers)).sum(0)
+        node_interaction = torch.stack(list(site_energies)).sum(0).squeeze(-1)
         node_interaction = scale * node_interaction + self.shift[node_head]
+        pair_node_energy = self._pair_node_energy(graph, num_nodes)
         if pair_node_energy is not None:
             if self.zbl_in_scale_shift:
                 pair_node_energy = scale * pair_node_energy
@@ -190,16 +182,28 @@ class EnergyOutputHead(nn.Module):
 
         compute = node_interaction.dtype
         wide = self.node_energy_dtype
-        node_e0 = self.e0_table[node_head, element_index].to(compute).to(wide)
+        node_e0 = self.e0_table[node_head, features.element_index]
+        node_e0 = node_e0.to(compute).to(wide)
         node_interaction = node_interaction.to(wide)
+        batch = graph["batch"][:num_nodes]
+        num_graphs = graph["ptr"].shape[0] - 1
         wide_interaction_energy = segment_sum(node_interaction, batch, num_graphs)
         e0_energy = segment_sum(node_e0, batch, num_graphs)
-        total_energy = (e0_energy + wide_interaction_energy).to(compute)
-        interaction_energy = wide_interaction_energy.to(compute)
+        return {
+            ENERGY: (e0_energy + wide_interaction_energy).to(compute),
+            "node_energies": node_e0 + node_interaction,
+            INTERACTION_ENERGY: wide_interaction_energy.to(compute),
+        }
 
-        node_energies = node_e0 + node_interaction
-        return EnergyTerms(
-            total_energy=total_energy,
-            node_energies=node_energies,
-            interaction_energy=interaction_energy,
+    def _pair_node_energy(
+        self, graph: Mapping[str, Tensor], num_nodes: int
+    ) -> Tensor | None:
+        """``[n_nodes]``, each atom's pair repulsion, or ``None`` without one."""
+        if self.pair_repulsion is None:
+            return None
+        sender, receiver = graph["edge_index"][0], graph["edge_index"][1]
+        lengths = edge_vectors(graph, sender, receiver).norm(dim=-1, keepdim=True)
+        pair_node_energy = self.pair_repulsion(
+            lengths, graph["node_atomic_numbers"], graph["edge_index"]
         )
+        return pair_node_energy[:num_nodes]

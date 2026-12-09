@@ -32,7 +32,9 @@ from typing import Generic, TypeVar
 
 __all__ = [
     "CORE_FIELD_NAMES",
+    "ENERGY",
     "FIELD_BY_OBSERVABLE",
+    "INTERACTION_ENERGY",
     "OBSERVABLE_BY_FIELD",
     "RETIRED_NAMES",
     "MACEOutput",
@@ -215,13 +217,21 @@ CORE_FIELD_NAMES: tuple[str, ...] = tuple(
 #: exists to make impossible for the names it does know.
 RETIRED_NAMES: dict[str, str] = {"node_energy": "node_energies"}
 
+#: The observable whose readout the isolated-atom energies, the scale and
+#: the shift are added to.
+ENERGY = "energy"
+
+#: The entry of ``extras`` the energy writes besides its two fields: the
+#: total without the isolated-atom energies.
+INTERACTION_ENERGY = "interaction_energy"
+
 #: The one place an observable's name and its storage field differ. The field
 #: says "total" because the type also carries per-atom energies, while the
 #: observable is named ``energy`` because that is the name
 #: :data:`~mace_core.observables.DEFAULT_CATALOGUE` declares it under, with
 #: ``forces`` and ``stress`` requested on it. Written down as one entry rather
 #: than left to each consumer to remember.
-FIELD_BY_OBSERVABLE: dict[str, str] = {"energy": "total_energy"}
+FIELD_BY_OBSERVABLE: dict[str, str] = {ENERGY: "total_energy"}
 
 #: The same map read the other way, for going from storage back to the name a
 #: declaration uses. Inverted here rather than written out, so an entry added

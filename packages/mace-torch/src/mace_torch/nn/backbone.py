@@ -55,7 +55,7 @@ from torch import Tensor, nn
 
 from mace_torch.backends import require_built
 from mace_torch.kernels.dtypes import TORCH_DTYPES
-from mace_torch.nn.edges import EdgeInputs
+from mace_torch.nn.edges import EdgeInputs, edge_vectors
 from mace_torch.nn.embedding import (
     ElementEmbedding,
     RadialEmbeddingBlock,
@@ -461,10 +461,8 @@ class MACEBackbone(nn.Module):
         self, graph: Mapping[str, Tensor], sender: Tensor, receiver: Tensor
     ) -> EdgeInputs:
         """The edge vectors, with what every layer derives from them."""
-        positions = graph["positions"]
-        vectors = positions[receiver] - positions[sender] + graph["shifts"]
         return EdgeInputs(
-            vectors,
+            edge_vectors(graph, sender, receiver),
             graph["node_atomic_numbers"],
             graph["edge_index"],
             self.spherical_harmonics,

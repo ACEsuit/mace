@@ -11,7 +11,9 @@ from e3nn import o3
 from mace import modules
 from mace_core.data import ResolvedE0s, ResolvedScaleShift
 from mace_torch.kernels.dtypes import model_dtypes
-from mace_torch.models import EnergyOutputHead
+from mace_torch.models import EnergyObservable
+from mace_torch.nn.radial import ZBLBasis
+from torch import nn
 
 #: The elements of the fixtures the parity suites run on.
 ELEMENTS = (1, 6, 8)
@@ -74,8 +76,11 @@ def resolved_e0s(legacy, heads) -> ResolvedE0s:
     )
 
 
-def energy_head_from(legacy, precision: str = "float64") -> EnergyOutputHead:
-    """The v1 energy head holding the legacy model's constants.
+def energy_observable_from(
+    legacy, readout: nn.Module, precision: str = "float64"
+) -> EnergyObservable:
+    """The v1 energy observable holding the legacy model's constants, its
+    pair repulsion, and ``readout``.
 
     A `ScaleShiftMACE` places the pair repulsion inside its scale and shift
     and accumulates the per-atom energies in float64; a plain `MACE` has no
@@ -88,12 +93,17 @@ def energy_head_from(legacy, precision: str = "float64") -> EnergyOutputHead:
         shift = _per_head(legacy.scale_shift.shift, len(heads))
     else:
         scale, shift = [1.0] * len(heads), [0.0] * len(heads)
-    return EnergyOutputHead(
+    pair_repulsion = None
+    if hasattr(legacy, "pair_repulsion_fn"):
+        pair_repulsion = ZBLBasis(polynomial_order=int(legacy.pair_repulsion_fn.p))
+    return EnergyObservable(
+        readout,
         resolved_e0s(legacy, heads),
         ResolvedScaleShift(heads=heads, scale=scale, shift=shift),
         sorted(int(z) for z in legacy.atomic_numbers),
         zbl_in_scale_shift=scale_shift,
         dtypes=model_dtypes(precision, "float64" if scale_shift else precision, "cpu"),
+        pair_repulsion=pair_repulsion,
     )
 
 

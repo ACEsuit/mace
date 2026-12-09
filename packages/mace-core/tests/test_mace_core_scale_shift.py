@@ -1,5 +1,5 @@
 """Each head's scale and shift: the methods' numbers from the measured
-statistics, and the per-head record the energy head is built from."""
+statistics, and the per-head record the energy observable is built from."""
 
 import re
 

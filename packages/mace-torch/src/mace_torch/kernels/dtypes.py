@@ -3,7 +3,7 @@
 :mod:`mace_core` names a dtype and never holds a framework's dtype object. This
 module turns the names a model is configured with into torch dtypes, and is the
 one place that knows which devices hold float64, so that a model's dtypes can
-be resolved once, when it is built. The energy head takes the result; the
+be resolved once, when it is built. The energy observable takes the result; the
 backbone still takes a precision name until the model builder hands it one.
 """
 

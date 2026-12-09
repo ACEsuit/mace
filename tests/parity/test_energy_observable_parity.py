@@ -1,24 +1,29 @@
-"""The v1 energy head against the frozen tree's energy assembly, in one process.
+"""The v1 energy observable against the frozen tree's energy assembly, in one
+process.
 
-The legacy models are run as they are, and what reaches their energy assembly
-is captured with forward hooks: each layer's readout and the pair repulsion.
-The v1 head is given the same per-layer site energies, the legacy model's
-isolated-atom energies, scale and shift, and must give its energies back.
+The legacy models are run as they are, and each layer's readout is captured
+with a forward hook. The v1 observable is given the same per-layer site
+energies through a readout that returns them, the legacy model's isolated-atom
+energies, scale and shift, and computes the pair repulsion itself from the
+same graph. It must give the energies back.
 
 Both agree to rounding only. `ScaleShiftMACE` puts the pair repulsion inside
-the sum it scales, where the v1 head scales it as a term of its own, and the
-plain `MACE` sums every contribution separately and adds the sums, where the v1
-head takes two sums. The float32 case is compared at the fp32 row.
+the sum it scales, where the v1 observable scales it as a term of its own, and
+the plain `MACE` sums every contribution separately and adds the sums, where
+the v1 observable takes two sums. The float32 case is compared at the fp32
+row.
 """
 
 import numpy as np
 import pytest
 import torch
 from mace import modules
-from mace_torch.models import EnergyOutputHead
+from mace_torch.models import EnergyObservable
+from mace_torch.nn.backbone import NodeFeatures
+from torch import nn
 
 from tests.golden import anchors, harness
-from tests.parity.legacy_models import ELEMENTS, energy_head_from, live_model
+from tests.parity.legacy_models import ELEMENTS, energy_observable_from, live_model
 
 CLOSED_FORM = harness.tolerance("closed_form_fp64")
 #: The row each dtype is compared at.
@@ -62,15 +67,30 @@ def _run_legacy(legacy, graph):
     return output, layers, pair
 
 
-def _v1(head: EnergyOutputHead, graph, layers, pair):
-    return head(
-        layers,
-        pair,
-        graph["node_attrs"].argmax(dim=-1),
-        graph["head"][graph["batch"]],
-        graph["batch"],
-        int(graph["ptr"].shape[0] - 1),
+class SiteEnergies(nn.Module):
+    """A readout that gives the legacy model's captured site energies."""
+
+    def __init__(self):
+        super().__init__()
+        self.values: list[torch.Tensor] = []
+
+    def forward(self, layers, node_head):
+        return [value[:, None] for value in self.values]
+
+
+def _observable(legacy, precision="float64") -> EnergyObservable:
+    return energy_observable_from(legacy, SiteEnergies(), precision)
+
+
+def _v1(observable: EnergyObservable, graph, layers):
+    observable.readout.values = layers
+    element_index = graph["node_attrs"].argmax(dim=-1)
+    v1_graph = dict(graph)
+    v1_graph["node_atomic_numbers"] = torch.tensor(ELEMENTS)[element_index]
+    features = NodeFeatures(
+        layers=(), node_attrs=graph["node_attrs"], element_index=element_index
     )
+    return observable(v1_graph, features, graph["head"][graph["batch"]])
 
 
 def _graph(legacy, fixtures, dtype, head=0):
@@ -99,16 +119,16 @@ def fixture_dtype(request):
 def test_the_scaleshift_anchor_is_reproduced(fixtures, dtype):
     legacy = anchors.load_anchor("tiny_scaleshift", dtype)
     graph = _graph(legacy, fixtures, dtype)
-    expected, layers, pair = _run_legacy(legacy, graph)
+    expected, layers, _ = _run_legacy(legacy, graph)
     precision = {torch.float64: "float64", torch.float32: "float32"}[dtype]
-    ours = _v1(energy_head_from(legacy, precision), graph, layers, pair)
+    ours = _v1(_observable(legacy, precision), graph, layers)
 
-    assert ours.total_energy.dtype == dtype
-    assert ours.node_energies.dtype == torch.float64
+    assert ours["energy"].dtype == dtype
+    assert ours["node_energies"].dtype == torch.float64
     for name, value in (
-        ("energy", ours.total_energy),
-        ("interaction_energy", ours.interaction_energy),
-        ("node_energy", ours.node_energies),
+        ("energy", ours["energy"]),
+        ("interaction_energy", ours["interaction_energy"]),
+        ("node_energy", ours["node_energies"]),
     ):
         harness.assert_within(
             ROWS[dtype], value.detach(), expected[name].detach(), name
@@ -118,12 +138,12 @@ def test_the_scaleshift_anchor_is_reproduced(fixtures, dtype):
 def test_the_plain_anchor_is_reproduced_to_rounding(fp64, fixtures):
     legacy = anchors.load_anchor("tiny_mace")
     graph = _graph(legacy, fixtures, torch.float64)
-    expected, layers, pair = _run_legacy(legacy, graph)
-    ours = _v1(energy_head_from(legacy), graph, layers, pair)
+    expected, layers, _ = _run_legacy(legacy, graph)
+    ours = _v1(_observable(legacy), graph, layers)
 
     for name, value in (
-        ("energy", ours.total_energy),
-        ("node_energy", ours.node_energies),
+        ("energy", ours["energy"]),
+        ("node_energy", ours["node_energies"]),
     ):
         assert value.dtype == expected[name].dtype, name
         torch.testing.assert_close(
@@ -166,23 +186,23 @@ def test_each_class_places_the_pair_repulsion_where_its_flag_says(
     expected, layers, pair = _run_legacy(legacy, graph)
     assert pair is not None and pair.abs().max() > 1.0
 
-    ours = energy_head_from(legacy)
-    terms = _v1(ours, graph, layers, pair)
+    ours = _observable(legacy)
+    terms = _v1(ours, graph, layers)
     torch.testing.assert_close(
-        terms.total_energy,
+        terms["energy"],
         expected["energy"],
         atol=CLOSED_FORM.atol,
         rtol=CLOSED_FORM.rtol,
     )
 
     ours.zbl_in_scale_shift = not ours.zbl_in_scale_shift
-    swapped = _v1(ours, graph, layers, pair)
+    swapped = _v1(ours, graph, layers)
     if model_class is modules.ScaleShiftMACE:
-        assert (swapped.total_energy - expected["energy"]).abs().max() > 1.0
+        assert (swapped["energy"] - expected["energy"]).abs().max() > 1.0
     else:
         torch.testing.assert_close(
-            swapped.total_energy,
-            terms.total_energy,
+            swapped["energy"],
+            terms["energy"],
             atol=CLOSED_FORM.atol,
             rtol=CLOSED_FORM.rtol,
         )
@@ -198,14 +218,14 @@ def test_each_head_reads_its_own_row(fp64, fixtures):
         atomic_inter_scale=[1.7, 0.6],
         atomic_inter_shift=[0.3, -0.4],
     )
-    ours = energy_head_from(legacy)
+    ours = _observable(legacy)
     for head in (0, 1):
         graph = _graph(legacy, fixtures, torch.float64, head=head)
-        expected, layers, pair = _run_legacy(legacy, graph)
-        terms = _v1(ours, graph, layers, pair)
+        expected, layers, _ = _run_legacy(legacy, graph)
+        terms = _v1(ours, graph, layers)
         for name, value in (
-            ("energy", terms.total_energy),
-            ("node_energy", terms.node_energies),
+            ("energy", terms["energy"]),
+            ("node_energy", terms["node_energies"]),
         ):
             harness.assert_within(
                 CLOSED_FORM,
