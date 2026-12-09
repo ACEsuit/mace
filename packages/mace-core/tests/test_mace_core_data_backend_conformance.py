@@ -95,29 +95,45 @@ def test_two_backends_on_one_source_read_side_by_side(source):
 
 
 def _read_in_child(backend, index, queue) -> None:
+    """Read ``index`` and report it with how many files the read opened, as
+    counted at the two libraries' open calls."""
+    import lmdb
+
+    opened = []
+    for module, name in ((h5py, "File"), (lmdb, "open")):
+        original = getattr(module, name)
+
+        def counted(*args, _original=original, **kwargs):
+            opened.append(args[0] if args else kwargs)
+            return _original(*args, **kwargs)
+
+        setattr(module, name, counted)
     try:
-        queue.put(np.asarray(backend[index].positions).tolist())
+        queue.put((np.asarray(backend[index].positions).tolist(), len(opened)))
     except Exception as error:  # the parent asserts on what the child hit
-        queue.put(repr(error))
+        queue.put((repr(error), len(opened)))
 
 
 @pytest.mark.skipif(
     "fork" not in multiprocessing.get_all_start_methods(),
     reason="the platform cannot fork",
 )
-def test_a_forked_worker_reads_a_backend_its_parent_has_read(source):
+def test_a_forked_worker_reads_through_files_of_its_own(source):
     """A loader worker on Linux is a fork of a process that has already read,
-    and inherits its open files."""
-    path, name, length = source
+    and inherits its open files, which neither libhdf5 nor LMDB supports
+    using across a fork. The child reads what the parent read, and has to
+    open the file again rather than read through the inherited handle."""
+    path, name, _ = source
     backend = _open(path, name)
-    backend[0]
+    expected = np.asarray(backend[0].positions).tolist()
     context = multiprocessing.get_context("fork")
     queue = context.Queue()
-    child = context.Process(target=_read_in_child, args=(backend, length - 1, queue))
+    child = context.Process(target=_read_in_child, args=(backend, 0, queue))
     child.start()
-    read = queue.get(timeout=60)
+    read, opened = queue.get(timeout=60)
     child.join()
-    assert read == np.asarray(backend[length - 1].positions).tolist(), read
+    assert read == expected, read
+    assert opened >= 1, "the child read through the file its parent opened"
 
 
 def test_no_backend_imports_a_framework(source):
@@ -305,6 +321,43 @@ def test_every_calculator_result_of_an_lmdb_row_is_read(tmp_path, with_energy):
     structure = _open(str(path), "lmdb", require_labels=False)[0]
     np.testing.assert_array_equal(structure.properties["dipole"], [0.1, 0.2, 0.3])
     assert structure.is_labelled("energy") == with_energy
+
+
+@pytest.mark.parametrize("stored", [-1.0, 5.0], ids=["same", "different"])
+def test_an_lmdb_label_held_twice_must_agree(tmp_path, stored):
+    """A row holding ``REF_energy`` and a calculator energy: the same value
+    reads, a different one is refused rather than overwritten."""
+    atoms = lmdb_atoms(1, 4)[0]
+    atoms.calc.results["energy"] = -1.0
+    atoms.info["REF_energy"] = stored
+    path = tmp_path / "twice.aselmdb"
+    write_lmdb(path, [lmdb_row(atoms)])
+    if stored == -1.0:
+        assert _open(str(path), "lmdb")[0].properties["energy"] == -1.0
+        return
+    with pytest.raises(DataBackendError, match=r"'REF_energy'.*ambiguous") as error:
+        _open(str(path), "lmdb", require_labels=False)[0]
+    assert error.value.index == 0
+
+
+def test_a_refused_lmdb_open_closes_what_it_opened(tmp_path):
+    """No backend comes back from a refused open to close its environments,
+    so the open closes them; one another backend holds stays open."""
+    import lmdb
+
+    held = tmp_path / "held.aselmdb"
+    write_lmdb(held, [lmdb_row(atoms) for atoms in lmdb_atoms(1, 5)])
+    holder = ASEDBBackend.open(str(held), key_spec=KEY_SPEC)
+    unlabelled = lmdb_atoms(1, 6)[0]
+    unlabelled.calc = None
+    refused = tmp_path / "unlabelled.aselmdb"
+    write_lmdb(refused, [lmdb_row(unlabelled)])
+    with pytest.raises(DataBackendError, match="carries none of"):
+        ASEDBBackend.open(f"{held}:{refused}", key_spec=KEY_SPEC)
+    # LMDB refuses a second open of a file still open in this process.
+    lmdb.open(str(refused.resolve()), subdir=False, readonly=True, lock=False).close()
+    np.testing.assert_array_equal(holder[0].positions, lmdb_atoms(1, 5)[0].positions)
+    holder.close()
 
 
 def test_an_empty_part_in_an_lmdb_source_is_refused(tmp_path, monkeypatch):

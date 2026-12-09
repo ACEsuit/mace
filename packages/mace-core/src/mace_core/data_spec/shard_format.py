@@ -706,8 +706,8 @@ def write_shards(
     Args:
         configs: The structures, in the order they are read back: a list, or
             any sized and indexable source such as an opened backend. Every
-            one declares every property of ``key_spec``. Their heads are not
-            stored.
+            one declares every property of ``key_spec``, and all share one
+            head, which is not stored.
         out_dir: The dataset directory, created if missing. One that already
             holds a manifest or a file of a shard's name is refused rather
             than overwritten.
@@ -742,11 +742,12 @@ def write_shards(
             ``neighbor_cutoff``; a ``prefix`` that is not a file-name stem;
             nothing to write; ``neighbor_list`` without ``neighbor_cutoff``; a
             cutoff the statistics or the stored lists disagree with; a
-            property name with a ``/``; an element outside
+            property name with a ``/``; structures of more than one head;
+            an element outside
             ``atomic_numbers``; or, naming the structure, a property it does
             not declare or a value a shard cannot store.
-        NeighborBackendNotAvailableError: if ``neighbor_list`` names
-            ``"stored"`` or a backend that cannot be built.
+        NeighborBackendNotAvailableError: if ``neighbor_list`` names a
+            backend that cannot be built.
         FileExistsError: if ``out_dir`` already holds a manifest or a file
             of a shard's name, or another writer writes a manifest there while
             this one runs.
@@ -768,8 +769,8 @@ def write_shards(
             "stored. Give the cutoff to search at, or leave both out."
         )
     if neighbor_cutoff is not None:
-        # Resolved here once to refuse an unknown name, or "stored", before any
-        # file is written; each writer process resolves it again by name.
+        # Resolved here once to refuse an unknown name before any file is
+        # written; each writer process resolves it again by name.
         resolve_neighbor_backend(neighbor_list)
     if cutoff is None:
         cutoff = statistics.cutoff if statistics is not None else neighbor_cutoff
@@ -822,13 +823,24 @@ def write_shards(
     def tasks() -> Iterator[_ShardTask]:
         # One shard's structures are read when its task is made, so the source
         # is never held in memory whole.
+        head = None
         for shard, start in zip(draft["shards"], starts, strict=True):
+            configurations = [
+                configs[index] for index in range(start, start + shard.n_structures)
+            ]
+            for local, configuration in enumerate(configurations):
+                head = configuration.head if head is None else head
+                if configuration.head != head:
+                    raise ValueError(
+                        f"structure {start + local}: its head is "
+                        f"{configuration.head!r} where the earlier structures' is "
+                        f"{head!r}. A dataset stores no head, so one holds one "
+                        f"head's structures: write each head to its own directory."
+                    )
             yield _ShardTask(
                 path=directory / shard.name,
                 start=start,
-                configurations=[
-                    configs[index] for index in range(start, start + shard.n_structures)
-                ],
+                configurations=configurations,
                 property_names=property_names,
                 neighbor_cutoff=neighbor_cutoff,
                 neighbor_list=neighbor_list,

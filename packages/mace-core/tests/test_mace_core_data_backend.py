@@ -168,3 +168,31 @@ def test_it_is_not_a_format():
     assert not InMemoryBackend.sniff("train.xyz")
     with pytest.raises(DataBackendError, match=r"InMemoryBackend\.load"):
         InMemoryBackend.open("train.xyz", key_spec=KeySpecification.from_defaults())
+
+
+def _raise_in_worker(index: int) -> None:
+    raise DataBackendError("data.h5", index, "bad row")
+
+
+def test_the_error_crosses_a_process_boundary_whole():
+    """A pool pickles a worker's exception back to the parent; every pickle
+    round trip keeps the source, the index and the message."""
+    import multiprocessing
+    import pickle
+
+    with (
+        multiprocessing.get_context("spawn").Pool(1) as pool,
+        pytest.raises(DataBackendError) as error,
+    ):
+        pool.apply(_raise_in_worker, (7,))
+    raised = error.value
+    assert (raised.source, raised.index, raised.reason) == ("data.h5", 7, "bad row")
+    twice = pickle.loads(pickle.dumps(pickle.loads(pickle.dumps(raised))))
+    assert str(twice) == str(raised) == "structure 7 of 'data.h5': bad row"
+
+
+def test_the_error_built_from_a_message_alone_reads_as_it():
+    """How a loader re-raises a worker's exception: the class, called with the
+    formatted traceback."""
+    message = "Caught DataBackendError in DataLoader worker process 0.\nOriginal"
+    assert str(DataBackendError(message)) == message

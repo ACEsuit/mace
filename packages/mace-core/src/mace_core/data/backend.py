@@ -48,13 +48,24 @@ class DataBackendError(ValueError):
         index: The structure that failed, or ``None`` when the source as a
             whole did.
         reason: What went wrong and, where there is one, the fix.
+
+    It pickles with its three fields, so it reaches another process whole.
+    Built from a message alone, as a loader re-raises a worker's exception, it
+    reads as that message.
     """
 
     def __init__(self, source: str, index: int | None = None, reason: str = "") -> None:
         self.source = source
         self.index = index
+        self.reason = reason
+        if index is None and not reason:
+            super().__init__(source)
+            return
         where = f"{source!r}" if index is None else f"structure {index} of {source!r}"
         super().__init__(f"{where}: {reason}" if reason else where)
+
+    def __reduce__(self) -> tuple[type[DataBackendError], tuple[str, int | None, str]]:
+        return type(self), (self.source, self.index, self.reason)
 
 
 @runtime_checkable
