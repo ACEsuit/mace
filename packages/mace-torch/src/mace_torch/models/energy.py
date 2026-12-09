@@ -2,8 +2,8 @@
 
 Everything between the per-layer site energies and the energy of a structure,
 none of which the backbone sees. The frozen tree runs it inside the forward of
-each energy model class; the classes differ in where the pair repulsion is
-added and in the dtype of the per-atom energies, and both become arguments
+each energy model class; the classes differ in whether the pair repulsion is
+scaled and in the dtype of the per-atom energies, and both become arguments
 here.
 
 The head is handed its dtypes, which
@@ -65,10 +65,12 @@ class EnergyOutputHead(nn.Module):
         atomic_numbers: The element embedding's table, ascending with each
             element once. Its order is the order of the E0 table's columns,
             which an atom's element index reads.
-        zbl_in_scale_shift: Where the pair repulsion is added. ``True`` puts it
-            inside the scaled interaction energy, so it is scaled and shifted
-            with it; ``False`` adds it afterwards, unscaled. A trained model
-            fixes one of the two.
+        zbl_in_scale_shift: Whether the pair repulsion is multiplied by the
+            head's scale before it is added. The repulsion is already in eV,
+            so ``False``, unscaled, is the physical choice. ``True``
+            reproduces models trained by the frozen tree's
+            ``ScaleShiftMACE`` and ``PolarMACE``, which scale it. A trained
+            model fixes one of the two.
         dtypes: The model's dtypes on the device it is built for. The scale
             and shift are held at ``compute``, the table at
             ``isolated_atom_energies``, and the per-atom energies are added up
@@ -173,14 +175,12 @@ class EnergyOutputHead(nn.Module):
                 "node_energy_layers is empty; the head needs the site energies "
                 "of at least one layer."
             )
-        contributions = list(node_energy_layers)
-        if pair_node_energy is not None and self.zbl_in_scale_shift:
-            contributions.insert(0, pair_node_energy)
-        node_interaction = torch.stack(contributions).sum(0)
-        node_interaction = (
-            self.scale[node_head] * node_interaction + self.shift[node_head]
-        )
-        if pair_node_energy is not None and not self.zbl_in_scale_shift:
+        scale = self.scale[node_head]
+        node_interaction = torch.stack(list(node_energy_layers)).sum(0)
+        node_interaction = scale * node_interaction + self.shift[node_head]
+        if pair_node_energy is not None:
+            if self.zbl_in_scale_shift:
+                pair_node_energy = scale * pair_node_energy
             node_interaction = node_interaction + pair_node_energy
 
         node_e0 = self.e0_table[node_head, element_index].to(node_interaction.dtype)

@@ -169,10 +169,10 @@ def test_a_head_handed_no_float64_runs_without_it(dtype):
 
 
 @pytest.mark.parametrize("zbl_in_scale_shift", [True, False])
-def test_the_pair_repulsion_is_scaled_only_inside_the_scale_shift(
+def test_the_pair_repulsion_is_scaled_only_when_the_flag_says(
     dtype, zbl_in_scale_shift
 ):
-    """Inside, the pair term is scaled with the site energies; outside, it is
+    """Scaled, the pair term is multiplied by its head's scale; unscaled, it is
     added as it is. The two differ by ``(scale - 1) P`` per atom."""
     head = _head(dtype, zbl_in_scale_shift=zbl_in_scale_shift)
     layers, element_index, node_head, batch = _batch(dtype)
