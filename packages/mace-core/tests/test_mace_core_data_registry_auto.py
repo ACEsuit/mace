@@ -17,9 +17,7 @@ from mace_core.data.backends.lmdb import ASEDBBackend
 from mace_core.data.backends.xyz import XYZBackend
 from mace_core_shard_fixtures import (
     KEY_SPEC,
-    lmdb_atoms,
-    lmdb_row,
-    write_lmdb,
+    write_lmdb_atoms,
     write_lmdb_source,
     write_prepared,
 )
@@ -35,7 +33,7 @@ def _xyz(tmp_path) -> str:
 
 def _lmdb_file(tmp_path) -> str:
     path = tmp_path / "corpus.aselmdb"
-    write_lmdb(path, [lmdb_row(atoms) for atoms in lmdb_atoms(2, 1)])
+    write_lmdb_atoms(path, 2, 1)
     return str(path)
 
 
@@ -65,7 +63,7 @@ def test_a_single_v2_shard_is_claimed_by_no_backend(tmp_path):
 
 def test_a_directory_two_formats_claim_is_an_error_naming_both(tmp_path):
     directory = write_prepared(tmp_path)
-    write_lmdb(directory / "corpus.aselmdb", [lmdb_row(a) for a in lmdb_atoms(1, 1)])
+    write_lmdb_atoms(directory / "corpus.aselmdb", 1, 1)
     with pytest.raises(DataBackendNotAvailableError, match=r"hdf5.*lmdb"):
         open_dataset(directory, key_spec=KEY_SPEC)
 

@@ -9,7 +9,9 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +33,7 @@ from mace_core.data_spec import (
     ReadOptions,
     read_manifest,
 )
+from mace_core.data_spec.shard_format import _narrowest_signed
 from mace_core.data_spec.shard_writer import ShardWriterConfig, write_shards
 from mace_core.neighbors import DEFAULT_NEIGHBOR_BACKEND, NeighborListConfig
 from mace_core_shard_fixtures import (
@@ -256,33 +259,64 @@ def test_the_writer_does_not_overwrite_a_dataset(tmp_path):
 # Reading the manifest: the version comes first, then the schema.
 
 
-def _rewrite(directory: Path, **changes) -> None:
+def _edit_manifest(directory: Path, edit: Callable[[dict], object]) -> None:
+    """Rewrite the manifest of ``directory`` with ``edit`` applied to it."""
     manifest = _manifest(directory)
-    manifest.update(changes)
+    edit(manifest)
     (directory / MANIFEST_NAME).write_text(json.dumps(manifest))
 
 
-@pytest.mark.parametrize("version", ["1.1", "2.0", "0.9", "1", 1])
-def test_a_manifest_of_another_version_is_refused_with_a_way_out(tmp_path, version):
+def _rewrite(directory: Path, **changes) -> None:
+    _edit_manifest(directory, lambda manifest: manifest.update(changes))
+
+
+@pytest.mark.parametrize(
+    ("version", "way_out"),
+    [
+        ("1.1", "Upgrade mace-core to a release that reads schema_version 1.1"),
+        ("2.0", "Upgrade mace-core to a release that reads schema_version 2.0"),
+        ("0.9", "prepare the dataset again"),
+        ("1", "not a '<major>.<minor>' string"),
+        (1, "not a '<major>.<minor>' string"),
+    ],
+)
+def test_a_manifest_of_another_version_is_refused_with_a_way_out(
+    tmp_path, version, way_out
+):
     directory = write_prepared(tmp_path)
     _rewrite(directory, schema_version=version)
-    with pytest.raises(DataBackendError, match="schema_version"):
+    with pytest.raises(DataBackendError, match=re.escape(way_out)):
         read_manifest(directory)
 
 
 def test_a_newer_minor_is_refused_for_its_version_not_its_new_fields(tmp_path):
     directory = write_prepared(tmp_path)
     _rewrite(directory, schema_version="1.1", a_field_from_the_future=True)
-    with pytest.raises(DataBackendError, match="Prepare the dataset again"):
+    with pytest.raises(DataBackendError, match="Upgrade mace-core"):
         read_manifest(directory)
 
 
 def test_a_manifest_without_a_version_is_refused(tmp_path):
     directory = write_prepared(tmp_path)
-    manifest = _manifest(directory)
-    del manifest["schema_version"]
-    (directory / MANIFEST_NAME).write_text(json.dumps(manifest))
+    _edit_manifest(directory, lambda manifest: manifest.pop("schema_version"))
     with pytest.raises(DataBackendError, match="no schema_version"):
+        read_manifest(directory)
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        lambda manifest: manifest["shards"][0],
+        lambda manifest: manifest["statistics"],
+        lambda manifest: manifest["read_options"],
+        lambda manifest: manifest["key_spec"],
+    ],
+    ids=["shard entry", "statistics", "read_options", "key_spec"],
+)
+def test_an_unknown_field_in_a_nested_section_is_refused(tmp_path, section):
+    directory = write_prepared(tmp_path)
+    _edit_manifest(directory, lambda manifest: section(manifest).update(unknown=1))
+    with pytest.raises(DataBackendError, match="unknown"):
         read_manifest(directory)
 
 
@@ -305,9 +339,9 @@ def test_a_manifest_that_breaks_the_schema_is_refused(tmp_path, changes, message
 
 def test_a_manifest_naming_a_shard_outside_the_directory_is_refused(tmp_path):
     directory = write_prepared(tmp_path)
-    manifest = _manifest(directory)
-    manifest["shards"][0]["name"] = "../elsewhere.h5"
-    (directory / MANIFEST_NAME).write_text(json.dumps(manifest))
+    _edit_manifest(
+        directory, lambda manifest: manifest["shards"][0].update(name="../elsewhere.h5")
+    )
     with pytest.raises(DataBackendError, match="not a file name"):
         read_manifest(directory)
 
@@ -398,9 +432,9 @@ def test_a_shard_holding_another_count_than_the_manifest_raises(tmp_path):
 
 
 def _rewrite_shard_count(directory: Path, shard: int, count: int) -> None:
-    manifest = _manifest(directory)
-    manifest["shards"][shard]["n_structures"] = count
-    (directory / MANIFEST_NAME).write_text(json.dumps(manifest))
+    _edit_manifest(
+        directory, lambda manifest: manifest["shards"][shard].update(n_structures=count)
+    )
 
 
 def test_a_shard_of_another_schema_version_raises(tmp_path):
@@ -663,26 +697,27 @@ def test_an_integer_cutoff_is_a_length(tmp_path):
         neighbor_list=NeighborListConfig(),
     )
     assert manifest.cutoff == 3.0
-    record = _manifest(directory)
-    record["cutoff"] = 3
-    (directory / MANIFEST_NAME).write_text(json.dumps(record))
+    _rewrite(directory, cutoff=3)
     assert read_manifest(directory).cutoff == 3.0
 
 
 def test_a_manifest_counting_more_labels_than_structures_is_refused(tmp_path):
     directory = write_prepared(tmp_path)
-    manifest = _manifest(directory)
-    manifest["label_counts"]["energy"] = 6
-    (directory / MANIFEST_NAME).write_text(json.dumps(manifest))
+    _edit_manifest(
+        directory, lambda manifest: manifest["label_counts"].update(energy=6)
+    )
     with pytest.raises(DataBackendError, match="exceed the 5 structures"):
         read_manifest(directory)
 
 
 def test_a_manifest_listing_a_shard_twice_is_refused(tmp_path):
     directory = write_prepared(tmp_path)
-    manifest = _manifest(directory)
-    manifest["shards"][1]["name"] = manifest["shards"][0]["name"]
-    (directory / MANIFEST_NAME).write_text(json.dumps(manifest))
+    _edit_manifest(
+        directory,
+        lambda manifest: manifest["shards"][1].update(
+            name=manifest["shards"][0]["name"]
+        ),
+    )
     with pytest.raises(DataBackendError, match="listed more than once"):
         read_manifest(directory)
 
@@ -791,3 +826,19 @@ def test_a_property_column_this_reader_cannot_read_is_refused(
     backend = HDF5Backend.open(str(directory), key_spec=KEY_SPEC)
     with pytest.raises(DataBackendError, match=message):
         backend[0]
+
+
+@pytest.mark.parametrize(
+    ("values", "dtype"),
+    [
+        ([], np.int8),
+        ([-128, 127], np.int8),
+        ([128], np.int16),
+        ([-129], np.int16),
+        ([-32768, 32767], np.int16),
+        ([32768], np.int32),
+        ([-(2**31) - 1], np.int64),
+    ],
+)
+def test_integers_are_stored_in_the_narrowest_type_that_holds_them(values, dtype):
+    assert _narrowest_signed(np.array(values, dtype=np.int64)) is dtype

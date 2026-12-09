@@ -60,19 +60,30 @@ class NeighborList:
     @classmethod
     def from_edges(
         cls,
-        edge_index: np.ndarray,
-        unit_shifts: np.ndarray,
+        edge_index: Any,
+        unit_shifts: Any,
         *,
+        n_atoms: int,
         pbc: tuple[bool, bool, bool],
         cell: Any,
         cutoff: float,
+        origin: str = "the neighbour list",
     ) -> NeighborList:
-        """The list of checked int64 ``edge_index`` and ``unit_shifts``.
+        """The list of ``edge_index`` and ``unit_shifts`` for a structure of
+        ``n_atoms`` atoms, whoever produced them: a search, or a list stored
+        with the data.
 
-        ``shifts`` are computed in the cell the graph carries, and every array
-        is made read-only, whoever produced the edges: a search, or a list
-        stored with the data.
+        The arrays are checked by :func:`checked_edges` and copied as int64,
+        so the caller's own arrays stay as they were. ``shifts`` are computed
+        in the cell the graph carries, and every array of the list is
+        read-only.
+
+        Raises:
+            ValueError: naming ``origin``, as :func:`checked_edges` does.
         """
+        edge_index, unit_shifts = checked_edges(
+            edge_index, unit_shifts, n_atoms, pbc, origin=origin
+        )
         shifts = np.dot(unit_shifts, graph_cell(pbc, cell))
         for array in (edge_index, unit_shifts, shifts):
             array.setflags(write=False)
@@ -120,9 +131,11 @@ def get_neighborhood(
     return NeighborList.from_edges(
         edge_index[:, ~true_self_edge],
         unit_shifts[~true_self_edge],
+        n_atoms=len(positions),
         pbc=geometry.pbc,
         cell=cell,
         cutoff=cutoff,
+        origin="the neighbour backend",
     )
 
 
@@ -183,4 +196,5 @@ def checked_edges(
             f"{origin} gave an image along the aperiodic axes {aperiodic}. "
             f"Images exist only along periodic axes."
         )
+    # astype copies, so what is returned never aliases what was passed in.
     return edge_index.astype(np.int64), unit_shifts.astype(np.int64)

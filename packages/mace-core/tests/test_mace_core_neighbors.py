@@ -22,6 +22,7 @@ from mace_core.neighbors import (
     AllPairsBackend,
     DuplicateNeighborBackendError,
     NeighborBackendNotAvailableError,
+    NeighborList,
     NeighborListConfig,
     available_neighbor_backends,
     get_neighbor_backend,
@@ -244,6 +245,45 @@ def test_nothing_passed_in_is_modified(case):
     assert np.array_equal(positions, positions_before)
     if cell is not None:
         assert np.array_equal(cell, _physical(cell_before))
+
+
+def test_a_list_built_from_edges_leaves_the_callers_arrays_writable():
+    edge_index = np.array([[0, 1], [1, 0]])
+    unit_shifts = np.zeros((2, 3), dtype=np.int32)
+    neighbors = NeighborList.from_edges(
+        edge_index,
+        unit_shifts,
+        n_atoms=2,
+        pbc=(False, False, False),
+        cell=None,
+        cutoff=3.0,
+    )
+    assert edge_index.flags.writeable and unit_shifts.flags.writeable
+    assert not np.shares_memory(neighbors.edge_index, edge_index)
+    assert neighbors.unit_shifts.dtype == np.int64
+    assert not neighbors.edge_index.flags.writeable
+
+
+@pytest.mark.parametrize(
+    ("edge_index", "unit_shifts", "message"),
+    [
+        ([[0], [1]], [[0.5, 0.0, 0.0]], "Expected integers"),
+        ([[0], [2]], [[0, 0, 0]], "edge to atom 2"),
+        ([[0], [1]], [[1, 0, 0]], "aperiodic axes"),
+        ([[0, 1]], [[0, 0, 0]], r"Expected \[2, n_edges\]"),
+    ],
+)
+def test_a_list_built_from_edges_is_checked(edge_index, unit_shifts, message):
+    with pytest.raises(ValueError, match=f"the caller.*{message}"):
+        NeighborList.from_edges(
+            np.array(edge_index),
+            np.array(unit_shifts),
+            n_atoms=2,
+            pbc=(False, False, False),
+            cell=None,
+            cutoff=3.0,
+            origin="the caller",
+        )
 
 
 def test_the_returned_arrays_are_read_only_and_the_cutoff_is_recorded():

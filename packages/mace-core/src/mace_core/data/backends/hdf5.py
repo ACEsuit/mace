@@ -17,7 +17,7 @@ from itertools import accumulate
 from pathlib import Path
 from typing import TypeVar
 
-from mace_core.data.backend import REQUIRED_LABELS, DataBackendError
+from mace_core.data.backend import DataBackendError, required_labels
 from mace_core.data.backends.parts import (
     OPEN_PARTS,
     iterate_in_parts,
@@ -147,13 +147,13 @@ class HDF5Backend:
                 )
         property_names = key_spec.property_names()
         if require_labels:
-            labels = [name for name in REQUIRED_LABELS if name in property_names]
+            labels = required_labels(key_spec, str(directory))
             if not any(manifest.label_counts.get(name, 0) for name in labels):
                 raise DataBackendError(
                     str(directory),
                     reason=(
                         f"the manifest counts no structure labelled with any of "
-                        f"{labels}. Pass require_labels=False to open it "
+                        f"{list(labels)}. Pass require_labels=False to open it "
                         f"unlabelled."
                     ),
                 )
