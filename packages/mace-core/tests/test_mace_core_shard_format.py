@@ -340,22 +340,38 @@ def test_the_writer_stores_only_the_declared_properties(tmp_path):
         key_spec=KeySpecification.from_defaults(),
     )
     with h5py.File(directory / "shard_0.h5") as shard:
-        properties = shard["configs/0/properties"]
-        assert "label" not in properties
-        assert "label" not in set(properties.attrs["absent"])
+        assert "label" not in shard["properties"]
+        assert "label" not in set(shard.attrs["absent_properties"])
 
 
 def test_a_recorded_property_neither_stored_nor_absent_raises(tmp_path):
     directory = write_prepared(tmp_path)
     with h5py.File(directory / "train_0.h5", "a") as shard:
-        properties = shard["configs/1/properties"]
-        properties.attrs["absent"] = [
-            n for n in properties.attrs["absent"] if n != "stress"
-        ]
+        del shard["properties/stress"]
     backend = HDF5Backend.open(str(directory), key_spec=KEY_SPEC)
-    with pytest.raises(DataBackendError, match="'stress' is neither stored") as error:
+    with pytest.raises(
+        DataBackendError, match=r"\['stress'\] are neither stored"
+    ) as error:
         backend[1]
     assert error.value.index == 1
+
+
+@pytest.mark.parametrize("change", ["drop-last", "unordered"])
+def test_atom_offsets_that_do_not_partition_the_atoms_are_refused(tmp_path, change):
+    """Offsets slice positions and atomic numbers alike, so a wrong one would
+    read a consistent but wrong structure; the shard is refused on opening."""
+    directory = write_prepared(tmp_path)
+    with h5py.File(directory / "train_0.h5", "a") as shard:
+        offsets = shard["atom_offsets"][()]
+        if change == "drop-last":
+            offsets[-1] -= 1
+        else:
+            offsets[1], offsets[2] = offsets[2], offsets[1]
+        del shard["atom_offsets"]
+        shard["atom_offsets"] = offsets
+    backend = HDF5Backend.open(str(directory), key_spec=KEY_SPEC)
+    with pytest.raises(DataBackendError, match="atom_offsets does not partition"):
+        backend[0]
 
 
 def test_a_shard_holding_another_count_than_the_manifest_raises(tmp_path):
@@ -664,3 +680,109 @@ def test_a_manifest_listing_a_shard_twice_is_refused(tmp_path):
     (directory / MANIFEST_NAME).write_text(json.dumps(manifest))
     with pytest.raises(DataBackendError, match="listed more than once"):
         read_manifest(directory)
+
+
+def _round_trip(tmp_path: Path, values: list[Any], name: str = "label") -> list[Any]:
+    """``values`` written as property ``name`` of the fixture structures and
+    read back, in order."""
+    items = configurations(len(values))
+    for item, value in zip(items, values, strict=True):
+        item.properties[name] = value
+        item.property_weights[name] = 0.0 if value is None else 1.0
+    write_shards(items, tmp_path / "out", shard_size=len(values), key_spec=KEY_SPEC)
+    backend = HDF5Backend.open(str(tmp_path / "out"), key_spec=KEY_SPEC)
+    return [backend[index].properties[name] for index in range(len(values))]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        # One shape for every value.
+        [np.arange(3.0), None, np.ones(3), np.zeros(3), np.full(3, 2.0)],
+        # A different shape in each structure, a scalar among them.
+        [np.arange(3.0), np.ones((2, 2)), None, 4.5, np.zeros(0)],
+        # Text and numbers in one property.
+        ["a", 1.5, None, np.ones(2), ""],
+    ],
+    ids=["fixed", "ragged", "mixed-kinds"],
+)
+def test_a_property_of_any_shape_and_kind_round_trips(tmp_path, values):
+    read = _round_trip(tmp_path, values)
+    for written, back in zip(values, read, strict=True):
+        if written is None:
+            assert back is None
+        elif isinstance(written, str):
+            assert back == written and isinstance(back, str)
+        elif isinstance(written, float):
+            assert back == written and isinstance(back, float)
+        else:
+            assert isinstance(back, np.ndarray)
+            assert back.shape == written.shape
+            np.testing.assert_array_equal(back, written)
+
+
+def test_a_property_s_numbers_share_the_common_dtype_of_the_shard(tmp_path):
+    """The recorded cost of one column per property: an integer comes back as
+    the float another structure's value makes the column."""
+    read = _round_trip(tmp_path, [1, 2.5, None, np.int64(3), 0.0])
+    assert read == [1.0, 2.5, None, 3.0, 0.0]
+    assert all(isinstance(value, float) for value in read if value is not None)
+
+
+def test_per_atom_values_follow_each_structure_s_atom_count(tmp_path):
+    """The fixture's structures hold 2, 3 and 4 atoms, so forces are laid out
+    per atom."""
+    write_shards(configurations(), tmp_path / "out", shard_size=5, key_spec=KEY_SPEC)
+    with h5py.File(tmp_path / "out" / "shard_0.h5") as shard:
+        assert shard["properties/forces"].attrs["layout"] == "per_atom"
+        assert shard["properties/energy"].attrs["layout"] == "fixed"
+    backend = HDF5Backend.open(str(tmp_path / "out"), key_spec=KEY_SPEC)
+    for written, back in zip(configurations(), backend.iter_range(), strict=True):
+        np.testing.assert_array_equal(
+            back.properties["forces"], written.properties["forces"]
+        )
+
+
+def test_a_shard_holds_as_many_hdf5_objects_whatever_its_length(tmp_path):
+    """One column per field, never one group per structure: a long shard
+    costs libhdf5 no more metadata than a short one."""
+
+    def objects(count: int) -> int:
+        directory = tmp_path / str(count)
+        write_shards(
+            configurations(count), directory, shard_size=count, key_spec=KEY_SPEC
+        )
+        seen: list[str] = []
+        with h5py.File(directory / "shard_0.h5") as shard:
+            shard.visit(seen.append)
+        return len(seen)
+
+    assert objects(5) == objects(50)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("kind", "this reader knows"),
+        ("layout", "this reader knows"),
+        ("values", "holds numbers and has no values"),
+    ],
+)
+def test_a_property_column_this_reader_cannot_read_is_refused(
+    tmp_path, change, message
+):
+    directory = write_prepared(tmp_path)
+    with h5py.File(directory / "train_0.h5", "a") as shard:
+        energy = shard["properties/energy"]
+        if change == "kind":
+            kinds = energy["kind"][()]
+            kinds[0] = 7
+            del energy["kind"]
+            energy["kind"] = kinds
+        elif change == "layout":
+            energy.attrs["layout"] = "sparse"
+        else:
+            del energy["values"]
+    backend = HDF5Backend.open(str(directory), key_spec=KEY_SPEC)
+    with pytest.raises(DataBackendError, match=message):
+        backend[0]

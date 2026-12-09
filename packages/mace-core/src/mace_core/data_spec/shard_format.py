@@ -14,31 +14,49 @@ A dataset is a directory::
     <prefix>_1.h5
     ...
 
-and one shard is::
+and one shard is a set of columns, each holding one field of every structure
+in it, so a shard is a few dozen HDF5 objects whatever its length::
 
-    /                       attrs: format, schema_version, and
-                            neighbor_cutoff when lists are stored
-    configs/{i}             one group per structure, i counting from 0 within
-                            the shard; attrs: weight, config_type, absent
-        atomic_numbers      int64 [n_atoms]
-        positions           float64 [n_atoms, 3], Angstrom
-        cell                float64 [3, 3], Angstrom; listed in absent if none
-        pbc                 bool [3]; listed in absent if none
-        properties/{name}   one dataset per labelled property, keyed by
-                            convention name; attrs: kind. The group's absent
-                            attr lists the declared properties without a value
-        property_weights    group whose attrs hold one float per property
-        neighbors/          only in a shard written with a neighbour cutoff
-            edge_index      int32 [2, n_edges]
-            unit_shifts     the narrowest signed integer type [n_edges, 3]
+    /                       attrs: format, schema_version, absent_properties,
+                            and neighbor_cutoff when lists are stored
+    structures              compound [n]: weight, config_type (an index into
+                            config_types), has_cell, has_pbc, pbc [3],
+                            cell [3, 3] in Angstrom
+    config_types            text [n_types], the distinct config types
+    atom_offsets            int64 [n + 1]; structure i is atoms
+                            atom_offsets[i] to atom_offsets[i + 1]
+    atomic_numbers          the narrowest signed integer type [n_atoms_total]
+    positions               float64 [n_atoms_total, 3], Angstrom
+    properties/{name}       one group per declared property some structure
+                            of the shard holds, keyed by convention name
+        kind                uint8 [n]: 0 absent, 1 array, 2 scalar, 3 text
+        weight              float64 [n], 0 where absent
+        values              the numbers, laid out as the attr layout says:
+                            "fixed" [n, *shape] when every value has one
+                            shape, "per_atom" [n_atoms_total, *shape] when
+                            each has one row per atom, and otherwise "ragged",
+                            flat with offsets [n + 1], ndim [n] and
+                            shapes [n, max_ndim]
+        text                text [n], "" where the value is not text
+    neighbors/              only in a shard written with a neighbour cutoff
+        edge_offsets        int64 [n + 1]
+        edge_index          int32 [2, n_edges_total], indices within the
+                            structure
+        unit_shifts         the narrowest signed integer type [n_edges_total, 3]
 
-**Absence is recorded, not spelled.** A value that is missing is named in an
-``absent`` attribute and has no dataset, so no string stands for it and a
-``config_type`` of ``"None"`` stays a string.
+A shard is read through :class:`Shard`, which holds the offsets and the kind
+columns in memory and reads one structure's rows of the rest.
 
-**Every property dataset says what it holds.** Its ``kind`` attribute is
-``array``, ``scalar`` or ``text``, so an energy comes back a float, a stress
-an array and a label a string, whatever HDF5 would hand back otherwise.
+**Absence is recorded, not spelled.** A missing value has kind 0, a missing
+cell or pbc a false ``has_cell`` or ``has_pbc``, and a declared property no
+structure of the shard holds is named in ``absent_properties``. No string
+stands for absence, so a ``config_type`` of ``"None"`` stays a string.
+
+**Every property value says what it holds.** Its kind is ``array``,
+``scalar`` or ``text``, so an energy comes back a float, a stress an array
+and a label a string. A property's numbers share one dtype per shard, the
+common numpy type of the values written, so an integer label in a shard that
+also holds a float one comes back a float.
 
 **The head is not stored.** Which head a dataset trains is chosen when it is
 opened, as for an XYZ file, so one set of shards serves any head.
@@ -101,12 +119,11 @@ __all__ = [
     "SHARD_FORMAT",
     "DatasetManifest",
     "ReadOptions",
+    "Shard",
     "ShardEntry",
     "ShardNeighbors",
     "open_shard",
-    "read_configuration",
     "read_manifest",
-    "read_neighbors",
     "write_shards",
 ]
 
@@ -123,8 +140,6 @@ SCHEMA_VERSION: Final = "1.0"
 #: A shard's root ``format`` attribute, so a shard is recognisable without its
 #: manifest.
 SHARD_FORMAT: Final = "mace-v2-shard"
-
-_KINDS: Final = ("array", "scalar", "text")
 
 #: A length in Angstrom: positive and finite. Strict takes an int or a float
 #: and refuses a bool or a numeric string.
@@ -345,57 +360,54 @@ def read_manifest(directory: str | os.PathLike[str]) -> DatasetManifest:
         raise DataBackendError(source, reason=str(failure)) from failure
 
 
+#: The kind codes of a property column.
+_ABSENT: Final = 0
+_KIND_CODES: Final = {"array": 1, "scalar": 2, "text": 3}
+_KIND_NAMES: Final = {code: name for name, code in _KIND_CODES.items()}
+
+#: One row of the ``structures`` column.
+_STRUCTURE_DTYPE: Final = np.dtype(
+    [
+        ("weight", np.float64),
+        ("config_type", np.int32),
+        ("has_cell", np.bool_),
+        ("has_pbc", np.bool_),
+        ("pbc", np.bool_, (3,)),
+        ("cell", np.float64, (3, 3)),
+    ]
+)
+
+
 def _property_kind(name: str, value: Any) -> str:
     if isinstance(value, str):
         return "text"
     if isinstance(value, numbers.Number | np.generic):
         return "scalar"
-    if np.asarray(value).dtype.kind not in "biufc":
+    return "array"
+
+
+def _stored_value(name: str, value: Any) -> tuple[str, Any]:
+    """``(kind, value)`` as a column stores it: text as ``str``, numbers as an
+    array of a numeric dtype.
+
+    Raises:
+        ValueError: for a value that is neither text nor numbers, such as
+            an integer too large for any numpy type.
+    """
+    kind = _property_kind(name, value)
+    if kind == "text":
+        return kind, str(value)
+    array = np.asarray(value)
+    if array.dtype.kind not in "biufc":
         raise ValueError(
             f"property {name!r} holds {type(value).__name__} values of dtype "
-            f"{np.asarray(value).dtype}; a shard stores numbers, arrays of "
-            f"numbers and text."
+            f"{array.dtype}; a shard stores numbers, arrays of numbers and text."
         )
-    return "array"
+    return kind, array
 
 
 def _string_list(values: Sequence[str]) -> np.ndarray:
     return np.array(list(values), dtype=h5py.string_dtype())
-
-
-def _write_configuration(
-    group: h5py.Group, configuration: Configuration, property_names: Sequence[str]
-) -> None:
-    group["atomic_numbers"] = np.asarray(configuration.atomic_numbers, dtype=np.int64)
-    group["positions"] = np.asarray(configuration.positions, dtype=np.float64)
-    absent = []
-    if configuration.cell is None:
-        absent.append("cell")
-    else:
-        group["cell"] = np.asarray(configuration.cell, dtype=np.float64)
-    if configuration.pbc is None:
-        absent.append("pbc")
-    else:
-        group["pbc"] = np.asarray(configuration.pbc, dtype=bool)
-    group.attrs["absent"] = _string_list(absent)
-    group.attrs["weight"] = float(configuration.weight)
-    group.attrs["config_type"] = str(configuration.config_type)
-
-    properties = group.create_group("properties")
-    weights = group.create_group("property_weights")
-    absent_properties = []
-    for name in property_names:
-        value = configuration.properties[name]
-        if value is None:
-            absent_properties.append(name)
-            continue
-        kind = _property_kind(name, value)
-        data = {"array": np.asarray, "text": str}.get(kind, lambda same: same)(value)
-        properties.create_dataset(name, data=data).attrs["kind"] = kind
-        # A label without a weight in the structure weighs 1, as a parse
-        # gives it one when the file names none.
-        weights.attrs[name] = float(configuration.property_weights.get(name, 1.0))
-    properties.attrs["absent"] = _string_list(absent_properties)
 
 
 def _narrowest_signed(values: np.ndarray) -> type[np.signedinteger]:
@@ -410,166 +422,379 @@ def _narrowest_signed(values: np.ndarray) -> type[np.signedinteger]:
     return np.int64
 
 
-def _write_neighbors(group: h5py.Group, neighbors: NeighborList) -> None:
-    stored = group.create_group("neighbors")
-    stored["edge_index"] = neighbors.edge_index.astype(np.int32)
-    stored["unit_shifts"] = neighbors.unit_shifts.astype(
-        _narrowest_signed(neighbors.unit_shifts)
+def _offsets(counts: Sequence[int]) -> np.ndarray:
+    return np.concatenate([[0], np.cumsum(counts, dtype=np.int64)]).astype(np.int64)
+
+
+def _write_property(
+    group: h5py.Group,
+    entries: Sequence[tuple[str, Any] | None],
+    weights: np.ndarray,
+    atom_offsets: np.ndarray,
+) -> None:
+    """One property's column: its kinds, weights, numbers and text."""
+    group["kind"] = np.array(
+        [_ABSENT if entry is None else _KIND_CODES[entry[0]] for entry in entries],
+        dtype=np.uint8,
     )
+    group["weight"] = weights
+    numeric = {
+        index: entry[1]
+        for index, entry in enumerate(entries)
+        if entry is not None and entry[0] != "text"
+    }
+    if numeric:
+        dtype = np.result_type(*(value.dtype for value in numeric.values()))
+        shapes = {value.shape for value in numeric.values()}
+        n_atoms = np.diff(atom_offsets)
+        if len(shapes) == 1:
+            (shape,) = shapes
+            column = np.zeros((len(entries), *shape), dtype)
+            for index, value in numeric.items():
+                column[index] = value
+            group.attrs["layout"] = "fixed"
+        elif len({value.shape[1:] for value in numeric.values()}) == 1 and all(
+            value.ndim >= 1 and value.shape[0] == n_atoms[index]
+            for index, value in numeric.items()
+        ):
+            trailing = next(iter(numeric.values())).shape[1:]
+            column = np.zeros((int(atom_offsets[-1]), *trailing), dtype)
+            for index, value in numeric.items():
+                column[atom_offsets[index] : atom_offsets[index + 1]] = value
+            group.attrs["layout"] = "per_atom"
+        else:
+            sizes = [
+                numeric[index].size if index in numeric else 0
+                for index in range(len(entries))
+            ]
+            max_ndim = max(value.ndim for value in numeric.values())
+            shape_rows = np.zeros((len(entries), max(max_ndim, 1)), np.int64)
+            ndim = np.zeros(len(entries), np.uint8)
+            for index, value in numeric.items():
+                ndim[index] = value.ndim
+                shape_rows[index, : value.ndim] = value.shape
+            column = np.zeros(sum(sizes), dtype)
+            starts = _offsets(sizes)
+            for index, value in numeric.items():
+                column[starts[index] : starts[index + 1]] = value.ravel()
+            group["offsets"] = starts
+            group["ndim"] = ndim
+            group["shapes"] = shape_rows
+            group.attrs["layout"] = "ragged"
+        group["values"] = column
+    if any(entry is not None and entry[0] == "text" for entry in entries):
+        group["text"] = _string_list(
+            [
+                entry[1] if entry is not None and entry[0] == "text" else ""
+                for entry in entries
+            ]
+        )
+
+
+def _write_neighbors(group: h5py.Group, lists: Sequence[NeighborList]) -> None:
+    group["edge_offsets"] = _offsets([nl.edge_index.shape[1] for nl in lists])
+    group["edge_index"] = np.concatenate(
+        [nl.edge_index for nl in lists], axis=1
+    ).astype(np.int32)
+    unit_shifts = np.concatenate([nl.unit_shifts for nl in lists]).reshape(-1, 3)
+    group["unit_shifts"] = unit_shifts.astype(_narrowest_signed(unit_shifts))
+
+
+def _require_offsets(name: str, offsets: np.ndarray, n: int, total: int) -> None:
+    if (
+        offsets.shape != (n + 1,)
+        or offsets[0] != 0
+        or offsets[-1] != total
+        or np.any(np.diff(offsets) < 0)
+    ):
+        raise ValueError(f"{name} does not partition {total} rows among {n} structures")
+
+
+@dataclass(frozen=True)
+class _Column:
+    """One property's column of an open shard: its kinds, read when the shard
+    is opened, and handles on the rest."""
+
+    kinds: np.ndarray
+    weight: h5py.Dataset
+    layout: str | None
+    values: h5py.Dataset | None
+    text: Any
+    offsets: h5py.Dataset | None
+    ndim: h5py.Dataset | None
+    shapes: h5py.Dataset | None
+
+    @classmethod
+    def of(cls, name: str, group: h5py.Group) -> _Column:
+        layout = group.attrs.get("layout")
+        if layout is not None and layout not in ("fixed", "per_atom", "ragged"):
+            raise ValueError(
+                f"property {name!r} has layout {layout!r}; this reader knows "
+                f"fixed, per_atom and ragged."
+            )
+        kinds = group["kind"][()]
+        unknown = sorted(set(np.unique(kinds).tolist()) - {_ABSENT, *_KIND_NAMES})
+        if unknown:
+            raise ValueError(
+                f"property {name!r} is stored as kinds {unknown}; this reader "
+                f"knows {_KIND_NAMES}."
+            )
+        return cls(
+            kinds=kinds,
+            weight=group["weight"],
+            layout=None if layout is None else str(layout),
+            values=group.get("values"),
+            text=group["text"].asstr() if "text" in group else None,
+            offsets=group.get("offsets"),
+            ndim=group.get("ndim"),
+            shapes=group.get("shapes"),
+        )
+
+
+class Shard:
+    """An open v2 shard, read one structure at a time.
+
+    Holds the file and, read once when it is opened, the offsets and the kind
+    columns: a few bytes per structure. Every other field is read as the rows
+    of the one structure asked for.
+
+    Args:
+        handle: The shard file, open for reading. Closed by :meth:`close`.
+        n_structures: How many structures the manifest says it holds.
+        recorded_names: The names the dataset was written with, the
+            manifest's key specification. Each is stored or listed absent.
+        neighbor_cutoff: The cutoff the manifest says its lists were searched
+            at, or ``None`` when it says the shard stores none.
+
+    Raises:
+        KeyError: if a column the layout requires is missing.
+        ValueError: if it carries no v2 shard marker, a schema version this
+            code does not read, another number of structures than the
+            manifest's, offsets that do not partition their columns, lists
+            searched at another cutoff than the manifest's, or a recorded
+            property neither stored nor listed absent.
+    """
+
+    def __init__(
+        self,
+        handle: h5py.File,
+        *,
+        n_structures: int,
+        recorded_names: frozenset[str],
+        neighbor_cutoff: float | None,
+    ) -> None:
+        self._handle = handle
+        marker = handle.attrs.get("format")
+        if marker != SHARD_FORMAT or "structures" not in handle:
+            raise ValueError(
+                f"not a v2 shard: its format attribute is {marker!r}, not "
+                f"{SHARD_FORMAT!r}, or it has no structures column"
+            )
+        problem = _version_problem(handle.attrs.get("schema_version"))
+        if problem is not None:
+            raise ValueError(f"the shard's {problem}")
+        self._structures = handle["structures"]
+        held = self._structures.shape[0]
+        if held != n_structures:
+            raise ValueError(
+                f"it holds {held} structures and the manifest says {n_structures}"
+            )
+        self._atomic_numbers = handle["atomic_numbers"]
+        self._positions = handle["positions"]
+        self._atom_offsets = handle["atom_offsets"][()]
+        _require_offsets(
+            "atom_offsets", self._atom_offsets, held, self._atomic_numbers.shape[0]
+        )
+        if self._positions.shape != (self._atomic_numbers.shape[0], 3):
+            raise ValueError(
+                f"positions has shape {self._positions.shape} for "
+                f"{self._atomic_numbers.shape[0]} atoms"
+            )
+        self._config_types = list(handle["config_types"].asstr()[()])
+
+        properties = handle["properties"]
+        listed_absent = set(handle.attrs["absent_properties"])
+        missing = sorted(
+            name
+            for name in recorded_names
+            if name not in properties and name not in listed_absent
+        )
+        if missing:
+            raise ValueError(
+                f"properties {missing} are neither stored nor listed as absent"
+            )
+        self._columns = {
+            name: _Column.of(name, group) for name, group in properties.items()
+        }
+
+        # A list searched at a smaller cutoff lacks every pair between the two,
+        # so one labelled with the manifest's cutoff alone could be wrong.
+        searched = handle.attrs.get("neighbor_cutoff")
+        self._edge_offsets = None
+        if neighbor_cutoff is not None:
+            if searched != neighbor_cutoff:
+                raise ValueError(
+                    f"its neighbour lists were searched at {searched!r} A and the "
+                    f"manifest says {neighbor_cutoff} A"
+                )
+            neighbors = handle["neighbors"]
+            self._edge_index = neighbors["edge_index"]
+            self._unit_shifts = neighbors["unit_shifts"]
+            self._edge_offsets = neighbors["edge_offsets"][()]
+            _require_offsets(
+                "edge_offsets",
+                self._edge_offsets,
+                held,
+                neighbors["edge_index"].shape[-1],
+            )
+
+    def close(self) -> None:
+        """Close the file."""
+        self._handle.close()
+
+    def _property(self, name: str, local: int) -> tuple[Any, float]:
+        """``(value, weight)`` of ``name`` for structure ``local``."""
+        column = self._columns[name]
+        kind = column.kinds[local]
+        if kind == _ABSENT:
+            return None, 0.0
+        weight = float(column.weight[local])
+        if kind == _KIND_CODES["text"]:
+            if column.text is None:
+                raise ValueError(f"property {name!r} holds text and has no text column")
+            return column.text[local], weight
+        values = column.values
+        if values is None:
+            raise ValueError(f"property {name!r} holds numbers and has no values")
+        if column.layout == "fixed":
+            value = values[local]
+        elif column.layout == "per_atom":
+            value = values[self._atom_offsets[local] : self._atom_offsets[local + 1]]
+        else:
+            if column.offsets is None or column.ndim is None or column.shapes is None:
+                raise ValueError(
+                    f"property {name!r} is ragged and lacks its offsets, ndim or shapes"
+                )
+            start, stop = column.offsets[local : local + 2]
+            shape = column.shapes[local, : column.ndim[local]]
+            value = values[start:stop].reshape(shape)
+        if kind == _KIND_CODES["scalar"]:
+            return np.asarray(value).item(), weight
+        return np.asarray(value), weight
+
+    def configuration(
+        self,
+        local: int,
+        *,
+        property_names: Sequence[str],
+        head: str = DEFAULT_HEAD,
+    ) -> Configuration:
+        """Structure ``local`` of the shard, resolved against the declared names.
+
+        Args:
+            local: Its index within the shard.
+            property_names: The convention names the reader declares. A name
+                the shard holds no value for is ``None`` with weight ``0.0``,
+                as for a key missing from a file; a name it holds and the
+                reader does not declare is left out.
+            head: The head the structure trains.
+
+        Raises:
+            ValueError: if a property names a kind or a layout this version
+                does not know, or a value breaks a rule of
+                :class:`Configuration`.
+        """
+        properties: dict[str, Any] = {}
+        property_weights: dict[str, float] = {}
+        for name in property_names:
+            if name in self._columns:
+                properties[name], property_weights[name] = self._property(name, local)
+            else:
+                properties[name], property_weights[name] = None, 0.0
+        start, stop = self._atom_offsets[local], self._atom_offsets[local + 1]
+        row = self._structures[local]
+        return Configuration(
+            atomic_numbers=self._atomic_numbers[start:stop].astype(np.int64),
+            positions=self._positions[start:stop],
+            properties=properties,
+            property_weights=property_weights,
+            cell=np.array(row["cell"]) if row["has_cell"] else None,
+            pbc=periodicity(row["pbc"]) if row["has_pbc"] else None,
+            weight=float(row["weight"]),
+            config_type=self._config_types[int(row["config_type"])],
+            head=head,
+        )
+
+    def neighbors(self, local: int, cutoff: float) -> NeighborList | None:
+        """The neighbour list of structure ``local``, as a search returns it,
+        or ``None`` when the shard stores none.
+
+        The stored arrays are checked as a searched list is (shapes, integer
+        dtypes, indices inside the structure, no image along an aperiodic
+        axis) before they are widened to int64, and ``shifts`` are computed as
+        ``unit_shifts @ cell`` in float64 from the structure's parsed cell.
+
+        Args:
+            local: Its index within the shard.
+            cutoff: The cutoff the manifest records for the shard, in Angstrom.
+
+        Raises:
+            ValueError: if the stored list fails a check.
+        """
+        if self._edge_offsets is None:
+            return None
+        start, stop = self._edge_offsets[local], self._edge_offsets[local + 1]
+        row = self._structures[local]
+        pbc = periodicity(row["pbc"] if row["has_pbc"] else None)
+        edge_index, unit_shifts = checked_edges(
+            self._edge_index[:, start:stop],
+            self._unit_shifts[start:stop],
+            int(self._atom_offsets[local + 1] - self._atom_offsets[local]),
+            pbc,
+            origin="the stored neighbour list",
+        )
+        return NeighborList.from_edges(
+            edge_index,
+            unit_shifts,
+            pbc=pbc,
+            cell=np.array(row["cell"]) if row["has_cell"] else None,
+            cutoff=cutoff,
+        )
 
 
 def open_shard(
     path: str | os.PathLike[str],
     *,
     n_structures: int,
+    recorded_names: frozenset[str],
     neighbors: ShardNeighbors | None = None,
-) -> h5py.File:
+) -> Shard:
     """A shard opened read-only, checked against what the manifest says of it.
 
     Args:
         path: The shard file.
         n_structures: How many structures the manifest says it holds.
+        recorded_names: The property names of the manifest's key
+            specification.
         neighbors: How the manifest says its stored lists were searched, if it
             says they were.
 
     Raises:
         OSError: if it is not a readable HDF5 file.
-        ValueError: if it carries no v2 shard marker, a schema version this
-            code does not read, no ``configs`` group, another number of
-            structures than the manifest's, or lists searched at another
-            cutoff than the manifest's.
+        KeyError: if a column the layout requires is missing.
+        ValueError: as :class:`Shard`.
     """
     handle = h5py.File(path, "r")
     try:
-        marker = handle.attrs.get("format")
-        if marker != SHARD_FORMAT or "configs" not in handle:
-            raise ValueError(
-                f"not a v2 shard: its format attribute is {marker!r}, not "
-                f"{SHARD_FORMAT!r}, or it has no configs group"
-            )
-        problem = _version_problem(handle.attrs.get("schema_version"))
-        if problem is not None:
-            raise ValueError(f"the shard's {problem}")
-        held = len(handle["configs"])
-        if held != n_structures:
-            raise ValueError(
-                f"it holds {held} structures and the manifest says {n_structures}"
-            )
-        # A list searched at a smaller cutoff lacks every pair between the two,
-        # so one labelled with the manifest's cutoff alone could be wrong.
-        searched = handle.attrs.get("neighbor_cutoff")
-        if neighbors is not None and searched != neighbors.cutoff:
-            raise ValueError(
-                f"its neighbour lists were searched at {searched!r} A and the "
-                f"manifest says {neighbors.cutoff} A"
-            )
+        return Shard(
+            handle,
+            n_structures=n_structures,
+            recorded_names=recorded_names,
+            neighbor_cutoff=None if neighbors is None else neighbors.cutoff,
+        )
     except BaseException:
         handle.close()
         raise
-    return handle
-
-
-def _read_property(name: str, dataset: h5py.Dataset) -> Any:
-    kind = dataset.attrs.get("kind")
-    if kind == "text":
-        return dataset.asstr()[()]
-    if kind == "scalar":
-        return dataset[()].item()
-    if kind == "array":
-        return np.asarray(dataset[()])
-    raise ValueError(
-        f"property {name!r} is stored as {kind!r}; this reader knows {list(_KINDS)}."
-    )
-
-
-def read_configuration(
-    group: h5py.Group,
-    *,
-    property_names: Sequence[str],
-    recorded_names: frozenset[str],
-    head: str = DEFAULT_HEAD,
-) -> Configuration:
-    """One structure back out of its group, resolved against the declared names.
-
-    Args:
-        group: The structure's ``configs/{i}`` group.
-        property_names: The convention names the reader declares. A name the
-            dataset was not written with is ``None`` with weight ``0.0``, as
-            for a key missing from a file; a name it holds and the reader does
-            not declare is left out.
-        recorded_names: The names the dataset was written with, the
-            manifest's key specification. Each is stored or listed absent.
-        head: The head the structure trains.
-
-    Raises:
-        KeyError: if a dataset or attribute the layout requires is missing.
-        ValueError: if a recorded name is neither stored nor listed absent, a
-            property names a kind this version does not know, or a value
-            breaks a rule of :class:`Configuration`.
-    """
-    stored = group["properties"]
-    listed_absent = set(stored.attrs["absent"])
-    weights = group["property_weights"].attrs
-    properties: dict[str, Any] = {}
-    property_weights: dict[str, float] = {}
-    for name in property_names:
-        if name in stored:
-            properties[name] = _read_property(name, stored[name])
-            property_weights[name] = float(weights[name])
-            continue
-        if name in recorded_names and name not in listed_absent:
-            raise ValueError(
-                f"property {name!r} is neither stored nor listed as absent"
-            )
-        properties[name] = None
-        property_weights[name] = 0.0
-    absent = set(group.attrs["absent"])
-    return Configuration(
-        atomic_numbers=np.asarray(group["atomic_numbers"][()]),
-        positions=np.asarray(group["positions"][()]),
-        properties=properties,
-        property_weights=property_weights,
-        cell=None if "cell" in absent else np.asarray(group["cell"][()]),
-        pbc=None if "pbc" in absent else periodicity(group["pbc"][()]),
-        weight=float(group.attrs["weight"]),
-        config_type=str(group.attrs["config_type"]),
-        head=head,
-    )
-
-
-def read_neighbors(group: h5py.Group, cutoff: float) -> NeighborList:
-    """The neighbour list stored in a structure's group, as a search returns it.
-
-    The stored arrays are checked as a searched list is (shapes, integer
-    dtypes, indices inside the structure, no image along an aperiodic axis)
-    before they are widened to int64, and ``shifts`` are computed as
-    ``unit_shifts @ cell`` in float64 from the structure's parsed cell.
-
-    Args:
-        group: The structure's ``configs/{i}`` group.
-        cutoff: The cutoff the manifest records for the shard, in Angstrom.
-
-    Raises:
-        KeyError: if the group stores no list.
-        ValueError: if the stored list fails a check.
-    """
-    stored = group["neighbors"]
-    absent = set(group.attrs["absent"])
-    pbc = periodicity(None if "pbc" in absent else group["pbc"][()])
-    edge_index, unit_shifts = checked_edges(
-        stored["edge_index"][()],
-        stored["unit_shifts"][()],
-        group["atomic_numbers"].shape[0],
-        pbc,
-        origin="the stored neighbour list",
-    )
-    return NeighborList.from_edges(
-        edge_index,
-        unit_shifts,
-        pbc=pbc,
-        cell=None if "cell" in absent else group["cell"][()],
-        cutoff=cutoff,
-    )
 
 
 @dataclass(frozen=True)
@@ -595,36 +820,90 @@ def _write_shard(task: _ShardTask) -> _ShardResult:
         if task.neighbor_cutoff is None
         else resolve_neighbor_backend(task.neighbor_list)
     )
+    n = len(task.configurations)
     counts = dict.fromkeys(task.property_names, 0)
-    elements: set[int] = set()
-    # The file is the empty one write_shards created for this shard.
-    with h5py.File(task.path, "w") as shard:
-        shard.attrs["format"] = SHARD_FORMAT
-        shard.attrs["schema_version"] = SCHEMA_VERSION
-        if task.neighbor_cutoff is not None:
-            shard.attrs["neighbor_cutoff"] = float(task.neighbor_cutoff)
-        configs = shard.create_group("configs")
-        for local, configuration in enumerate(task.configurations):
-            where = f"structure {task.start + local}"
-            try:
-                for name in task.property_names:
-                    counts[name] += configuration.is_labelled(name)
-                group = configs.create_group(str(local))
-                _write_configuration(group, configuration, task.property_names)
-                if search is not None and task.neighbor_cutoff is not None:
-                    neighbors = get_neighborhood(
+    entries: dict[str, list[tuple[str, Any] | None]] = {
+        name: [] for name in task.property_names
+    }
+    weights = {name: np.zeros(n) for name in task.property_names}
+    structures = np.zeros(n, _STRUCTURE_DTYPE)
+    config_types: dict[str, int] = {}
+    lists: list[NeighborList] = []
+    for local, configuration in enumerate(task.configurations):
+        try:
+            for name in task.property_names:
+                if not configuration.is_labelled(name):
+                    entries[name].append(None)
+                    continue
+                counts[name] += 1
+                entries[name].append(
+                    _stored_value(name, configuration.properties[name])
+                )
+                # A label without a weight in the structure weighs 1, as a
+                # parse gives it one when the file names none.
+                weights[name][local] = float(
+                    configuration.property_weights.get(name, 1.0)
+                )
+            if search is not None and task.neighbor_cutoff is not None:
+                lists.append(
+                    get_neighborhood(
                         configuration.positions,
                         task.neighbor_cutoff,
                         pbc=configuration.pbc,
                         cell=configuration.cell,
                         backend=search,
                     )
-                    _write_neighbors(group, neighbors)
-            except (ValueError, TypeError) as error:
-                # h5py refuses a value it has no type for with a TypeError.
-                raise ValueError(f"{where}: {error}") from None
-            elements.update(int(z) for z in configuration.atomic_numbers)
-    return _ShardResult(label_counts=counts, atomic_numbers=frozenset(elements))
+                )
+        except ValueError as error:
+            raise ValueError(f"structure {task.start + local}: {error}") from error
+        row = structures[local]
+        row["weight"] = float(configuration.weight)
+        row["config_type"] = config_types.setdefault(
+            str(configuration.config_type), len(config_types)
+        )
+        row["has_cell"] = configuration.cell is not None
+        if configuration.cell is not None:
+            row["cell"] = np.asarray(configuration.cell, dtype=np.float64)
+        row["has_pbc"] = configuration.pbc is not None
+        if configuration.pbc is not None:
+            row["pbc"] = np.asarray(configuration.pbc, dtype=bool)
+
+    atom_offsets = _offsets([len(c.atomic_numbers) for c in task.configurations])
+    atomic_numbers = np.concatenate(
+        [np.asarray(c.atomic_numbers) for c in task.configurations]
+    ).astype(np.int64)
+    # The file is the empty one write_shards created for this shard.
+    with h5py.File(task.path, "w") as shard:
+        shard.attrs["format"] = SHARD_FORMAT
+        shard.attrs["schema_version"] = SCHEMA_VERSION
+        shard["structures"] = structures
+        shard["config_types"] = _string_list(list(config_types))
+        shard["atom_offsets"] = atom_offsets
+        shard["atomic_numbers"] = atomic_numbers.astype(
+            _narrowest_signed(atomic_numbers)
+        )
+        shard["positions"] = np.concatenate(
+            [np.asarray(c.positions, dtype=np.float64) for c in task.configurations]
+        ).reshape(-1, 3)
+        properties = shard.create_group("properties")
+        absent = []
+        for name in task.property_names:
+            if not counts[name]:
+                absent.append(name)
+                continue
+            _write_property(
+                properties.create_group(name),
+                entries[name],
+                weights[name],
+                atom_offsets,
+            )
+        shard.attrs["absent_properties"] = _string_list(absent)
+        if task.neighbor_cutoff is not None:
+            shard.attrs["neighbor_cutoff"] = float(task.neighbor_cutoff)
+            _write_neighbors(shard.create_group("neighbors"), lists)
+    return _ShardResult(
+        label_counts=counts, atomic_numbers=frozenset(int(z) for z in atomic_numbers)
+    )
 
 
 def _create(path: Path) -> int:
