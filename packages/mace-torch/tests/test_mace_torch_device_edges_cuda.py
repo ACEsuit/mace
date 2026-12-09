@@ -14,6 +14,7 @@ from typing import ClassVar
 
 import numpy as np
 import pytest
+import test_mace_torch_edge_plan as edge_plan
 import test_mace_torch_neighbor_providers as base
 import torch
 from conftest import install_distribution
@@ -24,6 +25,7 @@ from mace_core.kernels import BackendCapabilities
 from mace_core.neighbors import NeighborList, NeighborListConfig
 from mace_core.neighbors.conformance import canonical_edges
 from mace_torch.graph import EdgeBudgetExceededError, join_device_edges
+from mace_torch.graph import edge_order as torch_edge_order
 from mace_torch.neighbors import BudgetedNeighborList, resolve_neighbor_provider
 from mace_torch.neighbors.conformance import check_torch_neighbor_backend
 
@@ -292,6 +294,21 @@ def test_the_budget_join_makes_no_synchronizing_call():
     finally:
         torch.cuda.set_sync_debug_mode("default")
     join.resolve()
+
+
+@pytest.mark.parametrize(
+    "order", edge_plan.ORDERS, ids=lambda order: "+".join(order.plan)
+)
+def test_the_edge_order_builder_makes_no_synchronizing_call(order):
+    graph, info, _ = edge_plan._padded(order, edge_plan.POLICIES[1])
+    graph = _moved(graph, "cuda")
+    torch_edge_order.build(order, graph, info, {})  # warm up
+    torch.cuda.synchronize()
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        torch_edge_order.build(order, graph, info, {})
+    finally:
+        torch.cuda.set_sync_debug_mode("default")
 
 
 def test_repeated_budget_joins_resolve_their_own_counts():

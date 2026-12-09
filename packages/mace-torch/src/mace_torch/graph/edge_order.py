@@ -39,7 +39,10 @@ def build(
             if side == "sender"
             else torch.argsort(nodes, stable=True)
         )
-        built[EdgeOrder.counts_field(side)] = torch.bincount(
-            nodes, minlength=info.num_nodes
+        # Sized by the layout: bincount sizes its output by the largest
+        # index, which on a device is a read back to the host.
+        counts = torch.zeros(info.num_nodes, dtype=torch.int64, device=nodes.device)
+        built[EdgeOrder.counts_field(side)] = counts.scatter_add_(
+            0, nodes, torch.ones_like(nodes, dtype=torch.int64)
         )
     return built

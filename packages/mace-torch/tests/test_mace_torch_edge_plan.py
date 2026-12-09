@@ -23,6 +23,7 @@ from mace_torch.graph import edge_order as torch_builder
 from mace_torch.kernels import initialize_model_weights
 from mace_torch.neighbors import resolve_neighbor_provider
 from mace_torch.nn.backbone import MACEBackbone
+from torch._subclasses.fake_tensor import FakeTensorMode
 
 CUTOFF = 3.0
 ELEMENTS = (1, 8)
@@ -111,6 +112,18 @@ def test_the_torch_builder_gives_what_the_numpy_builder_gives(order):
     applied = apply_batch_requirements(graph, info, layout.requirements, POLICIES[1])
     for key, value in host.items():
         assert np.array_equal(applied[key].numpy(), value), key
+
+
+@pytest.mark.parametrize("order", ORDERS, ids=lambda order: "+".join(order.plan))
+def test_the_torch_builder_sizes_nothing_by_the_data(order):
+    """Fake tensors carry no values, so an op whose output size depends on
+    them (and on a device reads them back to the host) raises here."""
+    graph, info, _ = _padded(order, POLICIES[1])
+    with FakeTensorMode() as mode:
+        fake = {key: mode.from_tensor(value) for key, value in graph.items()}
+        built = torch_builder.build(order, fake, info, {})
+    for side in order.sides():
+        assert built[EdgeOrder.counts_field(side)].shape == (info.num_nodes,)
 
 
 def test_edge_runs_name_a_missing_feature():
