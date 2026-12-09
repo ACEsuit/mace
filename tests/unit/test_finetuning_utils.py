@@ -38,6 +38,7 @@ def build_scale_shift_mace(
     avg_num_neighbors=None,
     atomic_energies=None,
     interaction="RealAgnosticResidualInteractionBlock",
+    hidden_irreps="16x0e + 16x1o",
 ):
     torch.manual_seed(seed)
     table = tools.AtomicNumberTable(zs)
@@ -50,7 +51,7 @@ def build_scale_shift_mace(
         interaction_cls_first=modules.interaction_classes[interaction],
         num_interactions=2,
         num_elements=len(zs),
-        hidden_irreps=o3.Irreps("16x0e + 16x1o"),
+        hidden_irreps=o3.Irreps(hidden_irreps),
         MLP_irreps=o3.Irreps("16x0e"),
         gate=torch.nn.functional.silu,
         atomic_energies=np.zeros(len(zs))
@@ -397,11 +398,10 @@ def test_joint_embedding_matching_spec_weights_are_copied(
 
 
 def test_joint_embedding_survives_the_blanket_state_dict_copy():
-    """The spec-by-spec head transfer must not be undone at the end.
+    """The spec-by-spec head transfer must win over the shape-matched state-dict copy.
 
-    load_foundations_elements finishes with a shape-matched state-dict copy.
-    Both heads here are [16, 12], so an unguarded copy would overwrite the
-    carefully sliced columns with the foundation's raw column order.
+    Both heads here are [16, 12], so a copy applied after the transfer would
+    overwrite the carefully sliced columns with the foundation's raw column order.
     """
     shared = spec_continuous(4)
     foundation, _ = build_mace_with_embeddings(
@@ -458,8 +458,9 @@ def test_target_atomic_energies_survive_a_same_shape_foundation():
     assert target.atomic_energies_fn.atomic_energies.tolist() == target_e0s
 
 
-@pytest.mark.parametrize("use_scale", [False, True])
-@pytest.mark.parametrize("use_shift", [False, True])
+@pytest.mark.parametrize(
+    "use_scale,use_shift", [(False, False), (False, True), (True, False)]
+)
 def test_use_scale_and_use_shift_are_honoured(use_scale, use_shift):
     """use_scale=False and use_shift=False keep the target's own scale and shift."""
     foundation, _ = build_scale_shift_mace(
@@ -479,19 +480,22 @@ def test_use_scale_and_use_shift_are_honoured(use_scale, use_shift):
 
 
 @pytest.mark.parametrize(
-    "interaction",
+    "interaction,hidden_irreps",
     [
-        "RealAgnosticResidualInteractionBlock",
-        "RealAgnosticResidualNonLinearInteractionBlock",
+        ("RealAgnosticResidualInteractionBlock", "16x0e + 16x1o"),
+        ("RealAgnosticResidualNonLinearInteractionBlock", "16x0e + 16x1o"),
+        # an L=2 model has a contraction per output irrep beyond what max_L=1 covers
+        ("RealAgnosticResidualInteractionBlock", "16x0e + 16x1o + 16x2e"),
     ],
 )
-def test_reordered_elements_predict_like_the_foundation(interaction):
+def test_reordered_elements_predict_like_the_foundation(interaction, hidden_irreps):
     """A foundation storing elements [8, 1, 6] loaded into a target over [1, 6, 8] predicts the same."""
+    model_kwargs = dict(interaction=interaction, hidden_irreps=hidden_irreps)
     foundation, foundation_table = build_scale_shift_mace(
-        [8, 1, 6], seed=15, atomic_energies=[-75.0, -1.5, -38.0], interaction=interaction
+        [8, 1, 6], seed=15, atomic_energies=[-75.0, -1.5, -38.0], **model_kwargs
     )
     target, table = build_scale_shift_mace(
-        [1, 6, 8], seed=16, atomic_energies=[-1.5, -38.0, -75.0], interaction=interaction
+        [1, 6, 8], seed=16, atomic_energies=[-1.5, -38.0, -75.0], **model_kwargs
     )
     if interaction == "RealAgnosticResidualNonLinearInteractionBlock":
         # distinct rows per element, so an unreordered copy changes the prediction

@@ -66,7 +66,6 @@ def load_foundations_elements(
         load_readout,
         use_shift,
         use_scale,
-        max_L,
         default_dtype=default_dtype,
     )
 
@@ -78,7 +77,6 @@ def load_foundations_elements_default(
     load_readout=False,
     use_shift=True,
     use_scale=True,
-    max_L=2,
     default_dtype: Optional[torch.dtype] = None,
 ):
     """
@@ -94,6 +92,22 @@ def load_foundations_elements_default(
         model_foundations.node_embedding.linear.weight.shape[0]
         // num_species_foundations
     )
+    # Generic positional copy first: everything the explicit transfer below
+    # handles (element reordering, head repetition) is overwritten afterwards,
+    # so only the keys the target owns need to be excluded here.
+    target_owned = (
+        "atomic_numbers",
+        "atomic_energies_fn.",
+        "scale_shift.",
+    )
+    if not load_readout:
+        target_owned += ("readouts.",)
+    model_state = model.state_dict()
+    for name, param in model_foundations.state_dict().items():
+        if name.startswith(target_owned) or name not in model_state:
+            continue
+        if model_state[name].shape == param.shape:
+            model_state[name].copy_(param)
     indices_weights = [z_table.z_to_index(z) for z in new_z_table.zs]
     num_radial = model.radial_embedding.out_dim
     num_species = len(indices_weights)
@@ -106,12 +120,6 @@ def load_foundations_elements_default(
         .clone()
         / (num_species_foundations / num_species) ** 0.5
     )
-    handled_state_keys = {
-        "atomic_numbers",
-        "r_max",
-        "num_interactions",
-        "node_embedding.linear.weight",
-    }
     if hasattr(model, "joint_embedding"):
 
         model_specs = model.joint_embedding.specs
@@ -232,7 +240,6 @@ def load_foundations_elements_default(
                 .clone()
                 / (num_species_foundations / num_species) ** 0.5
             )
-            handled_state_keys.add(f"interactions.{i}.source_embedding.weight")
         if hasattr(model.interactions[i], "target_embedding"):
             model.interactions[i].target_embedding.weight = torch.nn.Parameter(
                 model_foundations.interactions[i]
@@ -243,7 +250,6 @@ def load_foundations_elements_default(
                 .clone()
                 / (num_species_foundations / num_species) ** 0.5
             )
-            handled_state_keys.add(f"interactions.{i}.target_embedding.weight")
         if hasattr(model.interactions[i], "alpha"):
             model.interactions[i].alpha = torch.nn.Parameter(
                 model_foundations.interactions[i].alpha.clone()
@@ -286,7 +292,6 @@ def load_foundations_elements_default(
                 .clone()
                 / (num_species_foundations / num_species) ** 0.5
             )
-        handled_state_keys.add(f"interactions.{i}.skip_tp.weight")
         if hasattr(model.interactions[i], "density_fn"):
             for (_, param_1), (_, param_2) in zip(
                 model.interactions[i].density_fn.named_parameters(),
@@ -300,32 +305,17 @@ def load_foundations_elements_default(
         if hasattr(product, "use_agnostic_product"):
             if product.use_agnostic_product:
                 indices_weights_prod = [0]
-        max_range = max_L + 1 if i < len(model.products) - 1 else 1
-        for j in range(max_range):  # Assuming 3 contractions in symmetric_contractions
-            product.symmetric_contractions.contractions[j].weights_max = (
-                torch.nn.Parameter(
-                    model_foundations.products[i]
-                    .symmetric_contractions.contractions[j]
-                    .weights_max[indices_weights_prod, :, :]
-                    .clone()
-                )
+        # every contraction both models have, whatever their max_L
+        for contraction, contraction_found in zip(
+            product.symmetric_contractions.contractions,
+            model_foundations.products[i].symmetric_contractions.contractions,
+        ):
+            contraction.weights_max = torch.nn.Parameter(
+                contraction_found.weights_max[indices_weights_prod, :, :].clone()
             )
-            handled_state_keys.add(
-                f"products.{i}.symmetric_contractions.contractions.{j}.weights_max"
-            )
-
-            target_weights = product.symmetric_contractions.contractions[j].weights
-            source_weights = (
-                model_foundations.products[i]
-                .symmetric_contractions.contractions[j]
-                .weights
-            )
-            for k, _ in enumerate(target_weights):
-                target_weights[k] = torch.nn.Parameter(
-                    source_weights[k][indices_weights_prod, :, :].clone()
-                )
-                handled_state_keys.add(
-                    f"products.{i}.symmetric_contractions.contractions.{j}.weights.{k}"
+            for k, weight in enumerate(contraction_found.weights):
+                contraction.weights[k] = torch.nn.Parameter(
+                    weight[indices_weights_prod, :, :].clone()
                 )
         product.linear.weight = torch.nn.Parameter(
             model_foundations.products[i].linear.weight.clone()
@@ -471,7 +461,6 @@ def load_foundations_elements_default(
                         .clone()
                         / (num_species_foundations / num_species) ** 0.5
                     )
-                    handled_state_keys.add(f"{prefix}.{emb_name}.weight")
 
     if getattr(model_foundations, "scale_shift", None) is not None and hasattr(
         model, "scale_shift"
@@ -484,28 +473,6 @@ def load_foundations_elements_default(
             model.scale_shift.shift = model_foundations.scale_shift.shift.repeat(
                 len(model_heads)
             ).clone()
-
-    _skip_prefixes = (
-        "atomic_energies_fn.",
-        "scale_shift.",
-        "joint_embedding.",
-    )
-    model_state = model.state_dict()
-    foundation_state = model_foundations.state_dict()
-    for name, param in foundation_state.items():
-        if name not in model_state or name in handled_state_keys:
-            continue
-        if not load_readout and name.startswith("readouts."):
-            continue
-        # atomic_energies_fn holds the target model's own E0s, scale_shift is
-        # gated on use_scale / use_shift above, and joint_embedding is
-        # transferred spec by spec above; a blanket copy would overwrite them
-        # whenever the shapes happen to match.
-        if name.startswith(_skip_prefixes):
-            continue
-        if model_state[name].shape != param.shape:
-            continue
-        model_state[name].copy_(param)
 
     model.to(target_dtype)
 
