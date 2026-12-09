@@ -48,6 +48,7 @@ def _head(
     dtypes=None,
     pair_repulsion=None,
     atomic_numbers=ELEMENT_TABLE,
+    embedding_readout=None,
 ):
     return EnergyObservable(
         ENERGY_DECLARATION,
@@ -58,6 +59,7 @@ def _head(
         zbl_in_scale_shift=zbl_in_scale_shift,
         dtypes=dtypes or model_dtypes(PRECISIONS[dtype], node_energy_dtype, "cpu"),
         pair_repulsion=pair_repulsion,
+        embedding_readout=embedding_readout,
     )
 
 
@@ -68,7 +70,10 @@ def _energies(head, layers, element_index, node_head, batch, num_graphs, graph=N
     ptr[1:] = torch.bincount(batch, minlength=num_graphs).cumsum(0)
     graph = {"batch": batch, "ptr": ptr} | (graph or {})
     features = NodeFeatures(
-        layers=(), node_attrs=torch.empty(0), element_index=element_index
+        layers=(),
+        node_attrs=torch.empty(0),
+        element_index=element_index,
+        embedding=torch.empty(0),
     )
     return head(graph, features, node_head)
 
@@ -356,7 +361,10 @@ def test_ghost_nodes_past_the_local_ones_are_not_counted(dtype):
     head.readout.values = list(layers)
     ptr = torch.tensor([0, 3, 5, 7])
     features = NodeFeatures(
-        layers=(), node_attrs=torch.empty(0), element_index=element_index
+        layers=(),
+        node_attrs=torch.empty(0),
+        element_index=element_index,
+        embedding=torch.empty(0),
     )
     terms = head({"batch": ghost_batch, "ptr": ptr} | with_ghost, features, node_head)
     assert terms["node_energies"].shape == (7,)
@@ -370,3 +378,23 @@ def test_the_energy_writes_no_double_cast():
     dtype. A literal ``.double()`` would fix one of them whatever the
     observable is handed, and on a device without float64 it would fail."""
     assert ".double()" not in inspect.getsource(energy)
+
+
+@fp32_only
+def test_an_embedding_energy_keeps_its_digits_beside_a_large_e0(dtype):
+    """Each per-atom term is widened before it is added: summed in float32
+    first, a 0.0123 eV term beside a 2041 eV one loses about 1e-5 eV."""
+    embedding = torch.full((7,), 0.0123, dtype=dtype)
+    embedding_readout = SiteEnergies()
+    embedding_readout.values = [embedding]
+    head = _head(dtype, embedding_readout=embedding_readout)
+    layers, element_index, node_head, batch = _batch(dtype)
+    terms = _energies(head, layers, element_index, node_head, batch, 3)
+    e0 = head.e0_table[node_head, element_index].to(dtype).double()
+    interaction = (
+        head.scale[node_head] * torch.stack(layers).sum(0) + head.shift[node_head]
+    ).double()
+    expected = e0 + embedding.double() + interaction
+    torch.testing.assert_close(terms["node_energies"], expected, atol=1e-12, rtol=0.0)
+    totals = torch.stack([expected[batch == g].sum() for g in range(3)])
+    torch.testing.assert_close(terms["energy"].double(), totals, atol=2e-3, rtol=0.0)

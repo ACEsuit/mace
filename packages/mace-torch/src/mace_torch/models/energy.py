@@ -73,6 +73,11 @@ class EnergyObservable(ObservableModule):
             computed from the graph's positions, so the forces and the stress
             see it with the rest of the energy, and is moved to ``compute``
             whatever dtype it was built in.
+        embedding_readout: The energy read out of the node embedding, for a
+            model with graph features that asks for one: a readout of the one
+            layer ``[n_nodes, num_channels]``, one scalar per head. It is
+            added unscaled beside the isolated-atom energies, summed with
+            them, and counted in each atom's energy.
 
     Raises:
         KeyError: If a head or an element has no isolated-atom energy.
@@ -93,6 +98,7 @@ class EnergyObservable(ObservableModule):
         zbl_in_scale_shift: bool,
         dtypes: ModelDtypes,
         pair_repulsion: ZBLBasis | None = None,
+        embedding_readout: nn.Module | None = None,
     ) -> None:
         super().__init__(declaration, readout, dtype=dtypes.compute)
         columns = atomic_numbers.tolist()
@@ -106,6 +112,7 @@ class EnergyObservable(ObservableModule):
             None if pair_repulsion is None else pair_repulsion.to(dtypes.compute)
         )
         self.zbl_in_scale_shift = zbl_in_scale_shift
+        self.embedding_readout = embedding_readout
         self.node_energy_dtype = dtypes.node_energies
         table = e0s.to_array(scale_shift.heads, columns)
         self.register_buffer(
@@ -162,9 +169,11 @@ class EnergyObservable(ObservableModule):
             ``energy``, ``[n_graphs]``, in the model's dtype and summed at the
             per-atom energies' dtype: the quantity a derivative engine
             differentiates. ``node_energies``, ``[n_nodes]``, each atom's
-            isolated-atom energy plus its interaction energy, at the
-            per-atom energies' dtype. ``interaction_energy``, ``[n_graphs]``,
-            like ``energy`` without the isolated-atom energies, summed apart
+            isolated-atom energy plus its interaction energy and, with an
+            embedding readout, its embedding energy, at the per-atom
+            energies' dtype. ``interaction_energy``, ``[n_graphs]``, like
+            ``energy`` without the isolated-atom energies and the embedding
+            energy, summed apart
             from them: taking them off the total afterwards does not give it
             back in float32, where the subtraction cancels the digits the
             separate sum kept.
@@ -188,9 +197,15 @@ class EnergyObservable(ObservableModule):
         num_graphs = graph["ptr"].shape[0] - 1
         wide_interaction_energy = segment_sum(node_interaction, batch, num_graphs)
         e0_energy = segment_sum(node_e0, batch, num_graphs)
+        node_energies = node_e0
+        if self.embedding_readout is not None:
+            (node_embedding,) = self.embedding_readout([features.embedding], node_head)
+            node_embedding = node_embedding.squeeze(-1).to(wide)
+            e0_energy = e0_energy + segment_sum(node_embedding, batch, num_graphs)
+            node_energies = node_energies + node_embedding
         return {
             ENERGY: (e0_energy + wide_interaction_energy).to(compute),
-            "node_energies": node_e0 + node_interaction,
+            "node_energies": node_energies + node_interaction,
             INTERACTION_ENERGY: wide_interaction_energy.to(compute),
         }
 

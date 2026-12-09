@@ -27,6 +27,9 @@ class of model:
   the ``3 x 3`` matrix too.
 * **The per-atom values** of an observable of a structure, before the sum.
 
+The energy also reads an energy out of the node embedding when
+``readout.from_embedding`` asks for one.
+
 No derivative is taken here.
 """
 
@@ -35,7 +38,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 import torch
-from mace_core.config import ModelConfig
+from mace_core.config import ModelConfig, ReadoutConfig
 from mace_core.data import ResolvedE0s, ResolvedScaleShift
 from mace_core.observables import ObservableSpec
 from mace_core.outputs import ENERGY, MACEOutput
@@ -171,6 +174,18 @@ class MACEOutputs(nn.Module):
                 zbl_in_scale_shift=zbl_in_scale_shift,
                 dtypes=dtypes,
                 pair_repulsion=pair_repulsion,
+                embedding_readout=(
+                    ObservableReadout(
+                        backend,
+                        [declaration],
+                        [f"{config.num_channels}x0e"],
+                        len(heads),
+                        ReadoutConfig(),
+                        precision=dtypes.precision,
+                    )
+                    if config.readout.from_embedding
+                    else None
+                ),
             )
 
         group_of = {name: group for group in config.readout.groups for name in group}
