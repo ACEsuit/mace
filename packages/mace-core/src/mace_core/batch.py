@@ -46,12 +46,13 @@ import dataclasses
 import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from numbers import Integral
 from typing import Any, ClassVar, Literal, get_args, get_origin, get_type_hints
 
 import numpy as np
 from pydantic import TypeAdapter, ValidationError
 
-from mace_core.entry_points import registered
+from mace_core.entry_points import plugin_group, registered
 from mace_core.graph.info import GraphInfo, PaddingInfo
 from mace_core.graph.padding import (
     AutoPadding,
@@ -93,10 +94,10 @@ __all__ = [
     "collect_requirements",
     "get_framework_builder",
     "get_requirement_builder",
+    "measure_own_dimensions",
     "permute_edges",
     "requirement_budgets",
     "requirement_from_record",
-    "requirement_group",
     "requirement_record",
 ]
 
@@ -245,11 +246,14 @@ def _encode(value: Any) -> Any:
 
 def requirement_from_record(record: Mapping[str, Any]) -> BatchRequirement:
     """The requirement :func:`requirement_record` wrote, rebuilt through its
-    kind's registered type.
+    kind's registered type. Lists become the tuples and frozensets the fields
+    declare and nothing else is converted, so every value meets the same
+    strict check as on construction.
 
     Raises:
-        BatchRequirementError: for a record without a kind, or with fields its
-            type does not declare.
+        BatchRequirementError: for a record without a kind, with fields its
+            type does not declare, or with a value that is not of its
+            declared type.
         RequirementBuilderNotAvailableError: if the kind is not registered.
     """
     if not isinstance(record, Mapping) or "kind" not in record:
@@ -258,44 +262,57 @@ def requirement_from_record(record: Mapping[str, Any]) -> BatchRequirement:
         )
     fields = dict(record)
     cls = get_requirement_builder(fields.pop("kind")).requirement_type
+    return _from_fields(fields, cls)
+
+
+def _from_fields(fields: Mapping[str, Any], cls: type[BatchRequirement]) -> Any:
     declared = {item.name for item in dataclasses.fields(cls)}
     if set(fields) != declared:
         raise BatchRequirementError(
             f"the record of a {cls.kind!r} requirement holds {sorted(fields)}; "
             f"{cls.__name__} declares {sorted(declared)}."
         )
-    _check_kinds(fields, cls)
-    try:
-        return TypeAdapter(cls).validate_python(fields)
-    except ValidationError as error:
-        raise BatchRequirementError(
-            f"the record of a {cls.kind!r} requirement does not match "
-            f"{cls.__name__}: {error}"
-        ) from None
-
-
-def _check_kinds(fields: Mapping[str, Any], cls: type[BatchRequirement]) -> None:
-    """Each nested record names the kind its field is declared with."""
     hints = _field_hints(cls)
-    for name, value in fields.items():
-        _check_kind(value, hints[name], f"{cls.__name__}.{name}")
+    return cls(
+        **{
+            name: _decode(value, hints[name], f"{cls.__name__}.{name}")
+            for name, value in fields.items()
+        }
+    )
 
 
-def _check_kind(value: Any, hint: Any, where: str) -> None:
+def _decode(value: Any, hint: Any, where: str) -> Any:
+    """``value`` as read from a record, in the container its ``hint`` names."""
     origin = get_origin(hint)
-    if origin in (tuple, frozenset) and isinstance(value, list | tuple):
-        arguments = [a for a in get_args(hint) if a is not Ellipsis]
-        for index, element in enumerate(value):
-            argument = arguments[0] if len(arguments) == 1 else arguments[index]
-            _check_kind(element, argument, where)
-    elif isinstance(hint, type) and issubclass(hint, BatchRequirement):
+    if origin in (tuple, frozenset):
+        if not isinstance(value, list | tuple):
+            raise BatchRequirementError(
+                f"{where} holds {value!r}; a record writes a {hint!r} as a list."
+            )
+        arguments = get_args(hint)
+        if origin is frozenset or Ellipsis in arguments:
+            elements = [arguments[0]] * len(value)
+        elif len(value) != len(arguments):
+            raise BatchRequirementError(
+                f"{where} holds {len(value)} elements; it is declared as "
+                f"{hint!r}, which holds {len(arguments)}."
+            )
+        else:
+            elements = list(arguments)
+        return origin(
+            _decode(element, argument, where)
+            for element, argument in zip(value, elements, strict=True)
+        )
+    if isinstance(hint, type) and issubclass(hint, BatchRequirement):
         if not isinstance(value, Mapping) or value.get("kind") != hint.kind:
             raise BatchRequirementError(
                 f"{where} holds the record {value!r}; it is declared as a "
                 f"{hint.kind!r} requirement, so its record names that kind."
             )
-        nested = {key: item for key, item in value.items() if key != "kind"}
-        _check_kinds(nested, hint)
+        return _from_fields(
+            {key: item for key, item in value.items() if key != "kind"}, hint
+        )
+    return value
 
 
 # --- collection -------------------------------------------------------------------
@@ -412,13 +429,6 @@ def build_order(
 # --- the builder registry ---------------------------------------------------------
 
 
-def requirement_group(framework: str | None = None) -> str:
-    """``mace.batch_requirements``, or its ``.<framework>`` group."""
-    return (
-        REQUIREMENT_GROUP if framework is None else f"{REQUIREMENT_GROUP}.{framework}"
-    )
-
-
 @dataclass(frozen=True)
 class RequirementBuilder:
     """A kind's host builder: the type of its requirement and four functions.
@@ -517,7 +527,7 @@ def available_requirement_builders(
         DuplicateRequirementBuilderError: if two entry points register
             different builders under one kind.
     """
-    group = requirement_group(framework)
+    group = plugin_group(REQUIREMENT_GROUP, framework)
     return [
         _load(kind, group, entry) for kind, entry in sorted(_registered(group).items())
     ]
@@ -528,7 +538,7 @@ _RESOLVED: dict[tuple[str, str], Any] = {}
 
 
 def _resolve(kind: str, framework: str | None, required: bool) -> Any:
-    group = requirement_group(framework)
+    group = plugin_group(REQUIREMENT_GROUP, framework)
     key = (group, kind)
     if key in _RESOLVED:
         return _RESOLVED[key]
@@ -699,6 +709,38 @@ class StructureHostView:
 # --- building ---------------------------------------------------------------------
 
 
+def measure_own_dimensions(
+    builder: RequirementBuilder, requirement: BatchRequirement, view: BatchHostView
+) -> dict[str, int]:
+    """The real size of each own dimension of ``requirement``, as its
+    builder's ``measure`` reports it; empty for a requirement without one.
+
+    Raises:
+        BatchRequirementError: naming the requirement, for a report that
+            misses or adds a dimension, or a size that is not a
+            non-negative integer.
+    """
+    own = requirement.own_dims()
+    if not own:
+        return {}
+    measured = builder.measure(requirement, view)
+    if not isinstance(measured, Mapping) or set(measured) != set(own):
+        reported = sorted(measured) if isinstance(measured, Mapping) else measured
+        raise BatchRequirementError(
+            f"the builder of {requirement!r} measured {reported!r}; the "
+            f"requirement declares the own dimensions {sorted(own)}."
+        )
+    sizes: dict[str, int] = {}
+    for dimension, size in measured.items():
+        if isinstance(size, bool) or not isinstance(size, Integral) or size < 0:
+            raise BatchRequirementError(
+                f"the builder of {requirement!r} measured {size!r} rows along "
+                f"{dimension!r}; a size is a non-negative integer."
+            )
+        sizes[dimension] = int(size)
+    return sizes
+
+
 def requirement_budgets(
     requirement: BatchRequirement,
     measured: Mapping[str, int],
@@ -827,7 +869,7 @@ def build_requirements(
     for requirement in build_order(requirements):
         builder = get_requirement_builder(requirement.kind)
         view = batch_host_view(result, info, requirement.reads())
-        measured = builder.measure(requirement, view) if requirement.own_dims() else {}
+        measured = measure_own_dimensions(builder, requirement, view)
         budgets = requirement_budgets(requirement, measured, policy)
         sizes = measured if budgets is None else budgets
         fields, permutation = checked_build(

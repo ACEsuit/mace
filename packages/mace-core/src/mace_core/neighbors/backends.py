@@ -349,17 +349,13 @@ def _build(name: str, factory: Any, settings: dict[str, Any]) -> Any:
 
 
 def resolve_neighbor_backend(
-    config: NeighborListConfig | None = None,
-    default: str = DEFAULT_NEIGHBOR_BACKEND,
-    *,
-    framework: str | None = None,
+    config: NeighborListConfig | None = None, default: str = DEFAULT_NEIGHBOR_BACKEND
 ) -> NeighborListBackend:
     """The backend a graph builder uses: the one the config names, or ``default``.
 
     Args:
         config: The ``neighbor_list`` section. ``None`` names no backend.
         default: The framework's default, used when the config names none.
-        framework: Also accept a name from ``framework``'s group.
 
     Raises:
         NeighborBackendNotAvailableError: if the backend is not registered,
@@ -370,5 +366,5 @@ def resolve_neighbor_backend(
     """
     config = config or NeighborListConfig()
     if config.kind is None:
-        return get_neighbor_backend(default, framework=framework)
-    return get_neighbor_backend(config.kind, config.settings, framework=framework)
+        return get_neighbor_backend(default)
+    return get_neighbor_backend(config.kind, config.settings)

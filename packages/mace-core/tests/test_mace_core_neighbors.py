@@ -1,11 +1,10 @@
 """The neighbour list: the pinned edge set, and the parsed cell its shifts use.
 
-Every registered backend is held to the all-pairs backend's edge set on the
-characterization cases below (triclinic, a cell smaller than the cutoff, an
-aperiodic cluster, mixed periodicity with and without a zero vacuum row, and a
-structure with no edges). The all-pairs backend itself is checked against
-counts known from crystallography and against an independent oracle on the
-committed fixtures in ``tests/parity/test_graph_parity.py``.
+Every registered backend is held to the all-pairs backend's edge set on
+:data:`mace_core.neighbors.conformance.CONFORMANCE_CASES`. The all-pairs
+backend itself is checked against counts known from crystallography and
+against an independent oracle on the committed fixtures in
+``tests/parity/test_graph_parity.py``.
 """
 
 from __future__ import annotations
@@ -337,6 +336,19 @@ def test_only_the_search_box_is_sized_from_the_extent():
 def test_matscipy_and_all_pairs_are_registered():
     names = {backend.name for backend in available_neighbor_backends()}
     assert {"matscipy", "all_pairs"} <= names
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        lambda: available_neighbor_backends("trch"),
+        lambda: get_neighbor_backend("all_pairs", framework="trch"),
+    ],
+    ids=["listing", "lookup"],
+)
+def test_a_framework_nothing_registers_for_is_refused(lookup):
+    with pytest.raises(ValueError, match="'trch' is not a framework"):
+        lookup()
 
 
 def test_the_config_section_leaves_the_choice_to_the_framework_by_default():

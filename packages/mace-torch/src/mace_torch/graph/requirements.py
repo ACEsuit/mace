@@ -31,6 +31,7 @@ from mace_core.batch import (
     checked_build,
     get_framework_builder,
     get_requirement_builder,
+    measure_own_dimensions,
     permute_edges,
     requirement_budgets,
 )
@@ -101,8 +102,7 @@ def _build(
     measured: Mapping[str, int] = {}
     if requirement.own_dims() or device_builder is None:
         view = batch_host_view(graph, info, requirement.reads())
-        if requirement.own_dims():
-            measured = builder.measure(requirement, view)
+        measured = measure_own_dimensions(builder, requirement, view)
     budgets = requirement_budgets(requirement, measured, policy)
     if device_builder is not None:
         built = device_builder(requirement, graph, info, budgets)

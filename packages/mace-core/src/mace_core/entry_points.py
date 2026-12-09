@@ -14,12 +14,27 @@ from __future__ import annotations
 from collections.abc import Sequence
 from importlib.metadata import EntryPoint, entry_points
 
-__all__ = ["describe", "plugin_group", "registered"]
+__all__ = ["FRAMEWORKS", "describe", "plugin_group", "registered"]
+
+#: The frameworks a plugin may be registered for, each in its own group.
+FRAMEWORKS: frozenset[str] = frozenset({"torch", "jax"})
 
 
 def plugin_group(base: str, framework: str | None = None) -> str:
-    """``base``, or ``base.<framework>`` for a framework's own plugins."""
-    return base if framework is None else f"{base}.{framework}"
+    """``base``, or ``base.<framework>`` for a framework's own plugins.
+
+    Raises:
+        ValueError: for a framework not in :data:`FRAMEWORKS`, which would
+            otherwise name a group nothing registers in.
+    """
+    if framework is None:
+        return base
+    if framework not in FRAMEWORKS:
+        raise ValueError(
+            f"{framework!r} is not a framework plugins register for; the "
+            f"frameworks are {sorted(FRAMEWORKS)}."
+        )
+    return f"{base}.{framework}"
 
 
 def describe(entry: EntryPoint) -> str:

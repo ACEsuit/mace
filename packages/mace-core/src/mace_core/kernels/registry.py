@@ -23,7 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from mace_core.entry_points import registered
+from mace_core.entry_points import FRAMEWORKS, plugin_group, registered
 
 __all__ = [
     "ENTRY_POINT_GROUPS",
@@ -39,8 +39,8 @@ Framework = Literal["torch", "jax"]
 #: One group per framework. A torch backend is not a jax backend, and the
 #: separation is in the group name rather than in a field nobody checks.
 ENTRY_POINT_GROUPS: dict[str, str] = {
-    "torch": "mace.kernel_backends.torch",
-    "jax": "mace.kernel_backends.jax",
+    framework: plugin_group("mace.kernel_backends", framework)
+    for framework in sorted(FRAMEWORKS)
 }
 
 

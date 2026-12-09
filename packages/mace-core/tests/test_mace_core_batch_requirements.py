@@ -205,6 +205,7 @@ class Nested(BatchRequirement):
     scales: tuple[float, ...] = ()
     names: frozenset[str] = frozenset()
     side: Literal["receiver", "sender"] = "receiver"
+    pair: tuple[int, str] = (0, "")
 
     def fields(self):
         return {}
@@ -251,7 +252,7 @@ def test_a_record_reads_back_through_the_registered_kind(registered):
     assert requirement_from_record(record) == requirement
     with pytest.raises(BatchRequirementError, match="declares"):
         requirement_from_record({"kind": "test_pairs", "max_atom": 5})
-    with pytest.raises(BatchRequirementError, match="does not match"):
+    with pytest.raises(BatchRequirementError, match="as declared"):
         requirement_from_record({"kind": "test_pairs", "max_atoms": "five"})
     with pytest.raises(BatchRequirementError, match="has no 'kind'"):
         requirement_from_record({"max_atoms": 5})
@@ -635,6 +636,49 @@ def test_a_builder_writing_the_wrong_shape_or_a_stray_permutation_is_refused():
         checked_build(Pairs(), {**good, "edge_permutation": np.arange(2)}, info, {})
 
 
+#: What ``_measure_as_reported`` returns, set per test.
+REPORTED: dict[str, object] = {}
+
+
+def _measure_as_reported(requirement, view):
+    del requirement, view
+    return REPORTED["measured"]
+
+
+#: The entry point ``test_pairs`` names in the measure tests.
+MISMEASURED = RequirementBuilder(
+    Pairs, _build_pairs, _measure_as_reported, _validate_pairs, _check_pairs
+)
+
+
+@pytest.mark.parametrize("policy", [NoPadding(), AutoPadding()], ids=["none", "auto"])
+@pytest.mark.parametrize(
+    ("measured", "message"),
+    [
+        ({}, "declares the own dimensions"),
+        ({"pairs:count": 3, "pairs:other": 1}, "declares the own dimensions"),
+        ([3], "declares the own dimensions"),
+        ({"pairs:count": -1}, "non-negative integer"),
+        ({"pairs:count": 2.0}, "non-negative integer"),
+        ({"pairs:count": True}, "non-negative integer"),
+    ],
+)
+def test_a_measure_that_misreports_the_own_dimensions_is_refused(
+    tmp_path, monkeypatch, policy, measured, message
+):
+    install_distribution(
+        tmp_path,
+        monkeypatch,
+        "mismeasured",
+        {"mace.batch_requirements": [f"test_pairs = {__name__}:MISMEASURED"]},
+    )
+    monkeypatch.setitem(REPORTED, "measured", measured)
+    layout = _layout()
+    graph, info = _padded(STRUCTURES, layout, policy)
+    with pytest.raises(BatchRequirementError, match=message):
+        build_requirements(graph, info, layout.requirements, policy)
+
+
 # --- what the review asked to see refused ---------------------------------------------
 
 
@@ -690,6 +734,11 @@ def test_a_malformed_registration_is_listed_and_refused(
     assert not listed[kind].loaded and reason in listed[kind].reason
     with pytest.raises(RequirementBuilderNotAvailableError, match=reason):
         get_requirement_builder(kind)
+
+
+def test_a_framework_nothing_registers_for_is_refused():
+    with pytest.raises(ValueError, match="'trch' is not a framework"):
+        get_framework_builder("edge_order", "trch")
 
 
 def test_a_framework_builder_that_is_not_a_function_is_refused(tmp_path, monkeypatch):
@@ -749,6 +798,32 @@ def test_a_nested_record_reads_back_and_must_name_its_kind(nested_registered):
         requirement_from_record(
             {**record, "child": {"kind": "edge_order", "max_atoms": 3}}
         )
+
+
+@pytest.mark.parametrize("value", ["5", True, 5.0, [5]])
+def test_a_record_value_is_checked_as_strictly_as_on_construction(registered, value):
+    del registered
+    with pytest.raises(BatchRequirementError, match="as declared"):
+        requirement_from_record({"kind": "test_pairs", "max_atoms": value})
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("pair", [1, "a", 3], "holds 3 elements"),
+        ("pair", [1], "holds 1 elements"),
+        ("scales", "1.5", "as a list"),
+        ("scales", ["1.5"], "as declared"),
+        ("names", "x", "as a list"),
+    ],
+)
+def test_a_nested_record_with_a_malformed_container_is_refused(
+    nested_registered, field, value, message
+):
+    del nested_registered
+    record = requirement_record(Nested(Pairs(3), (1.5,), frozenset({"x"})))
+    with pytest.raises(BatchRequirementError, match=message):
+        requirement_from_record({**record, field: value})
 
 
 # --- budgets checked at resolution ----------------------------------------------------
