@@ -746,3 +746,31 @@ def test_a_device_without_an_index_takes_any_index_of_its_kind():
     assert on_device(torch.device("cuda", 0), torch.device("cuda", 0))
     assert not on_device(torch.device("cuda", 1), torch.device("cuda", 0))
     assert not on_device(torch.device("cpu"), cuda)
+
+
+def test_joined_shifts_equal_the_host_shifts_in_a_float32_triclinic_batch(
+    monkeypatch,
+):
+    """The join measures shifts in the batch's cell, which a float32 layout
+    has already rounded; the host measures them in the parsed float64 cell."""
+    triclinic = np.array([[3.1, 0.2, 0.1], [0.9, 2.8, -0.2], [0.4, -0.3, 3.3]])
+    rng = np.random.default_rng(11)
+    structures = [
+        Configuration(
+            atomic_numbers=np.ones(n, dtype=np.int64),
+            positions=rng.uniform(0.0, 2.5, size=(n, 3)),
+            cell=triclinic * scale,
+            pbc=(True, True, True),
+        )
+        for n, scale in ((4, 1.0), (3, 1.37), (5, 0.91))
+    ]
+    monkeypatch.setattr(sys.modules[__name__], "_structures", lambda: structures)
+    layout = graph_layout([1], cutoff=CUTOFF, float_dtype="float32")
+    host, host_info = _host(layout, FIXED)
+    graph, info = _edgeless(layout, FIXED)
+    joined, join = join_device_edges(
+        graph, info, layout, FIXED, _provider("test_torch_pairs"), _geometries()
+    )
+    assert join.resolve() == host_info
+    assert torch.equal(joined["edge_index"], host["edge_index"])
+    assert torch.equal(joined["shifts"], host["shifts"])

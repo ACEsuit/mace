@@ -376,7 +376,8 @@ def _structure_cells(
     every periodic axis, and its unit shifts are zero along the others, so the
     shifts come out in the parsed cell; a padding structure has the padding
     cell. Built on the host from host data and copied over by
-    :func:`_to_device`."""
+    :func:`_to_device`. Not the batch's ``cell``, which a float32 layout has
+    already rounded: the host measures shifts in the float64 cell."""
     padding = padding_length(layout.cutoff)
     cells = np.tile(np.eye(3) * padding, (info.num_graphs, 1, 1))
     for index, geometry in enumerate(geometries):
