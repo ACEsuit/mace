@@ -35,7 +35,6 @@ from mace_core.neighbors import geometry as geometry_module
 from mace_core.neighbors.conformance import CONFORMANCE_CASES, canonical_edges
 from mace_core.neighbors.matscipy_backend import MatscipyBackend
 from mace_core.neighbors.neighborhood import StructureSearchError
-from mace_core_plugins import install_distribution
 
 MATSCIPY = MatscipyBackend()
 
@@ -370,35 +369,33 @@ def test_an_unregistered_name_is_refused_with_the_registered_ones():
         get_neighbor_backend("cell_list_on_the_moon")
 
 
-def _install(path, monkeypatch, distribution, entry_point):
+def _install(install_distribution, distribution, entry_point):
     """A distribution whose metadata declares one neighbour backend."""
-    install_distribution(
-        path, monkeypatch, distribution, {"mace.neighbor_backends": [entry_point]}
-    )
+    install_distribution(distribution, {"mace.neighbor_backends": [entry_point]})
 
 
 def test_two_distributions_registering_different_backends_under_one_name_raise(
-    tmp_path, monkeypatch
+    install_distribution,
 ):
-    _install(tmp_path, monkeypatch, "first_neighbors", "duplicate = first:Backend")
-    _install(tmp_path, monkeypatch, "second_neighbors", "duplicate = second:Backend")
+    _install(install_distribution, "first_neighbors", "duplicate = first:Backend")
+    _install(install_distribution, "second_neighbors", "duplicate = second:Backend")
     with pytest.raises(DuplicateNeighborBackendError, match="duplicate"):
         available_neighbor_backends()
     with pytest.raises(DuplicateNeighborBackendError, match="duplicate"):
         get_neighbor_backend("matscipy")
 
 
-def test_two_identical_registrations_are_one(tmp_path, monkeypatch):
+def test_two_identical_registrations_are_one(install_distribution):
     target = "pairs = mace_core.neighbors.all_pairs:AllPairsBackend"
-    _install(tmp_path, monkeypatch, "first_neighbors", target)
-    _install(tmp_path, monkeypatch, "second_neighbors", target)
+    _install(install_distribution, "first_neighbors", target)
+    _install(install_distribution, "second_neighbors", target)
     names = [backend.name for backend in available_neighbor_backends()]
     assert names.count("pairs") == 1
     assert isinstance(get_neighbor_backend("pairs"), AllPairsBackend)
 
 
 def test_a_backend_registered_through_an_entry_point_is_discovered(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, install_distribution
 ):
     """A distribution installed beside this one, found through its metadata
     alone: nothing in mace_core names it."""
@@ -414,7 +411,7 @@ def test_a_backend_registered_through_an_entry_point_is_discovered(
         )
     )
     _install(
-        tmp_path, monkeypatch, "dummy_neighbors", "dummy = dummy_neighbors:DummyBackend"
+        install_distribution, "dummy_neighbors", "dummy = dummy_neighbors:DummyBackend"
     )
     monkeypatch.delitem(sys.modules, "dummy_neighbors", raising=False)
 
@@ -433,19 +430,22 @@ def test_a_backend_returning_malformed_edges_is_refused():
         get_neighborhood(_cluster(), 2.0, backend=Broken())
 
 
-def _register_module(path, monkeypatch, name, source):
+def _register_module(install_distribution, path, monkeypatch, name, source):
     """A module and a distribution registering ``name`` as its ``Backend``."""
     (path / f"{name}_neighbors.py").write_text(textwrap.dedent(source))
     _install(
-        path, monkeypatch, f"{name}_neighbors", f"{name} = {name}_neighbors:Backend"
+        install_distribution, f"{name}_neighbors", f"{name} = {name}_neighbors:Backend"
     )
     monkeypatch.delitem(sys.modules, f"{name}_neighbors", raising=False)
 
 
-def test_resolving_a_name_imports_only_that_backend(tmp_path, monkeypatch):
+def test_resolving_a_name_imports_only_that_backend(
+    tmp_path, monkeypatch, install_distribution
+):
     """A backend that sets up a device when imported costs nothing to a run
     that resolves another one."""
     _register_module(
+        install_distribution,
         tmp_path,
         monkeypatch,
         "heavy",
@@ -460,8 +460,11 @@ def test_resolving_a_name_imports_only_that_backend(tmp_path, monkeypatch):
     assert "sets up a device" in listed["heavy"].reason
 
 
-def test_the_settings_reach_the_backend_factory(tmp_path, monkeypatch):
+def test_the_settings_reach_the_backend_factory(
+    tmp_path, monkeypatch, install_distribution
+):
     _register_module(
+        install_distribution,
         tmp_path,
         monkeypatch,
         "skinned",
@@ -497,9 +500,10 @@ def test_the_settings_reach_the_backend_factory(tmp_path, monkeypatch):
 
 
 def test_a_settings_section_that_is_not_a_config_section_is_refused(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, install_distribution
 ):
     _register_module(
+        install_distribution,
         tmp_path,
         monkeypatch,
         "loose",
@@ -551,9 +555,10 @@ def test_a_named_backend_that_cannot_be_built_is_not_replaced():
 
 
 def test_a_default_that_did_not_import_is_an_error_not_a_fallback(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, install_distribution
 ):
     _register_module(
+        install_distribution,
         tmp_path,
         monkeypatch,
         "heavy",

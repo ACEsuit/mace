@@ -186,20 +186,3 @@ def rotation_matrix(seed: int) -> torch.Tensor:
         torch.randn(3, 3, generator=generator, dtype=torch.float64)
     )
     return rotation if torch.det(rotation) > 0 else -rotation
-
-
-def install_distribution(path, monkeypatch, name, entry_points) -> None:
-    """Declare ``entry_points``, ``{group: ["name = module:object", ...]}``, in
-    a distribution ``name`` under ``path``, and put ``path`` on ``sys.path``
-    for the test: its metadata is all ``importlib.metadata`` reads, so the
-    entry points are found the way an installed package's are."""
-    info = path / f"{name}-1.0.dist-info"
-    info.mkdir()
-    (info / "METADATA").write_text(
-        f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n"
-    )
-    sections = [
-        f"[{group}]\n" + "\n".join(lines) for group, lines in entry_points.items()
-    ]
-    (info / "entry_points.txt").write_text("\n\n".join(sections) + "\n")
-    monkeypatch.syspath_prepend(str(path))

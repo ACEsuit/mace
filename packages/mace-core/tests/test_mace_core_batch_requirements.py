@@ -58,7 +58,6 @@ from mace_core.graph import (
 from mace_core.graph.schema import FieldSpec
 from mace_core.neighbors import AllPairsBackend
 from mace_core_batches import padded_batch
-from mace_core_plugins import install_distribution
 
 ELEMENTS = (1, 8)
 CUTOFF = 2.0
@@ -156,10 +155,8 @@ def _fresh_registry(monkeypatch):
 
 
 @pytest.fixture(name="registered")
-def fixture_registered(tmp_path, monkeypatch):
+def fixture_registered(install_distribution):
     install_distribution(
-        tmp_path,
-        monkeypatch,
         "pairs",
         {"mace.batch_requirements": [f"test_pairs = {__name__}:PAIRS"]},
     )
@@ -307,10 +304,8 @@ def test_a_field_typed_with_the_base_class_is_refused():
 
 
 @pytest.fixture(name="nested_registered")
-def fixture_nested_registered(tmp_path, monkeypatch):
+def fixture_nested_registered(install_distribution):
     install_distribution(
-        tmp_path,
-        monkeypatch,
         "nested",
         {
             "mace.batch_requirements": [
@@ -503,11 +498,9 @@ def test_an_unregistered_kind_is_refused_naming_the_registered_ones():
 
 
 def test_a_kind_whose_builder_fails_to_import_is_listed_and_refused(
-    tmp_path, monkeypatch
+    install_distribution,
 ):
     install_distribution(
-        tmp_path,
-        monkeypatch,
         "broken",
         {"mace.batch_requirements": ["test_broken = no_such_module:X"]},
     )
@@ -517,10 +510,8 @@ def test_a_kind_whose_builder_fails_to_import_is_listed_and_refused(
         get_requirement_builder("test_broken")
 
 
-def test_a_kind_registered_under_another_name_is_refused(tmp_path, monkeypatch):
+def test_a_kind_registered_under_another_name_is_refused(install_distribution):
     install_distribution(
-        tmp_path,
-        monkeypatch,
         "other",
         {"mace.batch_requirements": [f"other = {__name__}:PAIRS"]},
     )
@@ -528,12 +519,10 @@ def test_a_kind_registered_under_another_name_is_refused(tmp_path, monkeypatch):
         get_requirement_builder("other")
 
 
-def test_a_kind_registered_twice_is_refused(tmp_path, monkeypatch):
+def test_a_kind_registered_twice_is_refused(tmp_path, install_distribution):
     for directory, target in (("a", f"{__name__}:PAIRS"), ("b", "elsewhere:PAIRS")):
         (tmp_path / directory).mkdir()
         install_distribution(
-            tmp_path / directory,
-            monkeypatch,
             directory,
             {"mace.batch_requirements": [f"test_pairs = {target}"]},
         )
@@ -570,11 +559,9 @@ def test_a_layout_without_requirements_imports_no_builder():
     ],
 )
 def test_a_malformed_registration_is_listed_and_refused(
-    tmp_path, monkeypatch, kind, target, reason
+    kind, target, reason, install_distribution
 ):
     install_distribution(
-        tmp_path,
-        monkeypatch,
         "malformed",
         {"mace.batch_requirements": [f"{kind} = {__name__}:{target}"]},
     )
@@ -589,10 +576,8 @@ def test_a_framework_nothing_registers_for_is_refused():
         get_framework_builder("edge_order", "trch")
 
 
-def test_a_framework_builder_that_is_not_a_function_is_refused(tmp_path, monkeypatch):
+def test_a_framework_builder_that_is_not_a_function_is_refused(install_distribution):
     install_distribution(
-        tmp_path,
-        monkeypatch,
         "framework",
         {"mace.batch_requirements.torch": [f"test_pairs = {__name__}:NOT_A_BUILDER"]},
     )
@@ -818,11 +803,9 @@ MISMEASURED = RequirementBuilder(
     ],
 )
 def test_a_measure_that_misreports_the_own_dimensions_is_refused(
-    tmp_path, monkeypatch, policy, measured, message
+    monkeypatch, policy, measured, message, install_distribution
 ):
     install_distribution(
-        tmp_path,
-        monkeypatch,
         "mismeasured",
         {"mace.batch_requirements": [f"test_pairs = {__name__}:MISMEASURED"]},
     )

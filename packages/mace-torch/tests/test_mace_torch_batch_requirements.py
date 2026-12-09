@@ -18,7 +18,6 @@ from typing import ClassVar
 import numpy as np
 import pytest
 import torch
-from conftest import install_distribution
 from mace_core import batch as batch_module
 from mace_core.batch import (
     BatchHostView,
@@ -128,11 +127,9 @@ class DummyModelConfig:
 
 
 @pytest.fixture(autouse=True)
-def _registered(tmp_path, monkeypatch):
+def _registered(monkeypatch, install_distribution):
     monkeypatch.setattr(batch_module, "_RESOLVED", {})
     install_distribution(
-        tmp_path,
-        monkeypatch,
         "structure_pairs",
         {
             "mace.batch_requirements": [

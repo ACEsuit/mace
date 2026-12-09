@@ -21,18 +21,15 @@ from mace_core.data import (
     open_dataset,
 )
 from mace_core.data.backends.xyz import XYZBackend
-from mace_core_plugins import install_distribution
 
 KEY_SPEC = KeySpecification.from_defaults()
 
 
-def _install(path, monkeypatch, name, module_source, entry_point):
+def _install(install_distribution, path, name, module_source, entry_point):
     """A module and a distribution registering one dataset backend."""
     module = f"{name}_dataset"
     (path / f"{module}.py").write_text(textwrap.dedent(module_source))
     install_distribution(
-        path,
-        monkeypatch,
         module,
         {"mace.data_backends": [entry_point.format(module=module)]},
     )
@@ -75,10 +72,12 @@ def test_a_path_nothing_claims_is_an_error_not_a_fall_through(tmp_path):
         open_dataset(tmp_path / "typo.xzy", key_spec=KEY_SPEC)
 
 
-def test_a_path_two_backends_claim_is_an_error_naming_both(tmp_path, monkeypatch):
+def test_a_path_two_backends_claim_is_an_error_naming_both(
+    tmp_path, install_distribution
+):
     _install(
+        install_distribution,
         tmp_path,
-        monkeypatch,
         "greedy",
         DUMMY.replace('source.endswith(".dummy")', "True"),
         "greedy = {module}:DummyBackend",
@@ -95,18 +94,22 @@ def test_an_unknown_format_lists_the_registered_ones():
 
 
 def test_a_backend_installed_beside_mace_core_is_discovered_and_opened(
-    tmp_path, monkeypatch
+    tmp_path, install_distribution
 ):
-    _install(tmp_path, monkeypatch, "dummy", DUMMY, "dummy = {module}:DummyBackend")
+    _install(
+        install_distribution, tmp_path, "dummy", DUMMY, "dummy = {module}:DummyBackend"
+    )
     assert "dummy" in {d.name for d in available_data_backends()}
     backend = open_dataset("train.dummy", key_spec=KEY_SPEC)
     assert type(backend).__name__ == "DummyBackend" and len(backend) == 0
 
 
-def test_a_backend_that_fails_to_import_breaks_nothing_else(tmp_path, monkeypatch):
+def test_a_backend_that_fails_to_import_breaks_nothing_else(
+    tmp_path, install_distribution
+):
     _install(
+        install_distribution,
         tmp_path,
-        monkeypatch,
         "broken",
         "raise ImportError('needs a library that is not installed')",
         "broken = {module}:Backend",
@@ -139,21 +142,27 @@ def test_a_backend_that_fails_to_import_breaks_nothing_else(tmp_path, monkeypatc
     ids=["not-a-backend", "sniff-raises"],
 )
 def test_a_backend_that_cannot_answer_does_not_break_sniffing(
-    tmp_path, monkeypatch, module_source, reason
+    tmp_path, module_source, reason, install_distribution
 ):
     target = "Backend" if "def Backend" in module_source else "DummyBackend"
     _install(
-        tmp_path, monkeypatch, "faulty", module_source, f"faulty = {{module}}:{target}"
+        install_distribution,
+        tmp_path,
+        "faulty",
+        module_source,
+        f"faulty = {{module}}:{target}",
     )
     assert isinstance(open_dataset(_xyz(tmp_path), key_spec=KEY_SPEC), XYZBackend)
     with pytest.raises(DataBackendNotAvailableError, match=reason):
         open_dataset(tmp_path / "typo.xzy", key_spec=KEY_SPEC)
 
 
-def test_a_backend_whose_open_returns_no_backend_is_refused(tmp_path, monkeypatch):
+def test_a_backend_whose_open_returns_no_backend_is_refused(
+    tmp_path, install_distribution
+):
     _install(
+        install_distribution,
         tmp_path,
-        monkeypatch,
         "hollow",
         DUMMY.replace("return cls([], source=source)", "return None"),
         "hollow = {module}:DummyBackend",
@@ -162,16 +171,22 @@ def test_a_backend_whose_open_returns_no_backend_is_refused(tmp_path, monkeypatc
         open_dataset("train.dummy", key_spec=KEY_SPEC)
 
 
-def test_auto_is_not_a_name_a_backend_can_take(tmp_path, monkeypatch):
-    _install(tmp_path, monkeypatch, "squatter", DUMMY, "auto = {module}:DummyBackend")
+def test_auto_is_not_a_name_a_backend_can_take(tmp_path, install_distribution):
+    _install(
+        install_distribution,
+        tmp_path,
+        "squatter",
+        DUMMY,
+        "auto = {module}:DummyBackend",
+    )
     listed = {d.name: d for d in available_data_backends()}
     assert not listed["auto"].loaded and "reserved" in listed["auto"].reason
 
 
-def test_resolving_a_name_imports_no_other_backend(tmp_path, monkeypatch):
+def test_resolving_a_name_imports_no_other_backend(tmp_path, install_distribution):
     _install(
+        install_distribution,
         tmp_path,
-        monkeypatch,
         "tripwire",
         "raise AssertionError('imported while resolving another backend')",
         "tripwire = {module}:Backend",
@@ -180,8 +195,10 @@ def test_resolving_a_name_imports_no_other_backend(tmp_path, monkeypatch):
     assert "tripwire_dataset" not in sys.modules
 
 
-def test_two_backends_under_one_name_are_refused(tmp_path, monkeypatch):
-    _install(tmp_path, monkeypatch, "rival", DUMMY, "xyz = {module}:DummyBackend")
+def test_two_backends_under_one_name_are_refused(tmp_path, install_distribution):
+    _install(
+        install_distribution, tmp_path, "rival", DUMMY, "xyz = {module}:DummyBackend"
+    )
     with pytest.raises(DuplicateDataBackendError, match="from rival_dataset"):
         available_data_backends()
     with pytest.raises(DuplicateDataBackendError, match="'xyz'"):

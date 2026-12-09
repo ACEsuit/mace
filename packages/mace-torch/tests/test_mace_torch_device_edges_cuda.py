@@ -17,7 +17,6 @@ import pytest
 import test_mace_torch_edge_plan as edge_plan
 import test_mace_torch_neighbor_providers as base
 import torch
-from conftest import install_distribution
 from mace_core import batch as batch_module
 from mace_core.edges import NeighborListCapabilities
 from mace_core.graph import FixedPadding
@@ -149,9 +148,9 @@ ENTRY_POINTS = {
 
 
 @pytest.fixture(autouse=True)
-def _registered(tmp_path, monkeypatch):
+def _registered(monkeypatch, install_distribution):
     monkeypatch.setattr(batch_module, "_RESOLVED", {})
-    install_distribution(tmp_path, monkeypatch, "test_cuda_providers", ENTRY_POINTS)
+    install_distribution("test_cuda_providers", ENTRY_POINTS)
 
 
 def _provider(name, device="cuda"):

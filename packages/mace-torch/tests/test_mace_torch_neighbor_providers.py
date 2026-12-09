@@ -17,7 +17,6 @@ from typing import ClassVar
 import numpy as np
 import pytest
 import torch
-from conftest import install_distribution
 from mace_core import batch as batch_module
 from mace_core.batch import BatchRequirement, BatchRequirementError, RequirementBuilder
 from mace_core.data import Configuration
@@ -207,9 +206,9 @@ ENTRY_POINTS = {
 
 
 @pytest.fixture(autouse=True)
-def _registered(tmp_path, monkeypatch):
+def _registered(monkeypatch, install_distribution):
     monkeypatch.setattr(batch_module, "_RESOLVED", {})
-    install_distribution(tmp_path, monkeypatch, "test_providers", ENTRY_POINTS)
+    install_distribution("test_providers", ENTRY_POINTS)
 
 
 TORCH_GROUP = neighbor_backend_group("torch")
@@ -264,11 +263,8 @@ def test_a_provider_whose_device_is_not_the_batchs_is_refused():
         )
 
 
-def test_a_name_registered_in_both_groups_is_refused(tmp_path, monkeypatch):
-    (tmp_path / "twin").mkdir()
+def test_a_name_registered_in_both_groups_is_refused(install_distribution):
     install_distribution(
-        tmp_path / "twin",
-        monkeypatch,
         "twin",
         {"mace.neighbor_backends": [f"test_torch_pairs = {__name__}:VerletPairs"]},
     )
@@ -587,8 +583,11 @@ def test_the_join_refuses_what_it_cannot_join():
     graph, info = _edgeless(LAYOUT, FIXED)
     torch_pairs = _provider("test_torch_pairs")
     host, host_info = _host(LAYOUT, FIXED)
-    with pytest.raises(ValueError, match="built without edges"):
+    with pytest.raises(ValueError, match="already has edges"):
         join_device_edges(host, host_info, LAYOUT, FIXED, torch_pairs, _geometries())
+    unpadded = dataclasses.replace(info, padding=None)
+    with pytest.raises(ValueError, match="is not padded"):
+        join_device_edges(graph, unpadded, LAYOUT, FIXED, torch_pairs, _geometries())
     with pytest.raises(ValueError, match="host provider"):
         join_device_edges(
             graph, info, LAYOUT, FIXED, _provider("all_pairs"), _geometries()
@@ -700,11 +699,8 @@ def test_a_provider_returning_the_wrong_number_or_kind_of_lists_is_refused():
         )
 
 
-def test_a_torch_entry_point_that_cannot_search_is_refused(tmp_path, monkeypatch):
-    (tmp_path / "searchless").mkdir()
+def test_a_torch_entry_point_that_cannot_search_is_refused(install_distribution):
     install_distribution(
-        tmp_path / "searchless",
-        monkeypatch,
         "searchless",
         {"mace.neighbor_backends.torch": [f"test_searchless = {__name__}:_Searchless"]},
     )
