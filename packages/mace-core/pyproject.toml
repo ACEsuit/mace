@@ -35,16 +35,17 @@ dependencies = [
     # the release whose reserved-key behaviour the parser is written against.
     "numpy>=1.23",
     "ase>=3.23",
-    # The on-disk dataset formats: the v2 shards are HDF5, and fairchem corpora
-    # are LMDB. Both are read through bindings that hand back numpy arrays and
-    # bring no framework.
+    # The v2 shards, the one prepared dataset format, are HDF5, read through
+    # a binding that hands back numpy arrays and brings no framework.
     "h5py>=3.8",
-    "lmdb>=1.4",
 ]
 
 # The all-pairs backend needs nothing beyond numpy, so neighbour-list
 # libraries are extras.
 [project.optional-dependencies]
+# Fairchem corpora (OMat24, OMol25) are LMDB databases, read in place by the
+# lmdb backend, which says to install this extra when it is missing.
+lmdb = ["lmdb>=1.4"]
 # mace-jax's default, and the backend the legacy list searches with, so the
 # order-exact parity tests need it. It brings scipy and no framework.
 matscipy = ["matscipy>=1.0"]

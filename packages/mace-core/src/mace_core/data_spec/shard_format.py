@@ -764,7 +764,9 @@ def open_shard(
         KeyError: if a column the layout requires is missing.
         ValueError: as :class:`Shard`.
     """
-    handle = h5py.File(path, "r")
+    # A shard is never written once its dataset is complete, and HDF5's file
+    # locking fails on some parallel filesystems.
+    handle = h5py.File(path, "r", locking=False)
     try:
         return Shard(
             handle,

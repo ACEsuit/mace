@@ -9,7 +9,6 @@ from __future__ import annotations
 import ast
 import json
 import os
-import pickle
 import stat
 from pathlib import Path
 from typing import Any
@@ -23,9 +22,8 @@ from mace_core.data import (
     KeySpecification,
     open_dataset,
 )
-from mace_core.data.backends import hdf5 as hdf5_module
 from mace_core.data.backends.hdf5 import HDF5Backend
-from mace_core.data.backends.hdf5 import _OpenFiles as OpenFiles
+from mace_core.data.backends.parts import OPEN_PARTS, OpenParts
 from mace_core.data.conformance import _same_sequence
 from mace_core.data_spec import (
     MANIFEST_NAME,
@@ -542,38 +540,65 @@ def test_without_statistics_the_cutoff_is_the_one_given(tmp_path):
     assert manifest.stored_neighbors_backend == DEFAULT_NEIGHBOR_BACKEND
 
 
-def test_the_least_recently_read_file_is_closed_first():
+class _Handle:
+    def __init__(self, name, closed):
+        self.name, self._closed = name, closed
+
+    def close(self):
+        self._closed.append(self.name)
+
+
+def test_the_least_recently_leased_file_is_closed_first():
     closed = []
-
-    class Handle:
-        def __init__(self, part):
-            self.part = part
-
-        def close(self):
-            closed.append(self.part)
-
-    files = OpenFiles(capacity=2)
-    for part in (0, 1, 0, 2, 1):
-        files.get(part, lambda part=part: Handle(part))
-    assert closed == [1, 0]
-    assert pickle.loads(pickle.dumps(files)).get(5, lambda: Handle(5)).part == 5
+    parts = OpenParts(capacity=2)
+    for name in ("a", "b", "a", "c", "b"):
+        with parts.lease(name, lambda name=name: _Handle(name, closed)):
+            pass
+    assert closed == ["b", "a"]
 
 
-def test_a_forked_process_opens_its_own_files(monkeypatch):
-    """libhdf5 does not support a file used across a fork."""
+def test_a_leased_file_is_not_closed_however_many_are_opened():
     closed = []
+    parts = OpenParts(capacity=1)
+    with parts.lease("held", lambda: _Handle("held", closed)) as held:
+        for name in ("x", "y"):
+            with parts.lease(name, lambda name=name: _Handle(name, closed)):
+                pass
+        assert "held" not in closed
+    assert held.name == "held"
+    assert closed == ["x", "y"]
 
-    class Handle:
-        def close(self):
-            closed.append(self)
 
-    files = OpenFiles()
-    inherited = files.get(0, Handle)
-    monkeypatch.setattr(hdf5_module.os, "getpid", lambda: -1)
-    own = files.get(0, Handle)
-    assert own is not inherited
-    assert closed == [inherited]
-    assert files.get(0, Handle) is own
+def test_a_forked_process_closes_the_files_it_inherited():
+    """libhdf5 and LMDB do not support a file used across a fork; the child
+    closes its copies and opens its own."""
+    closed = []
+    parts = OpenParts(capacity=4)
+    with parts.lease("a", lambda: _Handle("inherited", closed)):
+        pass
+    parts._forget_inherited()
+    assert closed == ["inherited"]
+    with parts.lease("a", lambda: _Handle("own", closed)) as own:
+        assert own.name == "own"
+
+
+def test_iter_range_reads_each_shard_through_one_lease(tmp_path, monkeypatch):
+    backend = HDF5Backend.open(str(write_prepared(tmp_path)), key_spec=KEY_SPEC)
+    leases = []
+    lease = OPEN_PARTS.lease
+
+    def counted(key, opener):
+        leases.append(key[1])
+        return lease(key, opener)
+
+    monkeypatch.setattr(OPEN_PARTS, "lease", counted)
+    assert len(list(backend.iter_range())) == 5
+    assert [Path(name).name for name in leases] == [
+        "train_0.h5",
+        "train_1.h5",
+        "train_2.h5",
+    ]
+    assert [c.weight for c in backend.iter_range(1, 5, 2)] == [2.0, 4.0]
 
 
 def test_more_shards_than_stay_open_are_read_and_reread(tmp_path):

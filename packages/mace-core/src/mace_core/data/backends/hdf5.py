@@ -11,15 +11,18 @@ single shard file is part of a dataset and not one, so nothing claims it.
 
 from __future__ import annotations
 
-import os
-from collections import OrderedDict
-from collections.abc import Callable, Iterator, Mapping
+import operator
+from collections.abc import Callable, Generator, Iterator, Mapping
 from itertools import accumulate
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import TypeVar
 
 from mace_core.data.backend import REQUIRED_LABELS, DataBackendError
-from mace_core.data.backends.parts import iterate_by_index, locate_in_parts
+from mace_core.data.backends.parts import (
+    OPEN_PARTS,
+    iterate_in_parts,
+    locate_in_parts,
+)
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
 from mace_core.data.statistics import DatasetStatistics
@@ -72,58 +75,6 @@ def _refuse_parsing_options(
         )
 
 
-class _OpenFiles:
-    """The most recently read parts of a dataset, kept open.
-
-    A run reads its parts in sequence and opens each once; a shuffled run
-    reopens a part that was closed. Either way at most ``capacity`` files are
-    open, so a dataset of many shards, read by several loader workers, stays
-    within the process's limit on open files.
-
-    Open files cannot be pickled, so a pickled copy starts with none. A forked
-    process inherits them instead, and libhdf5 does not support using a file
-    across a fork, so a new process closes the inherited files, in its own copy
-    only, and opens its own.
-
-    Args:
-        capacity: How many files stay open.
-    """
-
-    def __init__(self, capacity: int = 64) -> None:
-        self._capacity = capacity
-        self._open: OrderedDict[int, Any] = OrderedDict()
-        self._owner = os.getpid()
-
-    def get(self, part: int, opener: Callable[[], Any]) -> Any:
-        """The open file of ``part``, opened with ``opener`` if it is not.
-
-        The least recently read file is closed when one more would exceed the
-        capacity.
-        """
-        if os.getpid() != self._owner:
-            for inherited in self._open.values():
-                inherited.close()
-            self._open.clear()
-            self._owner = os.getpid()
-        handle = self._open.get(part)
-        if handle is not None:
-            self._open.move_to_end(part)
-            return handle
-        handle = opener()
-        self._open[part] = handle
-        while len(self._open) > self._capacity:
-            _, oldest = self._open.popitem(last=False)
-            oldest.close()
-        return handle
-
-    def __getstate__(self) -> dict[str, Any]:
-        return {
-            "_capacity": self._capacity,
-            "_open": OrderedDict(),
-            "_owner": os.getpid(),
-        }
-
-
 class HDF5Backend:
     """A directory of v2 shards and its manifest.
 
@@ -151,7 +102,6 @@ class HDF5Backend:
             None if manifest.stored_neighbors_backend is None else manifest.cutoff
         )
         self._ends = list(accumulate(shard.n_structures for shard in manifest.shards))
-        self._open = _OpenFiles()
 
     @classmethod
     def sniff(cls, source: str) -> bool:
@@ -212,32 +162,54 @@ class HDF5Backend:
     def __len__(self) -> int:
         return self._manifest.n_structures
 
-    def _read(
-        self, index: int, what: str, read: Callable[[Shard, int], _Read]
-    ) -> _Read:
-        """``read`` applied to the shard of structure ``index`` and its index
-        within it.
+    def _shard_key(self, part: int) -> tuple[object, ...]:
+        """What the open shard of ``part`` is cached under: its file and every
+        check it was opened against, so two manifests never share one."""
+        entry = self._manifest.shards[part]
+        return (
+            "hdf5",
+            str(self._directory / entry.name),
+            entry.n_structures,
+            self._recorded_names,
+            self._stored_cutoff,
+        )
+
+    def _open_shard(self, part: int) -> Shard:
+        entry = self._manifest.shards[part]
+        return open_shard(
+            self._directory / entry.name,
+            n_structures=entry.n_structures,
+            recorded_names=self._recorded_names,
+            neighbor_cutoff=self._stored_cutoff,
+        )
+
+    def _read_part(
+        self,
+        part: int,
+        local_indices: range,
+        indices: range,
+        what: str,
+        read: Callable[[Shard, int], _Read],
+    ) -> Generator[_Read, None, None]:
+        """``read`` applied to the structures at ``local_indices`` of shard
+        ``part``, which are ``indices`` in the dataset, through one lease of
+        the open shard.
 
         Raises:
             DataBackendError: with the dataset and the index, naming the shard
                 and the structure within it, if the shard or the structure
                 cannot be read.
         """
-        shard, local = locate_in_parts(self._ends, index, self.source)
-        entry = self._manifest.shards[shard]
-        path = self._directory / entry.name
+        path = self._directory / self._manifest.shards[part].name
+        at = (local_indices[0], indices[0])
         try:
-            handle = self._open.get(
-                shard,
-                lambda: open_shard(
-                    path,
-                    n_structures=entry.n_structures,
-                    recorded_names=self._recorded_names,
-                    neighbor_cutoff=self._stored_cutoff,
-                ),
-            )
-            return read(handle, local)
+            with OPEN_PARTS.lease(
+                self._shard_key(part), lambda: self._open_shard(part)
+            ) as shard:
+                for at in zip(local_indices, indices, strict=True):
+                    yield read(shard, at[0])
         except (KeyError, OSError, ValueError, TypeError) as failure:
+            local, index = at
             raise DataBackendError(
                 self.source,
                 index,
@@ -245,14 +217,27 @@ class HDF5Backend:
                 f"{failure!r}",
             ) from failure
 
-    def __getitem__(self, index: int) -> Configuration:
-        return self._read(
-            index,
-            "the configuration",
-            lambda shard, local: shard.configuration(
-                local, property_names=self._property_names, head=self._head
-            ),
+    def _read(
+        self, index: int, what: str, read: Callable[[Shard, int], _Read]
+    ) -> _Read:
+        part, local = locate_in_parts(self._ends, index, self.source)
+        index = operator.index(index)
+        reading = self._read_part(
+            part, range(local, local + 1), range(index, index + 1), what, read
         )
+        try:
+            return next(reading)
+        finally:
+            # Ends the lease now rather than when the generator is collected.
+            reading.close()
+
+    def _configuration(self, shard: Shard, local: int) -> Configuration:
+        return shard.configuration(
+            local, property_names=self._property_names, head=self._head
+        )
+
+    def __getitem__(self, index: int) -> Configuration:
+        return self._read(index, "the configuration", self._configuration)
 
     def __iter__(self) -> Iterator[Configuration]:
         return self.iter_range()
@@ -260,12 +245,18 @@ class HDF5Backend:
     def iter_range(
         self, start: int = 0, stop: int | None = None, step: int = 1
     ) -> Iterator[Configuration]:
-        """The structures at ``range(start, stop, step)``.
-
-        The most recently read shards stay open, so a contiguous slice reads
-        its shards in sequence, each opened once.
-        """
-        return iterate_by_index(self, start, stop, step)
+        """The structures at ``range(start, stop, step)``, each shard leased
+        once and read in sequence."""
+        return iterate_in_parts(
+            self._ends,
+            self.source,
+            lambda part, local_indices, indices: self._read_part(
+                part, local_indices, indices, "the configuration", self._configuration
+            ),
+            start,
+            stop,
+            step,
+        )
 
     def read_with_neighbors(
         self, index: int

@@ -26,21 +26,32 @@ index; nothing is put into a batch in its place.
 
 from __future__ import annotations
 
+import operator
 import os
 import zlib
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from itertools import accumulate
 from pathlib import Path
 from typing import Any
 
-import lmdb
 import numpy as np
+
+try:
+    import lmdb
+except ImportError as missing:
+    raise ImportError(
+        "the lmdb dataset backend needs the lmdb package: install mace-core[lmdb]."
+    ) from missing
 from ase import Atoms
 from ase.db.row import AtomsRow
 from ase.io.jsonio import decode
 
 from mace_core.data.backend import REQUIRED_LABELS, DataBackendError
-from mace_core.data.backends.parts import iterate_by_index, locate_in_parts
+from mace_core.data.backends.parts import (
+    OPEN_PARTS,
+    iterate_in_parts,
+    locate_in_parts,
+)
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
 from mace_core.data.xyz import RESERVED_CALCULATOR_KEYS, configuration_from_atoms
@@ -55,42 +66,25 @@ _SUFFIXES = (".aselmdb", ".lmdb")
 #: copies them.
 _CALCULATOR_RESULTS = ("energy", "forces", "stress", "free_energy")
 
-#: One environment per database, owned by the process that opened them. LMDB
-#: refuses to open one file twice in a process, which a backend and its
-#: unpickled copy would do, so they share the environment.
-_ENVIRONMENTS: dict[str, lmdb.Environment] = {}
 
-#: The process that opened the environments in ``_ENVIRONMENTS``.
-_OWNER = os.getpid()
-
-
-def _adopt_process() -> None:
-    """Close the environments a forked process inherited, in its own copy only.
-
-    A forked process inherits the parent's environments, and with them the
-    record that each file is open, so opening a file again there is refused.
-    An environment must not be used across a fork either.
-    """
-    global _OWNER
-    if os.getpid() != _OWNER:
-        for inherited in _ENVIRONMENTS.values():
-            inherited.close()
-        _ENVIRONMENTS.clear()
-        _OWNER = os.getpid()
+def _key(path: Path) -> tuple[str, str]:
+    """What the environment of ``path`` is cached under. One per file: LMDB
+    refuses to open a file twice in a process, which a backend and its
+    unpickled copy would otherwise do."""
+    return ("lmdb", str(path))
 
 
-def _environment(path: Path) -> lmdb.Environment:
-    """The environment of ``path``, an absolute path resolved when the backend
-    was opened, so the key is computed without touching the filesystem.
-    """
-    _adopt_process()
-    environment = _ENVIRONMENTS.get(str(path))
-    if environment is None:
-        environment = lmdb.open(
-            str(path), subdir=False, readonly=True, lock=False, meminit=False
-        )
-        _ENVIRONMENTS[str(path)] = environment
-    return environment
+def _open_environment(path: Path) -> lmdb.Environment:
+    # Read-ahead helps a sequential pass and hurts the random reads of a
+    # shuffled run over a database far larger than memory.
+    return lmdb.open(
+        str(path),
+        subdir=False,
+        readonly=True,
+        lock=False,
+        meminit=False,
+        readahead=False,
+    )
 
 
 def _stored(transaction: lmdb.Transaction, key: str) -> Any:
@@ -234,17 +228,33 @@ def _databases(source: str) -> list[Path]:
 _BOOKKEEPING_KEYS = frozenset({b"nextid", b"deleted_ids", b"metadata"})
 
 
-def _row_ids(path: Path) -> list[int]:
+def _row_ids(path: Path) -> Sequence[int]:
+    """The ids of the rows ``path`` holds, in order.
+
+    A ``range`` when no row was deleted, as in a published corpus, and an
+    int64 array otherwise: either is a few bytes per row at most, and the ids
+    travel with the backend to every loader worker.
+    """
     try:
-        with _environment(path).begin() as transaction:
+        with (
+            OPEN_PARTS.lease(_key(path), lambda: _open_environment(path)) as env,
+            env.begin() as transaction,
+        ):
             next_id = _stored(transaction, "nextid")
             if next_id is None and any(
                 key not in _BOOKKEEPING_KEYS
                 for key in transaction.cursor().iternext(values=False)
             ):
                 raise ValueError("it holds entries but no nextid")
-            deleted = set(_stored(transaction, "deleted_ids") or [])
-            return [row for row in range(1, int(next_id or 1)) if row not in deleted]
+            deleted = _stored(transaction, "deleted_ids") or []
+            if not isinstance(deleted, list) or not all(
+                type(row) is int for row in deleted
+            ):
+                raise ValueError(f"deleted_ids is {deleted!r}, not a list of row ids")
+            ids = range(1, int(next_id or 1))
+            if not deleted:
+                return ids
+            return np.setdiff1d(np.asarray(ids, dtype=np.int64), deleted)
     except (lmdb.Error, zlib.error, ValueError, TypeError) as failure:
         raise DataBackendError(
             str(path), reason=f"not a readable ASE LMDB database: {failure}"
@@ -258,7 +268,7 @@ class ASEDBBackend:
         self,
         source: str,
         databases: list[Path],
-        row_ids: list[list[int]],
+        row_ids: list[Sequence[int]],
         key_spec: KeySpecification,
         head: str,
         config_type_weights: dict[str, float],
@@ -325,8 +335,7 @@ class ASEDBBackend:
                 ),
             )
         databases = _databases(text)
-        _adopt_process()
-        already_open = set(_ENVIRONMENTS)
+        already_open = {path for path in databases if OPEN_PARTS.holds(_key(path))}
         try:
             row_ids = [_row_ids(path) for path in databases]
             backend = cls(
@@ -342,11 +351,9 @@ class ASEDBBackend:
         except BaseException:
             # No backend is returned to close them, so the environments this
             # call opened are closed here; those another backend holds stay.
-            for path in databases:
-                if str(path) not in already_open:
-                    environment = _ENVIRONMENTS.pop(str(path), None)
-                    if environment is not None:
-                        environment.close()
+            OPEN_PARTS.close(
+                [_key(path) for path in databases if path not in already_open]
+            )
             raise
         return backend
 
@@ -377,30 +384,52 @@ class ASEDBBackend:
     def __len__(self) -> int:
         return self._ends[-1] if self._ends else 0
 
-    def __getitem__(self, index: int) -> Configuration:
-        database, local = locate_in_parts(self._ends, index, self.source)
-        row_id = self._row_ids[database][local]
-        path = self._databases[database]
+    def _read_part(
+        self, part: int, local_indices: range, indices: range
+    ) -> Generator[Configuration, None, None]:
+        """The rows at ``local_indices`` of database ``part``, which are
+        ``indices`` in the dataset, read in one transaction."""
+        path = self._databases[part]
+        ids = self._row_ids[part]
+        at = (local_indices[0], indices[0])
+        row_id = int(ids[at[0]])
         try:
-            with _environment(path).begin() as transaction:
-                row = _stored(transaction, str(row_id))
-            if row is None:
-                raise KeyError(f"row {row_id} is missing")
-            return configuration_from_atoms(
-                _atoms_from_row(row, row_id),
-                self._key_spec,
-                config_type_weights=self._config_type_weights,
-                head_name=self._head,
-            )
+            with (
+                OPEN_PARTS.lease(_key(path), lambda: _open_environment(path)) as env,
+                env.begin() as transaction,
+            ):
+                for at in zip(local_indices, indices, strict=True):
+                    row_id = int(ids[at[0]])
+                    row = _stored(transaction, str(row_id))
+                    if row is None:
+                        raise KeyError(f"row {row_id} is missing")
+                    yield configuration_from_atoms(
+                        _atoms_from_row(row, row_id),
+                        self._key_spec,
+                        config_type_weights=self._config_type_weights,
+                        head_name=self._head,
+                    )
         except Exception as failure:
             # Deliberately broad: a row is decoded by zlib, json and ase, each
             # with exceptions of its own, and every one of them means the same
             # thing here, that this structure cannot be read.
             raise DataBackendError(
                 self.source,
-                index,
+                at[1],
                 f"row {row_id} of {str(path)!r} cannot be read: {failure!r}",
             ) from failure
+
+    def __getitem__(self, index: int) -> Configuration:
+        part, local = locate_in_parts(self._ends, index, self.source)
+        index = operator.index(index)
+        reading = self._read_part(
+            part, range(local, local + 1), range(index, index + 1)
+        )
+        try:
+            return next(reading)
+        finally:
+            # Ends the transaction and the lease now, not when collected.
+            reading.close()
 
     def __iter__(self) -> Iterator[Configuration]:
         return self.iter_range()
@@ -409,8 +438,10 @@ class ASEDBBackend:
         self, start: int = 0, stop: int | None = None, step: int = 1
     ) -> Iterator[Configuration]:
         """The structures at ``range(start, stop, step)``, each database read
-        through the one environment this process holds for it."""
-        return iterate_by_index(self, start, stop, step)
+        in one transaction."""
+        return iterate_in_parts(
+            self._ends, self.source, self._read_part, start, stop, step
+        )
 
     def isolated_atom_energies(self) -> dict[int, float]:
         """Empty: no isolated-atom reference is taken out of a corpus. Its E0s
@@ -420,12 +451,9 @@ class ASEDBBackend:
     def close(self) -> None:
         """Close this process's environments for these databases.
 
-        Needed only when something else in the process opens the same files,
-        which LMDB refuses while they are open here. A later read reopens
-        them.
+        Needed only when something else in the process opens the same files
+        directly, which LMDB refuses while they are open here. A process holds
+        one environment per file, so this closes it for every backend reading
+        that file too; a later read by any of them reopens it.
         """
-        _adopt_process()
-        for path in self._databases:
-            environment = _ENVIRONMENTS.pop(str(path), None)
-            if environment is not None:
-                environment.close()
+        OPEN_PARTS.close([_key(path) for path in self._databases])
