@@ -291,11 +291,11 @@ def write_shards(
     directory.parent.mkdir(parents=True, exist_ok=True)
     try:
         directory.mkdir()
-    except FileExistsError:
+    except FileExistsError as error:
         raise FileExistsError(
             f"{directory} already exists. A dataset is written into a directory "
             f"of its own, which the write creates."
-        ) from None
+        ) from error
     try:
         results = _write_all(
             source,

@@ -223,6 +223,15 @@ def lmdb_atoms(count: int, seed: int) -> list[Atoms]:
     return frames
 
 
+def write_lmdb_atoms(
+    path: Path, count: int, seed: int, deleted: Sequence[int] = ()
+) -> list[Atoms]:
+    """A database of ``lmdb_atoms(count, seed)``, which it returns."""
+    frames = lmdb_atoms(count, seed)
+    write_lmdb(path, [lmdb_row(atoms) for atoms in frames], deleted)
+    return frames
+
+
 def write_lmdb_source(tmp_path: Path) -> str:
     """Two directories of two databases each and one loose database, joined
     with colons, the loose one first so that the sorted order is not the

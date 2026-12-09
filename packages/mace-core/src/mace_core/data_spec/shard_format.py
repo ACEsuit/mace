@@ -101,9 +101,8 @@ from mace_core.data.backend import DataBackendError
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
 from mace_core.data.statistics import DatasetStatistics
-from mace_core.metadata import is_readable_schema_version
+from mace_core.metadata import schema_version_problem
 from mace_core.neighbors import NeighborList, periodicity
-from mace_core.neighbors.neighborhood import checked_edges
 from mace_core.quantities import AtomicNumberKey, Cutoff, ElementTable
 
 __all__ = [
@@ -134,14 +133,13 @@ SCHEMA_VERSION: Final = "1.0"
 SHARD_FORMAT: Final = "mace-v2-shard"
 
 
-def _version_problem(version: object) -> str | None:
-    """Why this code does not read a record of ``version``, or ``None``."""
-    if is_readable_schema_version(version, SCHEMA_VERSION):
-        return None
-    return (
-        f"schema_version {version!r} is not one this code reads: it reads "
-        f"{SCHEMA_VERSION} and the older minors of its major. Prepare the "
-        f"dataset again with this mace-core."
+def _version_problem(version: object, record: str) -> str | None:
+    """Why this code does not read ``record`` at ``version``, or ``None``."""
+    return schema_version_problem(
+        version,
+        writes=SCHEMA_VERSION,
+        record=record,
+        rebuild="prepare the dataset again with this mace-core",
     )
 
 
@@ -230,7 +228,7 @@ class DatasetManifest(ConfigSection):
         # this code does not know, and its version is the error worth
         # reporting. A manifest built in code without one is being written.
         if isinstance(data, dict) and "schema_version" in data:
-            problem = _version_problem(data["schema_version"])
+            problem = _version_problem(data["schema_version"], "the manifest")
             if problem is not None:
                 raise ValueError(problem)
             data = {**data, "schema_version": SCHEMA_VERSION}
@@ -238,7 +236,7 @@ class DatasetManifest(ConfigSection):
 
     @field_validator("key_spec")
     @classmethod
-    def _its_own_copy(cls, key_spec: KeySpecification) -> KeySpecification:
+    def _names_a_shard_can_store(cls, key_spec: KeySpecification) -> KeySpecification:
         # HDF5 reads a "/" in a dataset name as a path, so such a property
         # would be stored inside another one's group.
         unstorable = sorted(name for name in key_spec.property_names() if "/" in name)
@@ -247,6 +245,11 @@ class DatasetManifest(ConfigSection):
                 f"properties {unstorable} cannot be stored in a shard: HDF5 reads "
                 f"'/' in a name as a path. Rename them."
             )
+        return key_spec
+
+    @field_validator("key_spec")
+    @classmethod
+    def _its_own_copy(cls, key_spec: KeySpecification) -> KeySpecification:
         # A specification is mutable, so the manifest does not share the one
         # the dataset was written with.
         return key_spec.copy()
@@ -555,9 +558,9 @@ class Shard:
                 f"not a v2 shard: its format attribute is {marker!r}, not "
                 f"{SHARD_FORMAT!r}, or it has no structures column"
             )
-        problem = _version_problem(handle.attrs.get("schema_version"))
+        problem = _version_problem(handle.attrs.get("schema_version"), "the shard")
         if problem is not None:
-            raise ValueError(f"the shard's {problem}")
+            raise ValueError(problem)
         self._structures = handle["structures"]
         held = self._structures.shape[0]
         if held != n_structures:
@@ -698,20 +701,14 @@ class Shard:
         if self._edge_offsets is None or self._neighbor_cutoff is None:
             return configuration, None
         start, stop = self._edge_offsets[local], self._edge_offsets[local + 1]
-        pbc = periodicity(configuration.pbc)
-        edge_index, unit_shifts = checked_edges(
+        return configuration, NeighborList.from_edges(
             self._edge_index[:, start:stop],
             self._unit_shifts[start:stop],
-            len(configuration),
-            pbc,
-            origin="the stored neighbour list",
-        )
-        return configuration, NeighborList.from_edges(
-            edge_index,
-            unit_shifts,
-            pbc=pbc,
+            n_atoms=len(configuration),
+            pbc=periodicity(configuration.pbc),
             cell=configuration.cell,
             cutoff=self._neighbor_cutoff,
+            origin="the stored neighbour list",
         )
 
     def _configuration(

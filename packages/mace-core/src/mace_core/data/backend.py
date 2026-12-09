@@ -33,6 +33,7 @@ __all__ = [
     "DataBackend",
     "DataBackendError",
     "StoredNeighbors",
+    "required_labels",
 ]
 
 #: The labels ``require_labels`` asks for, any one of which makes a structure
@@ -66,6 +67,28 @@ class DataBackendError(ValueError):
 
     def __reduce__(self) -> tuple[type[DataBackendError], tuple[str, int | None, str]]:
         return type(self), (self.source, self.index, self.reason)
+
+
+def required_labels(key_spec: KeySpecification, source: str) -> dict[str, str]:
+    """The labels ``require_labels`` looks for, each with the key it is read
+    from: those of :data:`REQUIRED_LABELS` that ``key_spec`` declares.
+
+    Raises:
+        DataBackendError: naming ``source``, if ``key_spec`` declares none of
+            them, so no structure could show the dataset labelled.
+    """
+    keys = {**key_spec.atom_keys, **key_spec.graph_keys}
+    labels = {name: keys[name] for name in REQUIRED_LABELS if name in keys}
+    if not labels:
+        raise DataBackendError(
+            source,
+            reason=(
+                f"the key specification declares none of {list(REQUIRED_LABELS)}, "
+                f"so require_labels has no label to look for. Declare one, or "
+                f"pass require_labels=False."
+            ),
+        )
+    return labels
 
 
 @runtime_checkable

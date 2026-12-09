@@ -7,8 +7,12 @@ bookkeeping, ``nextid`` (one past the last id written) and ``deleted_ids``.
 
 A source is a database file (``.aselmdb`` or ``.lmdb``), a directory of them,
 or several of either joined with ``:``. The parts are taken in sorted order
-and a directory's databases in sorted order within it, the order the frozen
-tree's vendored reader uses, so an index names the same structure in both.
+and a directory's databases in sorted order within it. For a directory that
+holds only such files this is the order of the frozen tree's vendored reader,
+so an index names the same structure in both. That reader also opens every
+other file ASE can connect to, ``.db`` and ``.json`` included, and matches
+suffixes case-sensitively; this one reads LMDB alone, whatever the case of
+its suffix, so the indices differ in a directory that mixes formats.
 
 A row becomes a :class:`~mace_core.data.configuration.Configuration` through
 :func:`~mace_core.data.xyz.configuration_from_atoms`, the function the XYZ
@@ -46,7 +50,7 @@ from ase import Atoms
 from ase.db.row import AtomsRow
 from ase.io.jsonio import decode
 
-from mace_core.data.backend import REQUIRED_LABELS, DataBackendError
+from mace_core.data.backend import DataBackendError, required_labels
 from mace_core.data.backends.parts import (
     OPEN_PARTS,
     iterate_in_parts,
@@ -365,8 +369,7 @@ class ASEDBBackend:
                 text,
                 reason="it holds no row. Pass require_labels=False to open it empty.",
             )
-        keys = key_spec.graph_keys | key_spec.atom_keys
-        labels = [name for name in REQUIRED_LABELS if name in keys]
+        labels = required_labels(key_spec, text)
         for path, start, end in zip(
             self._databases, [0, *self._ends[:-1]], self._ends, strict=True
         ):
@@ -377,7 +380,7 @@ class ASEDBBackend:
                     text,
                     start,
                     f"the first row of {str(path)!r} carries none of "
-                    f"{[keys[name] for name in labels]}. Pass "
+                    f"{list(labels.values())}. Pass "
                     f"require_labels=False to open it unlabelled.",
                 )
 

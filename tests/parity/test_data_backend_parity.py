@@ -16,7 +16,7 @@ import pytest
 from ase import Atoms
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.stress import voigt_6_to_full_3x3_stress
-from mace_core.data import KeySpecification
+from mace_core.data import DataBackendError, KeySpecification
 from mace_core.data.backends.lmdb import ASEDBBackend
 
 KEY_SPEC = KeySpecification.from_defaults()
@@ -88,54 +88,83 @@ def assert_same(ours, theirs, where):
 # LMDB, written by the vendored fairchem database.
 
 
+def _write_frozen(path, rows) -> None:
+    """A database written by the vendored fairchem writer, one row per
+    ``(atoms, key_value_pairs)``."""
+    from mace.tools.fairchem_dataset.lmdb_dataset_tools import LMDBDatabase
+
+    database = LMDBDatabase(path, readonly=False)
+    for atoms, key_value_pairs in rows:
+        database.write(atoms, **key_value_pairs)
+    database.close()
+
+
+def _labelled(atoms: Atoms, **results) -> Atoms:
+    """``atoms`` with its ``REF_*`` labels, or ``results``, on a single-point
+    calculator, the way a fairchem corpus stores them."""
+    labelled = Atoms(atoms.numbers, atoms.positions, cell=atoms.cell, pbc=atoms.pbc)
+    labelled.calc = SinglePointCalculator(
+        labelled,
+        **(
+            results
+            or {
+                "energy": atoms.info["REF_energy"],
+                "forces": atoms.arrays["REF_forces"],
+                "stress": atoms.info["REF_stress"],
+            }
+        ),
+    )
+    return labelled
+
+
+# Each side reads everything and lets go before the other opens: the vendored
+# reader opens its own environments, which LMDB refuses beside ours.
+
+
+def _read_ours(source: str, **options) -> list:
+    backend = ASEDBBackend.open(source, key_spec=KEY_SPEC, **options)
+    try:
+        return list(backend.iter_range())
+    finally:
+        backend.close()
+
+
+def _read_frozen(source: str, monkeypatch) -> list:
+    """Every structure the frozen reader parses from ``source``. Its
+    environments close with the reader, when this returns."""
+    import mace.data.lmdb_dataset as frozen_module
+    from mace.tools import AtomicNumberTable
+
+    monkeypatch.setattr(frozen_module, "AtomicData", ParsedOnly)
+    reader = frozen_module.LMDBDataset(
+        source, r_max=5.0, z_table=AtomicNumberTable([1, 8])
+    )
+    return [reader[index] for index in range(len(reader))]
+
+
 @pytest.fixture(name="databases")
 def fixture_databases(tmp_path):
     """Three directories of two databases of two rows, labels on a
     single-point calculator, as the frozen tree's own test writes them."""
-    from mace.tools.fairchem_dataset.lmdb_dataset_tools import LMDBDatabase
-
     generator = np.random.default_rng(7)
     directories = []
     for folder in (2, 0, 1):
         directory = tmp_path / f"folder_{folder}"
         directory.mkdir()
         for index in range(2):
-            database = LMDBDatabase(directory / f"data_{index}.aselmdb", readonly=False)
+            rows = []
             for atoms in frames(2, int(generator.integers(1 << 30))):
-                labelled = Atoms(
-                    atoms.numbers, atoms.positions, cell=atoms.cell, pbc=atoms.pbc
-                )
+                labelled = _labelled(atoms)
                 labelled.info["config_type"] = "md"
-                labelled.calc = SinglePointCalculator(
-                    labelled,
-                    energy=atoms.info["REF_energy"],
-                    forces=atoms.arrays["REF_forces"],
-                    stress=atoms.info["REF_stress"],
-                )
-                database.write(labelled, key_value_pairs={"config_type": "md"})
-            database.close()
+                rows.append((labelled, {"key_value_pairs": {"config_type": "md"}}))
+            _write_frozen(directory / f"data_{index}.aselmdb", rows)
         directories.append(str(directory))
     return ":".join(directories)
 
 
 def test_lmdb_rows_read_as_the_frozen_reader_reads_them(databases, monkeypatch):
-    import mace.data.lmdb_dataset as frozen_module
-    from mace.tools import AtomicNumberTable
-
-    # Each side reads everything and lets go before the other opens: the
-    # vendored reader opens its own environments, which LMDB would refuse
-    # beside ours.
-    backend = ASEDBBackend.open(databases, key_spec=KEY_SPEC)
-    ours = list(backend.iter_range())
-    backend.close()
-
-    monkeypatch.setattr(frozen_module, "AtomicData", ParsedOnly)
-    reader = frozen_module.LMDBDataset(
-        databases, r_max=5.0, z_table=AtomicNumberTable([1, 8])
-    )
-    theirs = [reader[index] for index in range(len(reader))]
-    del reader
-
+    ours = _read_ours(databases)
+    theirs = _read_frozen(databases, monkeypatch)
     assert len(ours) == len(theirs) == 12
     for index, frozen in enumerate(theirs):
         assert frozen.properties["energy"] is not None
@@ -149,24 +178,10 @@ def test_lmdb_config_type_weights_apply_where_the_frozen_tree_ignored_them(
 ):
     """The recorded DROP: the frozen reader takes no weights, and v1 applies
     them as each row is parsed."""
-    import mace.data.lmdb_dataset as frozen_module
-    from mace.tools import AtomicNumberTable
-
-    backend = ASEDBBackend.open(
-        databases, key_spec=KEY_SPEC, config_type_weights={"md": 0.5}
-    )
-    ours = {structure.weight for structure in backend.iter_range()}
-    backend.close()
-
-    monkeypatch.setattr(frozen_module, "AtomicData", ParsedOnly)
-    reader = frozen_module.LMDBDataset(
-        databases, r_max=5.0, z_table=AtomicNumberTable([1, 8])
-    )
-    theirs = {reader[index].weight for index in range(len(reader))}
-    del reader
-
-    assert ours == {0.5}
-    assert theirs == {1.0}
+    ours = _read_ours(databases, config_type_weights={"md": 0.5})
+    theirs = _read_frozen(databases, monkeypatch)
+    assert {structure.weight for structure in ours} == {0.5}
+    assert {structure.weight for structure in theirs} == {1.0}
 
 
 def test_lmdb_reads_a_dipole_the_frozen_reader_dropped(tmp_path, monkeypatch):
@@ -178,36 +193,20 @@ def test_lmdb_reads_a_dipole_the_frozen_reader_dropped(tmp_path, monkeypatch):
     row's data, so the free energy goes last here, as in a fairchem corpus
     whose dipole lives only at the top level.
     """
-    import mace.data.lmdb_dataset as frozen_module
-    from mace.tools import AtomicNumberTable
-    from mace.tools.fairchem_dataset.lmdb_dataset_tools import LMDBDatabase
-
     atoms = frames(1, 11)[0]
-    labelled = Atoms(atoms.numbers, atoms.positions, cell=atoms.cell, pbc=atoms.pbc)
-    labelled.calc = SinglePointCalculator(
-        labelled,
+    labelled = _labelled(
+        atoms,
         energy=atoms.info["REF_energy"],
         forces=atoms.arrays["REF_forces"],
         stress=atoms.info["REF_stress"],
         dipole=np.array([0.1, 0.2, 0.3]),
         free_energy=atoms.info["REF_energy"],
     )
-    path = tmp_path / "data_0.aselmdb"
-    database = LMDBDatabase(path, readonly=False)
-    database.write(labelled)
-    database.close()
+    path = str(tmp_path / "data_0.aselmdb")
+    _write_frozen(path, [(labelled, {})])
 
-    backend = ASEDBBackend.open(str(path), key_spec=KEY_SPEC)
-    ours = backend[0]
-    backend.close()
-
-    monkeypatch.setattr(frozen_module, "AtomicData", ParsedOnly)
-    reader = frozen_module.LMDBDataset(
-        str(path), r_max=5.0, z_table=AtomicNumberTable([1, 8])
-    )
-    theirs = reader[0]
-    del reader
-
+    (ours,) = _read_ours(path)
+    (theirs,) = _read_frozen(path, monkeypatch)
     np.testing.assert_array_equal(ours.properties["dipole"], [0.1, 0.2, 0.3])
     assert theirs.properties["dipole"] is None
     assert ours.properties["energy"] == theirs.properties["energy"]
@@ -218,28 +217,30 @@ def test_lmdb_refuses_a_label_the_frozen_reader_overwrote(tmp_path, monkeypatch)
     pairs and a calculator energy with another value. The frozen reader
     copied the calculator's value over the row's label without a word; v1
     refuses the row, since either value could be the label."""
-    import mace.data.lmdb_dataset as frozen_module
-    from mace.tools import AtomicNumberTable
-    from mace.tools.fairchem_dataset.lmdb_dataset_tools import LMDBDatabase
-    from mace_core.data import DataBackendError
+    labelled = _labelled(frames(1, 12)[0], energy=-1.0)
+    path = str(tmp_path / "data_0.aselmdb")
+    _write_frozen(path, [(labelled, {"REF_energy": 5.0})])
 
-    atoms = frames(1, 12)[0]
-    labelled = Atoms(atoms.numbers, atoms.positions, cell=atoms.cell, pbc=atoms.pbc)
-    labelled.calc = SinglePointCalculator(labelled, energy=-1.0)
-    path = tmp_path / "data_0.aselmdb"
-    database = LMDBDatabase(path, readonly=False)
-    database.write(labelled, REF_energy=5.0)
-    database.close()
-
-    monkeypatch.setattr(frozen_module, "AtomicData", ParsedOnly)
-    reader = frozen_module.LMDBDataset(
-        str(path), r_max=5.0, z_table=AtomicNumberTable([1, 8])
-    )
-    theirs = reader[0]
-    del reader
+    (theirs,) = _read_frozen(path, monkeypatch)
     assert theirs.properties["energy"] == -1.0
-
-    backend = ASEDBBackend.open(str(path), key_spec=KEY_SPEC, require_labels=False)
     with pytest.raises(DataBackendError, match="ambiguous"):
-        backend[0]
-    backend.close()
+        _read_ours(path, require_labels=False)
+
+
+def test_lmdb_reads_a_directory_without_its_other_ase_databases(tmp_path, monkeypatch):
+    """The recorded DROP: the frozen reader connected every file of a
+    directory that ase reads, so a JSON database beside the LMDB ones added
+    its rows. v1 reads the LMDB databases alone."""
+    import ase.db
+
+    lmdb_rows = [(_labelled(atoms), {}) for atoms in frames(2, 13)]
+    _write_frozen(tmp_path / "corpus.aselmdb", lmdb_rows)
+    with ase.db.connect(tmp_path / "other.json") as other:
+        other.write(_labelled(frames(1, 14)[0]))
+
+    ours = _read_ours(str(tmp_path))
+    theirs = _read_frozen(str(tmp_path), monkeypatch)
+    assert len(ours) == 2
+    assert len(theirs) == 3
+    for index in range(2):
+        assert_same(ours[index], theirs[index], index)
