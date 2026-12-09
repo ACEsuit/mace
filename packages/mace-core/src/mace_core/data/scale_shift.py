@@ -23,13 +23,14 @@ logger = logging.getLogger(__name__)
 __all__ = ["resolve_scale_shift"]
 
 #: The statistic each method is taken from, by its name on
-#: :class:`~mace_core.data.statistics.DatasetStatistics`; a method without one
-#: is a scale of one or a shift of zero.
-_STATISTIC_OF: dict[str, str] = {
+#: :class:`~mace_core.data.statistics.DatasetStatistics`. ``None`` is a scale
+#: of one or a shift of zero.
+_STATISTIC_OF: dict[str, str | None] = {
     "std": "energy_std",
     "rms_forces": "rms_forces",
     "rms_dipoles": "rms_dipoles",
     "mean": "energy_mean",
+    "none": None,
 }
 
 
@@ -60,11 +61,9 @@ def resolve_scale_shift(
     scales, shifts = [], []
     for head, config in configs.items():
         measured = statistics[head]
-        needed = [
-            _STATISTIC_OF[method]
-            for method in (config.scale, config.shift)
-            if method in _STATISTIC_OF
-        ]
+        scale_statistic = _STATISTIC_OF[config.scale]
+        shift_statistic = _STATISTIC_OF[config.shift]
+        needed = [name for name in (scale_statistic, shift_statistic) if name]
         missing = [name for name in needed if getattr(measured, name) is None]
         if missing:
             raise ValueError(
@@ -75,8 +74,8 @@ def resolve_scale_shift(
                 f"choose methods it can provide."
             )
         scale = 1.0
-        if config.scale in _STATISTIC_OF:
-            scale = float(getattr(measured, _STATISTIC_OF[config.scale]))
+        if scale_statistic is not None:
+            scale = float(getattr(measured, scale_statistic))
         if scale == 0.0:
             logger.warning(
                 "head %r: scale %r measured zero; using a scale of one.",
@@ -85,8 +84,8 @@ def resolve_scale_shift(
             )
             scale = 1.0
         shift = 0.0
-        if config.shift in _STATISTIC_OF:
-            shift = float(getattr(measured, _STATISTIC_OF[config.shift]))
+        if shift_statistic is not None:
+            shift = float(getattr(measured, shift_statistic))
         scales.append(scale)
         shifts.append(shift)
     return ResolvedScaleShift(heads=tuple(configs), scale=scales, shift=shifts)

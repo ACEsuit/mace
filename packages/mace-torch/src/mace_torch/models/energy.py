@@ -48,8 +48,8 @@ class EnergyTerms:
         node_energies: ``[n_nodes]``, each atom's isolated-atom energy plus its
             interaction energy, in the head's ``node_energy_dtype``.
         interaction_energy: ``[n_graphs]``, in the model's dtype and summed
-            in it: the total without the isolated-atom energies, summed apart
-            from them. Taking
+            at the per-atom energies' dtype: the total without the
+            isolated-atom energies, summed apart from them. Taking
             the isolated-atom energies off the total afterwards does not give
             it back in float32, where the subtraction cancels the digits the
             separate sum kept.
@@ -191,14 +191,12 @@ class EnergyOutputHead(nn.Module):
         compute = node_interaction.dtype
         wide = self.node_energy_dtype
         node_e0 = self.e0_table[node_head, element_index].to(compute)
-        interaction_energy = segment_sum(node_interaction, batch, num_graphs)
-        wide_interaction_energy = interaction_energy
-        if wide != compute:
-            wide_interaction_energy = segment_sum(
-                node_interaction.to(wide), batch, num_graphs
-            )
+        wide_interaction_energy = segment_sum(
+            node_interaction.to(wide), batch, num_graphs
+        )
         e0_energy = segment_sum(node_e0.to(wide), batch, num_graphs)
         total_energy = (e0_energy + wide_interaction_energy).to(compute)
+        interaction_energy = wide_interaction_energy.to(compute)
 
         node_energies = node_e0.to(wide) + node_interaction.to(wide)
         return EnergyTerms(

@@ -2,8 +2,7 @@
 suites.
 
 The live models share one small architecture, so a test states only what it
-changes: the class, the irreps, the heads, a flag. Their weights are perturbed
-so that no parameter sits at a value that hides it.
+changes: the class, the irreps, the heads, a flag.
 """
 
 import numpy as np
@@ -60,16 +59,6 @@ def live_model(
         correlation=correlation,
         **extra,
     ).double()
-
-
-def perturb(model, seed: int, size: float = 0.1):
-    """``model`` with every parameter moved by a seeded normal of ``size``,
-    so that none sits at the value it was initialized to."""
-    generator = torch.Generator().manual_seed(seed)
-    with torch.no_grad():
-        for parameter in model.parameters():
-            parameter.add_(size * torch.randn(parameter.shape, generator=generator))
-    return model
 
 
 def resolved_e0s(legacy, heads) -> ResolvedE0s:

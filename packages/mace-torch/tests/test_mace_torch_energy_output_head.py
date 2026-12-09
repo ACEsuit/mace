@@ -126,9 +126,7 @@ def test_the_total_is_two_sums_and_one_add(dtype):
     wide = head.node_energy_dtype
     e0_sum = segment_sum(node_e0.to(wide), batch, 1)
     wide_interaction_sum = segment_sum(node_interaction.to(wide), batch, 1)
-    assert torch.equal(
-        terms.interaction_energy, segment_sum(node_interaction, batch, 1)
-    )
+    assert torch.equal(terms.interaction_energy, wide_interaction_sum.to(dtype))
     assert torch.equal(terms.total_energy, (e0_sum + wide_interaction_sum).to(dtype))
     if dtype == torch.float32:
         fused = segment_sum(node_e0 + node_interaction, batch, 1)
