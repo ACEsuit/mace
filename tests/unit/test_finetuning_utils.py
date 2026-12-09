@@ -26,7 +26,6 @@ torch.set_default_dtype(torch.float64)
 FOUNDATION_ZS = [1, 6, 8]
 TARGET_ZS = [1, 8]
 R_MAX = 5.0
-MAX_L = 1  # matches hidden_irreps "16x0e + 16x1o"
 
 
 def build_scale_shift_mace(
@@ -39,6 +38,7 @@ def build_scale_shift_mace(
     atomic_energies=None,
     interaction="RealAgnosticResidualInteractionBlock",
     hidden_irreps="16x0e + 16x1o",
+    keep_last_layer_irreps=False,
 ):
     torch.manual_seed(seed)
     table = tools.AtomicNumberTable(zs)
@@ -67,6 +67,7 @@ def build_scale_shift_mace(
         atomic_inter_scale=scale,
         atomic_inter_shift=shift,
         use_reduced_cg=False,
+        keep_last_layer_irreps=keep_last_layer_irreps,
     )
     return modules.ScaleShiftMACE(**model_config), table
 
@@ -102,7 +103,6 @@ def fixture_loaded_pair():
         load_readout=True,
         use_shift=True,
         use_scale=True,
-        max_L=MAX_L,
     )
     return foundation, target, target_table
 
@@ -164,7 +164,7 @@ def test_load_foundations_elements_r_max_mismatch_raises():
     foundation, _ = build_scale_shift_mace(FOUNDATION_ZS, seed=1)
     target, target_table = build_scale_shift_mace(TARGET_ZS, seed=2, r_max=4.0)
     with pytest.raises(AssertionError):
-        load_foundations_elements(target, foundation, table=target_table, max_L=MAX_L)
+        load_foundations_elements(target, foundation, table=target_table)
 
 
 def test_load_foundations_copies_matching_shapes_and_skips_readouts():
@@ -327,7 +327,7 @@ def test_joint_embedding_head_columns_follow_the_model_layout():
     paint_head_columns(foundation, {"dropped": 1.0, "shared": 2.0})
 
     load_foundations_elements(
-        target, foundation, table=target_table, max_L=MAX_L, load_readout=False
+        target, foundation, table=target_table, load_readout=False
     )
 
     shared_cols = head_columns_for(target, "shared")
@@ -381,7 +381,7 @@ def test_joint_embedding_matching_spec_weights_are_copied(
     }
 
     load_foundations_elements(
-        target, foundation, table=target_table, max_L=MAX_L, load_readout=False
+        target, foundation, table=target_table, load_readout=False
     )
 
     target_shared = dict(target.joint_embedding.embedders["shared"].named_parameters())
@@ -421,7 +421,7 @@ def test_joint_embedding_survives_the_blanket_state_dict_copy():
     paint_head_columns(foundation, {"dropped": 1.0, "shared": 2.0})
 
     load_foundations_elements(
-        target, foundation, table=target_table, max_L=MAX_L, load_readout=False
+        target, foundation, table=target_table, load_readout=False
     )
 
     # "extra" has no counterpart in the foundation, so it must keep its own init
@@ -439,7 +439,7 @@ def test_joint_embedding_foundation_without_embeddings_initialises():
     )
 
     load_foundations_elements(
-        target, foundation, table=target_table, max_L=MAX_L, load_readout=False
+        target, foundation, table=target_table, load_readout=False
     )
 
     assert torch.all(torch.isfinite(target.joint_embedding.project[0].weight.data))
@@ -454,7 +454,7 @@ def test_target_atomic_energies_survive_a_same_shape_foundation():
     target, table = build_scale_shift_mace(
         FOUNDATION_ZS, seed=12, atomic_energies=target_e0s
     )
-    load_foundations_elements(target, foundation, table=table, max_L=MAX_L)
+    load_foundations_elements(target, foundation, table=table)
     assert target.atomic_energies_fn.atomic_energies.tolist() == target_e0s
 
 
@@ -473,24 +473,31 @@ def test_use_scale_and_use_shift_are_honoured(use_scale, use_shift):
         table=table,
         use_scale=use_scale,
         use_shift=use_shift,
-        max_L=MAX_L,
     )
     assert target.scale_shift.scale.item() == (2.5 if use_scale else 1.25)
     assert target.scale_shift.shift.item() == (-0.75 if use_shift else 0.35)
 
 
 @pytest.mark.parametrize(
-    "interaction,hidden_irreps",
+    "interaction,hidden_irreps,keep_last_layer_irreps",
     [
-        ("RealAgnosticResidualInteractionBlock", "16x0e + 16x1o"),
-        ("RealAgnosticResidualNonLinearInteractionBlock", "16x0e + 16x1o"),
-        # an L=2 model has a contraction per output irrep beyond what max_L=1 covers
-        ("RealAgnosticResidualInteractionBlock", "16x0e + 16x1o + 16x2e"),
+        ("RealAgnosticResidualInteractionBlock", "16x0e + 16x1o", False),
+        ("RealAgnosticResidualNonLinearInteractionBlock", "16x0e + 16x1o", False),
+        # an L=2 model has a contraction per output irrep up to L=2
+        ("RealAgnosticResidualInteractionBlock", "16x0e + 16x1o + 16x2e", False),
+        # the last layer keeps its L>0 irreps: more contractions, a wider skip_tp
+        ("RealAgnosticResidualInteractionBlock", "16x0e + 16x1o", True),
     ],
 )
-def test_reordered_elements_predict_like_the_foundation(interaction, hidden_irreps):
+def test_reordered_elements_predict_like_the_foundation(
+    interaction, hidden_irreps, keep_last_layer_irreps
+):
     """A foundation storing elements [8, 1, 6] loaded into a target over [1, 6, 8] predicts the same."""
-    model_kwargs = dict(interaction=interaction, hidden_irreps=hidden_irreps)
+    model_kwargs = dict(
+        interaction=interaction,
+        hidden_irreps=hidden_irreps,
+        keep_last_layer_irreps=keep_last_layer_irreps,
+    )
     foundation, foundation_table = build_scale_shift_mace(
         [8, 1, 6], seed=15, atomic_energies=[-75.0, -1.5, -38.0], **model_kwargs
     )
@@ -506,7 +513,7 @@ def test_reordered_elements_predict_like_the_foundation(interaction, hidden_irre
                 block.target_embedding.weight.copy_((-0.5 * rows).repeat(1, 16).flatten())
 
     load_foundations_elements(
-        target, foundation, table=table, load_readout=True, max_L=MAX_L
+        target, foundation, table=table, load_readout=True
     )
 
     assert target.atomic_numbers.tolist() == [1, 6, 8]
@@ -552,7 +559,7 @@ def test_extra_block_embeddings_are_reordered_and_other_weights_copied():
         foundation.extra_maps[0].source_embedding.weight.copy_(rows.repeat(1, 16).flatten())
         foundation.extra_maps[0].extra_scale.fill_(4.25)
 
-    load_foundations_elements(target, foundation, table=table, max_L=MAX_L)
+    load_foundations_elements(target, foundation, table=table)
 
     transferred = target.extra_maps[0].source_embedding.weight.view(3, 16)
     assert transferred[:, 0].tolist() == [10.0, 60.0, 80.0]

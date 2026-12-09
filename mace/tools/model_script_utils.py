@@ -224,14 +224,13 @@ def configure_model(
     if model_foundation is not None:
         if getattr(args, "finetune_dipoles_polarizabilities", False):
             # MDP fine-tuning: dedicated loader that handles higher-order irreps
-            load_foundations_mdp(model, model_foundation, z_table, max_L=args.max_L)
+            load_foundations_mdp(model, model_foundation, z_table)
         else:
             model = load_foundations_elements(
                 model,
                 model_foundation,
                 z_table,
                 load_readout=args.foundation_model_readout,
-                max_L=args.max_L,
                 default_dtype=dtype_dict.get(args.default_dtype, torch.float64),
             )
 

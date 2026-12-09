@@ -128,7 +128,6 @@ def test_foundations():
         table=table,
         load_readout=True,
         use_shift=False,
-        max_L=1,
     )
     atomic_data = data.AtomicData.from_config(config, z_table=table, cutoff=6.0)
     atomic_data2 = data.AtomicData.from_config(
@@ -210,7 +209,6 @@ def test_multi_reference():
         table=table,
         load_readout=True,
         use_shift=False,
-        max_L=1,
     )
     atomic_data = data.AtomicData.from_config(
         config_multi, z_table=table_multi, cutoff=6.0, heads=["MP2", "DFT"]
@@ -283,7 +281,6 @@ def test_mace_omol_elements_subset_reproduces_energy_forces():
         load_readout=True,
         use_shift=True,
         use_scale=True,
-        max_L=2,
     )
 
     # Build a single-config batch for the same atoms using the reduced table
@@ -372,7 +369,6 @@ def test_mace_mh_1_elements_subset_reproduces_energy_forces():
         load_readout=True,
         use_shift=True,
         use_scale=True,
-        max_L=1,
     )
 
     # Build a single-config batch for the same atoms using the reduced table
@@ -910,7 +906,6 @@ def test_load_foundations_elements_omol_multihead_pt_matches():
         load_readout=True,
         use_shift=True,
         use_scale=True,
-        max_L=2,
     )
 
     # Prepare a batch selecting the pt_head
@@ -1090,7 +1085,6 @@ def test_polar_elements_subset_reproduces_energy_forces():
         load_readout=True,
         use_shift=True,
         use_scale=True,
-        max_L=full_cfg["hidden_irreps"].lmax,
     )
 
     # Evaluate the element-subset model in float64
@@ -1141,7 +1135,6 @@ def test_polar_elements_subset_no_readout_finite():
         foundation,
         table=subset_table,
         load_readout=False,
-        max_L=full_cfg["hidden_irreps"].lmax,
     )
 
     atoms = _water_atoms()
@@ -1198,7 +1191,6 @@ def test_polar_elements_subset_dtype_float64():
         foundation,
         table=subset_table,
         load_readout=False,
-        max_L=full_cfg["hidden_irreps"].lmax,
     )
 
     # Verify all params are float64 after loading
@@ -1261,7 +1253,6 @@ def test_polar_multihead_finetuning_loads_correctly():
         load_readout=True,
         use_shift=True,
         use_scale=True,
-        max_L=full_cfg["hidden_irreps"].lmax,
     )
 
     # Evaluate the pt_head — should reproduce the foundation

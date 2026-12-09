@@ -134,7 +134,7 @@ def test_loading_with_the_readout_copies_the_readout_weights():
     target, foundation = model(0), model(1)
     before = target.readouts[0].linear.weight.detach().clone()
 
-    load_foundations_elements(target, foundation, TABLE, load_readout=True, max_L=1)
+    load_foundations_elements(target, foundation, TABLE, load_readout=True)
 
     assert not torch.allclose(before, target.readouts[0].linear.weight), (
         "the readout was not transferred"
@@ -147,7 +147,7 @@ def test_loading_without_it_leaves_them_alone():
     target, foundation = model(0), model(1)
     before = target.readouts[0].linear.weight.detach().clone()
 
-    load_foundations_elements(target, foundation, TABLE, load_readout=False, max_L=1)
+    load_foundations_elements(target, foundation, TABLE, load_readout=False)
 
     assert torch.allclose(before, target.readouts[0].linear.weight)
 
@@ -160,7 +160,7 @@ def test_the_interactions_are_transferred_either_way():
         before = target.interactions[0].linear.weight.detach().clone()
 
         load_foundations_elements(
-            target, foundation, TABLE, load_readout=load_readout, max_L=1
+            target, foundation, TABLE, load_readout=load_readout
         )
 
         assert not torch.allclose(
