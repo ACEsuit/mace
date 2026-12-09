@@ -5,12 +5,30 @@
 [![License](https://img.shields.io/badge/License-MIT%202.0-blue.svg)](https://opensource.org/licenses/mit)
 [![GitHub issues](https://img.shields.io/github/issues/ACEsuit/mace.svg)](https://GitHub.com/ACEsuit/mace/issues/)
 [![Documentation Status](https://readthedocs.org/projects/mace/badge/)](https://mace-docs.readthedocs.io/en/latest/)
-[![DOI](https://zenodo.org/badge/505964914.svg)](https://doi.org/10.5281/zenodo.14103332)
+[![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.14103332-blue.svg)](https://doi.org/10.5281/zenodo.14103332)
+[![Coverage](https://coveralls.io/repos/github/ACEsuit/mace/badge.svg?branch=develop)](https://coveralls.io/github/ACEsuit/mace/?branch=develop)
+
+## Project status
+
+**MACE is being rewritten toward v1.0.** The rewrite happens in the open on the
+[`mace-reforge`](https://github.com/ACEsuit/mace/tree/mace-reforge) branch, and
+tracks progress on [its board](https://github.com/orgs/ACEsuit/projects/2).
+
+**v0.3.x remains the supported line.** It keeps taking bug fixes, and nothing
+about installing or using MACE changes today. v1.0 will not preserve code
+compatibility, and trained checkpoints will migrate through an explicit
+converter rather than loading directly; functionality is preserved.
+
+Planning to contribute while this is under way? Read
+[CONTRIBUTING.md](CONTRIBUTING.md) first. It says what we can accept into v0.3
+and what belongs in v1. The answer depends on whether we can carry your change
+over.
 
 ## Table of contents
 
 - [MACE](#mace)
   - [Table of contents](#table-of-contents)
+  - [Project status](#project-status)
   - [About MACE](#about-mace)
   - [Documentation](#documentation)
   - [Installation](#installation)
@@ -31,7 +49,9 @@
     - [Finetuning foundation models](#finetuning-foundation-models)
     - [Latest recommended foundation models](#latest-recommended-foundation-models)
   - [Caching](#caching)
+  - [What changes in MACE v1.0](#what-changes-in-mace-v10)
   - [Development](#development)
+  - [Contributing](#contributing)
   - [References](#references)
   - [Contact](#contact)
   - [License](#license)
@@ -45,19 +65,19 @@ Ilyes Batatia, Gregor Simm, David Kovacs, and the group of Gabor Csanyi, and fri
 
 Also available:
 
-- [MACE in JAX](https://github.com/ACEsuit/mace-jax), currently about 2x times faster at evaluation, but training is recommended in Pytorch for optimal performances.
+- [MACE in JAX](https://github.com/ACEsuit/mace-jax), currently about 2x times faster at evaluation, but training is recommended in PyTorch for optimal performances.
 - [MACE layers](https://github.com/ACEsuit/mace-layer) for constructing higher order equivariant graph neural networks for arbitrary 3D point clouds.
 
 ## Documentation
 
-A partial documentation is available at: https://mace-docs.readthedocs.io
+A partial documentation is available at: <https://mace-docs.readthedocs.io>
 
 ## Installation
 
 ### 1. Requirements
 
-- Python >= 3.9
-- [PyTorch](https://pytorch.org/) >= 1.12 **(training with float64 is not supported with PyTorch 2.1 but is supported with 2.2 and later, Pytorch 2.4.1 is not supported)**
+- Python >= 3.11
+- [PyTorch](https://pytorch.org/) >= 2.5
 
 **Make sure to install PyTorch.** Please refer to the [official PyTorch installation](https://pytorch.org/get-started/locally/) for the installation instructions. Select the appropriate options for your system.
 
@@ -71,6 +91,12 @@ pip install mace-torch
 ```
 
 **Note:** The homonymous package on [PyPI](https://pypi.org/project/MACE/) has nothing to do with this one.
+
+For D3 dispersion corrections with `mace_mp(..., dispersion=True)`, install the optional `torch-dftd` dependency:
+
+```sh
+pip install "mace-torch[dftd]"
+```
 
 ### Installation from source
 
@@ -109,19 +135,21 @@ mace_run_train \
 
 To give a specific validation set, use the argument `--valid_file`. To set a larger batch size for evaluating the validation set, specify `--valid_batch_size`.
 
-To control the model's size, you need to change `--hidden_irreps`. For most applications, the recommended default model size is `--hidden_irreps='256x0e'` (meaning 256 invariant messages) or `--hidden_irreps='128x0e + 128x1o'`. If the model is not accurate enough, you can include higher order features, e.g., `128x0e + 128x1o + 128x2e`, or increase the number of channels to `256`. It is also possible to specify the model using the     `--num_channels=128` and `--max_L=1`keys.
+To control the model's size, you need to change `--hidden_irreps`. For most applications, the recommended default model size is `--hidden_irreps='256x0e'` (meaning 256 invariant messages) or `--hidden_irreps='128x0e + 128x1o'`. If the model is not accurate enough, you can include higher order features, e.g., `128x0e + 128x1o + 128x2e`, or increase the number of channels to `256`. It is also possible to specify the model using the `--num_channels=128` and `--max_L=1` keys.
 
-It is usually preferred to add the isolated atoms to the training set, rather than reading in their energies through the command line like in the example above. To label them in the training set, set `config_type=IsolatedAtom` in their info fields. 
+It is usually preferred to add the isolated atoms to the training set, rather than reading in their energies through the command line like in the example above. To label them in the training set, set `config_type=IsolatedAtom` in their info fields.
 
 When training a model from scratch, if you prefer not to use or do not know the energies of the isolated atoms, you can use the option `--E0s="average"` which estimates the atomic energies using least squares regression. Note that using fitted E0s corresponds to fitting the deviations of the atomic energies from the average, rather than fitting the atomization energy (which is the case when using isolated-atom E0s), and this will most likely result in less stable potentials for molecular dynamics applications.
 
-When finetuning foundation models, you can use `--E0s="estimated"`, which estimates the atomic reference energies by solving a linear system that optimally corrects the foundation model's predictions on the training data. This approach computes E0 corrections by first running the foundation model on all training configurations, computing the prediction errors (reference energies minus predicted energies), and then solving a least-squares system to find optimal E0 corrections for each element. This is preferable in general over the 'average' option. 
+When finetuning foundation models, you can use `--E0s="estimated"`, which estimates the atomic reference energies by solving a linear system that optimally corrects the foundation model's predictions on the training data. This approach computes E0 corrections by first running the foundation model on all training configurations, computing the prediction errors (reference energies minus predicted energies), and then solving a least-squares system to find optimal E0 corrections for each element. This is preferable in general over the 'average' option.
 
 If the keyword `--stage_two` (previously called swa) is enabled, the energy weight of the loss is increased for the last ~20% of the training epochs (from `--start_stage_two` epochs). This setting usually helps lower the energy errors.
 
 The precision can be changed using the keyword `--default_dtype`, the default is `float64` but `float32` gives a significant speed-up (usually a factor of x2 in training).
 
-The keywords `--batch_size` and `--max_num_epochs` should be adapted based on the size of the training set. The batch size should be increased when the number of training data increases, and the number of epochs should be decreased. An heuristic for initial settings, is to consider the number of gradient update constant to 200 000, which can be computed as $\text{max-num-epochs}*\frac{\text{num-configs-training}}{\text{batch-size}}$.
+The keywords `--batch_size` and `--max_num_epochs` should be adapted based on the size of the training set. The batch size should be increased when the number of training data increases, and the number of epochs should be decreased. A heuristic for initial settings, is to consider the number of gradient update constant to 200 000, which can be computed as $\text{max-num-epochs}*\frac{\text{num-configs-training}}{\text{batch-size}}$.
+
+To train on energies only with `--loss=weighted` or `--loss=l1l2energyforces`, set `--compute_forces=False --forces_weight=0` (and `--stage_two_forces_weight=0` with `--stage_two`). Without force labels, the default `--scaling=rms_forces_scaling` falls back to no scaling, so consider `--scaling=std_scaling`.
 
 The code can handle training set with heterogeneous labels, for example containing both bulk structures with stress and isolated molecules. In this example, to make the code ignore stress on molecules, append to your molecules configuration a `config_stress_weight = 0.0`.
 
@@ -182,7 +210,7 @@ We also have a more detailed Colab tutorials on:
 
 ## CUDA acceleration with cuEquivariance
 
-MACE supports CUDA acceleration with the cuEquivariance library. To install the library and use the acceleration, see our documentation at https://mace-docs.readthedocs.io/en/latest/guide/cuda_acceleration.html.
+MACE supports CUDA acceleration with the cuEquivariance library. To install the library and use the acceleration, see our documentation at <https://mace-docs.readthedocs.io/en/latest/guide/cuda_acceleration.html>.
 
 ## On-line data loading for large datasets
 
@@ -259,11 +287,10 @@ Foundation models are a rapidly evolving field. Please look at the [MACE-MP GitH
 | MACE-OMOL-0 | 89               | OMOL    | DFT (wB97M-VV10)        | Molecules/Transition metals/Cations         | [large](https://github.com/ACEsuit/mace-foundations/releases/download/mace_omol_0/MACE-omol-0-extra-large-1024.model)                                                                                                                                                                                                                                                           | >=v0.3.14      | Charge/Spin embedding, very good molecular accuracy.                                   | ASL     |
 | MACE-MH-0/1 | 89               | OMAT/OMOL/OC20/MATPES    | DFT (PBE/R2SCAN/wB97M-VV10)        | Inorganic crystals, molecules and surfaces. [More info.](https://huggingface.co/mace-foundations/mace-mh-1)         | [mh-0](https://github.com/ACEsuit/mace-foundations/releases/download/mace_mh_1/mace-mh-0.model) [mh-1](https://github.com/ACEsuit/mace-foundations/releases/download/mace_mh_1/mace-mh-1.model)                                                                                                                                                                                                                                                           | >=v0.3.14      | Very good cross domain performance on surfaces/bulk/molecules.   | ASL     |
 
-
 ### MACE-MP: Materials Project Force Fields
 
 We have collaborated with the Materials Project (MP) to train a universal MACE potential covering 89 elements on 1.6 M bulk crystals in the [MPTrj dataset](https://figshare.com/articles/dataset/23713842) selected from MP relaxation trajectories.
-The models are releaed on GitHub at https://github.com/ACEsuit/mace-foundations.
+The models are released on GitHub at <https://github.com/ACEsuit/mace-foundations>.
 If you use them please cite [our paper](https://arxiv.org/abs/2401.00096) which also contains an large range of example applications and benchmarks.
 
 > [!CAUTION]
@@ -284,7 +311,7 @@ print(atoms.get_potential_energy())
 ### MACE-OFF: Transferable Organic Force Fields
 
 There is a series (small, medium, large) transferable organic force fields. These can be used for the simulation of organic molecules, crystals and molecular liquids, or as a starting point for fine-tuning on a new dataset. The models are released under the [ASL license](https://github.com/gabor1/ASL).
-The models are releaed on GitHub at https://github.com/ACEsuit/mace-off.
+The models are released on GitHub at <https://github.com/ACEsuit/mace-off>.
 If you use them please cite [our paper](https://arxiv.org/abs/2312.15211) which also contains detailed benchmarks and example applications.
 
 #### Example usage in ASE
@@ -299,12 +326,38 @@ atoms.calc = calc
 print(atoms.get_potential_energy())
 ```
 
+#### Optional FP64 total-energy accumulation
+
+For `ScaleShiftMACE` checkpoints, the ASE calculator can accumulate total-energy
+terms in FP64 while retaining the model's output dtype:
+
+```py
+from mace.calculators import MACECalculator
+
+calc = MACECalculator(
+    model_paths="model.model",
+    device="cuda",
+    default_dtype="float32",
+    energy_accumulation_dtype="float64",
+)
+```
+
+The default, `energy_accumulation_dtype=None`, preserves the existing reductions.
+The opt-in policy accumulates atomic reference, embedding-readout (when present),
+and scaled interaction energies per structure in FP64, then casts the total back
+to the original dtype. FP32 model weights, force/stress computation, and the
+other outputs retain their existing behavior; parameter quantization and final
+scalar rounding remain. Direct `ScaleShiftMACE.forward` calls accept the same
+keyword. The option requires a device with FP64 support; MPS is unsupported.
+Models that override `ScaleShiftMACE.forward`, including PolarMACE, are rejected
+by the ASE opt-in path because they define different total-energy expressions.
+
 ### MACE-Polar: Electrostatics foundation models
 
 PolarMACE checkpoints are electrostatics foundation models for molecular chemistry, trained on the OMol25 dataset.
 For usage, outputs, and training/finetuning details, see the PolarMACE guide:
 
-- https://mace-docs.readthedocs.io/en/latest/guide/polar_mace.html
+- <https://mace-docs.readthedocs.io/en/latest/guide/polar_mace.html>
 
 ### Finetuning foundation models
 
@@ -340,7 +393,42 @@ If you want to finetune another model, the model will be loaded from the path pr
 By default automatically downloaded models, like mace_mp, mace_off and data for fine tuning, end up in `~/.cache/mace`. The path can be changed by using
 the environment variable XDG_CACHE_HOME. When set, the new cache path expands to $XDG_CACHE_HOME/.cache/mace
 
+## What changes in MACE v1.0
+
+MACE v1.0 is a rewrite, and it does not carry every surface of the 0.3.x line.
+The options, commands, classes and output keys that go away, or that survive
+only under a more general mechanism, now say so when you use them: they raise a
+`FutureWarning` and write the same text to the run log. Nothing changes about
+what they do in 0.3.x.
+
+A warning fires only for something you asked for. A flag warns when you pass it,
+not when it merely has a default, and a command warns when you run it. To see
+the whole list at once, including the parts that have no single moment to warn
+at, run:
+
+```sh
+python -m mace.tools.deprecation
+```
+
+Each entry says whether v1.0 removes the feature outright or replaces it with a
+more general mechanism, and why. The v1.0 migration guide will carry the new
+spellings; these warnings deliberately do not name v1 commands, because the
+last 0.3.x release ships before the v1 CLI exists.
+
+Every message starts with `MACE v1.0`, so one filter silences all of them:
+
+```python
+import warnings
+warnings.filterwarnings("ignore", message="MACE v1.0", category=FutureWarning)
+```
+
+`module="mace"` does not work here, because the warning is attributed to the
+caller that passed the option rather than to a module inside the package.
+
 ## Development
+
+Before opening a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md): while the
+v1 rewrite is under way, where a change belongs depends on what it touches.
 
 This project uses [pre-commit](https://pre-commit.com/) to execute code formatting and linting on commit.
 We also use `black`, `isort`, `pylint`, and `mypy`.
@@ -352,11 +440,50 @@ pip install -e ".[dev]"
 pre-commit install
 ```
 
-The second line will initialise `pre-commit` to automaticaly run code checks on commit.
+The second line will initialise `pre-commit` to automatically run code checks on commit.
 We have CI set up to check this, but we _highly_ recommend that you run those commands
 before you commit (and push) to avoid accidentally committing bad code.
 
+### Running the tests
+
+The test suite is organised by what each test needs to run:
+
+| Directory | Contents | Extra requirements |
+|---|---|---|
+| `tests/unit` | fast, CPU-only unit tests | — |
+| `tests/workflows` | end-to-end CLI trainings (subprocess) | — |
+| `tests/backends` | e3nn ↔ cueq/oeq parity and converters | `cueq` / `oeq` extras (GPU for execution) |
+| `tests/extensions/<x>` | polar / les / torchsim / schedulefree | the extension's dependency |
+| `tests/foundations` | foundation-model loaders (downloads) | network, opt-in |
+| `tests/integrations/<x>` | LAMMPS (and future integrations) | see `tests/integrations/README.md` |
+| `tests/benchmarks` | performance measurements | GPU |
+
+Capabilities a test needs (a GPU, an optional package, network access) are
+pytest markers enforced by `tests/conftest.py`: locally, tests whose
+requirements are missing are skipped; CI jobs export `MACE_REQUIRE_CAPS` to
+turn those skips into failures. Network downloads are opt-in via
+`MACE_CI_ALLOW_NETWORK=1`.
+
+```bash
+pytest tests/unit                             # quick check
+pytest tests -m "not slow and not network"    # smoke over everything runnable
+```
+
+Every CI test job runs through the `.github/actions/run-tests` composite
+action, whose inputs (`tests`, `markers`, `require-caps`, `allow-network`,
+`splits`, `coverage`, ...) map 1:1 to pytest flags — to reproduce a job
+locally, read its `with:` block in the workflow and run the equivalent pytest
+command (e.g. the unit job is `pytest tests/unit -m "not slow" -n auto`).
+
 We are happy to accept pull requests under an [MIT license](https://choosealicense.com/licenses/mit/). Please copy/paste the license text as a comment into your pull request.
+
+## Contributing
+
+Bug fixes are always welcome, on both lines. New features are best built
+directly in v1; where that is not possible they are accepted into v0.3 if they
+are self-contained and tested on numbers we can reproduce. Changes to core or
+shared code go into v1 only. See [CONTRIBUTING.md](CONTRIBUTING.md) for the
+details and the reasoning.
 
 ## References
 
@@ -386,10 +513,10 @@ If you use this code, please cite our papers:
 
 ## Contact
 
-If you have any questions, please contact us at ilyes.batatia@ens-paris-saclay.fr.
+If you have any questions, please contact us at <ilyes.batatia@ens-paris-saclay.fr>.
 
 For bugs or feature requests, please use [GitHub Issues](https://github.com/ACEsuit/mace/issues).
 
 ## License
 
-The MACE code is published and distributed under the [MIT License](MIT.md). (Note that some of the models linked above come with different licenses).
+The MACE code is published and distributed under the [MIT License](LICENSE.md). (Note that some of the models linked above come with different licenses).

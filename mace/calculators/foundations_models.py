@@ -1,6 +1,8 @@
 import os
 import urllib.parse
 import urllib.request
+import uuid
+import warnings
 from pathlib import Path
 from typing import Any, Literal, Optional, Union, overload
 
@@ -8,6 +10,7 @@ import torch
 from ase import units
 from ase.calculators.mixing import SumCalculator
 
+from mace.tools.deprecation import warn
 from mace.tools.utils import get_cache_dir
 
 from .mace import MACECalculator
@@ -37,6 +40,19 @@ def _normalize_github_download_url(url: str) -> str:
     return normalized
 
 
+def _discard_cached_download(path):
+    """Remove a just-downloaded file that turned out not to be a checkpoint.
+
+    Only ever called for a path the caller has just created, since every call
+    site is guarded by `if not os.path.isfile(path)`, so this cannot delete a
+    model the user already had.
+    """
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def _urlretrieve_with_timeout(url, filename, timeout=_DOWNLOAD_TIMEOUT):
     """Download *url* to *filename* with a per-read socket timeout.
 
@@ -44,16 +60,21 @@ def _urlretrieve_with_timeout(url, filename, timeout=_DOWNLOAD_TIMEOUT):
     interrupted downloads never leave a truncated file at *filename* (which
     would later make ``torch.load`` fail with a confusing zip-archive error).
     """
-    tmp = filename + ".part"
+    # Unique per call, so concurrent downloads never share it; mkstemp would set 0600
+    tmp = f"{filename}.{uuid.uuid4().hex}.part"
     success = False
     try:
         with urllib.request.urlopen(
             _normalize_github_download_url(url), timeout=timeout
         ) as response:
+            info = response.info()
+            content_type = info.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            if content_type == "text/html":
+                raise RuntimeError(f"Model download failed, please check the URL {url}")
             total = int(response.headers.get("Content-Length", 0))
             downloaded = 0
+            printed_pct = -1  # print per whole percent, not per block
             block_size = 256 * 1024  # 256 KB
-            info = response.info()
             with open(tmp, "wb") as out:
                 while True:
                     block = response.read(block_size)
@@ -61,8 +82,9 @@ def _urlretrieve_with_timeout(url, filename, timeout=_DOWNLOAD_TIMEOUT):
                         break
                     out.write(block)
                     downloaded += len(block)
-                    if total > 0:
+                    if total > 0 and int(downloaded * 100 / total) > printed_pct:
                         pct = min(100, downloaded * 100 / total)
+                        printed_pct = int(pct)
                         print(
                             f"\rDownloading: {pct:.1f}% "
                             f"({downloaded / 1024 / 1024:.1f} MB / "
@@ -124,6 +146,9 @@ polar_model_paths = {
     for key, url in polar_model_urls.items()
 }
 polar_model_names = list(polar_model_paths.keys())
+mace_mdp_default_url = (
+    "https://raw.githubusercontent.com/Nilsgoe/MACE-MDP/main/models/MACE-MDP.model"
+)
 
 
 def download_mace_mp_checkpoint(model: Optional[Union[str, Path]] = None) -> str:
@@ -172,6 +197,12 @@ def download_mace_mp_checkpoint(model: Optional[Union[str, Path]] = None) -> str
         print(f"Downloading MACE model from {checkpoint_url!r}")
         _, http_msg = _urlretrieve_with_timeout(checkpoint_url, cached_model_path)
         if "Content-Type: text/html" in str(http_msg):
+            # The fetch succeeded at the HTTP layer, so the helper already
+            # renamed the body into place: an error page is now sitting where
+            # the checkpoint belongs. Leaving it there poisons the cache, since
+            # the isfile check above skips the download from then on and
+            # torch.load reports a zip-archive error instead of this one.
+            _discard_cached_download(cached_model_path)
             raise RuntimeError(
                 f"Model download failed, please check the URL {checkpoint_url}"
             )
@@ -214,6 +245,12 @@ def download_mace_polar_checkpoint(model: Union[str, Path]) -> str:
         print(f"Downloading MACE-Polar model from {checkpoint_url!r}")
         _, http_msg = _urlretrieve_with_timeout(checkpoint_url, cached_model_path)
         if "Content-Type: text/html" in str(http_msg):
+            # The fetch succeeded at the HTTP layer, so the helper already
+            # renamed the body into place: an error page is now sitting where
+            # the checkpoint belongs. Leaving it there poisons the cache, since
+            # the isfile check above skips the download from then on and
+            # torch.load reports a zip-archive error instead of this one.
+            _discard_cached_download(cached_model_path)
             raise RuntimeError(
                 f"Model download failed, please check the URL {checkpoint_url}"
             )
@@ -265,6 +302,7 @@ def mace_mp(
         default_dtype (str, optional): Default dtype for the model. Defaults to "float32".
         dispersion (bool, optional): Whether to use D3 dispersion corrections. Defaults to False.
         dispersion_damping (str): The damping function associated with the D3 correction. Defaults to "bj" for D3(BJ).
+            Also accepted under its former name, "damping".
         dispersion_xc (str, optional): Exchange-correlation functional for D3 dispersion corrections. Defaults to "pbe"
         dispersion_cutoff (float, optional): Cutoff radius in D3 dispersion corrections. Defaults to 40 * Bohr
         dispersion_coord_cutoff (float, optional): Cutoff radius for coordination number in D3 dispersion corrections. Defaults to 40 * Bohr
@@ -274,6 +312,14 @@ def mace_mp(
     Returns:
         MACECalculator: trained on the MPtrj dataset (unless model otherwise specified).
     """
+    # "damping" is the released name this argument had before it became
+    # dispersion_damping. It still arrives through **kwargs, which are also
+    # forwarded to TorchDFTD3Calculator, so without this it would collide
+    # with the explicit damping= there and raise a multiple-values TypeError.
+    damping_alias = kwargs.pop("damping", None)
+    if damping_alias is not None:
+        dispersion_damping = damping_alias
+
     try:
         if model in mace_mp_names or str(model).startswith("https:"):
             model_path = download_mace_mp_checkpoint(model)
@@ -296,7 +342,7 @@ def mace_mp(
         )
 
     if return_raw_model:
-        return torch.load(model_path, map_location=device)
+        return torch.load(model_path, map_location=device, weights_only=False)
 
     mace_calc = MACECalculator(
         model_paths=model_path, device=device, default_dtype=default_dtype, **kwargs
@@ -309,7 +355,7 @@ def mace_mp(
         from torch_dftd.torch_dftd3_calculator import TorchDFTD3Calculator
     except ImportError as exc:
         raise RuntimeError(
-            "Please install torch-dftd to use dispersion corrections (see https://github.com/pfnet-research/torch-dftd)"
+            'Please install torch-dftd with `pip install "mace-torch[dftd]"` to use dispersion corrections (see https://github.com/pfnet-research/torch-dftd)'
         ) from exc
 
     print("Using TorchDFTD3Calculator for D3 dispersion corrections")
@@ -342,7 +388,7 @@ def mace_polar(
 
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     if return_raw_model:
-        return torch.load(model_path, map_location=device)
+        return torch.load(model_path, map_location=device, weights_only=False)
     return MACECalculator(
         model_paths=str(model_path),
         device=device,
@@ -421,7 +467,7 @@ def mace_off(
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
 
     if return_raw_model:
-        return torch.load(model, map_location=device)
+        return torch.load(model, map_location=device, weights_only=False)
 
     if default_dtype == "float64":
         print(
@@ -461,6 +507,11 @@ def mace_anicc(
         If you are using this function, please cite the relevant paper associated with the MACE model, ANI dataset, and also the following:
         - "Evaluation of the MACE Force Field Architecture by Dávid Péter Kovács, Ilyes Batatia, Eszter Sára Arany, and Gábor Csányi, The Journal of Chemical Physics, 2023, URL: https://doi.org/10.1063/5.0155322
     """
+    # The row for this loader already covers the model and the checkpoint that
+    # go with it, so fm.mace_anicc and pkg.anicc_checkpoint stay table-only.
+    warn("calc.export.mace_anicc")
+    if model_path is not None:
+        warn("kwarg.model_path")
     if model_path is None:
         model_path = os.path.join(
             module_dir, "foundations_models/ani500k_large_CC.model"
@@ -485,7 +536,7 @@ def mace_anicc(
             raise RuntimeError(f"Failed to download model: {e}") from e
 
     if return_raw_model:
-        return torch.load(model_path, map_location=device)
+        return torch.load(model_path, map_location=device, weights_only=False)
     return MACECalculator(
         model_paths=model_path, device=device, default_dtype="float64"
     )
@@ -567,7 +618,7 @@ def mace_omol(
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
 
     if return_raw_model:
-        return torch.load(model, map_location=device)
+        return torch.load(model, map_location=device, weights_only=False)
 
     if default_dtype == "float64":
         print(
@@ -582,4 +633,83 @@ def mace_omol(
         default_dtype=default_dtype,
         **kwargs,
         head="omol",
+    )
+
+
+@overload
+def mace_mdp(*, return_raw_model: Literal[True], **kwargs: Any) -> torch.nn.Module: ...
+
+
+@overload
+def mace_mdp(
+    *, return_raw_model: Literal[False] = False, **kwargs: Any
+) -> MACECalculator: ...
+
+
+def mace_mdp(
+    model: Optional[Union[str, Path]] = None,
+    device: str = "",
+    default_dtype: str = "float64",
+    return_raw_model: bool = False,
+    **kwargs: Any,
+) -> Union[torch.nn.Module, MACECalculator]:
+    """
+    Construct a calculator for the MACE-MDP dipole/polarizability model.
+
+    This model is only intended for predicting dipoles and polarizabilities of
+    organic systems. It is not an energy or force model.
+    """
+    warnings.warn(
+        "The MACE-MDP model is designed for predicting dipoles and polarizabilities of organic systems only. It is not suitable for energies or forces."
+    )
+
+    if "model_type" in kwargs and kwargs["model_type"] != "DipolePolarizabilityMACE":
+        raise ValueError("mace_mdp only supports model_type='DipolePolarizabilityMACE'")
+    kwargs.pop("model_type", None)
+
+    try:
+        if model is None:
+            checkpoint_url = mace_mdp_default_url
+        elif isinstance(model, str) and model.startswith("https:"):
+            checkpoint_url = model
+        elif isinstance(model, (str, Path)) and Path(model).exists():
+            checkpoint_url = str(model)
+        else:
+            raise FileNotFoundError(f"{model} not found locally")
+
+        if checkpoint_url.startswith("http"):
+            cache_dir = get_cache_dir()
+            os.makedirs(cache_dir, exist_ok=True)
+            checkpoint_url_name = os.path.basename(checkpoint_url).split("?")[0]
+            cached_model_path = os.path.join(cache_dir, checkpoint_url_name)
+            if not os.path.isfile(cached_model_path):
+                print(f"Downloading MACE-MDP model from {checkpoint_url!r}")
+                _, http_msg = _urlretrieve_with_timeout(
+                    checkpoint_url, cached_model_path
+                )
+                if "Content-Type: text/html" in str(http_msg):
+                    # See download_mace_mp_checkpoint: the body is already at
+                    # the cache path, and leaving it there poisons the cache.
+                    _discard_cached_download(cached_model_path)
+                    raise RuntimeError(
+                        f"Model download failed, please check the URL {checkpoint_url}"
+                    )
+                print(f"Cached MACE-MDP model to {cached_model_path}")
+            model_path = cached_model_path
+        else:
+            model_path = checkpoint_url
+    except Exception as exc:
+        raise RuntimeError("Model download failed and no local model found") from exc
+
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+
+    if return_raw_model:
+        return torch.load(model_path, map_location=device, weights_only=False)
+
+    return MACECalculator(
+        model_paths=model_path,
+        model_type="DipolePolarizabilityMACE",
+        device=device,
+        default_dtype=default_dtype,
+        **kwargs,
     )

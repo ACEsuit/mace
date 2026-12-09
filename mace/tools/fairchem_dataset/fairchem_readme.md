@@ -14,4 +14,4 @@ The code in this repository contains components from multiple sources with diffe
 2. **LMDBDatabase Component**:
    - Original Source: Modified from ASE database JSON backend
    - License: LGPL 2.1
-   - The ASE notice for the LGPL 2.1 license is available at: https://gitlab.com/ase/ase/-/blob/master/LICENSE
+   - The ASE notice for the LGPL 2.1 license is available at: <https://gitlab.com/ase/ase/-/blob/master/LICENSE>
