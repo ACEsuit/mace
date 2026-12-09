@@ -173,9 +173,11 @@ def reserves_padding_atom(
 def check_padding_policy(
     policy: NoPadding | FixedPadding | AutoPadding, layout: GraphLayout
 ) -> None:
-    """Check, once at resolution, that a fixed policy budgets exactly the own
-    dimensions of the layout's requirements, so neither a misspelt budget nor
-    a missing one waits for the first batch.
+    """Check that a fixed policy budgets exactly the own dimensions of the
+    layout's requirements. ``mace_torch.graph.pad_batch`` calls it before it
+    pads, so a misspelt or missing budget is refused on the first batch,
+    before any requirement is built; a caller padding by other means calls
+    it itself.
 
     Raises:
         ValueError: naming each extra budget no requirement declares and each

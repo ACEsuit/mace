@@ -52,6 +52,7 @@ from mace_core.graph import (
     check_padding_policy,
     graph_layout,
     graph_sample,
+    padding_atom,
     padding_budget,
 )
 from mace_core.graph.schema import FieldSpec
@@ -87,9 +88,10 @@ class Pairs(BatchRequirement):
 
 
 def _real_pairs(view: BatchHostView) -> tuple[np.ndarray, np.ndarray]:
-    ptr = view["ptr"]
+    ptr, padding = view["ptr"], view.info.padding
+    assert padding is not None
     index, structure = [], []
-    for graph in range(view.padding.n_real_graphs):
+    for graph in range(padding.n_real_graphs):
         nodes = np.arange(ptr[graph], ptr[graph + 1])
         senders, receivers = np.meshgrid(nodes, nodes, indexing="ij")
         keep = senders != receivers
@@ -105,7 +107,7 @@ def _build_pairs(requirement, view, budgets):
     index, structure = _real_pairs(view)
     rows = len(structure) if budgets is None else budgets["pairs:count"]
     padding = rows - len(structure)
-    atom = view.padding_atom()
+    atom = padding_atom(view.info)
     assert padding == 0 or atom is not None
     return {
         "pairs_index": np.concatenate(
@@ -292,6 +294,79 @@ def test_the_layout_records_its_requirements_in_the_resolved_config(registered):
     assert RunConfig.from_dict(resolved).layout == layout
 
 
+def test_a_field_typed_with_the_base_class_is_refused():
+    @dataclasses.dataclass(frozen=True)
+    class Any(BatchRequirement):
+        kind: ClassVar[str] = "test_any"
+        field_prefix: ClassVar[str] = "any"
+        child: BatchRequirement = Pairs()
+
+        def fields(self):
+            return {}
+
+    with pytest.raises(BatchRequirementError, match="plain values only"):
+        Any()
+
+
+@pytest.fixture(name="nested_registered")
+def fixture_nested_registered(tmp_path, monkeypatch):
+    install_distribution(
+        tmp_path,
+        monkeypatch,
+        "nested",
+        {
+            "mace.batch_requirements": [
+                f"test_pairs = {__name__}:PAIRS",
+                f"test_nested = {__name__}:NESTED",
+            ]
+        },
+    )
+
+
+#: The entry point ``test_nested`` names.
+NESTED = RequirementBuilder(
+    Nested, _build_pairs, _measure_pairs, _validate_pairs, _check_pairs
+)
+
+
+def test_a_nested_record_reads_back_and_must_name_its_kind(nested_registered):
+    del nested_registered
+    nested = Nested(Pairs(3), (1.5,), frozenset({"x"}), "sender")
+    record = requirement_record(nested)
+    assert record["child"] == {"kind": "test_pairs", "max_atoms": 3}
+    assert requirement_from_record(record) == nested
+    with pytest.raises(BatchRequirementError, match="names that kind"):
+        requirement_from_record(
+            {**record, "child": {"kind": "edge_order", "max_atoms": 3}}
+        )
+
+
+@pytest.mark.parametrize("value", ["5", True, 5.0, [5]])
+def test_a_record_value_is_checked_as_strictly_as_on_construction(registered, value):
+    del registered
+    with pytest.raises(BatchRequirementError, match="as declared"):
+        requirement_from_record({"kind": "test_pairs", "max_atoms": value})
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("pair", [1, "a", 3], "holds 3 elements"),
+        ("pair", [1], "holds 1 elements"),
+        ("scales", "1.5", "as a list"),
+        ("scales", ["1.5"], "as declared"),
+        ("names", "x", "as a list"),
+    ],
+)
+def test_a_nested_record_with_a_malformed_container_is_refused(
+    nested_registered, field, value, message
+):
+    del nested_registered
+    record = requirement_record(Nested(Pairs(3), (1.5,), frozenset({"x"})))
+    with pytest.raises(BatchRequirementError, match=message):
+        requirement_from_record({**record, field: value})
+
+
 # --- collection -----------------------------------------------------------------------
 
 
@@ -371,6 +446,38 @@ def test_a_requirement_reading_positions_is_refused_by_the_layout():
         graph_layout(ELEMENTS, cutoff=CUTOFF, requirements=[Peeking()])
 
 
+def test_two_requirements_that_both_sort_the_edges_are_refused():
+    with pytest.raises(BatchRequirementError, match="both permute the edges"):
+        collect_requirements(
+            [
+                EdgeOrder(("sort_by_sender",)),
+                EdgeOrder(("sort_by_sender", "sender_runs")),
+            ]
+        )
+
+
+def test_collecting_something_that_is_not_a_requirement_is_refused():
+    with pytest.raises(BatchRequirementError, match="is not a BatchRequirement"):
+        collect_requirements([Pairs(), "pairs"])  # ty: ignore[invalid-argument-type]
+
+
+def test_an_optional_requirement_field_is_refused():
+    @dataclasses.dataclass(frozen=True)
+    class Optional(BatchRequirement):
+        kind: ClassVar[str] = "test_optional"
+        field_prefix: ClassVar[str] = "optional"
+
+        def fields(self):
+            return {
+                "optional_mark": FieldSpec(
+                    shape=("n_nodes",), dtype="int64", required=False
+                )
+            }
+
+    with pytest.raises(BatchRequirementError, match="required FieldSpec"):
+        collect_requirements([Optional()])
+
+
 # --- the registry ---------------------------------------------------------------------
 
 
@@ -445,6 +552,45 @@ def test_a_layout_without_requirements_imports_no_builder():
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
     assert "mace_core.edges.builder" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("kind", "target", "reason"),
+    [
+        ("test_pairs", "NOT_A_BUILDER", "not a RequirementBuilder"),
+        ("test_pairs", "MISNAMED", "kind 'edge_order'"),
+    ],
+)
+def test_a_malformed_registration_is_listed_and_refused(
+    tmp_path, monkeypatch, kind, target, reason
+):
+    install_distribution(
+        tmp_path,
+        monkeypatch,
+        "malformed",
+        {"mace.batch_requirements": [f"{kind} = {__name__}:{target}"]},
+    )
+    listed = {found.kind: found for found in available_requirement_builders()}
+    assert not listed[kind].loaded and reason in listed[kind].reason
+    with pytest.raises(RequirementBuilderNotAvailableError, match=reason):
+        get_requirement_builder(kind)
+
+
+def test_a_framework_nothing_registers_for_is_refused():
+    with pytest.raises(ValueError, match="'trch' is not a framework"):
+        get_framework_builder("edge_order", "trch")
+
+
+def test_a_framework_builder_that_is_not_a_function_is_refused(tmp_path, monkeypatch):
+    install_distribution(
+        tmp_path,
+        monkeypatch,
+        "framework",
+        {"mace.batch_requirements.torch": [f"test_pairs = {__name__}:NOT_A_BUILDER"]},
+    )
+    assert get_framework_builder("edge_order_elsewhere", "torch") is None
+    with pytest.raises(RequirementBuilderNotAvailableError, match="not a function"):
+        get_framework_builder("test_pairs", "torch")
 
 
 # --- validation in graph_sample -------------------------------------------------------
@@ -679,154 +825,7 @@ def test_a_measure_that_misreports_the_own_dimensions_is_refused(
         build_requirements(graph, info, layout.requirements, policy)
 
 
-# --- what the review asked to see refused ---------------------------------------------
-
-
-def test_two_requirements_that_both_sort_the_edges_are_refused():
-    with pytest.raises(BatchRequirementError, match="both permute the edges"):
-        collect_requirements(
-            [
-                EdgeOrder(("sort_by_sender",)),
-                EdgeOrder(("sort_by_sender", "sender_runs")),
-            ]
-        )
-
-
-def test_collecting_something_that_is_not_a_requirement_is_refused():
-    with pytest.raises(BatchRequirementError, match="is not a BatchRequirement"):
-        collect_requirements([Pairs(), "pairs"])  # ty: ignore[invalid-argument-type]
-
-
-def test_an_optional_requirement_field_is_refused():
-    @dataclasses.dataclass(frozen=True)
-    class Optional(BatchRequirement):
-        kind: ClassVar[str] = "test_optional"
-        field_prefix: ClassVar[str] = "optional"
-
-        def fields(self):
-            return {
-                "optional_mark": FieldSpec(
-                    shape=("n_nodes",), dtype="int64", required=False
-                )
-            }
-
-    with pytest.raises(BatchRequirementError, match="required FieldSpec"):
-        collect_requirements([Optional()])
-
-
-@pytest.mark.parametrize(
-    ("kind", "target", "reason"),
-    [
-        ("test_pairs", "NOT_A_BUILDER", "not a RequirementBuilder"),
-        ("test_pairs", "MISNAMED", "kind 'edge_order'"),
-    ],
-)
-def test_a_malformed_registration_is_listed_and_refused(
-    tmp_path, monkeypatch, kind, target, reason
-):
-    install_distribution(
-        tmp_path,
-        monkeypatch,
-        "malformed",
-        {"mace.batch_requirements": [f"{kind} = {__name__}:{target}"]},
-    )
-    listed = {found.kind: found for found in available_requirement_builders()}
-    assert not listed[kind].loaded and reason in listed[kind].reason
-    with pytest.raises(RequirementBuilderNotAvailableError, match=reason):
-        get_requirement_builder(kind)
-
-
-def test_a_framework_nothing_registers_for_is_refused():
-    with pytest.raises(ValueError, match="'trch' is not a framework"):
-        get_framework_builder("edge_order", "trch")
-
-
-def test_a_framework_builder_that_is_not_a_function_is_refused(tmp_path, monkeypatch):
-    install_distribution(
-        tmp_path,
-        monkeypatch,
-        "framework",
-        {"mace.batch_requirements.torch": [f"test_pairs = {__name__}:NOT_A_BUILDER"]},
-    )
-    assert get_framework_builder("edge_order_elsewhere", "torch") is None
-    with pytest.raises(RequirementBuilderNotAvailableError, match="not a function"):
-        get_framework_builder("test_pairs", "torch")
-
-
-def test_a_field_typed_with_the_base_class_is_refused():
-    @dataclasses.dataclass(frozen=True)
-    class Any(BatchRequirement):
-        kind: ClassVar[str] = "test_any"
-        field_prefix: ClassVar[str] = "any"
-        child: BatchRequirement = Pairs()
-
-        def fields(self):
-            return {}
-
-    with pytest.raises(BatchRequirementError, match="plain values only"):
-        Any()
-
-
-@pytest.fixture(name="nested_registered")
-def fixture_nested_registered(tmp_path, monkeypatch):
-    install_distribution(
-        tmp_path,
-        monkeypatch,
-        "nested",
-        {
-            "mace.batch_requirements": [
-                f"test_pairs = {__name__}:PAIRS",
-                f"test_nested = {__name__}:NESTED",
-            ]
-        },
-    )
-
-
-#: The entry point ``test_nested`` names.
-NESTED = RequirementBuilder(
-    Nested, _build_pairs, _measure_pairs, _validate_pairs, _check_pairs
-)
-
-
-def test_a_nested_record_reads_back_and_must_name_its_kind(nested_registered):
-    del nested_registered
-    nested = Nested(Pairs(3), (1.5,), frozenset({"x"}), "sender")
-    record = requirement_record(nested)
-    assert record["child"] == {"kind": "test_pairs", "max_atoms": 3}
-    assert requirement_from_record(record) == nested
-    with pytest.raises(BatchRequirementError, match="names that kind"):
-        requirement_from_record(
-            {**record, "child": {"kind": "edge_order", "max_atoms": 3}}
-        )
-
-
-@pytest.mark.parametrize("value", ["5", True, 5.0, [5]])
-def test_a_record_value_is_checked_as_strictly_as_on_construction(registered, value):
-    del registered
-    with pytest.raises(BatchRequirementError, match="as declared"):
-        requirement_from_record({"kind": "test_pairs", "max_atoms": value})
-
-
-@pytest.mark.parametrize(
-    ("field", "value", "message"),
-    [
-        ("pair", [1, "a", 3], "holds 3 elements"),
-        ("pair", [1], "holds 1 elements"),
-        ("scales", "1.5", "as a list"),
-        ("scales", ["1.5"], "as declared"),
-        ("names", "x", "as a list"),
-    ],
-)
-def test_a_nested_record_with_a_malformed_container_is_refused(
-    nested_registered, field, value, message
-):
-    del nested_registered
-    record = requirement_record(Nested(Pairs(3), (1.5,), frozenset({"x"})))
-    with pytest.raises(BatchRequirementError, match=message):
-        requirement_from_record({**record, field: value})
-
-
-# --- budgets checked at resolution ----------------------------------------------------
+# --- budgets checked before padding ---------------------------------------------------
 
 
 def test_a_fixed_policy_budgets_exactly_the_layouts_own_dimensions():

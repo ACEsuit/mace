@@ -53,14 +53,13 @@ import numpy as np
 from pydantic import TypeAdapter, ValidationError
 
 from mace_core.entry_points import plugin_group, registered
-from mace_core.graph.info import GraphInfo, PaddingInfo
+from mace_core.graph.info import GraphInfo
 from mace_core.graph.padding import (
     AutoPadding,
     FixedPadding,
     NoPadding,
     auto_padded_size,
     fixed_padded_size,
-    padding_atom,
 )
 from mace_core.graph.schema import (
     EDGE_KEYS,
@@ -624,18 +623,6 @@ class BatchHostView:
                 f"declare in reads(): {sorted(self.arrays)}."
             )
         return self.arrays[key]
-
-    @property
-    def padding(self) -> PaddingInfo:
-        """The real sizes of the batch."""
-        padding = self.info.padding
-        assert padding is not None
-        return padding
-
-    def padding_atom(self) -> int | None:
-        """The padding atom padding rows are self-pairs on, as
-        :func:`~mace_core.graph.padding_atom` gives it."""
-        return padding_atom(self.info)
 
 
 def batch_host_view(

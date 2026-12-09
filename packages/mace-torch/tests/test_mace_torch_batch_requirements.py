@@ -37,6 +37,7 @@ from mace_core.graph import (
     check_layout,
     graph_layout,
     graph_sample,
+    padding_atom,
 )
 from mace_core.graph.schema import GRAPH_CORE, FieldSpec
 from mace_core.neighbors import AllPairsBackend, get_neighborhood
@@ -72,8 +73,9 @@ class StructurePairs(BatchRequirement):
 
 
 def _real(view: BatchHostView) -> np.ndarray:
-    ptr, blocks = view["ptr"], []
-    for graph in range(view.padding.n_real_graphs):
+    ptr, blocks, padding = view["ptr"], [], view.info.padding
+    assert padding is not None
+    for graph in range(padding.n_real_graphs):
         nodes = np.arange(ptr[graph], ptr[graph + 1])
         pairs = np.array([(i, j) for i in nodes for j in nodes if i != j]).reshape(
             -1, 2
@@ -86,7 +88,7 @@ def _build(requirement, view, budgets):
     real = _real(view)
     rows = real.shape[1] if budgets is None else budgets["structure_pairs:count"]
     padding = rows - real.shape[1]
-    atom = view.padding_atom() if padding else 0
+    atom = padding_atom(view.info) if padding else 0
     return {
         "structure_pairs_index": np.concatenate(
             (real, np.full((2, padding), atom, dtype=np.int64)), axis=1

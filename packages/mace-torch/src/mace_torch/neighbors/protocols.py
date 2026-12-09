@@ -46,7 +46,11 @@ class TorchNeighborListBackend(Protocol):
             positions: ``[n_atoms, 3]`` float64 positions, Angstrom.
             cutoff: Strict bound on float64 squared lengths, as
                 :meth:`mace_core.neighbors.NeighborListBackend.search` states.
-            geometry: The periodicity and a search box computed on the host.
+            geometry: The periodicity and a search box computed on the
+                host. Its ``search_positions`` are host arrays: ``positions``
+                may lie outside ``search_cell``, so a provider that bins
+                atoms in the box first moves them as ``search_positions``
+                are moved.
 
         Returns:
             Its edges, without the zero-shift self pair, in an order of the
