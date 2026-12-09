@@ -39,11 +39,12 @@ where :math:`r` is the rank, :math:`\alpha` is the scaling factor, and :math:`A`
 Supported Layer Types
 ---------------------
 
-LoRA wrappers are injected into three types of layers found in MACE models:
+LoRA wrappers are injected into four types of layers found in MACE models:
 
 - **Equivariant linear layers** (``o3.Linear`` and ``cuet.Linear``): Wrapped by ``LoRAO3Linear``, which preserves O(3) equivariance through symmetry-constrained bottleneck irreps.
 - **Dense linear layers** (``nn.Linear``): Wrapped by ``LoRADenseLinear``, which uses standard low-rank decomposition.
 - **Fully-connected network layers** (e3nn ``FullyConnectedNet`` internal layers): Wrapped by ``LoRAFCLayer``, which patches the weight matrix of each MLP layer.
+- **Tensor contraction layers** (``Contraction`` inside ``SymmetricContraction``): Wrapped by ``LoRAContraction``, which applies a low-rank update to the highest-order correlation weights while keeping lower-order weights frozen.
 
 Parameter Freezing
 ------------------
@@ -156,6 +157,7 @@ The ``inject_lora`` function accepts the following arguments:
 - ``alpha`` (float): Scaling factor.
 - ``wrap_equivariant`` (bool): Whether to wrap equivariant ``o3.Linear`` / ``cuet.Linear`` layers. Default: ``True``.
 - ``wrap_dense`` (bool): Whether to wrap dense ``nn.Linear`` and e3nn FC layers. Default: ``True``.
+- ``wrap_contraction`` (bool): Whether to wrap ``Contraction`` layers inside ``SymmetricContraction``. Default: ``True``.
 - ``cueq_config``: Optional cuequivariance configuration object for creating cueq-compatible LoRA layers.
 
 The ``merge_lora_weights`` function folds all LoRA adaptations into the base weights and replaces each wrapper with the original (now updated) layer. After merging, all parameters have ``requires_grad=True``.
@@ -193,5 +195,6 @@ ELoRA applies low-rank decomposition directly to path-dependent weight
 matrices, whereas MACE inserts an equivariant bottleneck in activation space
 and also adapts dense and readout MLP layers. For ``o3.Linear`` layers, both
 constructions reduce to an update of rank :math:`r` along each shared-irrep
-path. The two implementations were developed independently. ELoRA additionally
-supports ``Contraction`` layers inside ``SymmetricContraction``.
+path. The two implementations were developed independently. Both also adapt
+``Contraction`` layers inside ``SymmetricContraction`` (see
+`Supported Layer Types`_ above).
