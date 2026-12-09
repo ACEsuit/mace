@@ -31,7 +31,6 @@ __all__ = [
     "StageSummary",
     "TrainingSummary",
     "format_citations",
-    "is_readable_schema_version",
     "schema_version_problem",
 ]
 
@@ -62,7 +61,7 @@ def _parse_schema_version(version: object) -> tuple[int, int] | None:
     return int(match[1]), int(match[2])
 
 
-def is_readable_schema_version(version: object, writes: str) -> bool:
+def _is_readable_schema_version(version: object, writes: str) -> bool:
     """Whether code that writes schema_version `writes` reads a record of
     `version`: the same major, and the same minor or an older one. Every
     versioned record mace-core writes is read by this rule."""
@@ -103,7 +102,7 @@ def schema_version_problem(
         rebuild: How to rebuild a record of an older major, as an imperative
             clause, such as "reconvert the model with this mace-core".
     """
-    if is_readable_schema_version(version, writes):
+    if _is_readable_schema_version(version, writes):
         return None
     major = int(writes.split(".")[0])
     reads = _what_this_code_reads(writes)

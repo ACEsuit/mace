@@ -33,7 +33,7 @@ from mace_core.data_spec import (
     ReadOptions,
     read_manifest,
 )
-from mace_core.data_spec.shard_format import _narrowest_signed
+from mace_core.data_spec.shard_format import _narrowest_signed, write_shard_file
 from mace_core.data_spec.shard_writer import ShardWriterConfig, write_shards
 from mace_core.neighbors import DEFAULT_NEIGHBOR_BACKEND, NeighborListConfig
 from mace_core_shard_fixtures import (
@@ -224,7 +224,7 @@ def test_an_opened_backend_is_a_source_for_the_writer(tmp_path, processes):
         ({"cutoff": 4.0, "statistics": STATISTICS}, "statistics were measured"),
         ({"neighbor_list": NeighborListConfig()}, "none is given"),
         ({"cutoff": True}, "cutoff"),
-        ({"cutoff": "3"}, "cutoff"),
+        ({"cutoff": "three"}, "cutoff"),
         ({"cutoff": 0.0}, "cutoff"),
         ({"atomic_numbers": [8]}, r"elements \[1\]"),
     ],
@@ -531,10 +531,11 @@ def test_structures_of_two_heads_are_refused(tmp_path, processes):
     assert not directory.exists()
 
 
-def test_a_property_name_with_a_slash_is_refused_before_writing(tmp_path):
-    spec = KEY_SPEC.copy().add_embedding_features({"energy/pbe": {"per": "graph"}})
+@pytest.mark.parametrize("name", ["energy/pbe", "."])
+def test_a_property_name_hdf5_reads_as_a_path_is_refused_before_writing(tmp_path, name):
+    spec = KEY_SPEC.copy().add_embedding_features({name: {"per": "graph"}})
     directory = tmp_path / "out"
-    with pytest.raises(ValueError, match="'energy/pbe'"):
+    with pytest.raises(ValueError, match=re.escape(repr(name))):
         write_dataset(configurations(), directory, shard_size=2, key_spec=spec)
     assert not directory.exists()
 
@@ -774,8 +775,8 @@ def test_per_atom_values_follow_each_structure_s_atom_count(tmp_path):
     per atom."""
     write_dataset(configurations(), tmp_path / "out", shard_size=5, key_spec=KEY_SPEC)
     with h5py.File(tmp_path / "out" / "shard_0.h5") as shard:
-        assert shard["properties/forces"].attrs["layout"] == "per_atom"
-        assert shard["properties/energy"].attrs["layout"] == "fixed"
+        assert shard["properties/forces"].attrs["sizing"] == "per_atom"
+        assert shard["properties/energy"].attrs["sizing"] == "fixed"
     backend = HDF5Backend.open(str(tmp_path / "out"), key_spec=KEY_SPEC)
     for written, back in zip(configurations(), backend.iter_range(), strict=True):
         np.testing.assert_array_equal(
@@ -800,32 +801,88 @@ def test_a_shard_holds_as_many_hdf5_objects_whatever_its_length(tmp_path):
     assert objects(5) == objects(50)
 
 
+def _replace(group: h5py.Group, name: str, data: Any) -> None:
+    del group[name]
+    group[name] = data
+
+
+def _cut(group: h5py.Group, name: str) -> None:
+    _replace(group, name, group[name][()][:1])
+
+
+def _wrong_kind(shard: h5py.File) -> None:
+    kinds = shard["properties/energy/kind"][()]
+    kinds[0] = 7
+    _replace(shard["properties/energy"], "kind", kinds)
+
+
+def _wrong_config_type(shard: h5py.File) -> None:
+    rows = shard["structures"][()]
+    rows["config_type"][1] = 7
+    _replace(shard, "structures", rows)
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ("kind", "this reader knows"),
-        ("layout", "this reader knows"),
-        ("values", "holds numbers and has no values"),
+        (_wrong_kind, "kinds \\[7\\]; this reader knows"),
+        (
+            lambda shard: shard["properties/energy"].attrs.update(sizing="sparse"),
+            "sizing 'sparse'; this reader knows",
+        ),
+        (
+            lambda shard: shard["properties/energy"].attrs.pop("sizing"),
+            "holds values and no sizing",
+        ),
+        (
+            lambda shard: shard["properties/energy"].attrs.update(sizing="ragged"),
+            "is ragged and lacks its offsets",
+        ),
+        (lambda shard: _cut(shard["properties/energy"], "kind"), "'kind': 1"),
+        (lambda shard: _cut(shard["properties/energy"], "weight"), "'weight': 1"),
+        (lambda shard: _cut(shard["properties/energy"], "values"), "'values': 1"),
+        (lambda shard: _cut(shard["properties/label"], "text"), "'text': 1"),
+        (
+            lambda shard: _cut(shard["properties/forces"], "values"),
+            "is per atom and holds 1 rows for 5 atoms",
+        ),
+        (lambda shard: _cut(shard, "positions"), "positions has shape"),
+        (
+            lambda shard: shard["properties/energy"].pop("values"),
+            "holds numbers and has no values",
+        ),
+        (
+            lambda shard: shard["properties/label"].pop("text"),
+            "holds text and has no text column",
+        ),
+        (_wrong_config_type, "config_type index 7"),
+    ],
+    ids=[
+        "unknown kind",
+        "unknown sizing",
+        "no sizing",
+        "ragged without offsets",
+        "short kind",
+        "short weight",
+        "short fixed values",
+        "short text",
+        "short per-atom values",
+        "short positions",
+        "no values",
+        "no text",
+        "config type out of range",
     ],
 )
-def test_a_property_column_this_reader_cannot_read_is_refused(
-    tmp_path, change, message
-):
+def test_a_corrupt_shard_column_is_refused_naming_it(tmp_path, change, message):
+    """Every structure of the shard is read, so a check at open and a check at
+    read both surface, each as the dataset's error with the index."""
     directory = write_prepared(tmp_path)
     with h5py.File(directory / "train_0.h5", "a") as shard:
-        energy = shard["properties/energy"]
-        if change == "kind":
-            kinds = energy["kind"][()]
-            kinds[0] = 7
-            del energy["kind"]
-            energy["kind"] = kinds
-        elif change == "layout":
-            energy.attrs["layout"] = "sparse"
-        else:
-            del energy["values"]
+        change(shard)
     backend = HDF5Backend.open(str(directory), key_spec=KEY_SPEC)
-    with pytest.raises(DataBackendError, match=message):
-        backend[0]
+    with pytest.raises(DataBackendError, match=message) as error:
+        list(backend.iter_range(0, 2))
+    assert error.value.index in (0, 1)
 
 
 @pytest.mark.parametrize(
@@ -842,3 +899,28 @@ def test_a_property_column_this_reader_cannot_read_is_refused(
 )
 def test_integers_are_stored_in_the_narrowest_type_that_holds_them(values, dtype):
     assert _narrowest_signed(np.array(values, dtype=np.int64)) is dtype
+
+
+@pytest.mark.parametrize("prefix", [".", "..", "sub/shard", "/shard"])
+def test_a_prefix_that_is_not_a_file_name_stem_is_refused(prefix):
+    with pytest.raises(ValueError, match="not a file-name stem"):
+        ShardWriterConfig(shard_size=2, prefix=prefix)
+
+
+@pytest.mark.parametrize(
+    ("cutoff", "lists"),
+    [(3.0, None), (None, []), (3.0, [])],
+    ids=["a cutoff without lists", "lists without a cutoff", "too few lists"],
+)
+def test_a_shard_file_stores_one_list_per_structure_with_its_cutoff(
+    tmp_path, cutoff, lists
+):
+    with pytest.raises(ValueError, match="one per structure"):
+        write_shard_file(
+            tmp_path / "shard.h5",
+            configurations(),
+            property_names=KEY_SPEC.property_names(),
+            neighbor_cutoff=cutoff,
+            neighbor_lists=lists,
+        )
+    assert not (tmp_path / "shard.h5").exists()

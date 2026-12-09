@@ -41,9 +41,10 @@ What is here so far:
   directory of its own, and can store every structure's neighbour list at
   the dataset's cutoff. The `hdf5` backend reads it, a structure and its
   stored list together through `read_with_neighbors`, and `lmdb` reads
-  fairchem-style corpora, both through the `mace.data_backends` entry point
-  group. Files in the frozen tree's HDF5 layout are not read: a dataset in
-  it is prepared again.
+  fairchem-style corpora with the `lmdb` extra, both through the
+  `mace.data_backends` entry point group, keeping their files open in one
+  bounded cache per process. Files in the frozen tree's HDF5 layout are not
+  read: a dataset in it is prepared again.
 - `mace_core.quantities` — the field types several records share: an
   atomic number, an element table and a cutoff.
 - `mace_core.graph` — the flat graph dict a model is handed: the structural
