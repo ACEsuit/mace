@@ -14,8 +14,6 @@ nothing here redefines them, and nothing here imports torch_geometric.
 
 from mace_torch.graph.collate import build_batch, collate, collate_targets
 from mace_torch.graph.device_edges import (
-    EdgeBudgetExceededError,
-    EdgeJoin,
     join_device_edges,
 )
 from mace_torch.graph.edges import EdgeRuns
@@ -23,8 +21,6 @@ from mace_torch.graph.padding import pad_batch, pad_targets
 from mace_torch.graph.requirements import apply_batch_requirements
 
 __all__ = [
-    "EdgeBudgetExceededError",
-    "EdgeJoin",
     "EdgeRuns",
     "apply_batch_requirements",
     "build_batch",

@@ -16,8 +16,6 @@ from __future__ import annotations
 
 from mace_torch.neighbors.protocols import (
     BatchedTorchNeighborListBackend,
-    BudgetedNeighborList,
-    BudgetedNeighborListBackend,
     TorchNeighborListBackend,
 )
 from mace_torch.neighbors.providers import (
@@ -29,8 +27,6 @@ from mace_torch.neighbors.providers import (
 __all__ = [
     "DEFAULT_NEIGHBOR_BACKEND",
     "BatchedTorchNeighborListBackend",
-    "BudgetedNeighborList",
-    "BudgetedNeighborListBackend",
     "NeighborProvider",
     "TorchNeighborListBackend",
     "resolve_neighbor_provider",

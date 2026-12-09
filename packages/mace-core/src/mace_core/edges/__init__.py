@@ -75,8 +75,8 @@ class NeighborListCapabilities:
     """What a neighbour-list provider declares about its output.
 
     A provider declares it as its ``capabilities`` attribute; one that
-    declares none is :func:`neighbor_capabilities`' default: the host, no
-    feature, no edge budget.
+    declares none is :func:`neighbor_capabilities`' default: the host and no
+    feature.
 
     Attributes:
         name: The registered name.
@@ -85,14 +85,11 @@ class NeighborListCapabilities:
         features: What its edge list guarantees before any adapter. Only
             ``sorted_by_sender`` is a property of a list; the runs are fields
             built on the batch.
-        edge_budget: Whether it writes into an edge budget, returning the real
-            count and an overflow flag on its device.
     """
 
     name: str
     devices: frozenset[str] = field(default_factory=lambda: frozenset({"cpu"}))
     features: frozenset[str] = field(default_factory=frozenset)
-    edge_budget: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "features", edge_features(self.features))

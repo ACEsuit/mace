@@ -117,7 +117,7 @@ packages/mace-torch/
 │   │   ├── requirements.py             # apply_batch_requirements: builds a layout's requirements on the padded batch, on its device (DATA-4)
 │   │   ├── edges.py                    # EdgeRuns: the view of the edge runs a kernel reads; public API (DATA-4)
 │   │   ├── edge_order.py               # EdgeOrder's torch builder, for edges a device search left on the device (DATA-4)
-│   │   └── device_edges.py             # join_device_edges: the edges of a device search joined into a batch built without them, scalar-read and edge-budget modes (DATA-4)
+│   │   └── device_edges.py             # join_device_edges: the edges of a device search joined into a batch built without them, their count read from their shape (DATA-4)
 │   │
 │   ├── kernels/
 │   │   ├── dtypes.py                   # binds mace_core's Precision names to torch.dtype — the framework seam

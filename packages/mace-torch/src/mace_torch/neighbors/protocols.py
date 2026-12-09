@@ -1,11 +1,10 @@
 """The protocols of ``mace.neighbor_backends.torch`` providers, and the check
 of what they return.
 
-Every provider implements :class:`TorchNeighborListBackend`. The other two are
-optional: :class:`BatchedTorchNeighborListBackend` for a provider that searches
-several structures in one call (a stateful provider, which holds one system,
-offers none), and :class:`BudgetedNeighborListBackend` for one declaring
-``edge_budget``. Callers test for them with ``isinstance``.
+Every provider implements :class:`TorchNeighborListBackend`.
+:class:`BatchedTorchNeighborListBackend` is optional, for a provider that
+searches several structures in one call (a stateful provider, which holds one
+system, offers none); callers test for it with ``isinstance``.
 
 :func:`check_neighbor_tensors` checks a provider's list the way the device join
 and the conformance harness both need: shapes, dtypes, device and the recorded
@@ -15,7 +14,6 @@ cutoff, none of which reads a value.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 import torch
@@ -23,8 +21,6 @@ from mace_core.neighbors import NeighborList, SearchGeometry
 
 __all__ = [
     "BatchedTorchNeighborListBackend",
-    "BudgetedNeighborList",
-    "BudgetedNeighborListBackend",
     "TorchNeighborListBackend",
     "check_neighbor_tensors",
     "check_tensors",
@@ -72,53 +68,6 @@ class BatchedTorchNeighborListBackend(Protocol):
     ) -> Sequence[NeighborList[torch.Tensor]]:
         """One list per structure, each with the edges of ``search`` in the
         same order."""
-        ...
-
-
-@dataclass(frozen=True)
-class BudgetedNeighborList:
-    """A batch's real edges written into the first rows of a buffer of
-    ``edges_budget`` rows. The rows past them are the join's to fill.
-
-    Attributes:
-        edge_index: ``[2, edges_budget]`` int64, global node indices.
-        unit_shifts: ``[edges_budget, 3]`` int64.
-        n_edges: Scalar int64 on the device: the real edges found, which is
-            more than the budget on overflow.
-        overflow: Scalar bool on the device: whether they did not fit.
-    """
-
-    edge_index: torch.Tensor
-    unit_shifts: torch.Tensor
-    n_edges: torch.Tensor
-    overflow: torch.Tensor
-
-
-@runtime_checkable
-class BudgetedNeighborListBackend(Protocol):
-    """A provider that declares ``edge_budget``."""
-
-    def search_into(
-        self,
-        positions: torch.Tensor,
-        cutoff: float,
-        geometries: Sequence[SearchGeometry],
-        structure_offsets: Sequence[int],
-        edges_budget: int,
-    ) -> BudgetedNeighborList:
-        """Search the real structures of a padded batch into a buffer.
-
-        Reads nothing back to the host, so in steady state it is capturable in
-        a CUDA graph.
-
-        Args:
-            positions: ``[n_nodes, 3]`` the padded batch's positions.
-            cutoff: As for ``search``.
-            geometries: One per real structure, in order.
-            structure_offsets: The first node of each real structure, and the
-                end of the last one, ``len(geometries) + 1`` entries.
-            edges_budget: The rows to write.
-        """
         ...
 
 

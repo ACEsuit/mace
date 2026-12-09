@@ -1,13 +1,15 @@
-"""The edge-budget join on CUDA: pinned copies, the event, and no host wait.
+"""The device join on CUDA: the joined batch, and no wait on the device.
 
 Every test needs CUDA and is skipped without it; the two-device test needs two
-GPUs. The providers and batch helpers are test_mace_torch_neighbor_providers.py's.
-``test_cuda_pairs`` searches on the device with no host read, so a wait the
-join makes is the join's own.
+GPUs. The batch helpers are test_mace_torch_neighbor_providers.py's.
+``test_cuda_pairs`` searches on the device. Its output is sized by the data,
+so its own search waits for the device; the tests of the join's waits replay
+lists searched beforehand, so a wait left is the join's own.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import time
 from typing import ClassVar
@@ -19,13 +21,12 @@ import test_mace_torch_neighbor_providers as base
 import torch
 from mace_core.batch import registry as batch_registry
 from mace_core.edges import NeighborListCapabilities
-from mace_core.graph import FixedPadding
 from mace_core.kernels import BackendCapabilities
 from mace_core.neighbors import NeighborList, NeighborListConfig
 from mace_core.neighbors.conformance import canonical_edges
-from mace_torch.graph import EdgeBudgetExceededError, join_device_edges
 from mace_torch.graph import edge_order as torch_edge_order
-from mace_torch.neighbors import BudgetedNeighborList, resolve_neighbor_provider
+from mace_torch.graph import join_device_edges
+from mace_torch.neighbors import resolve_neighbor_provider
 from mace_torch.neighbors.conformance import check_torch_neighbor_backend
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
@@ -77,15 +78,13 @@ def _candidates(positions, cutoff, geometry, start):
 
 
 class CudaPairs:
-    """All pairs searched on the device, written into a budget with no host
-    read: positions by a cumulative sum, the rows past the budget scattered
-    into one discarded row."""
+    """All pairs searched on the device. Host data reaches it without
+    blocking; selecting the pairs within the cutoff waits for it."""
 
     capabilities: ClassVar = NeighborListCapabilities(
         "test_cuda_pairs",
         devices=frozenset({"cpu", "cuda"}),
         features=frozenset({"sorted_by_sender"}),
-        edge_budget=True,
     )
 
     def search(self, positions, cutoff, geometry):
@@ -98,43 +97,15 @@ class CudaPairs:
             cutoff=cutoff,
         )
 
-    def search_into(
-        self, positions, cutoff, geometries, structure_offsets, edges_budget
-    ):
-        parts = [
-            _candidates(positions[start:stop], cutoff, geometry, start)
-            for start, stop, geometry in zip(
-                structure_offsets[:-1], structure_offsets[1:], geometries, strict=True
-            )
-        ]
-        mask = torch.cat([p[0] for p in parts])
-        index = torch.cat([p[1] for p in parts], dim=1)
-        units = torch.cat([p[2] for p in parts])
-        row = torch.cumsum(mask.to(torch.int64), 0) - 1
-        target = torch.where(mask & (row < edges_budget), row, edges_budget)
-        device = positions.device
-        out_index = torch.zeros((2, edges_budget + 1), dtype=torch.int64, device=device)
-        out_units = torch.zeros((edges_budget + 1, 3), dtype=torch.int64, device=device)
-        out_index.scatter_(1, target[None, :].expand(2, -1), index)
-        out_units.scatter_(0, target[:, None].expand(-1, 3), units)
-        n_edges = mask.sum()
-        return BudgetedNeighborList(
-            edge_index=out_index[:, :edges_budget],
-            unit_shifts=out_units[:edges_budget],
-            n_edges=n_edges,
-            overflow=n_edges > edges_budget,
-        )
 
+class _Replay(CudaPairs):
+    """Returns the lists it was given, one per call, without searching."""
 
-class HostBudgetedPairs(base.BudgetedPairs):
-    """The module's budgeted provider, declared on CUDA."""
+    def __init__(self, found):
+        self.found = iter(found)
 
-    capabilities: ClassVar = NeighborListCapabilities(
-        "test_host_budgeted_pairs",
-        devices=frozenset({"cpu", "cuda"}),
-        features=frozenset({"sorted_by_sender"}),
-        edge_budget=True,
-    )
+    def search(self, positions, cutoff, geometry):
+        return next(self.found)
 
 
 ENTRY_POINTS = {
@@ -142,7 +113,6 @@ ENTRY_POINTS = {
     "mace.neighbor_backends.torch": [
         *base.ENTRY_POINTS["mace.neighbor_backends.torch"],
         f"test_cuda_pairs = {__name__}:CudaPairs",
-        f"test_host_budgeted_pairs = {__name__}:HostBudgetedPairs",
     ],
 }
 
@@ -153,9 +123,9 @@ def _registered(monkeypatch, install_distribution):
     install_distribution("test_cuda_providers", ENTRY_POINTS)
 
 
-def _provider(name, device="cuda"):
+def _provider(device="cuda"):
     return resolve_neighbor_provider(
-        NeighborListConfig(kind=name),
+        NeighborListConfig(kind="test_cuda_pairs"),
         backend_capabilities=BackendCapabilities(),
         device=device,
     )
@@ -165,27 +135,35 @@ def _moved(graph, device):
     return {key: value.to(device) for key, value in graph.items()}
 
 
-def _prepared(name, device, policy=FIXED):
+def _prepared(device, provider=None):
     """The join's inputs, on the device, with nothing left in flight."""
-    graph, info = base._edgeless(LAYOUT, policy)
+    graph, info = base._edgeless(LAYOUT, FIXED)
     prepared = (
         _moved(graph, device),
         info,
         LAYOUT,
-        policy,
-        _provider(name, device),
+        FIXED,
+        provider or _provider(device),
         base._geometries(),
     )
     torch.cuda.synchronize(device)
     return prepared
 
 
-def _join(name, device, policy=FIXED, budget=None, prepared=None):
-    prepared = prepared or _prepared(name, device, policy)
-    return join_device_edges(
-        *prepared,
-        edges_budget=policy.edges_budget if budget is None else budget,
-    )
+def _replayed(device):
+    """The join's inputs with a provider replaying this batch's search."""
+    graph, info, layout, policy, provider, geometries = _prepared(device)
+    sizes = info.structure_sizes[: len(geometries)]
+    offsets = itertools.pairwise(itertools.accumulate(sizes, initial=0))
+    found = [
+        provider.backend.search(
+            graph["positions"][start:stop].to(torch.float64), CUTOFF, geometry
+        )
+        for (start, stop), geometry in zip(offsets, geometries, strict=True)
+    ]
+    replay = dataclasses.replace(provider, backend=_Replay(found))
+    torch.cuda.synchronize(device)
+    return graph, info, layout, policy, replay, geometries
 
 
 def _cycles_per_second():
@@ -198,50 +176,17 @@ def _cycles_per_second():
     return 50_000_000 / (time.perf_counter() - start)
 
 
-# --- conformance on the device -------------------------------------------------------
+# --- the join on the device -----------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["test_host_budgeted_pairs", "test_cuda_pairs"])
-def test_conformance_on_cuda(name):
-    check_torch_neighbor_backend(name, device="cuda")
-
-
-# --- the budget join on the device ----------------------------------------------------
-
-
-def test_the_budget_join_on_cuda_gives_the_host_batch():
-    host, host_info = base._host(LAYOUT, FIXED)
-    joined, join = _join("test_host_budgeted_pairs", "cuda")
-    assert join.count.is_pinned() and join.overflow.is_pinned()
-    assert isinstance(join.event, torch.cuda.Event)
-    assert join.resolve() == host_info
-    assert joined.keys() == host.keys()
-    for key in host:
-        assert joined[key].device.type == "cuda", key
-        assert torch.equal(joined[key].cpu(), host[key]), key
-
-
-def test_the_budget_join_keeps_its_host_buffers_on_the_host_under_a_cuda_default():
-    """torch.set_default_device("cuda") must not move the pinned count and
-    overflow flag the join reads back, nor any other host buffer it builds."""
-    _, host_info = base._host(LAYOUT, FIXED)
-    prepared = _prepared("test_cuda_pairs", "cuda")
-    previous = torch.get_default_device()
-    torch.set_default_device("cuda")
-    try:
-        _, join = _join("test_cuda_pairs", "cuda", prepared=prepared)
-    finally:
-        torch.set_default_device(previous)
-    assert join.count.device.type == join.overflow.device.type == "cpu"
-    assert join.count.is_pinned() and join.overflow.is_pinned()
-    assert join.resolve() == host_info
+def test_conformance_on_cuda():
+    check_torch_neighbor_backend("test_cuda_pairs", device="cuda")
 
 
 def test_the_device_search_gives_the_host_edges_and_the_same_batch_otherwise():
     host, host_info = base._host(LAYOUT, FIXED)
-    joined, join = _join("test_cuda_pairs", "cuda")
-    info = join.resolve()
-    assert info == host_info
+    joined, info = join_device_edges(*_prepared("cuda"))
+    assert info == host_info and info.padding is not None
     n_real = info.padding.n_real_edges
     assert canonical_edges(
         joined["edge_index"][:, :n_real].cpu().numpy(),
@@ -256,43 +201,48 @@ def test_the_device_search_gives_the_host_edges_and_the_same_batch_otherwise():
         joined["unit_shifts"][n_real:].cpu(), host["unit_shifts"][n_real:]
     )
     for key in host.keys() - {"edge_index", "unit_shifts", "shifts"}:
+        assert joined[key].device.type == "cuda", key
         assert torch.equal(joined[key].cpu(), host[key]), key
 
 
-def test_the_budget_join_does_not_wait_for_the_device():
-    _join("test_cuda_pairs", "cuda")[1].resolve()  # warm up
+def test_the_join_builds_its_host_tensors_on_the_host_under_a_cuda_default():
+    _, host_info = base._host(LAYOUT, FIXED)
+    prepared = _prepared("cuda")
+    previous = torch.get_default_device()
+    torch.set_default_device("cuda")
+    try:
+        _, info = join_device_edges(*prepared)
+    finally:
+        torch.set_default_device(previous)
+    assert info == host_info
+
+
+def test_the_join_does_not_wait_for_the_device():
+    join_device_edges(*_replayed("cuda"))  # warm up
     rate = _cycles_per_second()
     busy_seconds = 1.0
-    _, host_info = base._host(LAYOUT, FIXED)
-    prepared = _prepared("test_cuda_pairs", "cuda")
+    prepared = _replayed("cuda")
     torch.cuda._sleep(int(rate * busy_seconds))
     start = time.perf_counter()
-    _, join = _join("test_cuda_pairs", "cuda", prepared=prepared)
+    join_device_edges(*prepared)
     joined_after = time.perf_counter() - start
-    pending = not join.event.query()
-    info = join.resolve()
-    resolved_after = time.perf_counter() - start
     print(
         f"\njoin returned after {joined_after * 1e3:.1f} ms, the device busy "
-        f"{busy_seconds * 1e3:.0f} ms; event pending {pending}; resolved after "
-        f"{resolved_after * 1e3:.1f} ms"
+        f"{busy_seconds * 1e3:.0f} ms"
     )
-    assert info == host_info
-    assert resolved_after > 0.8 * busy_seconds, "resolve did not wait for the copies"
-    assert pending, "the event had completed when the join returned"
     assert joined_after < 0.2 * busy_seconds, "the join waited for the device"
+    torch.cuda.synchronize()
 
 
-def test_the_budget_join_makes_no_synchronizing_call():
+def test_the_join_makes_no_synchronizing_call():
     """torch's sync debug mode names any call that waits for the device."""
-    _join("test_cuda_pairs", "cuda")[1].resolve()  # warm up
-    prepared = _prepared("test_cuda_pairs", "cuda")
+    join_device_edges(*_replayed("cuda"))  # warm up
+    prepared = _replayed("cuda")
     torch.cuda.set_sync_debug_mode("error")
     try:
-        _, join = _join("test_cuda_pairs", "cuda", prepared=prepared)
+        join_device_edges(*prepared)
     finally:
         torch.cuda.set_sync_debug_mode("default")
-    join.resolve()
 
 
 @pytest.mark.parametrize(
@@ -310,62 +260,11 @@ def test_the_edge_order_builder_makes_no_synchronizing_call(order):
         torch.cuda.set_sync_debug_mode("default")
 
 
-def test_repeated_budget_joins_resolve_their_own_counts():
-    """Pinned buffers come back from the caching allocator: each join must
-    read its own count, under a device kept busy between them."""
-    rate = _cycles_per_second()
-    _, host_info = base._host(LAYOUT, FIXED)
-    tight = FixedPadding(nodes_budget=16, edges_budget=8, graphs_budget=6)
-    inputs = {
-        8: _prepared("test_cuda_pairs", "cuda", tight),
-        FIXED.edges_budget: _prepared("test_cuda_pairs", "cuda"),
-    }
-    joins = []
-    for step in range(64):
-        budget = FIXED.edges_budget if step % 2 else 8
-        policy = FIXED if step % 2 else tight
-        torch.cuda._sleep(int(rate * 0.005))
-        joins.append(
-            (
-                budget,
-                _join("test_cuda_pairs", "cuda", policy, budget, inputs[budget])[1],
-            )
-        )
-    for budget, join in joins:
-        if budget == 8:
-            with pytest.raises(EdgeBudgetExceededError) as raised:
-                join.resolve()
-            assert raised.value.n_edges == host_info.padding.n_real_edges
-        else:
-            assert join.resolve() == host_info
-
-
-def test_an_overflow_on_cuda_grows_the_budget_and_the_redone_step_fits():
-    policy = FixedPadding(nodes_budget=16, edges_budget=8, graphs_budget=6)
-    _, join = _join("test_cuda_pairs", "cuda", policy=policy, budget=8)
-    with pytest.raises(EdgeBudgetExceededError) as raised:
-        join.resolve()
-    _, host_info = base._host(LAYOUT, base.NoPadding())
-    assert raised.value.edges_budget == host_info.num_edges
-    _, join = _join(
-        "test_cuda_pairs", "cuda", policy=policy, budget=raised.value.edges_budget
-    )
-    assert join.resolve().padding.n_real_edges == host_info.num_edges
-
-
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two GPUs")
-@pytest.mark.parametrize("name", ["test_host_budgeted_pairs", "test_cuda_pairs"])
-def test_the_copies_follow_the_edges_device_not_the_current_one(name):
-    """The batch on cuda:1 while cuda:0 is current, and cuda:1 kept busy: an
-    event recorded on cuda:0's stream would complete before the copies run."""
-    rate = _cycles_per_second()
+def test_the_join_follows_the_edges_device_not_the_current_one():
     _, host_info = base._host(LAYOUT, FIXED)
     other = torch.device("cuda", 1)
     with torch.cuda.device(0):
-        for _ in range(8):
-            prepared = _prepared(name, other)
-            with torch.cuda.device(other):
-                torch.cuda._sleep(int(rate * 0.2))
-            joined, join = _join(name, other, prepared=prepared)
-            assert join.resolve() == host_info
-            assert joined["edge_index"].device == other
+        joined, info = join_device_edges(*_prepared(other, _provider(other)))
+    assert info == host_info
+    assert all(value.device == other for value in joined.values())

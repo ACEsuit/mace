@@ -15,10 +15,7 @@ and the box never leaves the provider.
 **Optional methods.** ``search_batch(positions, cutoff, geometries)`` searches
 several structures in one call and returns, per structure, the edges of
 ``search`` in the same order; a provider that keeps state between calls on one
-system offers none, and its caller holds one instance per system. A provider
-declaring ``edge_budget`` implements ``search_into``
-(:class:`BudgetedNeighborListBackend`), which writes a whole batch into a
-buffer of a fixed number of rows.
+system offers none, and its caller holds one instance per system.
 
 :func:`resolve_neighbor_provider` resolves the ``neighbor_list`` section once,
 at build or collation time, and checks the provider against the configured

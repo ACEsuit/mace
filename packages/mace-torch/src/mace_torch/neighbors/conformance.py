@@ -6,9 +6,7 @@
 only a device provider can get wrong: its tensors
 live on its device with the declared dtypes, it returns no cell, and the batch
 its edges are joined into passes the batch checks, takes every edge order,
-and carries the host batch's edges. A provider declaring ``edge_budget`` must
-give the scalar-read batch when it writes into the same budget, and flag an
-overflow.
+and carries the host batch's edges.
 """
 
 from __future__ import annotations
@@ -40,7 +38,6 @@ from mace_core.neighbors.conformance import (
 
 from mace_torch.graph.collate import build_batch, collate
 from mace_torch.graph.device_edges import (
-    EdgeBudgetExceededError,
     join_device_edges,
 )
 from mace_torch.graph.padding import pad_batch
@@ -161,10 +158,9 @@ def _check_joined_batch(name: str, backend: Any, device: torch.device) -> None:
     provider = NeighborProvider(
         name, backend, True, neighbor_capabilities(backend, name), None
     )
-    joined, join = join_device_edges(
+    joined, joined_info = join_device_edges(
         edgeless, info, layout, policy, provider, geometries
     )
-    joined_info = join.resolve()
     check_layout(joined, layout, joined_info)
     check_batch_invariants(joined, joined_info)
     every_order = EdgeOrder(("receiver_runs", "sort_by_sender", "sender_runs"))
@@ -183,35 +179,3 @@ def _check_joined_batch(name: str, backend: Any, device: torch.device) -> None:
     ) == canonical_edges(host["edge_index"].numpy(), host["unit_shifts"].numpy()), (
         f"{name!r}: the joined batch does not carry the host batch's edges"
     )
-    if not neighbor_capabilities(backend, name).edge_budget:
-        return
-    budgeted, budget_join = join_device_edges(
-        edgeless,
-        info,
-        layout,
-        policy,
-        provider,
-        geometries,
-        edges_budget=policy.edges_budget,
-    )
-    assert budget_join.resolve() == joined_info and all(
-        torch.equal(budgeted[key], joined[key]) for key in joined
-    ), f"{name!r}: the edge-budget mode gives another batch than the scalar read"
-    _, short = join_device_edges(
-        edgeless,
-        info,
-        layout,
-        policy.model_copy(update={"edges_budget": real.n_real_edges - 1}),
-        provider,
-        geometries,
-        edges_budget=real.n_real_edges - 1,
-    )
-    try:
-        short.resolve()
-    except EdgeBudgetExceededError as error:
-        assert error.n_edges == real.n_real_edges <= error.edges_budget, (
-            f"{name!r}: an overflow counts {error.n_edges} edges and grows the "
-            f"budget to {error.edges_budget}, for {real.n_real_edges} real edges"
-        )
-    else:
-        raise AssertionError(f"{name!r}: a budget one edge short sets no overflow")
