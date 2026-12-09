@@ -447,6 +447,23 @@ def test_a_failed_write_leaves_no_shard_behind(tmp_path):
     assert not list(directory.iterdir())
 
 
+@pytest.mark.parametrize("processes", [1, 2])
+def test_structures_of_two_heads_are_refused(tmp_path, processes):
+    """A dataset stores no head, so two heads would read back as one."""
+    import dataclasses
+
+    items = [
+        dataclasses.replace(item, head="other" if index == 3 else item.head)
+        for index, item in enumerate(configurations())
+    ]
+    directory = tmp_path / "out"
+    with pytest.raises(ValueError, match="structure 3: its head is 'other'"):
+        write_shards(
+            items, directory, shard_size=2, key_spec=KEY_SPEC, processes=processes
+        )
+    assert not list(directory.iterdir())
+
+
 def test_a_property_name_with_a_slash_is_refused_before_writing(tmp_path):
     spec = KEY_SPEC.copy().add_embedding_features({"energy/pbe": {"per": "graph"}})
     directory = tmp_path / "out"

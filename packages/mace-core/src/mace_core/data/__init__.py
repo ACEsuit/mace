@@ -25,7 +25,6 @@ from mace_core.data.keys import (
     EmbeddingFeatureSpec,
     KeySpecification,
 )
-from mace_core.data.neighbor_lists import structure_neighbors
 from mace_core.data.registry import (
     DataBackendNotAvailableError,
     DuplicateDataBackendError,
@@ -70,5 +69,4 @@ __all__ = [
     "open_dataset",
     "random_train_valid_split",
     "resolve_scale_shift",
-    "structure_neighbors",
 ]

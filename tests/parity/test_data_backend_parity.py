@@ -211,3 +211,35 @@ def test_lmdb_reads_a_dipole_the_frozen_reader_dropped(tmp_path, monkeypatch):
     np.testing.assert_array_equal(ours.properties["dipole"], [0.1, 0.2, 0.3])
     assert theirs.properties["dipole"] is None
     assert ours.properties["energy"] == theirs.properties["energy"]
+
+
+def test_lmdb_refuses_a_label_the_frozen_reader_overwrote(tmp_path, monkeypatch):
+    """The recorded DROP: a row holding ``REF_energy`` among its key-value
+    pairs and a calculator energy with another value. The frozen reader
+    copied the calculator's value over the row's label without a word; v1
+    refuses the row, since either value could be the label."""
+    import mace.data.lmdb_dataset as frozen_module
+    from mace.tools import AtomicNumberTable
+    from mace.tools.fairchem_dataset.lmdb_dataset_tools import LMDBDatabase
+    from mace_core.data import DataBackendError
+
+    atoms = frames(1, 12)[0]
+    labelled = Atoms(atoms.numbers, atoms.positions, cell=atoms.cell, pbc=atoms.pbc)
+    labelled.calc = SinglePointCalculator(labelled, energy=-1.0)
+    path = tmp_path / "data_0.aselmdb"
+    database = LMDBDatabase(path, readonly=False)
+    database.write(labelled, REF_energy=5.0)
+    database.close()
+
+    monkeypatch.setattr(frozen_module, "AtomicData", ParsedOnly)
+    reader = frozen_module.LMDBDataset(
+        str(path), r_max=5.0, z_table=AtomicNumberTable([1, 8])
+    )
+    theirs = reader[0]
+    del reader
+    assert theirs.properties["energy"] == -1.0
+
+    backend = ASEDBBackend.open(str(path), key_spec=KEY_SPEC, require_labels=False)
+    with pytest.raises(DataBackendError, match="ambiguous"):
+        backend[0]
+    backend.close()

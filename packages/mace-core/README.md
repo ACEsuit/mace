@@ -33,8 +33,6 @@ What is here so far:
   all_pairs without a framework. A named backend is used as named, or
   refused. A backend that bins may take its box from `search_geometry`; the
   graph carries the parsed cell, `graph_cell`, whichever backend runs.
-  `kind = "stored"` searches nothing and reads the lists a dataset was
-  prepared with, through `mace_core.data.structure_neighbors`.
 - `mace_core.data_spec` — the v2 shard format: one HDF5 file per shard with
   flat `configs/{i}` groups under convention names, the typed `dataset.json`
   manifest (`DatasetManifest`, versioned `major.minor`), and `write_shards`,

@@ -16,6 +16,8 @@ reader uses, so a row parses to the configuration the same structure written
 to an XYZ file would. One step comes first, as in the frozen reader: the
 energy, forces and stress a row stores as calculator results are copied to
 the default file keys (``REF_energy``, ``REF_forces``, ``REF_stress``).
+A row that already holds one of those keys with another value is refused
+rather than overwritten, since either could be the label.
 
 A row that cannot be read raises
 :class:`~mace_core.data.backend.DataBackendError` naming the database and the
@@ -133,8 +135,19 @@ def _atoms_from_row(row: Mapping[str, Any], row_id: int) -> Atoms:
     # Copied from the calculator, which holds them as arrays, onto the keys the
     # XYZ parser rewrites ase's reserved spellings to.
     for name, reserved in RESERVED_CALCULATOR_KEYS.items():
-        if name in calculated:
-            getattr(atoms, reserved.stored_in)[reserved.rewritten] = calculated[name]
+        if name not in calculated:
+            continue
+        stored = getattr(atoms, reserved.stored_in)
+        key = reserved.rewritten
+        if key in stored and not np.array_equal(
+            np.asarray(stored[key]), np.asarray(calculated[name])
+        ):
+            raise ValueError(
+                f"it stores {key!r} and a calculator {name} with a different "
+                f"value, so which one is the label is ambiguous. Keep the label "
+                f"in one place."
+            )
+        stored[key] = calculated[name]
     return atoms
 
 
@@ -312,34 +325,54 @@ class ASEDBBackend:
                 ),
             )
         databases = _databases(text)
-        row_ids = [_row_ids(path) for path in databases]
-        backend = cls(
-            text, databases, row_ids, key_spec, head, dict(config_type_weights or {})
-        )
-        if require_labels:
-            if not len(backend):
+        _adopt_process()
+        already_open = set(_ENVIRONMENTS)
+        try:
+            row_ids = [_row_ids(path) for path in databases]
+            backend = cls(
+                text,
+                databases,
+                row_ids,
+                key_spec,
+                head,
+                dict(config_type_weights or {}),
+            )
+            if require_labels:
+                backend._require_labels(text, key_spec)
+        except BaseException:
+            # No backend is returned to close them, so the environments this
+            # call opened are closed here; those another backend holds stay.
+            for path in databases:
+                if str(path) not in already_open:
+                    environment = _ENVIRONMENTS.pop(str(path), None)
+                    if environment is not None:
+                        environment.close()
+            raise
+        return backend
+
+    def _require_labels(self, text: str, key_spec: KeySpecification) -> None:
+        """Refuse an empty dataset, or a database whose first row carries none
+        of the labels ``key_spec`` declares."""
+        if not len(self):
+            raise DataBackendError(
+                text,
+                reason="it holds no row. Pass require_labels=False to open it empty.",
+            )
+        keys = key_spec.graph_keys | key_spec.atom_keys
+        labels = [name for name in REQUIRED_LABELS if name in keys]
+        for path, start, end in zip(
+            self._databases, [0, *self._ends[:-1]], self._ends, strict=True
+        ):
+            if start == end:
+                continue
+            if not any(self[start].is_labelled(name) for name in labels):
                 raise DataBackendError(
                     text,
-                    reason=(
-                        "it holds no row. Pass require_labels=False to open it empty."
-                    ),
+                    start,
+                    f"the first row of {str(path)!r} carries none of "
+                    f"{[keys[name] for name in labels]}. Pass "
+                    f"require_labels=False to open it unlabelled.",
                 )
-            keys = key_spec.graph_keys | key_spec.atom_keys
-            labels = [name for name in REQUIRED_LABELS if name in keys]
-            for path, start, end in zip(
-                databases, [0, *backend._ends[:-1]], backend._ends, strict=True
-            ):
-                if start == end:
-                    continue
-                if not any(backend[start].is_labelled(name) for name in labels):
-                    raise DataBackendError(
-                        text,
-                        start,
-                        f"the first row of {str(path)!r} carries none of "
-                        f"{[keys[name] for name in labels]}. Pass "
-                        f"require_labels=False to open it unlabelled.",
-                    )
-        return backend
 
     def __len__(self) -> int:
         return self._ends[-1] if self._ends else 0

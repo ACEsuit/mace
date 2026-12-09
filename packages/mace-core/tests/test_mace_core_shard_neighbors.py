@@ -1,5 +1,5 @@
 """Neighbour lists stored in v2 shards: written on request, read back as a
-search returns them, absent otherwise, and never replaced by a search."""
+search returns them, and absent otherwise."""
 
 from __future__ import annotations
 
@@ -10,22 +10,17 @@ import numpy as np
 import pytest
 from mace_core.data import (
     DataBackendError,
-    InMemoryBackend,
     StoredNeighbors,
     open_dataset,
-    structure_neighbors,
 )
 from mace_core.data_spec import MANIFEST_NAME, write_shards
 from mace_core.neighbors import (
-    STORED_NEIGHBOR_LIST,
     NeighborBackendNotAvailableError,
     NeighborListConfig,
     get_neighbor_backend,
     get_neighborhood,
-    resolve_neighbor_backend,
-    resolve_neighbor_search,
 )
-from mace_core_shard_fixtures import KEY_SPEC, configuration, configurations
+from mace_core_shard_fixtures import KEY_SPEC, configuration
 
 CUTOFF = 3.0
 ALL_PAIRS = get_neighbor_backend("all_pairs")
@@ -210,76 +205,6 @@ def test_the_writer_refuses_a_list_it_cannot_search(tmp_path, options, message):
         )
 
 
-# kind = "stored": read, never searched.
-
-
-def test_the_stored_kind_reads_the_list_and_searches_nothing(tmp_path, monkeypatch):
-    # A default that cannot be built shows the default is never consulted.
-    search = resolve_neighbor_search(
-        NeighborListConfig(kind=STORED_NEIGHBOR_LIST), default="no_such_backend"
-    )
-    assert search is None
-    backend = _open(_stored(tmp_path))
-    stored = backend.stored_neighbors(2)
-
-    def refuse(*args, **kwargs):
-        raise AssertionError("a search ran where the stored list was asked for")
-
-    # The stored list equals a search at its cutoff, so only a search that
-    # cannot run tells a read from a search.
-    import mace_core.data.neighbor_lists as neighbor_lists
-
-    monkeypatch.setattr(neighbor_lists, "get_neighborhood", refuse)
-    neighbors = structure_neighbors(
-        backend, 2, backend[2], cutoff=CUTOFF, search=search
-    )
-    assert np.array_equal(neighbors.edge_index, stored.edge_index)
-
-
-def test_a_shard_without_lists_raises_under_the_stored_kind(tmp_path):
-    directory = tmp_path / "plain"
-    write_shards(_cases(), directory, shard_size=2, key_spec=KEY_SPEC)
-    backend = _open(directory)
-    with pytest.raises(DataBackendError, match="stores no neighbour list") as error:
-        structure_neighbors(backend, 1, backend[1], cutoff=CUTOFF, search=None)
-    assert error.value.index == 1
-
-
-def test_a_list_at_another_cutoff_raises_under_the_stored_kind(tmp_path):
-    backend = _open(_stored(tmp_path))
-    with pytest.raises(DataBackendError, match=r"searched at 3.0 A.*cutoff is 4.0 A"):
-        structure_neighbors(backend, 0, backend[0], cutoff=4.0, search=None)
-
-
-def test_a_backend_that_stores_no_lists_raises_under_the_stored_kind():
-    memory = InMemoryBackend(configurations())
-    with pytest.raises(DataBackendError, match="stores no neighbour lists"):
-        structure_neighbors(memory, 0, memory[0], cutoff=CUTOFF, search=None)
-
-
-def test_a_search_backend_searches(tmp_path):
-    backend = _open(_stored(tmp_path))
-    searched = structure_neighbors(backend, 0, backend[0], cutoff=2.0, search=ALL_PAIRS)
-    assert searched.cutoff == 2.0
-
-
-def test_stored_is_not_a_search_backend():
-    with pytest.raises(NeighborBackendNotAvailableError, match="not a search backend"):
-        get_neighbor_backend(STORED_NEIGHBOR_LIST)
-    with pytest.raises(NeighborBackendNotAvailableError, match="not a search backend"):
-        resolve_neighbor_backend(NeighborListConfig(kind=STORED_NEIGHBOR_LIST))
-
-
-def test_the_stored_kind_takes_no_settings():
-    with pytest.raises(ValueError, match="takes no settings"):
-        NeighborListConfig(kind=STORED_NEIGHBOR_LIST, settings={"n_threads": 2})
-
-
-def test_any_other_kind_resolves_as_before():
-    assert resolve_neighbor_search(NeighborListConfig(kind="all_pairs")) is not None
-    assert resolve_neighbor_search(None) is not None
-
-
 def _out_of_range(stored, n_atoms):
     edges = stored["edge_index"][()]
     edges[1, 0] = n_atoms
@@ -318,24 +243,8 @@ def test_a_malformed_stored_list_raises_rather_than_reading_as_edges(
     assert error.value.index == index
 
 
-def test_stored_is_a_name_no_search_backend_can_register(monkeypatch):
-    from importlib.metadata import EntryPoint
-
-    import mace_core.neighbors.backends as backends
-
-    entry = EntryPoint(
-        name=STORED_NEIGHBOR_LIST,
-        value="mace_core.neighbors.all_pairs:AllPairsBackend",
-        group=backends.NEIGHBOR_BACKEND_GROUP,
-    )
-    monkeypatch.setattr(backends, "entry_points", lambda group: [entry])
-    (discovered,) = backends.available_neighbor_backends()
-    assert not discovered.loaded
-    assert "reserved for the lists" in discovered.reason
-
-
-@pytest.mark.parametrize("kind", ["stored", "no_such_backend"])
-def test_the_writer_refuses_a_backend_that_cannot_search_before_writing(tmp_path, kind):
+def test_the_writer_refuses_a_backend_that_cannot_search_before_writing(tmp_path):
+    kind = "no_such_backend"
     directory = tmp_path / "out"
     with pytest.raises(NeighborBackendNotAvailableError, match=kind):
         write_shards(
