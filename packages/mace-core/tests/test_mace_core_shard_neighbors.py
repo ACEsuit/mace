@@ -13,14 +13,15 @@ from mace_core.data import (
     StoredNeighbors,
     open_dataset,
 )
-from mace_core.data_spec import MANIFEST_NAME, write_shards
+from mace_core.data.conformance import _same, _same_sequence
+from mace_core.data_spec import MANIFEST_NAME
 from mace_core.neighbors import (
     NeighborBackendNotAvailableError,
     NeighborListConfig,
     get_neighbor_backend,
     get_neighborhood,
 )
-from mace_core_shard_fixtures import KEY_SPEC, configuration
+from mace_core_shard_fixtures import KEY_SPEC, configuration, write_dataset
 
 CUTOFF = 3.0
 ALL_PAIRS = get_neighbor_backend("all_pairs")
@@ -77,15 +78,20 @@ def _cases():
 
 def _stored(tmp_path, cases=None, **options):
     directory = tmp_path / "stored"
-    write_shards(
+    options.setdefault("neighbor_list", NeighborListConfig())
+    write_dataset(
         cases or _cases(),
         directory,
         shard_size=2,
         key_spec=KEY_SPEC,
-        neighbor_cutoff=CUTOFF,
+        cutoff=CUTOFF,
         **options,
     )
     return directory
+
+
+def _stored_list(backend, index):
+    return backend.read_with_neighbors(index)[1]
 
 
 def _open(directory):
@@ -99,7 +105,7 @@ def test_a_stored_list_is_the_search_at_its_cutoff(tmp_path):
         searched = get_neighborhood(
             case.positions, CUTOFF, pbc=case.pbc, cell=case.cell, backend=ALL_PAIRS
         )
-        stored = backend.stored_neighbors(index)
+        stored = _stored_list(backend, index)
         assert stored is not None
         assert stored.cutoff == CUTOFF
         for field in ("edge_index", "unit_shifts", "shifts"):
@@ -108,8 +114,8 @@ def test_a_stored_list_is_the_search_at_its_cutoff(tmp_path):
             )
             assert getattr(stored, field).dtype == getattr(searched, field).dtype, field
             assert not getattr(stored, field).flags.writeable
-    assert backend.stored_neighbors(0).edge_index.shape[1] > 2, "no image was stored"
-    assert backend.stored_neighbors(3).edge_index.shape == (2, 0)
+    assert _stored_list(backend, 0).edge_index.shape[1] > 2, "no image was stored"
+    assert _stored_list(backend, 3).edge_index.shape == (2, 0)
 
 
 def test_indices_are_int32_and_unit_shifts_int8_on_disk(tmp_path):
@@ -131,21 +137,26 @@ def test_unit_shifts_widen_when_int8_cannot_hold_them(tmp_path):
         pbc=(True, False, False),
     )
     directory = tmp_path / "tiny"
-    write_shards(
-        [tiny, tiny], directory, shard_size=2, key_spec=KEY_SPEC, neighbor_cutoff=2.0
+    write_dataset(
+        [tiny, tiny],
+        directory,
+        shard_size=2,
+        key_spec=KEY_SPEC,
+        cutoff=2.0,
+        neighbor_list=NeighborListConfig(),
     )
     with h5py.File(directory / "shard_0.h5") as shard:
         assert shard["neighbors/unit_shifts"].dtype == np.int16
-    stored = _open(directory).stored_neighbors(0)
+    stored = _stored_list(_open(directory), 0)
     assert stored.unit_shifts[:, 0].max() == 199
 
 
-def test_the_manifest_records_the_cutoff_and_backend_per_shard(tmp_path):
+def test_the_manifest_records_the_cutoff_and_the_backend_once(tmp_path):
     directory = _stored(tmp_path, neighbor_list=NeighborListConfig(kind="all_pairs"))
-    shards = json.loads((directory / MANIFEST_NAME).read_text())["shards"]
-    assert [s["neighbors"] for s in shards] == [
-        {"cutoff": CUTOFF, "backend": "all_pairs"}
-    ] * len(shards)
+    manifest = json.loads((directory / MANIFEST_NAME).read_text())
+    assert manifest["cutoff"] == CUTOFF
+    assert manifest["stored_neighbors_backend"] == "all_pairs"
+    assert all(set(shard) == {"name", "n_structures"} for shard in manifest["shards"])
 
 
 def test_parallel_writers_store_the_same_lists_as_one_writer(tmp_path):
@@ -160,49 +171,47 @@ def test_parallel_writers_store_the_same_lists_as_one_writer(tmp_path):
         )
     )
     for index in range(len(_cases())):
-        one, other = serial.stored_neighbors(index), parallel.stored_neighbors(index)
+        one, other = _stored_list(serial, index), _stored_list(parallel, index)
         for field in ("edge_index", "unit_shifts", "shifts"):
             assert np.array_equal(getattr(one, field), getattr(other, field)), field
-    assert parallel.stored_neighbors(0).edge_index.shape[1] > 0
+    assert _stored_list(parallel, 0).edge_index.shape[1] > 0
 
 
-def test_without_a_cutoff_nothing_is_stored_and_the_manifest_says_null(tmp_path):
+def test_without_a_list_section_nothing_is_stored_and_the_manifest_says_null(
+    tmp_path,
+):
     directory = tmp_path / "plain"
-    write_shards(_cases(), directory, shard_size=2, key_spec=KEY_SPEC)
-    shards = json.loads((directory / MANIFEST_NAME).read_text())["shards"]
-    assert [s["neighbors"] for s in shards] == [None] * len(shards)
+    write_dataset(_cases(), directory, shard_size=2, key_spec=KEY_SPEC, cutoff=CUTOFF)
+    manifest = json.loads((directory / MANIFEST_NAME).read_text())
+    assert manifest["stored_neighbors_backend"] is None
     with h5py.File(directory / "shard_0.h5") as shard:
         assert "neighbors" not in shard
     backend = _open(directory)
-    assert backend.stored_neighbors(0) is None
+    assert _stored_list(backend, 0) is None
 
 
 def test_a_structure_reads_the_same_with_and_without_stored_lists(tmp_path):
     with_lists = _open(_stored(tmp_path))
     plain_directory = tmp_path / "plain"
-    write_shards(_cases(), plain_directory, shard_size=2, key_spec=KEY_SPEC)
+    write_dataset(_cases(), plain_directory, shard_size=2, key_spec=KEY_SPEC)
     plain = _open(plain_directory)
-    for a, b in zip(with_lists.iter_range(), plain.iter_range(), strict=True):
-        assert a.properties.keys() == b.properties.keys()
-        assert np.array_equal(a.positions, b.positions)
-        assert not any(name.startswith(("edge", "unit_shift")) for name in a.properties)
+    assert _same_sequence(list(with_lists.iter_range()), list(plain.iter_range()))
+    for index in range(len(plain)):
+        read, _ = with_lists.read_with_neighbors(index)
+        assert _same(read, plain[index])
+        assert _same(plain.read_with_neighbors(index)[0], plain[index])
 
 
-@pytest.mark.parametrize(
-    ("options", "message"),
-    [
-        (
-            {"neighbor_list": NeighborListConfig(kind="all_pairs")},
-            "without neighbor_cutoff",
-        ),
-        ({"neighbor_cutoff": 0.0}, "neighbor_cutoff is 0.0"),
-    ],
-)
-def test_the_writer_refuses_a_list_it_cannot_search(tmp_path, options, message):
-    with pytest.raises(ValueError, match=message):
-        write_shards(
-            _cases(), tmp_path / "out", shard_size=2, key_spec=KEY_SPEC, **options
+def test_the_writer_refuses_lists_without_a_cutoff_to_search_at(tmp_path):
+    with pytest.raises(ValueError, match="none is given"):
+        write_dataset(
+            _cases(),
+            tmp_path / "out",
+            shard_size=2,
+            key_spec=KEY_SPEC,
+            neighbor_list=NeighborListConfig(kind="all_pairs"),
         )
+    assert not (tmp_path / "out").exists()
 
 
 def _three_rows(edges, shifts, start, stop, n_atoms):
@@ -253,7 +262,7 @@ def test_a_malformed_stored_list_raises_rather_than_reading_as_edges(
         del stored["edge_index"], stored["unit_shifts"]
         stored["edge_index"], stored["unit_shifts"] = edges, shifts
     with pytest.raises(DataBackendError, match="stored neighbour list") as error:
-        _open(directory).stored_neighbors(index)
+        _stored_list(_open(directory), index)
     assert error.value.index == index
 
 
@@ -265,19 +274,19 @@ def test_edge_offsets_that_do_not_partition_the_edges_are_refused(tmp_path):
         del handle["neighbors/edge_offsets"]
         handle["neighbors/edge_offsets"] = offsets
     with pytest.raises(DataBackendError, match="edge_offsets does not partition"):
-        _open(directory).stored_neighbors(0)
+        _stored_list(_open(directory), 0)
 
 
 def test_the_writer_refuses_a_backend_that_cannot_search_before_writing(tmp_path):
     kind = "no_such_backend"
     directory = tmp_path / "out"
     with pytest.raises(NeighborBackendNotAvailableError, match=kind):
-        write_shards(
+        write_dataset(
             _cases(),
             directory,
             shard_size=2,
             key_spec=KEY_SPEC,
-            neighbor_cutoff=CUTOFF,
+            cutoff=CUTOFF,
             neighbor_list=NeighborListConfig(kind=kind),
         )
     assert not directory.exists()
@@ -289,12 +298,10 @@ def test_a_shard_searched_at_another_cutoff_than_its_manifest_is_refused(tmp_pat
     directory = _stored(tmp_path)
     manifest = json.loads((directory / MANIFEST_NAME).read_text())
     manifest["cutoff"] = CUTOFF + 1.0
-    for shard in manifest["shards"]:
-        shard["neighbors"]["cutoff"] = CUTOFF + 1.0
     (directory / MANIFEST_NAME).write_text(json.dumps(manifest))
     backend = _open(directory)
     with pytest.raises(DataBackendError, match="searched at"):
-        backend.stored_neighbors(0)
+        _stored_list(backend, 0)
 
 
 def test_each_shard_records_the_cutoff_its_lists_were_searched_at(tmp_path):
@@ -302,6 +309,6 @@ def test_each_shard_records_the_cutoff_its_lists_were_searched_at(tmp_path):
     with h5py.File(directory / "shard_0.h5", "r") as shard:
         assert shard.attrs["neighbor_cutoff"] == CUTOFF
     plain = tmp_path / "plain"
-    write_shards(_cases(), plain, shard_size=2, key_spec=KEY_SPEC)
+    write_dataset(_cases(), plain, shard_size=2, key_spec=KEY_SPEC, cutoff=CUTOFF)
     with h5py.File(plain / "shard_0.h5", "r") as shard:
         assert "neighbor_cutoff" not in shard.attrs

@@ -179,18 +179,20 @@ class DataBackend(Protocol):
 class StoredNeighbors(Protocol):
     """A backend whose dataset may store a neighbour list per structure.
 
-    Asked for with ``isinstance``. The list comes beside the configuration,
-    never inside it: :meth:`DataBackend.__getitem__` returns the same
-    configuration whether a list is stored or not. A backend never searches
-    and never substitutes a list.
+    Asked for with ``isinstance``, once, where a run decides to read stored
+    lists instead of searching. A backend never searches and never
+    substitutes a list.
     """
 
-    def stored_neighbors(self, index: int) -> NeighborList | None:
-        """The list stored for the structure at ``index``, ``None`` when its
-        part of the dataset stores none.
+    def read_with_neighbors(
+        self, index: int
+    ) -> tuple[Configuration, NeighborList | None]:
+        """The structure at ``index`` and the list stored for it, read together.
 
-        Its ``cutoff`` is the one it was searched at, and its ``shifts`` are
-        measured in the structure's own cell.
+        The configuration is the one :meth:`DataBackend.__getitem__` returns,
+        whether a list is stored or not. The list is ``None`` when the dataset
+        stores none; its ``cutoff`` is the one it was searched at, and its
+        ``shifts`` are measured in the structure's own cell.
 
         Raises:
             DataBackendError: with the index, as :meth:`DataBackend.__getitem__`.

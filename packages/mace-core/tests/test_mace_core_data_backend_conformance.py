@@ -26,6 +26,7 @@ from mace_core_shard_fixtures import (
     configurations,
     lmdb_atoms,
     lmdb_row,
+    write_dataset,
     write_lmdb,
     write_lmdb_source,
     write_prepared,
@@ -248,17 +249,15 @@ def _unlabelled(n: int = 3) -> list[Configuration]:
 
 
 def test_a_v2_dataset_counting_no_label_is_refused_unless_not_required(tmp_path):
-    from mace_core.data_spec import write_shards
 
     directory = tmp_path / "unlabelled"
-    write_shards(_unlabelled(), directory, shard_size=2, key_spec=KEY_SPEC)
+    write_dataset(_unlabelled(), directory, shard_size=2, key_spec=KEY_SPEC)
     with pytest.raises(DataBackendError, match="counts no structure labelled"):
         _open(str(directory), "hdf5")
     assert len(_open(str(directory), "hdf5", require_labels=False)) == 3
 
 
 def test_a_v2_dataset_with_forces_alone_is_labelled(tmp_path):
-    from mace_core.data_spec import write_shards
 
     forces_only = [
         configuration(
@@ -267,7 +266,7 @@ def test_a_v2_dataset_with_forces_alone_is_labelled(tmp_path):
         *_unlabelled(1),
     ]
     directory = tmp_path / "forces"
-    write_shards(forces_only, directory, shard_size=2, key_spec=KEY_SPEC)
+    write_dataset(forces_only, directory, shard_size=2, key_spec=KEY_SPEC)
     assert len(_open(str(directory), "hdf5")) == 2
 
 

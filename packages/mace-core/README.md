@@ -36,11 +36,16 @@ What is here so far:
 - `mace_core.data_spec` — the v2 shard format: one HDF5 file per shard
   holding one column per field, with per-structure offsets into the per-atom
   columns and properties under convention names, the typed `dataset.json`
-  manifest (`DatasetManifest`, versioned `major.minor`), and `write_shards`,
-  which can store a neighbour list per structure on request. The `hdf5`
-  backend reads it and `lmdb` reads fairchem-style corpora, both through the
-  `mace.data_backends` entry point group. Files in the frozen tree's HDF5
-  layout are not read: a dataset in it is prepared again.
+  manifest (`DatasetManifest`, versioned `major.minor`). `write_shards` in
+  `mace_core.data_spec.shard_writer` writes one from any backend, into a
+  directory of its own, and can store every structure's neighbour list at
+  the dataset's cutoff. The `hdf5` backend reads it, a structure and its
+  stored list together through `read_with_neighbors`, and `lmdb` reads
+  fairchem-style corpora, both through the `mace.data_backends` entry point
+  group. Files in the frozen tree's HDF5 layout are not read: a dataset in
+  it is prepared again.
+- `mace_core.quantities` — the field types several records share: an
+  atomic number, an element table and a cutoff.
 - `mace_core.graph` — the flat graph dict a model is handed: the structural
   core `GRAPH_CORE`, the per-run `GraphLayout` of declared inputs, embedding
   features, targets and batch-requirement fields, the `GraphInfo` kept beside a batch,

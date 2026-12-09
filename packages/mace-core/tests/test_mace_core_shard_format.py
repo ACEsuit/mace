@@ -7,7 +7,6 @@ the way a checkpoint schema is: a field added or renamed shows up here.
 from __future__ import annotations
 
 import ast
-import errno
 import json
 import os
 import pickle
@@ -27,20 +26,22 @@ from mace_core.data import (
 from mace_core.data.backends import hdf5 as hdf5_module
 from mace_core.data.backends.hdf5 import HDF5Backend
 from mace_core.data.backends.hdf5 import _OpenFiles as OpenFiles
+from mace_core.data.conformance import _same_sequence
 from mace_core.data_spec import (
     MANIFEST_NAME,
     SCHEMA_VERSION,
     ReadOptions,
     read_manifest,
-    shard_format,
-    write_shards,
 )
+from mace_core.data_spec.shard_writer import ShardWriterConfig, write_shards
+from mace_core.neighbors import DEFAULT_NEIGHBOR_BACKEND, NeighborListConfig
 from mace_core_shard_fixtures import (
     ISOLATED_ATOM_ENERGIES,
     KEY_SPEC,
     READ_OPTIONS,
     STATISTICS,
     configurations,
+    write_dataset,
     write_prepared,
 )
 
@@ -55,12 +56,11 @@ def test_the_manifest_is_this_version_with_these_fields(tmp_path):
     """One snapshot of the file format, nested records included: a field
     added, renamed or removed at any level changes it, and so must the version
     beside it."""
-    manifest = _manifest(write_prepared(tmp_path, neighbor_cutoff=5.0))
+    manifest = _manifest(write_prepared(tmp_path, neighbor_list=NeighborListConfig()))
     assert manifest["schema_version"] == SCHEMA_VERSION == "1.0"
     assert {
         "manifest": set(manifest),
         "shard": set(manifest["shards"][0]),
-        "neighbors": set(manifest["shards"][0]["neighbors"]),
         "key_spec": set(manifest["key_spec"]),
         "statistics": set(manifest["statistics"]),
         "read_options": set(manifest["read_options"]),
@@ -71,14 +71,13 @@ def test_the_manifest_is_this_version_with_these_fields(tmp_path):
             "key_spec",
             "atomic_numbers",
             "cutoff",
-            "e0_provenance",
+            "stored_neighbors_backend",
             "statistics",
             "label_counts",
             "isolated_atom_energies",
             "read_options",
         },
-        "shard": {"name", "n_structures", "neighbors"},
-        "neighbors": {"cutoff", "backend"},
+        "shard": {"name", "n_structures"},
         "key_spec": {"graph_keys", "atom_keys"},
         "statistics": {
             "cutoff",
@@ -126,9 +125,11 @@ def test_the_manifest_records_what_the_dataset_was_prepared_with(tmp_path):
     backend = HDF5Backend.open(str(write_prepared(tmp_path)), key_spec=KEY_SPEC)
     manifest = backend.metadata()
     assert manifest.key_spec == KEY_SPEC
-    assert manifest.atomic_numbers == [1, 8]
+    assert manifest.atomic_numbers == (1, 8)
     assert manifest.cutoff == STATISTICS.cutoff
-    assert manifest.e0_provenance == "isolated atoms in train.xyz"
+    assert manifest.stored_neighbors_backend is None
+    assert manifest.statistics is not None
+    assert manifest.statistics.e0_source == "table"
     assert manifest.read_options == READ_OPTIONS
     assert backend.isolated_atom_energies() == ISOLATED_ATOM_ENERGIES
 
@@ -143,7 +144,7 @@ def test_the_writer_counts_the_labelled_structures_per_property(tmp_path):
 
 def test_a_manifest_without_statistics_records_none(tmp_path):
     directory = tmp_path / "valid"
-    manifest = write_shards(
+    manifest = write_dataset(
         configurations(), directory, shard_size=4, key_spec=KEY_SPEC
     )
     assert manifest.statistics is None and manifest.cutoff is None
@@ -183,10 +184,10 @@ def test_a_property_the_dataset_does_not_hold_reads_as_missing(tmp_path):
 
 
 def test_parallel_writing_gives_the_same_dataset(tmp_path):
-    serial = write_shards(
+    serial = write_dataset(
         configurations(), tmp_path / "s", shard_size=2, key_spec=KEY_SPEC
     )
-    parallel = write_shards(
+    parallel = write_dataset(
         configurations(), tmp_path / "p", shard_size=2, key_spec=KEY_SPEC, processes=3
     )
     assert serial == parallel
@@ -196,11 +197,21 @@ def test_parallel_writing_gives_the_same_dataset(tmp_path):
         assert (a.positions == b.positions).all()
 
 
-def test_an_opened_backend_is_a_source_for_the_writer(tmp_path):
-    """A dataset is re-sharded straight from another backend, read by index."""
+@pytest.mark.parametrize("processes", [1, 2])
+def test_an_opened_backend_is_a_source_for_the_writer(tmp_path, processes):
+    """A dataset is re-sharded straight from another backend, each writer
+    process reading its own shards from it in sequence."""
     source = open_dataset(write_prepared(tmp_path), format="hdf5", key_spec=KEY_SPEC)
-    manifest = write_shards(source, tmp_path / "again", shard_size=3, key_spec=KEY_SPEC)
+    manifest = write_shards(
+        source,
+        tmp_path / "again",
+        ShardWriterConfig(shard_size=3, processes=processes),
+        key_spec=KEY_SPEC,
+    )
     assert [s.n_structures for s in manifest.shards] == [3, 2]
+    assert manifest.isolated_atom_energies == ISOLATED_ATOM_ENERGIES
+    again = open_dataset(tmp_path / "again", format="hdf5", key_spec=KEY_SPEC)
+    assert _same_sequence(list(source.iter_range()), list(again.iter_range()))
 
 
 @pytest.mark.parametrize(
@@ -210,9 +221,10 @@ def test_an_opened_backend_is_a_source_for_the_writer(tmp_path):
         ({"processes": 0}, "processes"),
         ({"prefix": "sub/train"}, "prefix"),
         ({"cutoff": 4.0, "statistics": STATISTICS}, "statistics were measured"),
-        ({"neighbor_cutoff": 3.0, "statistics": STATISTICS}, "lists were searched"),
-        ({"neighbor_cutoff": True}, "neighbor_cutoff is True"),
-        ({"neighbor_cutoff": "3"}, "neighbor_cutoff is '3'"),
+        ({"neighbor_list": NeighborListConfig()}, "none is given"),
+        ({"cutoff": True}, "cutoff"),
+        ({"cutoff": "3"}, "cutoff"),
+        ({"cutoff": 0.0}, "cutoff"),
         ({"atomic_numbers": [8]}, r"elements \[1\]"),
     ],
 )
@@ -221,24 +233,26 @@ def test_the_writer_refuses_what_it_cannot_record(
 ):
     options: dict[str, Any] = {"shard_size": 2, "key_spec": KEY_SPEC, **arguments}
     with pytest.raises(ValueError, match=message):
-        write_shards(configurations(), tmp_path / "out", **options)
+        write_dataset(configurations(), tmp_path / "out", **options)
 
 
 def test_the_writer_refuses_a_structure_missing_a_declared_property(tmp_path):
     spec = KEY_SPEC.copy().add_embedding_features({"spin_state": {"per": "graph"}})
     with pytest.raises(ValueError, match=r"structure 0.*spin_state"):
-        write_shards(configurations(), tmp_path / "out", shard_size=2, key_spec=spec)
+        write_dataset(configurations(), tmp_path / "out", shard_size=2, key_spec=spec)
 
 
 def test_the_writer_refuses_nothing_to_write(tmp_path):
     with pytest.raises(ValueError, match="no structures"):
-        write_shards([], tmp_path / "out", shard_size=2, key_spec=KEY_SPEC)
+        write_dataset([], tmp_path / "out", shard_size=2, key_spec=KEY_SPEC)
 
 
 def test_the_writer_does_not_overwrite_a_dataset(tmp_path):
     directory = write_prepared(tmp_path)
-    with pytest.raises(FileExistsError, match=MANIFEST_NAME):
-        write_shards(configurations(), directory, shard_size=2, key_spec=KEY_SPEC)
+    before = sorted(path.name for path in directory.iterdir())
+    with pytest.raises(FileExistsError, match="already exists"):
+        write_dataset(configurations(), directory, shard_size=2, key_spec=KEY_SPEC)
+    assert sorted(path.name for path in directory.iterdir()) == before
 
 
 # Reading the manifest: the version comes first, then the schema.
@@ -322,7 +336,7 @@ def test_the_data_layer_neither_imports_ast_nor_evaluates(tmp_path):
 def test_the_writer_refuses_a_bad_manifest_value_before_writing_a_shard(tmp_path):
     directory = tmp_path / "out"
     with pytest.raises(ValueError, match="isolated_atom_energies"):
-        write_shards(
+        write_dataset(
             configurations(),
             directory,
             shard_size=2,
@@ -334,7 +348,7 @@ def test_the_writer_refuses_a_bad_manifest_value_before_writing_a_shard(tmp_path
 
 def test_the_writer_stores_only_the_declared_properties(tmp_path):
     directory = tmp_path / "defaults"
-    write_shards(
+    write_dataset(
         configurations(),
         directory,
         shard_size=5,
@@ -413,7 +427,7 @@ def test_a_property_a_shard_cannot_store_is_refused_naming_the_structure(tmp_pat
     items = configurations()
     items[2].properties["label"] = [object()]
     with pytest.raises(ValueError, match="structure 2: property 'label'"):
-        write_shards(items, tmp_path / "out", shard_size=2, key_spec=KEY_SPEC)
+        write_dataset(items, tmp_path / "out", shard_size=2, key_spec=KEY_SPEC)
 
 
 def test_a_dataset_without_a_manifest_is_refused(tmp_path):
@@ -431,7 +445,7 @@ def test_a_manifest_that_is_not_a_json_object_is_refused(tmp_path, content):
 def test_more_shards_than_writers_keeps_the_order(tmp_path):
     """Five shards through two writers: the writer waits for the oldest shard
     before it reads the next, and the manifest keeps the reading order."""
-    manifest = write_shards(
+    manifest = write_dataset(
         configurations(), tmp_path / "out", shard_size=1, key_spec=KEY_SPEC, processes=2
     )
     assert [s.name for s in manifest.shards] == [f"shard_{i}.h5" for i in range(5)]
@@ -447,21 +461,25 @@ def test_more_shards_than_writers_keeps_the_order(tmp_path):
 
 def test_the_manifest_does_not_share_the_writers_key_specification(tmp_path):
     spec = KEY_SPEC.copy()
-    manifest = write_shards(
+    manifest = write_dataset(
         configurations(), tmp_path / "out", shard_size=5, key_spec=spec
     )
     spec.add_embedding_features({"later": {"per": "graph"}})
     assert "later" not in manifest.key_spec.graph_keys
 
 
-def test_a_failed_write_leaves_no_shard_behind(tmp_path):
-    """Shards without their manifest are files no backend can open."""
+@pytest.mark.parametrize("processes", [1, 2])
+def test_a_failed_write_leaves_nothing_behind(tmp_path, processes):
+    """Shards without their manifest are files no backend can open, and the
+    directory was the write's own."""
     items = configurations()
     items[3].properties["label"] = [object()]
     directory = tmp_path / "out"
     with pytest.raises(ValueError, match="structure 3"):
-        write_shards(items, directory, shard_size=2, key_spec=KEY_SPEC)
-    assert not list(directory.iterdir())
+        write_dataset(
+            items, directory, shard_size=2, key_spec=KEY_SPEC, processes=processes
+        )
+    assert not directory.exists()
 
 
 @pytest.mark.parametrize("processes", [1, 2])
@@ -475,31 +493,31 @@ def test_structures_of_two_heads_are_refused(tmp_path, processes):
     ]
     directory = tmp_path / "out"
     with pytest.raises(ValueError, match="structure 3: its head is 'other'"):
-        write_shards(
+        write_dataset(
             items, directory, shard_size=2, key_spec=KEY_SPEC, processes=processes
         )
-    assert not list(directory.iterdir())
+    assert not directory.exists()
 
 
 def test_a_property_name_with_a_slash_is_refused_before_writing(tmp_path):
     spec = KEY_SPEC.copy().add_embedding_features({"energy/pbe": {"per": "graph"}})
     directory = tmp_path / "out"
     with pytest.raises(ValueError, match="'energy/pbe'"):
-        write_shards(configurations(), directory, shard_size=2, key_spec=spec)
+        write_dataset(configurations(), directory, shard_size=2, key_spec=spec)
     assert not directory.exists()
 
 
 def test_a_text_subclass_and_a_numpy_table_are_written(tmp_path):
     items = configurations()
     items[0].properties["label"] = np.str_("numpy text")
-    manifest = write_shards(
+    manifest = write_dataset(
         items,
         tmp_path / "out",
         shard_size=5,
         key_spec=KEY_SPEC,
         atomic_numbers=np.array([8, 1]),
     )
-    assert manifest.atomic_numbers == [1, 8]
+    assert manifest.atomic_numbers == (1, 8)
     backend = HDF5Backend.open(str(tmp_path / "out"), key_spec=KEY_SPEC)
     assert backend[0].properties["label"] == "numpy text"
 
@@ -508,18 +526,20 @@ def test_a_value_h5py_cannot_store_names_the_structure(tmp_path):
     items = configurations()
     items[1].properties["total_spin"] = 2**70
     with pytest.raises(ValueError, match="structure 1"):
-        write_shards(items, tmp_path / "out", shard_size=5, key_spec=KEY_SPEC)
+        write_dataset(items, tmp_path / "out", shard_size=5, key_spec=KEY_SPEC)
 
 
-def test_without_statistics_the_cutoff_is_the_neighbour_cutoff(tmp_path):
-    manifest = write_shards(
+def test_without_statistics_the_cutoff_is_the_one_given(tmp_path):
+    manifest = write_dataset(
         configurations(),
         tmp_path / "out",
         shard_size=5,
         key_spec=KEY_SPEC,
-        neighbor_cutoff=3.0,
+        cutoff=3.0,
+        neighbor_list=NeighborListConfig(),
     )
     assert manifest.cutoff == 3.0
+    assert manifest.stored_neighbors_backend == DEFAULT_NEIGHBOR_BACKEND
 
 
 def test_the_least_recently_read_file_is_closed_first():
@@ -558,7 +578,7 @@ def test_a_forked_process_opens_its_own_files(monkeypatch):
 
 def test_more_shards_than_stay_open_are_read_and_reread(tmp_path):
     many = [c for _ in range(14) for c in configurations()]
-    write_shards(many, tmp_path / "many", shard_size=1, key_spec=KEY_SPEC)
+    write_dataset(many, tmp_path / "many", shard_size=1, key_spec=KEY_SPEC)
     backend = HDF5Backend.open(str(tmp_path / "many"), key_spec=KEY_SPEC)
     order = list(range(len(many))) + list(reversed(range(len(many))))
     energies = [backend[index].properties["energy"] for index in order]
@@ -573,60 +593,22 @@ def test_orphaned_shards_are_claimed_by_no_backend(tmp_path):
         open_dataset(directory, key_spec=KEY_SPEC)
 
 
-def test_a_file_of_a_shards_name_is_refused_and_kept(tmp_path):
+@pytest.mark.parametrize("contents", [[], ["notes.txt"]])
+def test_a_directory_that_exists_is_refused_and_kept(tmp_path, contents):
+    """The write creates its directory, so what it removes on failure is
+    never another's."""
     directory = tmp_path / "out"
     directory.mkdir()
-    (directory / "shard_2.h5").write_bytes(b"someone else's file")
-    with pytest.raises(FileExistsError, match=r"shard_2\.h5"):
-        write_shards(configurations(), directory, shard_size=2, key_spec=KEY_SPEC)
-    assert sorted(path.name for path in directory.iterdir()) == ["shard_2.h5"]
-    assert (directory / "shard_2.h5").read_bytes() == b"someone else's file"
+    for name in contents:
+        (directory / name).write_text("someone else's file")
+    with pytest.raises(FileExistsError, match="already exists"):
+        write_dataset(configurations(), directory, shard_size=2, key_spec=KEY_SPEC)
+    assert sorted(path.name for path in directory.iterdir()) == contents
 
 
-def _without_hard_links(monkeypatch) -> None:
-    """The filesystem refuses ``os.link``, as exFAT and some FUSE mounts do."""
-
-    def refuse(*args, **kwargs):
-        raise OSError(errno.EPERM, "Operation not permitted")
-
-    monkeypatch.setattr(shard_format.os, "link", refuse)
-
-
-@pytest.mark.parametrize("hard_links", [True, False])
-def test_a_manifest_another_writer_puts_here_is_kept(tmp_path, monkeypatch, hard_links):
-    """Two writers in one directory: the one that finishes second removes its
-    own shards and leaves the other's manifest as it is."""
-    if not hard_links:
-        _without_hard_links(monkeypatch)
-    directory = tmp_path / "out"
-    write_all = shard_format._write_all
-
-    def finished_meanwhile(*args, **kwargs):
-        results = write_all(*args, **kwargs)
-        (directory / MANIFEST_NAME).write_text("the other writer's manifest")
-        return results
-
-    monkeypatch.setattr(shard_format, "_write_all", finished_meanwhile)
-    with pytest.raises(FileExistsError, match="another writer"):
-        write_shards(
-            configurations(), directory, shard_size=2, key_spec=KEY_SPEC, prefix="a"
-        )
-    assert sorted(path.name for path in directory.iterdir()) == [MANIFEST_NAME]
-    assert (directory / MANIFEST_NAME).read_text() == "the other writer's manifest"
-
-
-def test_without_hard_links_the_manifest_is_published_by_a_rename(
-    tmp_path, monkeypatch
-):
-    _without_hard_links(monkeypatch)
-    directory = tmp_path / "out"
-    write_shards(configurations(), directory, shard_size=2, key_spec=KEY_SPEC)
-    assert sorted(path.name for path in directory.iterdir()) == [
-        MANIFEST_NAME,
-        "shard_0.h5",
-        "shard_1.h5",
-        "shard_2.h5",
-    ]
+def test_the_parent_of_the_directory_is_created(tmp_path):
+    directory = tmp_path / "a" / "b" / "out"
+    write_dataset(configurations(), directory, shard_size=2, key_spec=KEY_SPEC)
     assert len(HDF5Backend.open(str(directory), key_spec=KEY_SPEC)) == 5
 
 
@@ -636,7 +618,7 @@ def test_the_manifest_and_shards_are_readable_as_any_new_file(tmp_path):
     previous = os.umask(0o022)
     try:
         directory = tmp_path / "out"
-        write_shards(configurations(), directory, shard_size=2, key_spec=KEY_SPEC)
+        write_dataset(configurations(), directory, shard_size=2, key_spec=KEY_SPEC)
     finally:
         os.umask(previous)
     modes = {
@@ -647,20 +629,17 @@ def test_the_manifest_and_shards_are_readable_as_any_new_file(tmp_path):
 
 def test_an_integer_cutoff_is_a_length(tmp_path):
     directory = tmp_path / "out"
-    manifest = write_shards(
+    manifest = write_dataset(
         configurations(),
         directory,
         shard_size=5,
         key_spec=KEY_SPEC,
         cutoff=3,
-        neighbor_cutoff=3,
+        neighbor_list=NeighborListConfig(),
     )
     assert manifest.cutoff == 3.0
-    assert manifest.shards[0].neighbors is not None
-    assert manifest.shards[0].neighbors.cutoff == 3.0
     record = _manifest(directory)
     record["cutoff"] = 3
-    record["shards"][0]["neighbors"]["cutoff"] = 3
     (directory / MANIFEST_NAME).write_text(json.dumps(record))
     assert read_manifest(directory).cutoff == 3.0
 
@@ -690,7 +669,7 @@ def _round_trip(tmp_path: Path, values: list[Any], name: str = "label") -> list[
     for item, value in zip(items, values, strict=True):
         item.properties[name] = value
         item.property_weights[name] = 0.0 if value is None else 1.0
-    write_shards(items, tmp_path / "out", shard_size=len(values), key_spec=KEY_SPEC)
+    write_dataset(items, tmp_path / "out", shard_size=len(values), key_spec=KEY_SPEC)
     backend = HDF5Backend.open(str(tmp_path / "out"), key_spec=KEY_SPEC)
     return [backend[index].properties[name] for index in range(len(values))]
 
@@ -733,7 +712,7 @@ def test_a_property_s_numbers_share_the_common_dtype_of_the_shard(tmp_path):
 def test_per_atom_values_follow_each_structure_s_atom_count(tmp_path):
     """The fixture's structures hold 2, 3 and 4 atoms, so forces are laid out
     per atom."""
-    write_shards(configurations(), tmp_path / "out", shard_size=5, key_spec=KEY_SPEC)
+    write_dataset(configurations(), tmp_path / "out", shard_size=5, key_spec=KEY_SPEC)
     with h5py.File(tmp_path / "out" / "shard_0.h5") as shard:
         assert shard["properties/forces"].attrs["layout"] == "per_atom"
         assert shard["properties/energy"].attrs["layout"] == "fixed"
@@ -750,7 +729,7 @@ def test_a_shard_holds_as_many_hdf5_objects_whatever_its_length(tmp_path):
 
     def objects(count: int) -> int:
         directory = tmp_path / str(count)
-        write_shards(
+        write_dataset(
             configurations(count), directory, shard_size=count, key_spec=KEY_SPEC
         )
         seen: list[str] = []

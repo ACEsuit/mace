@@ -1,8 +1,13 @@
 """On-disk dataset formats, written down once.
 
 :mod:`mace_core.data_spec.shard_format` is the v2 shard format: the layout of
-a shard, the manifest beside the shards and the writer. The backend that reads
-it is :mod:`mace_core.data.backends.hdf5`.
+a shard and the manifest beside the shards.
+:mod:`mace_core.data_spec.shard_writer` writes a dataset in it, and
+:mod:`mace_core.data.backends.hdf5` reads one.
+
+The writer is not re-exported: it loads a process pool and the neighbour
+search, so it is imported from its module by the code that prepares data, and
+a process that only reads a dataset never loads it.
 """
 
 from mace_core.data_spec.shard_format import (
@@ -11,9 +16,7 @@ from mace_core.data_spec.shard_format import (
     DatasetManifest,
     ReadOptions,
     ShardEntry,
-    ShardNeighbors,
     read_manifest,
-    write_shards,
 )
 
 __all__ = [
@@ -22,7 +25,5 @@ __all__ = [
     "DatasetManifest",
     "ReadOptions",
     "ShardEntry",
-    "ShardNeighbors",
     "read_manifest",
-    "write_shards",
 ]

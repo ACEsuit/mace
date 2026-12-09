@@ -145,6 +145,11 @@ class HDF5Backend:
         self._property_names = property_names
         self._recorded_names = frozenset(manifest.key_spec.property_names())
         self._head = head
+        # The cutoff every shard's stored lists were searched at, or None when
+        # the shards store none.
+        self._stored_cutoff = (
+            None if manifest.stored_neighbors_backend is None else manifest.cutoff
+        )
         self._ends = list(accumulate(shard.n_structures for shard in manifest.shards))
         self._open = _OpenFiles()
 
@@ -228,7 +233,7 @@ class HDF5Backend:
                     path,
                     n_structures=entry.n_structures,
                     recorded_names=self._recorded_names,
-                    neighbors=entry.neighbors,
+                    neighbor_cutoff=self._stored_cutoff,
                 ),
             )
             return read(handle, local)
@@ -262,19 +267,20 @@ class HDF5Backend:
         """
         return iterate_by_index(self, start, stop, step)
 
-    def stored_neighbors(self, index: int) -> NeighborList | None:
-        """The list the shard of ``index`` stores, ``None`` when it stores none.
+    def read_with_neighbors(
+        self, index: int
+    ) -> tuple[Configuration, NeighborList | None]:
+        """The structure at ``index`` and the list its shard stores for it,
+        from one lookup of the shard.
 
         See :class:`~mace_core.data.backend.StoredNeighbors`.
         """
-        shard, _ = locate_in_parts(self._ends, index, self.source)
-        stored = self._manifest.shards[shard].neighbors
-        if stored is None:
-            return None
         return self._read(
             index,
-            "the neighbour list",
-            lambda shard, local: shard.neighbors(local, stored.cutoff),
+            "the configuration and its neighbour list",
+            lambda shard, local: shard.configuration_with_neighbors(
+                local, property_names=self._property_names, head=self._head
+            ),
         )
 
     def isolated_atom_energies(self) -> dict[int, float]:
