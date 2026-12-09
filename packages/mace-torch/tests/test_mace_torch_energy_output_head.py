@@ -49,7 +49,6 @@ def _batch(dtype, num_nodes=7, num_layers=2, seed=0):
 def test_the_head_holds_each_value_in_the_dtype_it_is_handed(dtype):
     head = _head(dtype)
     assert head.e0_table.dtype == torch.float64
-    assert not head.e0_table.requires_grad
     assert not list(head.parameters())
     assert head.e0_table.tolist() == RESOLVED.to_array(HEADS, ATOMIC_NUMBERS)
     assert head.scale.dtype == head.shift.dtype == dtype

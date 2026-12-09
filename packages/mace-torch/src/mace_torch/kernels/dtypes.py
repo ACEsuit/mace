@@ -61,6 +61,22 @@ class ModelDtypes:
     node_energies: torch.dtype
     isolated_atom_energies: torch.dtype
 
+    def __post_init__(self) -> None:
+        computed_in = set(TORCH_DTYPES.values())
+        for name in ("compute", "node_energies", "isolated_atom_energies"):
+            value = getattr(self, name)
+            if value not in computed_in:
+                raise ValueError(
+                    f"{name}={value} is not one of the dtypes a model computes "
+                    f"in, {sorted(map(str, computed_in))}."
+                )
+            if value.itemsize < self.compute.itemsize:
+                raise ValueError(
+                    f"{name}={value} is narrower than compute={self.compute}; "
+                    f"energies are held and added up at least as wide as they "
+                    f"are computed."
+                )
+
 
 def model_dtypes(
     precision: str, node_energy_dtype: str, device: torch.device | str
@@ -74,17 +90,12 @@ def model_dtypes(
 
     Raises:
         ValueError: If a name is not one a model computes in, if
-            ``node_energy_dtype`` is narrower than ``precision``, or if
-            ``precision`` is float64 on a device without it.
+            ``node_energy_dtype`` is narrower than ``precision`` (from
+            :class:`ModelDtypes`), or if ``precision`` is float64 on a device
+            without it.
     """
     compute = torch_dtype(precision, "precision")
     node_energies = torch_dtype(node_energy_dtype, "node_energy_dtype")
-    if node_energies.itemsize < compute.itemsize:
-        raise ValueError(
-            f"node_energy_dtype={node_energy_dtype!r} is narrower than "
-            f"precision={precision!r}; the per-atom energies are added up at "
-            f"least as wide as they are computed."
-        )
     device_type = torch.device(device).type
     if device_type not in _NO_FLOAT64:
         return ModelDtypes(compute, node_energies, torch.float64)

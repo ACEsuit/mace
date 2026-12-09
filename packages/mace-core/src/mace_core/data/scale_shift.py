@@ -70,7 +70,9 @@ def resolve_scale_shift(
             raise ValueError(
                 f"head {head!r}: scale {config.scale!r} and shift "
                 f"{config.shift!r} need {missing}, which its data did not "
-                f"provide. Label the data, or choose methods it can provide."
+                f"provide: the labels are missing, or a spread was asked of "
+                f"fewer than two labelled structures. Label the data, or "
+                f"choose methods it can provide."
             )
         scale = 1.0
         if config.scale in _STATISTIC_OF:

@@ -24,8 +24,26 @@ def test_the_e0_table_is_float64_on_a_device_that_holds_it(dtype, node_energy_dt
 
 @fp64_only
 def test_per_atom_energies_narrower_than_the_model_are_refused(dtype):
-    with pytest.raises(ValueError, match="narrower than precision='float64'"):
+    with pytest.raises(ValueError, match=r"node_energies=torch\.float32 is narrower"):
         model_dtypes("float64", "float32", "cpu")
+
+
+@pytest.mark.parametrize(
+    ("dtypes", "message"),
+    [
+        (
+            (torch.float64, torch.float64, torch.float32),
+            "isolated_atom_energies=torch.float32 is narrower",
+        ),
+        (
+            (torch.float32, torch.float32, torch.float16),
+            "isolated_atom_energies=torch.float16 is not one of",
+        ),
+    ],
+)
+def test_dtypes_built_directly_are_held_to_the_same_rules(dtypes, message):
+    with pytest.raises(ValueError, match=message):
+        ModelDtypes(*dtypes)
 
 
 @pytest.mark.parametrize(
