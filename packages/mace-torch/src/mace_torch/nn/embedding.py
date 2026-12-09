@@ -30,7 +30,7 @@ from mace_core.kernels.precision import Precision
 from mace_core.kernels.specs import RadialBasisSpec
 from torch import Tensor
 
-from mace_torch.backends.reference import TORCH_DTYPES
+from mace_torch.kernels.dtypes import TORCH_DTYPES
 from mace_torch.kernels.initialization import standard_normal_like
 from mace_torch.nn.radial import (
     AgnesiTransform,

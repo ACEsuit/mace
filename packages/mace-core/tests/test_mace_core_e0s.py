@@ -1,7 +1,7 @@
 """Resolved isolated-atom energies: what they accept and the table they give."""
 
 import pytest
-from mace_core.elements import ResolvedE0s
+from mace_core.data import ResolvedE0s
 from pydantic import ValidationError
 
 VALUES = {"pbe": {1: -13.6, 8: -2041.3}, "mp2": {1: -13.2, 8: -2040.1, 6: -1030.4}}

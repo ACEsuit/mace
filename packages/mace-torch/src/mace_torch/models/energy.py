@@ -6,44 +6,35 @@ each energy model class; the classes differ in where the pair repulsion is
 added and in the dtype of the per-atom energies, and both become arguments
 here.
 
-Three rules this module keeps:
+The head is handed its dtypes, resolved once for the device the model is built
+for by :func:`~mace_torch.kernels.dtypes.model_dtypes`, and two rules follow
+from them:
 
-* **The E0 table is float64.** Held at a narrower type it rounds an
-  isolated-atom energy of thousands of eV when the model is built, and no
-  later cast recovers it.
+* **The E0 table is float64 wherever the device holds it.** Held at a narrower
+  type it rounds an isolated-atom energy of thousands of eV when the model is
+  built, and no later cast recovers it.
 * **Two sums, then one add.** The isolated-atom energies and the interaction
   energies are summed over a structure's atoms separately and added per
   structure. Summed together, the small interaction energies lose their digits
   to the large isolated-atom ones (about 0.7 eV at a thousand atoms in
   float32, about 68 eV at ten thousand).
-* **A device without float64 says so when the model is built.** MPS cannot
-  hold a float64 tensor at all, so a head built for it holds the table and
-  the per-atom energies in the model's own dtype. A head built for a device
-  with float64 cannot then be moved to one without: it is built for the
-  device it runs on.
 """
 
 from __future__ import annotations
 
-import math
-import warnings
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import SupportsIndex
 
 import torch
-from mace_core.elements import ResolvedE0s
-from mace_core.kernels.precision import Precision
+from mace_core.data import ResolvedE0s, ResolvedScaleShift
 from torch import Tensor, nn
 
-from mace_torch.backends.reference import torch_dtype
 from mace_torch.kernels import segment_sum
+from mace_torch.kernels.dtypes import ModelDtypes
 from mace_torch.nn.embedding import element_table
 
 __all__ = ["EnergyOutputHead", "EnergyTerms"]
-
-#: Device types without float64.
-_NO_FLOAT64 = frozenset({"mps"})
 
 
 @dataclass(frozen=True)
@@ -53,16 +44,17 @@ class EnergyTerms:
     Attributes:
         total_energy: ``[n_graphs]``, in the model's dtype. The quantity a
             derivative engine differentiates.
-        node_energy: ``[n_nodes]``, each atom's isolated-atom energy plus its
+        node_energies: ``[n_nodes]``, each atom's isolated-atom energy plus its
             interaction energy, in the head's ``node_energy_dtype``.
         interaction_energy: ``[n_graphs]``, in the model's dtype: the total
-            without the isolated-atom energies. Its position gradient is the
-            total's, since the isolated-atom energies do not depend on the
-            positions.
+            without the isolated-atom energies, summed apart from them. Taking
+            the isolated-atom energies off the total afterwards does not give
+            it back in float32, where the subtraction cancels the digits the
+            separate sum kept.
     """
 
     total_energy: Tensor
-    node_energy: Tensor
+    node_energies: Tensor
     interaction_energy: Tensor
 
 
@@ -70,27 +62,28 @@ class EnergyOutputHead(nn.Module):
     """Isolated-atom energies, scale and shift, and the two reductions.
 
     Args:
-        resolved: The isolated-atom energies of every head.
-        heads: The head names, in the order a graph's ``head`` index counts.
-        atomic_numbers: The elements, as the element embedding is built with
-            them or its buffer. They are held ascending, each once, which is
-            the order of the element index.
-        scale: One scale per head, in ``heads`` order, positive.
-        shift: One shift per head, in eV/atom.
+        e0s: The isolated-atom energies of every head.
+        scale_shift: Every head's scale and shift. Its head order is the order
+            a graph's ``head`` index counts, and the rows of the E0 table.
+        atomic_numbers: The element embedding's table, ascending with each
+            element once. Its order is the order of the E0 table's columns,
+            which an atom's element index reads.
         zbl_in_scale_shift: Where the pair repulsion is added. ``True`` puts it
             inside the scaled interaction energy, so it is scaled and shifted
             with it; ``False`` adds it afterwards, unscaled. A trained model
             fixes one of the two.
-        precision: The model's dtype: the inputs', the sums', the scale and
-            shift's.
-        node_energy_dtype: The dtype the per-atom energies are added up and
-            returned in, at least as wide as ``precision``. Each atom's
-            isolated-atom energy is taken at ``precision`` first, as the
-            frozen tree takes it; a wider dtype keeps the digits the sum of
-            the two terms would round away.
-        device: Where the model will run. On a device without float64 the
-            model is not built in float64; the table and the per-atom
-            energies are held at ``precision``, and the build warns.
+        dtypes: The model's dtypes on the device it is built for. The scale
+            and shift are held at ``compute``, the table at
+            ``isolated_atom_energies``, and the per-atom energies are added up
+            at ``node_energies``. Each atom's isolated-atom energy is taken at
+            ``compute`` first, as the frozen tree takes it; a wider
+            ``node_energies`` keeps the digits the sum of the two terms would
+            round away.
+
+    Raises:
+        ValueError: If ``atomic_numbers`` is not an element table as the
+            element embedding holds it.
+        KeyError: If a head or an element has no isolated-atom energy.
     """
 
     e0_table: Tensor
@@ -99,73 +92,45 @@ class EnergyOutputHead(nn.Module):
 
     def __init__(
         self,
-        resolved: ResolvedE0s,
-        heads: Sequence[str],
-        atomic_numbers: Iterable[SupportsIndex],
-        scale: Sequence[float],
-        shift: Sequence[float],
+        e0s: ResolvedE0s,
+        scale_shift: ResolvedScaleShift,
+        atomic_numbers: Sequence[SupportsIndex] | Tensor,
         *,
         zbl_in_scale_shift: bool,
-        precision: Precision = "float64",
-        node_energy_dtype: Precision = "float64",
-        device: torch.device | str = "cpu",
+        dtypes: ModelDtypes,
     ) -> None:
         super().__init__()
-        if len(set(heads)) != len(heads):
-            raise ValueError(f"the heads {list(heads)} repeat a name.")
-        for name, values in (("scale", scale), ("shift", shift)):
-            if len(values) != len(heads):
-                raise ValueError(
-                    f"{name} has {len(values)} value(s) and the model has "
-                    f"{len(heads)} head(s), {list(heads)}; there is one per head."
-                )
-            if not all(math.isfinite(value) for value in values):
-                raise ValueError(f"{name} {list(values)} is not finite.")
-        if not all(value > 0 for value in scale):
+        if isinstance(atomic_numbers, Tensor):
+            atomic_numbers = atomic_numbers.tolist()
+        columns = element_table(atomic_numbers)
+        if list(columns) != [int(z) for z in atomic_numbers]:
             raise ValueError(
-                f"scale {list(scale)} is not positive; a head's interaction "
-                f"energy is multiplied by it."
+                f"atomic_numbers {list(atomic_numbers)} is not ascending with "
+                f"each element once; pass the element embedding's table, "
+                f"ElementEmbedding.atomic_numbers, whose order the E0 table's "
+                f"columns follow."
             )
-        model_dtype = torch_dtype(precision, "precision")
-        node_dtype = torch_dtype(node_energy_dtype, "node_energy_dtype")
-        if node_dtype.itemsize < model_dtype.itemsize:
-            raise ValueError(
-                f"node_energy_dtype={node_energy_dtype!r} is narrower than the "
-                f"model's precision {precision!r}; the per-atom energies are "
-                f"added up at least as wide as they are computed."
-            )
-        table = element_table(atomic_numbers)
-
-        device_type = torch.device(device).type
-        if device_type in _NO_FLOAT64:
-            if precision == "float64":
-                raise ValueError(
-                    f"precision='float64' on {device_type}, which has no "
-                    f"float64; build the model in 'float32' there."
-                )
-            if node_energy_dtype == "float64":
-                warnings.warn(
-                    f"{device_type} has no float64: the isolated-atom energies "
-                    f"are held, and the per-atom energies added up, in "
-                    f"{precision!r}.",
-                    stacklevel=2,
-                )
-            table_dtype, node_dtype = model_dtype, model_dtype
-        else:
-            table_dtype = torch.float64
-
         self.zbl_in_scale_shift = zbl_in_scale_shift
-        self.node_energy_dtype = node_dtype
+        self.node_energy_dtype = dtypes.node_energies
+        table = e0s.to_array(scale_shift.heads, columns)
         self.register_buffer(
-            "e0_table",
-            torch.tensor(resolved.to_array(heads, table), dtype=table_dtype),
+            "e0_table", torch.tensor(table, dtype=dtypes.isolated_atom_energies)
         )
-        self.register_buffer("scale", torch.tensor(scale, dtype=model_dtype))
-        self.register_buffer("shift", torch.tensor(shift, dtype=model_dtype))
+        self.register_buffer(
+            "scale", torch.tensor(scale_shift.scale, dtype=dtypes.compute)
+        )
+        self.register_buffer(
+            "shift", torch.tensor(scale_shift.shift, dtype=dtypes.compute)
+        )
 
     def to_canonical(self) -> dict[str, Tensor]:
-        """The table ``[n_heads, n_elements]`` as held, float64 except on a
-        device without it, and the scale and shift ``[n_heads]``."""
+        """What a checkpoint keeps of this head.
+
+        The table ``[n_heads, n_elements]``, the scale and the shift
+        ``[n_heads]`` are fitted to the training data, not learned and not
+        configured, so the model configuration cannot rebuild them and they
+        are saved with the weights.
+        """
         return {
             "e0_table": self.e0_table.detach(),
             "scale": self.scale.detach(),
@@ -173,20 +138,8 @@ class EnergyOutputHead(nn.Module):
         }
 
     def load_canonical(self, state: Mapping[str, Tensor]) -> None:
-        """Put a saved table, scale and shift back.
-
-        Raises:
-            ValueError: If the saved table is narrower than this head's: it
-                was rounded before it was saved, and a wider copy of it would
-                pass the rounding off as digits.
-        """
-        saved = state["e0_table"].dtype
-        if saved.itemsize < self.e0_table.dtype.itemsize:
-            raise ValueError(
-                f"the saved isolated-atom energies are {saved} and this head "
-                f"holds them as {self.e0_table.dtype}; the saved table has "
-                f"already lost the digits this head would keep."
-            )
+        """Put a saved table, scale and shift back, each converted to the dtype
+        this head holds it in."""
         with torch.no_grad():
             self.e0_table.copy_(state["e0_table"])
             self.scale.copy_(state["scale"])
@@ -214,10 +167,10 @@ class EnergyOutputHead(nn.Module):
             batch: ``[n_nodes]``, each atom's structure.
             num_graphs: How many structures.
         """
-        terms = list(node_energy_layers)
+        contributions = list(node_energy_layers)
         if pair_node_energy is not None and self.zbl_in_scale_shift:
-            terms.insert(0, pair_node_energy)
-        node_interaction = torch.stack(terms).sum(0)
+            contributions.insert(0, pair_node_energy)
+        node_interaction = torch.stack(contributions).sum(0)
         node_interaction = (
             self.scale[node_head] * node_interaction + self.shift[node_head]
         )
@@ -229,9 +182,9 @@ class EnergyOutputHead(nn.Module):
         total_energy = segment_sum(node_e0, batch, num_graphs) + interaction_energy
 
         node_dtype = self.node_energy_dtype
-        node_energy = node_e0.to(node_dtype) + node_interaction.to(node_dtype)
+        node_energies = node_e0.to(node_dtype) + node_interaction.to(node_dtype)
         return EnergyTerms(
             total_energy=total_energy,
-            node_energy=node_energy,
+            node_energies=node_energies,
             interaction_energy=interaction_energy,
         )

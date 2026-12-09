@@ -102,10 +102,10 @@ def test_the_scaleshift_anchor_is_reproduced_bit_for_bit(fixtures, dtype):
     ours = _v1(energy_head_from(legacy, precision), graph, layers, pair)
 
     assert ours.total_energy.dtype == dtype
-    assert ours.node_energy.dtype == torch.float64
+    assert ours.node_energies.dtype == torch.float64
     assert torch.equal(ours.total_energy, expected["energy"])
     assert torch.equal(ours.interaction_energy, expected["interaction_energy"])
-    assert torch.equal(ours.node_energy, expected["node_energy"])
+    assert torch.equal(ours.node_energies, expected["node_energy"])
 
 
 def test_the_plain_anchor_is_reproduced_to_rounding(fp64, fixtures):
@@ -116,7 +116,7 @@ def test_the_plain_anchor_is_reproduced_to_rounding(fp64, fixtures):
 
     for name, value in (
         ("energy", ours.total_energy),
-        ("node_energy", ours.node_energy),
+        ("node_energy", ours.node_energies),
     ):
         assert value.dtype == expected[name].dtype, name
         torch.testing.assert_close(
@@ -197,4 +197,4 @@ def test_each_head_reads_its_own_row(fp64, fixtures):
         expected, layers, pair = _run_legacy(legacy, graph)
         terms = _v1(ours, graph, layers, pair)
         assert torch.equal(terms.total_energy, expected["energy"]), head
-        assert torch.equal(terms.node_energy, expected["node_energy"]), head
+        assert torch.equal(terms.node_energies, expected["node_energy"]), head

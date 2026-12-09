@@ -24,7 +24,6 @@ trainable. The trained value is saved with the weights, and is what a loaded
 model computes with.
 """
 
-import logging
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
@@ -32,8 +31,6 @@ from pydantic import Field, model_validator
 from mace_core.clebsch_gordan.irreps import Irrep, Irreps, IrrepsError
 from mace_core.config.base import ConfigSection
 from mace_core.heads import DEFAULT_HEAD, HeadName
-
-logger = logging.getLogger(__name__)
 
 __all__ = [
     "AgnesiTransformConfig",
@@ -46,7 +43,7 @@ __all__ = [
     "NoDistanceTransformConfig",
     "PolynomialCutoffConfig",
     "RadialBasisConfig",
-    "ScaleShiftSpec",
+    "ScaleShiftConfig",
     "ScalingMethod",
     "ShiftMethod",
     "SoftTransformConfig",
@@ -155,22 +152,13 @@ ScalingMethod = Literal["std", "rms_forces", "rms_dipoles", "none"]
 #: What its shift is: the mean per-atom interaction energy, or zero.
 ShiftMethod = Literal["mean", "none"]
 
-#: The statistic each method is taken from, by the name the dataset statistics
-#: give it; a method without one is a scale of one or a shift of zero.
-_STATISTIC_OF: dict[str, str] = {
-    "std": "energy_std",
-    "rms_forces": "rms_forces",
-    "rms_dipoles": "rms_dipoles",
-    "mean": "energy_mean",
-}
 
-
-class ScaleShiftSpec(ConfigSection):
+class ScaleShiftConfig(ConfigSection):
     """How one head's interaction energy is scaled and shifted.
 
     The methods only. The two numbers they give are computed from the head's
-    training data by :meth:`scale_and_shift` before the model is built, and
-    the model saves them with its weights.
+    training data by :func:`mace_core.data.scale_and_shift` before the model
+    is built, and the model saves them with its weights.
 
     The default is the legacy command line's: `--model MACE` scales by the
     force RMS and does not shift. `--model ScaleShiftMACE` is
@@ -181,53 +169,13 @@ class ScaleShiftSpec(ConfigSection):
     shift: ShiftMethod = "none"
 
     @model_validator(mode="after")
-    def _a_dipole_scale_takes_no_energy_shift(self) -> "ScaleShiftSpec":
+    def _a_dipole_scale_takes_no_energy_shift(self) -> "ScaleShiftConfig":
         if self.scale == "rms_dipoles" and self.shift != "none":
             raise ValueError(
                 "scale 'rms_dipoles' scales a dipole, which a per-atom energy "
                 "cannot shift; set shift to 'none'."
             )
         return self
-
-    def scale_and_shift(self, **statistics: float | None) -> tuple[float, float]:
-        """``(scale, shift)`` from one head's measured statistics.
-
-        Args:
-            statistics: By the dataset statistics' names: ``energy_mean`` and
-                ``energy_std`` in eV/atom, ``rms_forces`` in eV/A,
-                ``rms_dipoles``. Absent or ``None`` when the data does not
-                give one.
-
-        A zero scale becomes one, with a warning: a set whose spread is zero
-        gives nothing to scale by, and dividing the targets by it would not be
-        a model.
-
-        Raises:
-            ValueError: If a method needs a statistic that was not given,
-                which is what a head without the matching labels measures.
-        """
-        needed = [
-            _STATISTIC_OF[method]
-            for method in (self.scale, self.shift)
-            if method in _STATISTIC_OF
-        ]
-        missing = [name for name in needed if statistics.get(name) is None]
-        if missing:
-            raise ValueError(
-                f"scale_shift (scale {self.scale!r}, shift {self.shift!r}) needs "
-                f"{missing}, which the head's data did not provide. Label the "
-                f"data, or choose methods it can provide."
-            )
-        scale = statistics.get(_STATISTIC_OF.get(self.scale, ""))
-        shift = statistics.get(_STATISTIC_OF.get(self.shift, ""))
-        scale = 1.0 if scale is None else float(scale)
-        if scale == 0.0:
-            logger.warning(
-                "scale_shift scale %r measured zero; using a scale of one.",
-                self.scale,
-            )
-            scale = 1.0
-        return scale, 0.0 if shift is None else float(shift)
 
 
 # ---------------------------------------------------------------------------
@@ -298,8 +246,8 @@ class ModelConfig(ConfigSection):
     #: installed; `full` builds only on a backend that declares it.
     clebsch_gordan_basis: Literal["reduced", "full"] = "reduced"
     #: How each head's interaction energy is scaled and shifted, by head name.
-    scale_shift: dict[HeadName, ScaleShiftSpec] = Field(
-        default_factory=lambda: {DEFAULT_HEAD: ScaleShiftSpec()}, min_length=1
+    scale_shift: dict[HeadName, ScaleShiftConfig] = Field(
+        default_factory=lambda: {DEFAULT_HEAD: ScaleShiftConfig()}, min_length=1
     )
 
     @model_validator(mode="after")

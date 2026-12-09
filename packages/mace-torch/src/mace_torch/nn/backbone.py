@@ -54,7 +54,7 @@ from mace_core.kernels.specs import (
 from torch import Tensor, nn
 
 from mace_torch.backends import require_built
-from mace_torch.backends.reference import TORCH_DTYPES
+from mace_torch.kernels.dtypes import TORCH_DTYPES
 from mace_torch.nn.edges import EdgeInputs
 from mace_torch.nn.embedding import (
     ElementEmbedding,

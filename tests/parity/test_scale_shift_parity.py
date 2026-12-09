@@ -1,8 +1,8 @@
-"""Each legacy command line's scale and shift, as a `ScaleShiftSpec`.
+"""Each legacy command line's scale and shift, as a `ScaleShiftConfig`.
 
 The legacy training builds its model through `configure_model`, which reads
 `--model` and `--scaling` and computes the statistics from the training set.
-The spec that stands for that command line is given the same statistics,
+The config that stands for that command line is given the same statistics,
 computed by the legacy functions on the same loader, and must give back the
 scale and the shift the built model holds.
 """
@@ -10,7 +10,8 @@ scale and the shift the built model holds.
 import numpy as np
 import pytest
 import torch
-from mace_core.config import ScaleShiftSpec
+from mace_core.config import ScaleShiftConfig
+from mace_core.data import DatasetStatistics, scale_and_shift
 
 from mace import data, modules
 from mace.data.utils import KeySpecification, config_from_atoms
@@ -69,33 +70,38 @@ def _configure(loader, model, scaling):
 
 
 @pytest.mark.parametrize(
-    ("model", "scaling", "spec", "statistic"),
+    ("model", "scaling", "config", "statistic"),
     [
-        ("MACE", "rms_forces_scaling", ScaleShiftSpec(), "rms_forces"),
-        ("MACE", "std_scaling", ScaleShiftSpec(scale="std"), "energy_std"),
+        ("MACE", "rms_forces_scaling", ScaleShiftConfig(), "rms_forces"),
+        ("MACE", "std_scaling", ScaleShiftConfig(scale="std"), "energy_std"),
         (
             "ScaleShiftMACE",
             "rms_forces_scaling",
-            ScaleShiftSpec(scale="rms_forces", shift="mean"),
+            ScaleShiftConfig(scale="rms_forces", shift="mean"),
             "rms_forces",
         ),
         (
             "ScaleShiftMACE",
             "std_scaling",
-            ScaleShiftSpec(scale="std", shift="mean"),
+            ScaleShiftConfig(scale="std", shift="mean"),
             "energy_std",
         ),
     ],
 )
-def test_the_spec_gives_the_scale_and_shift_the_legacy_model_holds(
-    fp64, loader, model, scaling, spec, statistic
+def test_the_config_gives_the_scale_and_shift_the_legacy_model_holds(
+    fp64, loader, model, scaling, config, statistic
 ):
     built = _configure(loader, model, scaling)
     assert type(built).__name__ == "ScaleShiftMACE"
     mean, spread = modules.scaling_classes[scaling](loader, ATOMIC_ENERGIES)
-    scale, shift = spec.scale_and_shift(
+    statistics = DatasetStatistics(
+        cutoff=4.0,
+        atomic_energies=dict(zip(Z_TABLE.zs, ATOMIC_ENERGIES.tolist(), strict=True)),
+        n_edges=0,
+        n_receivers=0,
         energy_mean=float(np.asarray(mean).item()),
         **{statistic: float(np.asarray(spread).item())},
     )
+    scale, shift = scale_and_shift(config, statistics)
     assert torch.atleast_1d(built.scale_shift.scale).tolist() == [scale]
     assert torch.atleast_1d(built.scale_shift.shift).tolist() == [shift]

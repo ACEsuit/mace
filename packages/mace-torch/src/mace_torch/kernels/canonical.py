@@ -116,10 +116,9 @@ def load_canonical_state(
 ) -> None:
     """Put a saved state back into a model built from the same config.
 
-    Keys and shapes are checked here, and each module checks its own values.
-    A module copies a tensor into its own, converted, so a float32 state
-    loads into a float64 model and the reverse, unless it refuses a narrower
-    dtype for a value that needs the digits.
+    Keys and shapes are checked, dtypes are not: each tensor is copied into
+    the model's own, so a float32 state loads into a float64 model, and the
+    reverse, converted.
 
     Raises:
         ValueError: If ``state`` lacks a tensor the model saves, holds one it
