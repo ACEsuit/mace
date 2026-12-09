@@ -85,10 +85,10 @@ def model_dtypes(
 ) -> ModelDtypes:
     """A model's dtypes on ``device``, from the names it is configured with.
 
-    On a device without float64 (MPS), float64 per-atom energies fall back to
-    ``precision`` with a warning, as the frozen tree's ``safe_double`` does,
-    and so does the E0 table. A model computed in float64 cannot fall back,
-    and is refused there.
+    On a device without float64 (MPS), the E0 table and float64 per-atom
+    energies fall back to ``precision`` with a warning, as the frozen tree's
+    ``safe_double`` does. A model computed in float64 cannot fall back, and is
+    refused there.
 
     Raises:
         ValueError: If a name is not one a model computes in, if
@@ -106,10 +106,11 @@ def model_dtypes(
             f"precision='float64' on {device_type}, which has no float64; "
             f"build the model in 'float32' there."
         )
+    held_narrower = "the isolated-atom energies are held"
     if node_energies == torch.float64:
-        warnings.warn(
-            f"{device_type} has no float64: the isolated-atom energies are "
-            f"held, and the per-atom energies added up, in {precision!r}.",
-            stacklevel=2,
-        )
+        held_narrower += ", and the per-atom energies added up,"
+    warnings.warn(
+        f"{device_type} has no float64: {held_narrower} in {precision!r}.",
+        stacklevel=2,
+    )
     return ModelDtypes(compute, compute, compute)

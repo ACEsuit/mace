@@ -69,9 +69,8 @@ def test_a_device_without_float64_holds_everything_in_the_model_dtype_and_says_s
 
 
 @fp32_only
-def test_a_float32_model_on_a_device_without_float64_builds_quietly(dtype):
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
+def test_a_float32_model_on_a_device_without_float64_warns_about_the_table(dtype):
+    with pytest.warns(UserWarning, match="isolated-atom energies are held in"):
         assert model_dtypes("float32", "float32", "mps") == ModelDtypes(
             dtype, dtype, dtype
         )

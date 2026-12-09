@@ -246,7 +246,7 @@ def test_scale_shift_is_one_entry_per_named_head():
     ("scale_shift", "message"),
     [
         ({}, "at least 1 item"),
-        ({" ": {"scale": "std"}}, "pattern"),
+        ({" ": {"scale": "std"}}, "empty or only whitespace"),
         ({"pbe": {"scale": "rms"}}, "rms"),
         ({"pbe": {"shift": "median"}}, "median"),
     ],

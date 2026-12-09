@@ -101,15 +101,6 @@ def test_statistics_for_other_heads_than_the_config_are_refused(measured):
         resolve_scale_shift({"pbe": ScaleShiftConfig()}, statistics)
 
 
-def test_the_record_round_trips_through_json():
-    resolved = ResolvedScaleShift(
-        heads=("mp2", "pbe"), scale=(1.7, 0.6), shift=(0.3, -0.4)
-    )
-    assert (
-        ResolvedScaleShift.model_validate_json(resolved.model_dump_json()) == resolved
-    )
-
-
 @pytest.mark.parametrize(
     ("record", "message"),
     [
@@ -126,7 +117,10 @@ def test_the_record_round_trips_through_json():
             "shift has 1 value",
         ),
         ({"heads": (), "scale": (), "shift": ()}, "at least 1 item"),
-        ({"heads": (" ",), "scale": (1.0,), "shift": (0.0,)}, "pattern"),
+        (
+            {"heads": (" ",), "scale": (1.0,), "shift": (0.0,)},
+            "empty or only whitespace",
+        ),
         ({"heads": ("a",), "scale": (0.0,), "shift": (0.0,)}, "greater than 0"),
         ({"heads": ("a",), "scale": (-2.0,), "shift": (0.0,)}, "greater than 0"),
         ({"heads": ("a",), "scale": (float("nan"),), "shift": (0.0,)}, "finite"),

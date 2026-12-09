@@ -194,9 +194,14 @@ def test_a_head_list_that_is_empty_or_repeats_a_name_is_refused(heads):
         graph_layout(ELEMENTS, cutoff=CUTOFF, heads=heads)
 
 
-@pytest.mark.parametrize("heads", [(0,), ("",), ("Default", " ")])
-def test_a_head_that_is_not_a_name_is_refused(heads):
-    with pytest.raises(ValueError, match="head"):
+def test_a_head_that_is_not_a_string_is_refused():
+    with pytest.raises(ValueError, match="heads"):
+        _layout(heads=(0,))
+
+
+@pytest.mark.parametrize("heads", [("",), ("Default", " ")])
+def test_a_head_with_an_empty_name_is_refused(heads):
+    with pytest.raises(ValueError, match="empty or only whitespace"):
         _layout(heads=heads)
 
 

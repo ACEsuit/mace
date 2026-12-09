@@ -36,7 +36,7 @@ def test_a_missing_head_or_element_is_an_error_not_a_zero(
         (VALUES, {"pbe": "average"}, "every head has exactly one"),
         (VALUES, {"pbe": "average", "mp2": "guess"}, "mp2"),
         ({}, {}, "at least 1 item"),
-        ({" ": {1: -13.6}}, {" ": "table"}, "pattern"),
+        ({" ": {1: -13.6}}, {" ": "table"}, "empty or only whitespace"),
         ({"pbe": {0: -13.6}}, {"pbe": "table"}, "greater than 0"),
         ({"pbe": {1: float("nan")}}, {"pbe": "table"}, "finite"),
     ],

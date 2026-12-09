@@ -190,15 +190,14 @@ class EnergyOutputHead(nn.Module):
 
         compute = node_interaction.dtype
         wide = self.node_energy_dtype
-        node_e0 = self.e0_table[node_head, element_index].to(compute)
-        wide_interaction_energy = segment_sum(
-            node_interaction.to(wide), batch, num_graphs
-        )
-        e0_energy = segment_sum(node_e0.to(wide), batch, num_graphs)
+        node_e0 = self.e0_table[node_head, element_index].to(compute).to(wide)
+        node_interaction = node_interaction.to(wide)
+        wide_interaction_energy = segment_sum(node_interaction, batch, num_graphs)
+        e0_energy = segment_sum(node_e0, batch, num_graphs)
         total_energy = (e0_energy + wide_interaction_energy).to(compute)
         interaction_energy = wide_interaction_energy.to(compute)
 
-        node_energies = node_e0.to(wide) + node_interaction.to(wide)
+        node_energies = node_e0 + node_interaction
         return EnergyTerms(
             total_energy=total_energy,
             node_energies=node_energies,
