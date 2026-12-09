@@ -32,7 +32,7 @@ fields that are a pure function of it; the one kind that reorders anything
 **Padding.** Requirements are built on the padded batch. A builder takes
 sizes and padding from the batch's :class:`~mace_core.graph.GraphInfo`, skips
 padding structures, and writes the rows it must write for them as self-pairs
-on one padding atom (:meth:`BatchHostView.padding_atom`). A requirement's own
+on one padding atom (:func:`~mace_core.graph.padding_atom`). A requirement's own
 dimensions are padded beside nodes, edges and structures:
 :func:`requirement_budgets` sizes them under each policy and never below their
 floor.

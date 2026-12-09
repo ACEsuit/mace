@@ -751,8 +751,8 @@ def test_a_device_without_an_index_takes_any_index_of_its_kind():
 def test_joined_shifts_equal_the_host_shifts_in_a_float32_triclinic_batch(
     monkeypatch,
 ):
-    """The join measures shifts in the batch's cell, which a float32 layout
-    has already rounded; the host measures them in the parsed float64 cell."""
+    """Both paths measure shifts in a float64 cell, so they agree bit for bit
+    even though the batch's own cell is rounded to float32."""
     triclinic = np.array([[3.1, 0.2, 0.1], [0.9, 2.8, -0.2], [0.4, -0.3, 3.3]])
     rng = np.random.default_rng(11)
     structures = [

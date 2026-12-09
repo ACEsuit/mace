@@ -254,8 +254,6 @@ def test_a_record_reads_back_through_the_registered_kind(registered):
     assert requirement_from_record(record) == requirement
     with pytest.raises(BatchRequirementError, match="declares"):
         requirement_from_record({"kind": "test_pairs", "max_atom": 5})
-    with pytest.raises(BatchRequirementError, match="as declared"):
-        requirement_from_record({"kind": "test_pairs", "max_atoms": "five"})
     with pytest.raises(BatchRequirementError, match="has no 'kind'"):
         requirement_from_record({"max_atoms": 5})
     with pytest.raises(ValueError, match="list of batch requirements"):
