@@ -282,7 +282,7 @@ def test_lora_merge_handles_o3_linear_bias_instructions() -> None:
 
 def test_lora_merge_removes_wrappers(build_lora_model) -> None:
     """Test that merging removes LoRA wrapper modules."""
-    from mace.modules.lora import LoRADenseLinear, LoRAFCLayer, LoRAO3Linear
+    from mace.modules.lora import LoRAContraction, LoRADenseLinear, LoRAFCLayer, LoRAO3Linear
 
     model, _ = build_lora_model(rank=2, alpha=0.5, randomize=True)
 
@@ -290,12 +290,13 @@ def test_lora_merge_removes_wrappers(build_lora_model) -> None:
     def count_lora_wrappers(module):
         count = 0
         for child in module.modules():
-            if isinstance(child, (LoRADenseLinear, LoRAFCLayer, LoRAO3Linear)):
+            if isinstance(child, (LoRADenseLinear, LoRAFCLayer, LoRAO3Linear, LoRAContraction)):
                 count += 1
         return count
 
     wrappers_before = count_lora_wrappers(model)
     assert wrappers_before > 0, "Model should have LoRA wrappers before merge"
+    assert any(isinstance(child, LoRAContraction) for child in model.modules())
 
     # Merge
     merge_lora_weights(model)
