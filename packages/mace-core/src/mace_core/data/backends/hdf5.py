@@ -42,7 +42,8 @@ _Read = TypeVar("_Read")
 
 def _dataset_directory(source: str) -> Path:
     path = Path(source)
-    return path.parent if path.name == MANIFEST_NAME else path
+    # The shards sit beside the manifest itself, so a link to it is followed.
+    return path.resolve().parent if path.name == MANIFEST_NAME else path
 
 
 def _refuse_parsing_options(
