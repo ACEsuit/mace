@@ -110,8 +110,8 @@ def test_the_total_is_two_sums_and_one_add(dtype):
     """Summed together, the isolated-atom energies swallow the digits of the
     interaction energies. The guard is on the reduction the head really uses:
     the total is the sum of the E0s plus the sum of the interaction energies,
-    bit for bit, and at ten thousand atoms in float32 the fused sum differs
-    from it by more than an eV."""
+    each at the per-atom energies' dtype, bit for bit, and at ten thousand
+    atoms in float32 the fused sum differs from it by more than an eV."""
     num_nodes = 10_000
     head = _head(dtype)
     generator = torch.Generator().manual_seed(1)
@@ -123,10 +123,13 @@ def test_the_total_is_two_sums_and_one_add(dtype):
 
     node_e0 = head.e0_table[0, element_index].to(dtype)
     node_interaction = head.scale[0] * layers[0] + head.shift[0]
-    e0_sum = segment_sum(node_e0, batch, 1)
-    interaction_sum = segment_sum(node_interaction, batch, 1)
-    assert torch.equal(terms.interaction_energy, interaction_sum)
-    assert torch.equal(terms.total_energy, e0_sum + interaction_sum)
+    wide = head.node_energy_dtype
+    e0_sum = segment_sum(node_e0.to(wide), batch, 1)
+    wide_interaction_sum = segment_sum(node_interaction.to(wide), batch, 1)
+    assert torch.equal(
+        terms.interaction_energy, segment_sum(node_interaction, batch, 1)
+    )
+    assert torch.equal(terms.total_energy, (e0_sum + wide_interaction_sum).to(dtype))
     if dtype == torch.float32:
         fused = segment_sum(node_e0 + node_interaction, batch, 1)
         assert (fused - terms.total_energy).abs().item() > 1.0
@@ -136,8 +139,9 @@ def test_the_total_is_two_sums_and_one_add(dtype):
 def test_the_total_is_in_the_model_dtype_and_the_atoms_in_the_accumulation_dtype(
     dtype, accumulate
 ):
-    """`ScaleShiftMACE` accumulates the per-atom energies in float64, `MACE`
-    in its own dtype; both sum the totals in the model's dtype."""
+    """`ScaleShiftMACE` accumulates the per-atom energies and the sums of the
+    total in float64, `MACE` in its own dtype; both return the totals in the
+    model's dtype."""
     accumulate = precision() if accumulate == "model" else accumulate
     head = _head(dtype, node_energy_dtype=accumulate)
     layers, element_index, node_head, batch = _batch(dtype)

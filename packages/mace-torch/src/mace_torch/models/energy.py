@@ -14,7 +14,10 @@ model is built for, and keeps one rule of its own:
   energies are summed over a structure's atoms separately and added per
   structure. Summed together, the small interaction energies lose their digits
   to the large isolated-atom ones (about 0.7 eV at a thousand atoms in
-  float32, about 68 eV at ten thousand).
+  float32, about 68 eV at ten thousand). The two sums of the total are taken
+  at the per-atom energies' dtype and rounded to the model's once, so a
+  float32 model with float64 per-atom energies, legacy ``ScaleShiftMACE``'s
+  default, adds up its total in float64.
 """
 
 from __future__ import annotations
@@ -39,12 +42,14 @@ class EnergyTerms:
     """The energies of a batch, before any derivative is taken.
 
     Attributes:
-        total_energy: ``[n_graphs]``, in the model's dtype. The quantity a
-            derivative engine differentiates.
+        total_energy: ``[n_graphs]``, in the model's dtype, summed at the
+            per-atom energies' dtype. The quantity a derivative engine
+            differentiates.
         node_energies: ``[n_nodes]``, each atom's isolated-atom energy plus its
             interaction energy, in the head's ``node_energy_dtype``.
-        interaction_energy: ``[n_graphs]``, in the model's dtype: the total
-            without the isolated-atom energies, summed apart from them. Taking
+        interaction_energy: ``[n_graphs]``, in the model's dtype and summed
+            in it: the total without the isolated-atom energies, summed apart
+            from them. Taking
             the isolated-atom energies off the total afterwards does not give
             it back in float32, where the subtraction cancels the digits the
             separate sum kept.
@@ -73,11 +78,11 @@ class EnergyOutputHead(nn.Module):
             model fixes one of the two.
         dtypes: The model's dtypes on the device it is built for. The scale
             and shift are held at ``compute``, the table at
-            ``isolated_atom_energies``, and the per-atom energies are added up
-            at ``node_energies``. Each atom's isolated-atom energy is taken at
-            ``compute`` first, as the frozen tree takes it; a wider
-            ``node_energies`` keeps the digits the sum of the two terms would
-            round away.
+            ``isolated_atom_energies``, and the per-atom energies and the two
+            sums of the total are added up at ``node_energies``. Each atom's
+            isolated-atom energy is taken at ``compute`` first, as the frozen
+            tree takes it; a wider ``node_energies`` keeps the digits the sums
+            would round away.
 
     Raises:
         ValueError: If ``atomic_numbers`` is not an element table as the
@@ -183,12 +188,19 @@ class EnergyOutputHead(nn.Module):
                 pair_node_energy = scale * pair_node_energy
             node_interaction = node_interaction + pair_node_energy
 
-        node_e0 = self.e0_table[node_head, element_index].to(node_interaction.dtype)
+        compute = node_interaction.dtype
+        wide = self.node_energy_dtype
+        node_e0 = self.e0_table[node_head, element_index].to(compute)
         interaction_energy = segment_sum(node_interaction, batch, num_graphs)
-        total_energy = segment_sum(node_e0, batch, num_graphs) + interaction_energy
+        wide_interaction_energy = interaction_energy
+        if wide != compute:
+            wide_interaction_energy = segment_sum(
+                node_interaction.to(wide), batch, num_graphs
+            )
+        e0_energy = segment_sum(node_e0.to(wide), batch, num_graphs)
+        total_energy = (e0_energy + wide_interaction_energy).to(compute)
 
-        node_dtype = self.node_energy_dtype
-        node_energies = node_e0.to(node_dtype) + node_interaction.to(node_dtype)
+        node_energies = node_e0.to(wide) + node_interaction.to(wide)
         return EnergyTerms(
             total_energy=total_energy,
             node_energies=node_energies,
