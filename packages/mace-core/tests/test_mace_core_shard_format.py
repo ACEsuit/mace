@@ -540,6 +540,15 @@ def test_a_property_name_hdf5_reads_as_a_path_is_refused_before_writing(tmp_path
     assert not directory.exists()
 
 
+def test_a_link_to_the_manifest_opens_the_dataset_it_belongs_to(tmp_path):
+    write_dataset(configurations(), tmp_path / "data", shard_size=2, key_spec=KEY_SPEC)
+    (tmp_path / "links").mkdir()
+    link = tmp_path / "links" / MANIFEST_NAME
+    link.symlink_to(tmp_path / "data" / MANIFEST_NAME)
+    backend = HDF5Backend.open(str(link), key_spec=KEY_SPEC)
+    assert len(backend) == len(configurations())
+
+
 def test_a_text_subclass_and_a_numpy_table_are_written(tmp_path):
     items = configurations()
     items[0].properties["label"] = np.str_("numpy text")
