@@ -1159,29 +1159,24 @@ def setup_wandb(args: argparse.Namespace):
     logging.info("Using Weights and Biases for logging")
     import wandb
 
-    wandb_config = {}
-    args_dict = vars(args)
-
-    for key, value in args_dict.items():
-        if isinstance(value, np.ndarray):
-            args_dict[key] = value.tolist()
-
     class CustomEncoder(json.JSONEncoder):
         def default(self, o):
             if isinstance(o, KeySpecification):
                 return o.__dict__
             if isinstance(o, set):  # KeySpecification.required_keys
                 return sorted(o)
-            return super().default(o)
+            if isinstance(o, (np.ndarray, np.generic, torch.Tensor)):
+                return o.tolist()
+            # e.g. functions: record what they are rather than fail the run
+            return repr(o)
 
-    args_dict_json = json.dumps(args_dict, cls=CustomEncoder)
-    for key in args.wandb_log_hypers:
-        wandb_config[key] = args_dict[key]
+    args_dict_json = json.dumps(vars(args), cls=CustomEncoder)
+    args_dict = json.loads(args_dict_json)
     tools.init_wandb(
         project=args.wandb_project,
         entity=args.wandb_entity,
         name=args.wandb_name,
-        config=wandb_config,
+        config={key: args_dict[key] for key in args.wandb_log_hypers},
         directory=args.wandb_dir,
     )
     wandb.run.summary["params"] = args_dict_json
