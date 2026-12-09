@@ -11,12 +11,9 @@ import subprocess
 import sys
 import zlib
 
-import lmdb
 import numpy as np
 import pytest
 from mace_core.data import DataBackendError, open_dataset
-from mace_core.data.backends import lmdb as lmdb_module
-from mace_core.data.backends.lmdb import ASEDBBackend, _source_parts
 from mace_core.data.conformance import _same_sequence
 from mace_core_shard_fixtures import (
     KEY_SPEC,
@@ -25,6 +22,13 @@ from mace_core_shard_fixtures import (
     write_lmdb,
     write_lmdb_atoms,
 )
+
+# The backend needs the lmdb extra, so its module is imported only where the
+# extra is installed and the whole file skips elsewhere.
+lmdb = pytest.importorskip("lmdb", reason="the lmdb extra is not installed")
+lmdb_module = pytest.importorskip("mace_core.data.backends.lmdb")
+ASEDBBackend = lmdb_module.ASEDBBackend
+_source_parts = lmdb_module._source_parts
 
 
 def _open(path: str, **options):

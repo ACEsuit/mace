@@ -18,13 +18,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from mace_core.data.backend import DataBackend, DataBackendError
+from mace_core.data.backend import DataBackendError
 from mace_core.data.configuration import Configuration
 
 __all__ = [
     "OPEN_PARTS",
     "OpenParts",
-    "iterate_by_index",
     "iterate_in_parts",
     "locate_in_parts",
 ]
@@ -51,23 +50,6 @@ def locate_in_parts(ends: Sequence[int], index: int, source: str) -> tuple[int, 
         )
     part = bisect.bisect_right(ends, index)
     return part, index - (ends[part - 1] if part else 0)
-
-
-def iterate_by_index(
-    backend: DataBackend, start: int = 0, stop: int | None = None, step: int = 1
-) -> Iterator[Configuration]:
-    """``backend[index]`` for every index of ``range(start, stop, step)``.
-
-    Raises:
-        DataBackendError: for a step that is not positive, or as indexing does.
-    """
-    if step < 1:
-        raise DataBackendError(
-            backend.source, reason=f"iter_range takes a positive step, not {step}"
-        )
-    stop = len(backend) if stop is None else stop
-    for index in range(start, stop, step):
-        yield backend[index]
 
 
 def iterate_in_parts(

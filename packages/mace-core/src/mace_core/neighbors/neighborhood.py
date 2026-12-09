@@ -84,6 +84,22 @@ class NeighborList:
         edge_index, unit_shifts = checked_edges(
             edge_index, unit_shifts, n_atoms, pbc, origin=origin
         )
+        return cls._of_checked_edges(
+            edge_index, unit_shifts, pbc=pbc, cell=cell, cutoff=cutoff
+        )
+
+    @classmethod
+    def _of_checked_edges(
+        cls,
+        edge_index: np.ndarray,
+        unit_shifts: np.ndarray,
+        *,
+        pbc: tuple[bool, bool, bool],
+        cell: Any,
+        cutoff: float,
+    ) -> NeighborList:
+        """The list of int64 arrays :func:`checked_edges` returned, which no
+        caller holds, made read-only as they are."""
         shifts = np.dot(unit_shifts, graph_cell(pbc, cell))
         for array in (edge_index, unit_shifts, shifts):
             array.setflags(write=False)
@@ -128,14 +144,13 @@ def get_neighborhood(
     )
 
     true_self_edge = (edge_index[0] == edge_index[1]) & np.all(unit_shifts == 0, axis=1)
-    return NeighborList.from_edges(
+    # Boolean indexing copies, so the arrays are this function's own.
+    return NeighborList._of_checked_edges(
         edge_index[:, ~true_self_edge],
         unit_shifts[~true_self_edge],
-        n_atoms=len(positions),
         pbc=geometry.pbc,
         cell=cell,
         cutoff=cutoff,
-        origin="the neighbour backend",
     )
 
 

@@ -27,6 +27,7 @@ from mace_core_shard_fixtures import (
     KEY_SPEC,
     configuration,
     configurations,
+    needs_lmdb,
     write_dataset,
     write_lmdb_source,
     write_prepared,
@@ -47,7 +48,12 @@ SOURCES = {
 }
 
 
-@pytest.fixture(params=sorted(SOURCES))
+@pytest.fixture(
+    params=[
+        pytest.param(name, marks=[needs_lmdb] if name == "lmdb" else [])
+        for name in sorted(SOURCES)
+    ]
+)
 def source(request, tmp_path) -> tuple[str, str, int]:
     return SOURCES[request.param](tmp_path)
 
@@ -82,10 +88,11 @@ def test_two_backends_on_one_source_read_side_by_side(source):
 def _read_in_child(backend, index, queue) -> None:
     """Read ``index`` and report it with how many files the read opened, as
     counted at the two libraries' open calls."""
-    import lmdb
-
     opened = []
-    for module, name in ((h5py, "File"), (lmdb, "open")):
+    openers = [(h5py, "File")]
+    if sys.modules.get("lmdb") is not None:
+        openers.append((sys.modules["lmdb"], "open"))
+    for module, name in openers:
         original = getattr(module, name)
 
         def counted(*args, _original=original, **kwargs):

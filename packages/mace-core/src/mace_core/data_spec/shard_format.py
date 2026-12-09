@@ -32,7 +32,7 @@ in it, so a shard is a few dozen HDF5 objects whatever its length::
                             of the shard holds, keyed by convention name
         kind                uint8 [n]: 0 absent, 1 array, 2 scalar, 3 text
         weight              float64 [n], 0 where absent
-        values              the numbers, laid out as the attr layout says:
+        values              the numbers, sized as the attr sizing says:
                             "fixed" [n, *shape] when every value has one
                             shape, "per_atom" [n_atoms_total, *shape] when
                             each has one row per atom, and otherwise "ragged",
@@ -237,13 +237,16 @@ class DatasetManifest(ConfigSection):
     @field_validator("key_spec")
     @classmethod
     def _names_a_shard_can_store(cls, key_spec: KeySpecification) -> KeySpecification:
-        # HDF5 reads a "/" in a dataset name as a path, so such a property
-        # would be stored inside another one's group.
-        unstorable = sorted(name for name in key_spec.property_names() if "/" in name)
+        # HDF5 reads a name as a path: a "/" would store the property inside
+        # another one's group, and "." names the group that holds them all.
+        unstorable = sorted(
+            name for name in key_spec.property_names() if "/" in name or name == "."
+        )
         if unstorable:
             raise ValueError(
                 f"properties {unstorable} cannot be stored in a shard: HDF5 reads "
-                f"'/' in a name as a path. Rename them."
+                f"a name as a path, where '/' separates groups and '.' is the "
+                f"group itself. Rename them."
             )
         return key_spec
 
@@ -346,7 +349,7 @@ _STRUCTURE_DTYPE: Final = np.dtype(
 )
 
 
-def _property_kind(name: str, value: Any) -> str:
+def _property_kind(value: Any) -> str:
     if isinstance(value, str):
         return "text"
     if isinstance(value, numbers.Number | np.generic):
@@ -362,7 +365,7 @@ def _stored_value(name: str, value: Any) -> tuple[str, Any]:
         ValueError: for a value that is neither text nor numbers, such as
             an integer too large for any numpy type.
     """
-    kind = _property_kind(name, value)
+    kind = _property_kind(value)
     if kind == "text":
         return kind, str(value)
     array = np.asarray(value)
@@ -420,7 +423,7 @@ def _write_property(
             column = np.zeros((len(entries), *shape), dtype)
             for index, value in numeric.items():
                 column[index] = value
-            group.attrs["layout"] = "fixed"
+            group.attrs["sizing"] = "fixed"
         elif len({value.shape[1:] for value in numeric.values()}) == 1 and all(
             value.ndim >= 1 and value.shape[0] == n_atoms[index]
             for index, value in numeric.items()
@@ -429,7 +432,7 @@ def _write_property(
             column = np.zeros((int(atom_offsets[-1]), *trailing), dtype)
             for index, value in numeric.items():
                 column[atom_offsets[index] : atom_offsets[index + 1]] = value
-            group.attrs["layout"] = "per_atom"
+            group.attrs["sizing"] = "per_atom"
         else:
             sizes = [
                 numeric[index].size if index in numeric else 0
@@ -448,7 +451,7 @@ def _write_property(
             group["offsets"] = starts
             group["ndim"] = ndim
             group["shapes"] = shape_rows
-            group.attrs["layout"] = "ragged"
+            group.attrs["sizing"] = "ragged"
         group["values"] = column
     if any(entry is not None and entry[0] == "text" for entry in entries):
         group["text"] = _string_list(
@@ -460,11 +463,11 @@ def _write_property(
 
 
 def _write_neighbors(group: h5py.Group, lists: Sequence[NeighborList]) -> None:
-    group["edge_offsets"] = _offsets([nl.edge_index.shape[1] for nl in lists])
+    group["edge_offsets"] = _offsets([edges.edge_index.shape[1] for edges in lists])
     group["edge_index"] = np.concatenate(
-        [nl.edge_index for nl in lists], axis=1
+        [edges.edge_index for edges in lists], axis=1
     ).astype(np.int32)
-    unit_shifts = np.concatenate([nl.unit_shifts for nl in lists]).reshape(-1, 3)
+    unit_shifts = np.concatenate([edges.unit_shifts for edges in lists]).reshape(-1, 3)
     group["unit_shifts"] = unit_shifts.astype(_narrowest_signed(unit_shifts))
 
 
@@ -485,7 +488,7 @@ class _Column:
 
     kinds: np.ndarray
     weight: h5py.Dataset
-    layout: str | None
+    sizing: str | None
     values: h5py.Dataset | None
     text: Any
     offsets: h5py.Dataset | None
@@ -493,11 +496,20 @@ class _Column:
     shapes: h5py.Dataset | None
 
     @classmethod
-    def of(cls, name: str, group: h5py.Group) -> _Column:
-        layout = group.attrs.get("layout")
-        if layout is not None and layout not in ("fixed", "per_atom", "ragged"):
+    def of(
+        cls, name: str, group: h5py.Group, n_structures: int, n_atoms: int
+    ) -> _Column:
+        """The column of property ``name``, its row counts checked against a
+        shard of ``n_structures`` structures and ``n_atoms`` atoms.
+
+        Raises:
+            ValueError: naming the property, for a sizing or a kind this
+                reader does not know, or a column of the wrong length.
+        """
+        sizing = group.attrs.get("sizing")
+        if sizing is not None and sizing not in ("fixed", "per_atom", "ragged"):
             raise ValueError(
-                f"property {name!r} has layout {layout!r}; this reader knows "
+                f"property {name!r} has sizing {sizing!r}; this reader knows "
                 f"fixed, per_atom and ragged."
             )
         kinds = group["kind"][()]
@@ -507,16 +519,53 @@ class _Column:
                 f"property {name!r} is stored as kinds {unknown}; this reader "
                 f"knows {_KIND_NAMES}."
             )
-        return cls(
+        column = cls(
             kinds=kinds,
             weight=group["weight"],
-            layout=None if layout is None else str(layout),
+            sizing=None if sizing is None else str(sizing),
             values=group.get("values"),
             text=group["text"].asstr() if "text" in group else None,
             offsets=group.get("offsets"),
             ndim=group.get("ndim"),
             shapes=group.get("shapes"),
         )
+        column._check_lengths(name, n_structures, n_atoms)
+        return column
+
+    def _check_lengths(self, name: str, n_structures: int, n_atoms: int) -> None:
+        rows = {"kind": len(self.kinds), "weight": self.weight.shape[0]}
+        for field in ("text", "ndim", "shapes"):
+            column = getattr(self, field)
+            if column is not None:
+                rows[field] = len(column)
+        if self.values is not None and self.sizing == "fixed":
+            rows["values"] = self.values.shape[0]
+        wrong = {field: n for field, n in rows.items() if n != n_structures}
+        if wrong:
+            raise ValueError(
+                f"property {name!r} has columns {wrong} rows long in a shard of "
+                f"{n_structures} structures"
+            )
+        if self.values is None:
+            return
+        if self.sizing is None:
+            raise ValueError(f"property {name!r} holds values and no sizing")
+        if self.sizing == "per_atom" and self.values.shape[0] != n_atoms:
+            raise ValueError(
+                f"property {name!r} is per atom and holds {self.values.shape[0]} "
+                f"rows for {n_atoms} atoms"
+            )
+        if self.sizing == "ragged":
+            if self.offsets is None or self.ndim is None or self.shapes is None:
+                raise ValueError(
+                    f"property {name!r} is ragged and lacks its offsets, ndim or shapes"
+                )
+            _require_offsets(
+                f"the offsets of property {name!r}",
+                self.offsets[()],
+                n_structures,
+                self.values.shape[0],
+            )
 
 
 class Shard:
@@ -592,7 +641,8 @@ class Shard:
                 f"properties {missing} are neither stored nor listed as absent"
             )
         self._columns = {
-            name: _Column.of(name, group) for name, group in properties.items()
+            name: _Column.of(name, group, held, self._atomic_numbers.shape[0])
+            for name, group in properties.items()
         }
 
         # A list searched at a smaller cutoff lacks every pair between the two,
@@ -635,9 +685,9 @@ class Shard:
         values = column.values
         if values is None:
             raise ValueError(f"property {name!r} holds numbers and has no values")
-        if column.layout == "fixed":
+        if column.sizing == "fixed":
             value = values[local]
-        elif column.layout == "per_atom":
+        elif column.sizing == "per_atom":
             value = values[self._atom_offsets[local] : self._atom_offsets[local + 1]]
         else:
             if column.offsets is None or column.ndim is None or column.shapes is None:
@@ -734,9 +784,17 @@ class Shard:
             cell=np.array(row["cell"]) if row["has_cell"] else None,
             pbc=periodicity(row["pbc"]) if row["has_pbc"] else None,
             weight=float(row["weight"]),
-            config_type=self._config_types[int(row["config_type"])],
+            config_type=self._config_type(int(row["config_type"])),
             head=head,
         )
+
+    def _config_type(self, index: int) -> str:
+        if not 0 <= index < len(self._config_types):
+            raise ValueError(
+                f"config_type index {index} is outside the shard's "
+                f"{len(self._config_types)} config types"
+            )
+        return self._config_types[index]
 
 
 def open_shard(

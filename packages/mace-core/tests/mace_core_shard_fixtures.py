@@ -17,8 +17,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import lmdb
 import numpy as np
+import pytest
 from ase import Atoms
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.db.row import AtomsRow
@@ -157,6 +157,21 @@ def write_prepared(tmp_path: Path, **options: Any) -> Path:
     return directory
 
 
+def _lmdb_is_installed() -> bool:
+    try:
+        import lmdb  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+#: Skips a test that reads or writes LMDB where the lmdb extra is not
+#: installed, so the HDF5 tests run without it.
+needs_lmdb = pytest.mark.skipif(
+    not _lmdb_is_installed(), reason="the lmdb extra is not installed"
+)
+
+
 def lmdb_row(atoms: Atoms) -> dict[str, Any]:
     """A row as a fairchem database stores it: ase's row fields, as JSON."""
     row = AtomsRow(atoms)
@@ -186,6 +201,8 @@ def write_lmdb(
     path: Path, rows: list[dict[str, Any]], deleted: Sequence[int] = ()
 ) -> None:
     """A database of ``rows`` with ids from 1, the ``deleted`` ids left out."""
+    import lmdb
+
     environment = lmdb.open(str(path), subdir=False, map_size=2**24)
     with environment.begin(write=True) as transaction:
         identifier = 1
