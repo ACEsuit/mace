@@ -7,7 +7,7 @@ import inspect
 import pytest
 import torch
 from conftest import PRECISIONS, assert_close, fp32_only, precision
-from mace_core.heads import ResolvedE0s, ResolvedScaleShift
+from mace_core.data import ResolvedE0s, ResolvedScaleShift
 from mace_torch.kernels import canonical_state, load_canonical_state, segment_sum
 from mace_torch.kernels.dtypes import ModelDtypes, model_dtypes
 from mace_torch.models import EnergyOutputHead, energy

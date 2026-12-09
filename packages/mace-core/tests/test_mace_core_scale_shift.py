@@ -5,8 +5,7 @@ import re
 
 import pytest
 from mace_core.config import ScaleShiftConfig
-from mace_core.data import DatasetStatistics, resolve_scale_shift
-from mace_core.heads import ResolvedScaleShift
+from mace_core.data import DatasetStatistics, ResolvedScaleShift, resolve_scale_shift
 from pydantic import ValidationError
 
 STATISTICS = {

@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
-from mace_core.heads import ResolvedScaleShift
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+
+from mace_core.heads import HeadName
 
 if TYPE_CHECKING:
     from mace_core.config.model import ScaleShiftConfig
@@ -20,7 +22,41 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["resolve_scale_shift"]
+__all__ = ["ResolvedScaleShift", "resolve_scale_shift"]
+
+_Scale = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+
+
+class ResolvedScaleShift(BaseModel):
+    """Every head's scale and shift.
+
+    Attributes:
+        heads: The head names, in the order a graph's ``head`` index counts
+            them, each once.
+        scale: One positive scale per head, in ``heads`` order. A head's
+            interaction energy is multiplied by it.
+        shift: One shift per head, in eV/atom.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    heads: tuple[HeadName, ...] = Field(min_length=1)
+    scale: tuple[_Scale, ...]
+    shift: tuple[FiniteFloat, ...]
+
+    @model_validator(mode="after")
+    def _one_value_per_head(self) -> ResolvedScaleShift:
+        if len(set(self.heads)) != len(self.heads):
+            raise ValueError(f"the heads {list(self.heads)} repeat a name.")
+        for name, values in (("scale", self.scale), ("shift", self.shift)):
+            if len(values) != len(self.heads):
+                raise ValueError(
+                    f"{name} has {len(values)} value(s) and there are "
+                    f"{len(self.heads)} head(s), {list(self.heads)}; there is "
+                    f"one per head."
+                )
+        return self
+
 
 #: The statistic each method is taken from, by its name on
 #: :class:`~mace_core.data.statistics.DatasetStatistics`. ``None`` is a scale

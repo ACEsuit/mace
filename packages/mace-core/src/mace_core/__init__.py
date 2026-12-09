@@ -11,16 +11,16 @@ caller that only wants a unit constant should not pay for a file parser:
 
 ``mace_core.data``
     :class:`~mace_core.data.configuration.Configuration`, the boundary object
-    of the data layer, its key specification, the parsing and splitting
-    functions over it, and what is measured from it: the dataset statistics
-    and each head's scale and shift.
+    of the data layer, its key specification, the splitting functions over
+    it, and what is measured and resolved from it: the dataset statistics and
+    each head's isolated-atom energies, scale and shift. The XYZ parser is
+    ``mace_core.data.xyz``, imported on its own because it loads ase.
 
 ``mace_core.elements``
     the default property keys.
 
 ``mace_core.heads``
-    head names, and each head's resolved isolated-atom energies, scale and
-    shift, which the model reads without loading the data layer.
+    the default head and what a head name has to be.
 
 ``mace_core.units``
     unit constants, and the single statement of each physics sign convention.

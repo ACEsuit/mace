@@ -23,10 +23,10 @@ from mace_core.data import (
     InMemoryBackend,
     KeySpecification,
     compute_statistics,
-    configuration_from_atoms,
     fit_atomic_energies,
     joint_avg_num_neighbors,
 )
+from mace_core.data.xyz import configuration_from_atoms
 from mace_core.neighbors import get_neighbor_backend
 
 from tests.golden.anchors import load_training_structures

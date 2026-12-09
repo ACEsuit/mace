@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from e3nn import o3
 from mace import modules
-from mace_core.heads import ResolvedE0s, ResolvedScaleShift
+from mace_core.data import ResolvedE0s, ResolvedScaleShift
 from mace_torch.kernels.dtypes import model_dtypes
 from mace_torch.models import EnergyOutputHead
 

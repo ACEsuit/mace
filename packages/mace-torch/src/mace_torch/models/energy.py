@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import SupportsIndex
 
 import torch
-from mace_core.heads import ResolvedE0s, ResolvedScaleShift
+from mace_core.data import ResolvedE0s, ResolvedScaleShift
 from torch import Tensor, nn
 
 from mace_torch.kernels import segment_sum
