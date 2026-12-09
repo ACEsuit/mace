@@ -33,7 +33,6 @@ import torch
 from mace_core.batch import BatchRequirement
 from mace_core.edges import (
     EdgeOrder,
-    NeighborListCapabilities,
     edge_order_for,
     neighbor_capabilities,
 )
@@ -64,7 +63,6 @@ class NeighborProvider:
         backend: The provider; one instance per system for a stateful one.
         on_device: Whether it is a torch provider, whose edges stay on its
             device and are joined into a batch built without edges.
-        capabilities: What it declares.
         edge_order: The requirement completing its edges to what the kernel
             backend reads, or ``None`` when they already are.
     """
@@ -72,7 +70,6 @@ class NeighborProvider:
     name: str
     backend: Any
     on_device: bool
-    capabilities: NeighborListCapabilities
     edge_order: EdgeOrder | None
 
 
@@ -131,4 +128,4 @@ def resolve_neighbor_provider(
         check_device_edge_requirements(
             [*requirements, *([edge_order] if edge_order else [])]
         )
-    return NeighborProvider(name, backend, on_device, capabilities, edge_order)
+    return NeighborProvider(name, backend, on_device, edge_order)

@@ -107,7 +107,7 @@ class _OnHost:
         return found.edge_index.cpu().numpy(), unit_shifts
 
     def search(self, positions: np.ndarray, cutoff: float, geometry: Any) -> tuple:
-        tensor = torch.as_tensor(positions, dtype=torch.float64, device=self.device)
+        tensor = torch.tensor(positions, dtype=torch.float64, device=self.device)
         return self._host(
             self.backend.search(tensor, cutoff, geometry), cutoff, geometry
         )
@@ -116,8 +116,7 @@ class _OnHost:
 class _OnHostBatched(_OnHost):
     def search_batch(self, positions: Any, cutoff: float, geometries: Any) -> list:
         tensors = [
-            torch.as_tensor(p, dtype=torch.float64, device=self.device)
-            for p in positions
+            torch.tensor(p, dtype=torch.float64, device=self.device) for p in positions
         ]
         found = self.backend.search_batch(tensors, cutoff, geometries)
         return [
@@ -155,9 +154,7 @@ def _check_joined_batch(name: str, backend: Any, device: torch.device) -> None:
         search_geometry(c.positions, _JOIN_CUTOFF, c.pbc, c.cell)
         for c in configurations
     ]
-    provider = NeighborProvider(
-        name, backend, True, neighbor_capabilities(backend, name), None
-    )
+    provider = NeighborProvider(name, backend, True, None)
     joined, joined_info = join_device_edges(
         edgeless, info, layout, policy, provider, geometries
     )

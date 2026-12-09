@@ -334,7 +334,7 @@ def test_a_nested_record_reads_back_and_must_name_its_kind(nested_registered):
         )
 
 
-@pytest.mark.parametrize("value", ["5", True, 5.0, [5], "five"])
+@pytest.mark.parametrize("value", ["5", True, 5.0, [5], "five", frozenset({5})])
 def test_a_record_value_is_checked_as_strictly_as_on_construction(registered, value):
     del registered
     with pytest.raises(BatchRequirementError, match="does not match"):
@@ -519,9 +519,8 @@ def test_a_kind_registered_under_another_name_is_refused(install_distribution):
         get_requirement_builder("other")
 
 
-def test_a_kind_registered_twice_is_refused(tmp_path, install_distribution):
+def test_a_kind_registered_twice_is_refused(install_distribution):
     for directory, target in (("a", f"{__name__}:PAIRS"), ("b", "elsewhere:PAIRS")):
-        (tmp_path / directory).mkdir()
         install_distribution(
             directory,
             {"mace.batch_requirements": [f"test_pairs = {target}"]},

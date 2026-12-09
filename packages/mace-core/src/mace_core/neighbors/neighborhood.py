@@ -107,15 +107,16 @@ class StructureSearchError(ValueError):
     """One structure of :func:`get_neighborhoods` could not be searched.
 
     Args:
-        reason: What went wrong, the message.
+        reason: What went wrong.
         index: Its position in the sequence, or ``None`` when built from a
             message alone, as a loader re-raises a worker's exception.
 
-    It pickles with both fields, so it reaches another process whole.
+    The message names the structure. It pickles with both fields, so it
+    reaches another process whole.
     """
 
     def __init__(self, reason: str, index: int | None = None) -> None:
-        super().__init__(reason)
+        super().__init__(reason if index is None else f"structure {index}: {reason}")
         self.reason = reason
         self.index = index
 

@@ -23,8 +23,6 @@ __all__ = [
     "BatchedTorchNeighborListBackend",
     "TorchNeighborListBackend",
     "check_neighbor_tensors",
-    "check_tensors",
-    "on_device",
 ]
 
 
@@ -71,7 +69,7 @@ class BatchedTorchNeighborListBackend(Protocol):
         ...
 
 
-def on_device(actual: torch.device, requested: torch.device) -> bool:
+def _device_matches(actual: torch.device, requested: torch.device) -> bool:
     """Whether a tensor on ``actual`` is on ``requested``: the same kind, and
     the same index when ``requested`` names one, so ``cuda`` takes ``cuda:0``."""
     return actual.type == requested.type and (
@@ -79,7 +77,7 @@ def on_device(actual: torch.device, requested: torch.device) -> bool:
     )
 
 
-def check_tensors(
+def _check_tensors(
     values: Any,
     contract: Sequence[tuple[str, torch.dtype, tuple[int, ...]]],
     device: torch.device,
@@ -94,7 +92,7 @@ def check_tensors(
         value = getattr(values, key)
         if (
             not isinstance(value, torch.Tensor)
-            or not on_device(value.device, device)
+            or not _device_matches(value.device, device)
             or value.dtype != dtype
             or tuple(value.shape) != shape
         ):
@@ -127,7 +125,7 @@ def check_neighbor_tensors(
         )
     edge_index = neighbors.edge_index
     n_edges = edge_index.shape[-1] if isinstance(edge_index, torch.Tensor) else -1
-    check_tensors(
+    _check_tensors(
         neighbors,
         (
             ("edge_index", torch.int64, (2, n_edges)),

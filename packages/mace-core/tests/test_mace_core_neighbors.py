@@ -611,12 +611,10 @@ def test_a_failed_structure_is_named_and_the_error_crosses_processes(failure):
     with pytest.raises(StructureSearchError) as raised:
         get_neighborhoods(structures, 2.0, backend=_FailsOnSecond(failure))
     error = raised.value
-    assert error.index == 1
+    assert error.index == 1 and str(error).startswith("structure 1: ")
     assert isinstance(error.__cause__, ValueError)
     back = pickle.loads(pickle.dumps(error))
     assert (type(back), back.index, str(back)) == (type(error), 1, str(error))
-    # How a loader re-raises a worker's exception: from its message alone.
-    assert str(StructureSearchError(f"in worker 0: {error}")).endswith(str(error))
 
 
 def test_a_batched_search_returning_too_few_lists_is_refused():

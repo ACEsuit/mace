@@ -52,7 +52,7 @@ from mace_torch.graph import (
 )
 from mace_torch.neighbors import resolve_neighbor_provider
 from mace_torch.neighbors.conformance import check_torch_neighbor_backend
-from mace_torch.neighbors.protocols import on_device
+from mace_torch.neighbors.protocols import _device_matches
 
 CUTOFF = 3.0
 
@@ -547,10 +547,10 @@ def test_a_batch_whose_real_nodes_fill_the_budget_keeps_an_atom_to_pad_edges_on(
 
 def test_a_device_without_an_index_takes_any_index_of_its_kind():
     cuda = torch.device("cuda")
-    assert on_device(torch.device("cuda", 1), cuda)
-    assert on_device(torch.device("cuda", 0), torch.device("cuda", 0))
-    assert not on_device(torch.device("cuda", 1), torch.device("cuda", 0))
-    assert not on_device(torch.device("cpu"), cuda)
+    assert _device_matches(torch.device("cuda", 1), cuda)
+    assert _device_matches(torch.device("cuda", 0), torch.device("cuda", 0))
+    assert not _device_matches(torch.device("cuda", 1), torch.device("cuda", 0))
+    assert not _device_matches(torch.device("cpu"), cuda)
 
 
 def test_joined_shifts_equal_the_host_shifts_in_a_float32_triclinic_batch(

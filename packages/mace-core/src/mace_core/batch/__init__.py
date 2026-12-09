@@ -8,8 +8,8 @@ adapter) and never inside a forward. The model never learns where a field
 came from. Edge order, :class:`mace_core.edges.EdgeOrder`, is the first kind.
 
 **A requirement is data.** Its fields hold plain values only: ``str``,
-``int``, ``float``, ``bool``, tuples and frozensets of those, and other
-requirements. So it pickles without code, hashes, compares, deduplicates, and
+``int``, ``float``, ``bool``, a ``Literal``, tuples and frozensets of those,
+and other requirements. So it pickles without code, hashes, compares, deduplicates, and
 is recorded with the :class:`~mace_core.graph.GraphLayout`. A consumer that
 declares nothing pays nothing.
 

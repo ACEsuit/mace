@@ -166,6 +166,18 @@ def _replayed(device):
     return graph, info, layout, policy, replay, geometries
 
 
+def _by_edge(graph, n_real):
+    """The shifts of every edge, the real ones ordered by sender, receiver and
+    unit shift, so two searches that order their edges differently compare."""
+    keys = torch.cat(
+        (graph["edge_index"][:, :n_real].T, graph["unit_shifts"][:n_real].long()),
+        dim=1,
+    ).cpu()
+    order = torch.from_numpy(np.lexsort(keys.numpy().T[::-1]).copy())
+    real = graph["shifts"][:n_real][order.to(graph["shifts"].device)]
+    return torch.cat((real, graph["shifts"][n_real:]))
+
+
 def _cycles_per_second():
     torch.cuda.synchronize()
     torch.cuda._sleep(1_000_000)
@@ -199,6 +211,9 @@ def test_the_device_search_gives_the_host_edges_and_the_same_batch_otherwise():
     )
     assert torch.equal(
         joined["unit_shifts"][n_real:].cpu(), host["unit_shifts"][n_real:]
+    )
+    assert torch.equal(_by_edge(joined, n_real).cpu(), _by_edge(host, n_real)), (
+        "the shifts computed on the device are not the host's"
     )
     for key in host.keys() - {"edge_index", "unit_shifts", "shifts"}:
         assert joined[key].device.type == "cuda", key
