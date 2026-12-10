@@ -19,8 +19,14 @@ from mace_core.config import (
     NoDistanceTransformConfig,
     PolynomialCutoffConfig,
     RadialBasisConfig,
+    ReadoutConfig,
     ScaleShiftConfig,
     SoftTransformConfig,
+)
+from mace_core.observables import (
+    DEFAULT_CATALOGUE,
+    ObservableCatalogue,
+    ObservableSpec,
 )
 from pydantic import ValidationError
 
@@ -254,3 +260,131 @@ def test_scale_shift_is_one_entry_per_named_head():
 def test_scale_shift_refuses_what_names_no_head_or_no_method(scale_shift, message):
     with pytest.raises(ValidationError, match=message):
         ModelConfig.model_validate({"scale_shift": scale_shift})
+
+
+# ---------------------------------------------------------------------------
+# Observables and readouts
+# ---------------------------------------------------------------------------
+
+
+def test_a_declared_observable_round_trips_with_the_model_section():
+    document = {
+        "observables": {
+            "observables": [
+                {"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"},
+                {"name": "dipole", "irreps": "1o", "per_atom": False, "units": "e*A"},
+            ]
+        }
+    }
+    config = ModelConfig.model_validate(document)
+    assert [spec.name for spec in config.observables.observables] == [
+        "energy",
+        "dipole",
+    ]
+    assert ModelConfig.model_validate(config.model_dump(mode="json")) == config
+
+
+@pytest.mark.parametrize(
+    ("mlp_irreps", "message"),
+    [
+        ("8x0e+8x1o", "more than even scalars"),
+        ("8x0o", "more than even scalars"),
+        ("8xq", "mlp_irreps='8xq'"),
+        ("8x0e+8x0e", "one term per irrep"),
+    ],
+)
+def test_a_middle_the_gate_cannot_hold_is_refused(mlp_irreps, message):
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        ReadoutConfig(mlp_irreps=mlp_irreps)
+
+
+# ---------------------------------------------------------------------------
+# Where each observable lands in the output
+# ---------------------------------------------------------------------------
+
+
+def _with(*observables):
+    return ModelConfig(
+        observables=ObservableCatalogue(
+            inputs=DEFAULT_CATALOGUE.inputs, observables=observables
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("spec", "message"),
+    [
+        (
+            ObservableSpec(
+                name="node_energies", irreps="0e", per_atom=True, units="eV"
+            ),
+            "'node_energies' field, which only the energy fills",
+        ),
+        (
+            ObservableSpec(
+                name="interaction_energy", irreps="0e", per_atom=False, units="eV"
+            ),
+            "an entry the declared energy writes",
+        ),
+        (
+            ObservableSpec(name="dipole", irreps="1o", per_atom=True, units="e*A"),
+            "declared '1o', per atom",
+        ),
+        (
+            ObservableSpec(name="dipole", irreps="1e", per_atom=False, units="e*A"),
+            "declared '1e', per structure",
+        ),
+    ],
+)
+def test_an_observable_that_would_overwrite_another_value_is_refused(spec, message):
+    """In either order of the declarations: the result would otherwise depend
+    on which one is written last."""
+    energy = DEFAULT_CATALOGUE.observables[0]
+    for observables in ((energy, spec), (spec, energy)):
+        with pytest.raises(ValidationError, match=re.escape(message)):
+            _with(*observables)
+
+
+def test_interaction_energy_is_a_free_name_without_the_energy():
+    _with(
+        ObservableSpec(
+            name="interaction_energy", irreps="0e", per_atom=False, units="eV"
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("irreps", "per_atom", "message"),
+    [("1o", False, "'1o', per structure"), ("0e", True, "'0e', per atom")],
+)
+def test_the_energy_is_one_scalar_per_structure(irreps, per_atom, message):
+    energy = ObservableSpec(name="energy", irreps=irreps, per_atom=per_atom, units="eV")
+    with pytest.raises(
+        ValidationError, match=re.escape(f"'energy' is declared {message}")
+    ):
+        _with(energy)
+
+
+@pytest.mark.parametrize("name", ["forces", "stress", "virials"])
+def test_an_observable_filling_a_derivatives_field_is_refused(name):
+    """With the energy declared the catalogue already refuses ``forces``;
+    without it, the model config does."""
+    spec = ObservableSpec(name=name, irreps="1o", per_atom=True, units="eV/A")
+    with pytest.raises(ValidationError, match=f"'{name}' field"):
+        _with(spec)
+
+
+@pytest.mark.parametrize("irreps", ["1o", "1x1o"])
+def test_a_structure_dipole_is_accepted_however_it_is_spelled(irreps):
+    _with(ObservableSpec(name="dipole", irreps=irreps, per_atom=False, units="e*A"))
+
+
+def test_a_model_declaring_no_observable_is_refused():
+    with pytest.raises(ValidationError, match="declares no observable"):
+        ModelConfig(observables=ObservableCatalogue(observables=()))
+
+
+def test_the_last_layer_alone_is_refused_for_a_one_layer_model():
+    ModelConfig(num_interactions=2, readout=ReadoutConfig(layers="last"))
+    with pytest.raises(ValidationError, match="nothing else to leave out"):
+        ModelConfig(num_interactions=1, readout=ReadoutConfig(layers="last"))

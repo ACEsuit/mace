@@ -79,3 +79,8 @@ def test_a_float32_model_on_a_device_without_float64_warns_about_the_table(dtype
 def test_a_float64_model_on_a_device_without_float64_is_refused():
     with pytest.raises(ValueError, match="precision='float64' on mps"):
         model_dtypes("float64", "float64", "mps")
+
+
+@pytest.mark.parametrize("name", ["float64", "float32"])
+def test_the_dtypes_name_the_precision_they_compute_in(name):
+    assert model_dtypes(name, "float64", "cpu").precision == name

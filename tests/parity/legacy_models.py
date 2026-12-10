@@ -9,17 +9,42 @@ import numpy as np
 import torch
 from e3nn import o3
 from mace import modules
+from mace_core.config import (
+    BesselBasisConfig,
+    ModelConfig,
+    PolynomialCutoffConfig,
+    ScaleShiftConfig,
+)
 from mace_core.data import ResolvedE0s, ResolvedScaleShift
+from mace_core.observables import DEFAULT_CATALOGUE
+from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.kernels.dtypes import model_dtypes
-from mace_torch.models import EnergyObservable
+from mace_torch.models import EnergyObservable, MACEOutputs
+from mace_torch.nn.backbone import MACEBackbone
 from mace_torch.nn.radial import ZBLBasis
 from torch import nn
+
+from tests.parity.legacy_weights import carry_readout, carry_weights
 
 #: The elements of the fixtures the parity suites run on.
 ELEMENTS = (1, 6, 8)
 
 #: Isolated-atom energies of the live models, one per element.
 ATOMIC_ENERGIES = (-1.5, -5.25, -8.75)
+
+#: The committed anchors' backbone, the interaction kinds left to the caller.
+ANCHOR_CONFIG = {
+    "r_max": 3.5,
+    "num_interactions": 2,
+    "num_channels": 16,
+    "max_L": 1,
+    "max_ell": 2,
+    "correlation": 3,
+    "radial_basis": BesselBasisConfig(num_basis=8),
+    "cutoff": PolynomialCutoffConfig(polynomial_order=5),
+}
+
+BACKEND = ReferenceBackend()
 
 
 def live_model(
@@ -29,14 +54,15 @@ def live_model(
     hidden_irreps: str = "8x0e + 8x1o",
     mlp_irreps: str = "8x0e",
     correlation: int = 2,
+    num_interactions: int = 2,
     atomic_energies=ATOMIC_ENERGIES,
     **extra,
 ):
     """A float64 legacy model of the shared small architecture.
 
-    Two layers, the plain interaction first and the residual one after, a
-    cutoff of 3.5 A, eight Bessel functions. ``extra`` reaches the class's
-    constructor as it is.
+    Two layers unless told otherwise, the plain interaction first and the
+    residual one after, a cutoff of 3.5 A, eight Bessel functions. ``extra``
+    reaches the class's constructor as it is.
     """
     torch.manual_seed(seed)
     return model_class(
@@ -50,7 +76,7 @@ def live_model(
         interaction_cls_first=modules.interaction_classes[
             "RealAgnosticInteractionBlock"
         ],
-        num_interactions=2,
+        num_interactions=num_interactions,
         num_elements=len(ELEMENTS),
         hidden_irreps=o3.Irreps(hidden_irreps),
         MLP_irreps=o3.Irreps(mlp_irreps),
@@ -76,11 +102,20 @@ def resolved_e0s(legacy, heads) -> ResolvedE0s:
     )
 
 
-def energy_observable_from(
-    legacy, readout: nn.Module, precision: str = "float64"
-) -> EnergyObservable:
-    """The v1 energy observable holding the legacy model's constants, its
-    pair repulsion, and ``readout``.
+def perturb(model, seed: int, size: float = 0.1):
+    """``model`` with every parameter moved by a seeded normal of ``size``,
+    so that none sits at the value it was initialized to."""
+    generator = torch.Generator().manual_seed(seed)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.add_(size * torch.randn(parameter.shape, generator=generator))
+    return model
+
+
+def energy_values_from(legacy, precision: str = "float64") -> dict:
+    """The legacy model's energy constants and its pair repulsion, as the
+    keyword arguments :class:`~mace_torch.models.MACEOutputs` builds the
+    energy from.
 
     A `ScaleShiftMACE` places the pair repulsion inside its scale and shift
     and accumulates the per-atom energies in float64; a plain `MACE` has no
@@ -96,17 +131,88 @@ def energy_observable_from(
     pair_repulsion = None
     if hasattr(legacy, "pair_repulsion_fn"):
         pair_repulsion = ZBLBasis(polynomial_order=int(legacy.pair_repulsion_fn.p))
+    return {
+        "e0s": resolved_e0s(legacy, heads),
+        "scale_shift": ResolvedScaleShift(heads=heads, scale=scale, shift=shift),
+        "atomic_numbers": torch.tensor(sorted(int(z) for z in legacy.atomic_numbers)),
+        "zbl_in_scale_shift": scale_shift,
+        "dtypes": model_dtypes(
+            precision, "float64" if scale_shift else precision, "cpu"
+        ),
+        "pair_repulsion": pair_repulsion,
+    }
+
+
+def energy_observable_from(
+    legacy, readout: nn.Module, precision: str = "float64"
+) -> EnergyObservable:
+    """The v1 energy observable holding the legacy model's constants, its
+    pair repulsion, and ``readout``."""
     return EnergyObservable(
+        DEFAULT_CATALOGUE.observables[0],
         readout,
-        resolved_e0s(legacy, heads),
-        ResolvedScaleShift(heads=heads, scale=scale, shift=shift),
-        torch.tensor(sorted(int(z) for z in legacy.atomic_numbers)),
-        zbl_in_scale_shift=scale_shift,
-        dtypes=model_dtypes(precision, "float64" if scale_shift else precision, "cpu"),
-        pair_repulsion=pair_repulsion,
+        **energy_values_from(legacy, precision),
     )
 
 
 def _per_head(value, num_heads: int) -> list[float]:
     values = torch.atleast_1d(value).double().tolist()
     return values * num_heads if len(values) == 1 else values
+
+
+def v1_graph(legacy, graph: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    """The legacy model's graph as v1 has it: the atomic numbers in place of
+    the element one-hot, which the backbone forms itself."""
+    table = torch.tensor([int(z) for z in legacy.atomic_numbers])
+    ours = {key: value for key, value in graph.items() if key != "node_attrs"}
+    ours["node_atomic_numbers"] = table[graph["node_attrs"].argmax(dim=-1)]
+    return ours
+
+
+class V1Model:
+    """A v1 backbone and output layer holding a legacy model's weights.
+
+    Args:
+        legacy: The legacy model.
+        config: The v1 configuration of the same architecture. Its
+            `scale_shift` is set to the legacy model's heads.
+    """
+
+    def __init__(self, legacy, config: ModelConfig) -> None:
+        names = [spec.name for spec in config.observables.observables]
+        config = ModelConfig.model_validate(
+            config.model_dump()
+            | {"scale_shift": {head: ScaleShiftConfig() for head in legacy.heads}}
+        )
+        self.backbone = MACEBackbone(
+            BACKEND,
+            config,
+            [int(z) for z in legacy.atomic_numbers],
+            avg_num_neighbors=float(legacy.interactions[0].avg_num_neighbors),
+        )
+        carry_weights(legacy, self.backbone)
+        values = energy_values_from(legacy)
+        values["atomic_numbers"] = self.backbone.element_embedding.atomic_numbers
+        dtypes = values.pop("dtypes")
+        if "energy" not in names:
+            values = {}
+        self.outputs = MACEOutputs(
+            BACKEND, config, self.backbone.layer_irreps, dtypes, **values
+        )
+        for observable in self.outputs.observables.values():
+            carry_readout(legacy, observable.readout)
+        self.legacy = legacy
+
+    def __call__(self, legacy_graph):
+        """The output of the legacy model's graph, and the positions it was
+        taken at, ready to be differentiated against."""
+        graph = v1_graph(self.legacy, legacy_graph)
+        positions = graph["positions"].clone().requires_grad_(True)
+        graph["positions"] = positions
+        return self.outputs(graph, self.backbone(graph)), positions
+
+
+def forces(energy: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+    """``-dE/dr``, the energies of a batch summed."""
+    (gradient,) = torch.autograd.grad(energy.sum(), positions)
+    return -gradient

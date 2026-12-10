@@ -8,6 +8,7 @@ import pytest
 import torch
 from conftest import PRECISIONS, assert_close, fp32_only, precision
 from mace_core.data import ResolvedE0s, ResolvedScaleShift
+from mace_core.observables import DEFAULT_CATALOGUE
 from mace_torch.kernels import canonical_state, load_canonical_state, segment_sum
 from mace_torch.kernels.dtypes import ModelDtypes, model_dtypes
 from mace_torch.models import EnergyObservable, energy
@@ -16,6 +17,7 @@ from mace_torch.nn.embedding import ElementEmbedding
 from mace_torch.nn.radial import ZBLBasis
 from torch import nn
 
+ENERGY_DECLARATION = DEFAULT_CATALOGUE.observables[0]
 HEADS = ("pbe", "mp2")
 ATOMIC_NUMBERS = (1, 8)
 ELEMENT_TABLE = torch.tensor(ATOMIC_NUMBERS)
@@ -48,6 +50,7 @@ def _head(
     atomic_numbers=ELEMENT_TABLE,
 ):
     return EnergyObservable(
+        ENERGY_DECLARATION,
         SiteEnergies(),
         RESOLVED,
         SCALE_SHIFT,
@@ -266,6 +269,7 @@ def test_the_saved_state_is_the_table_and_the_scale_and_shift(dtype):
     assert state["e0_table"].dtype == torch.float64
 
     other = EnergyObservable(
+        ENERGY_DECLARATION,
         SiteEnergies(),
         ResolvedE0s(
             values={name: dict.fromkeys(ATOMIC_NUMBERS, 0.0) for name in HEADS},
@@ -295,6 +299,7 @@ def test_a_table_saved_without_float64_loads_into_an_energy_with_it(dtype):
 def test_a_head_without_energies_is_an_error_at_build(dtype):
     with pytest.raises(KeyError, match="head 'ccsd'"):
         EnergyObservable(
+            ENERGY_DECLARATION,
             SiteEnergies(),
             RESOLVED,
             ResolvedScaleShift(heads=("pbe", "ccsd"), scale=SCALE, shift=SHIFT),
