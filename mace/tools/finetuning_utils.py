@@ -33,6 +33,30 @@ def _head_repeat_factor(model_foundations: torch.nn.Module, model_heads: list) -
     return len(model_heads) // num_heads_foundation
 
 
+def _copy_scale_shift(
+    model: torch.nn.Module,
+    model_foundations: torch.nn.Module,
+    model_heads: list,
+    use_scale: bool,
+    use_shift: bool,
+) -> None:
+    if getattr(model_foundations, "scale_shift", None) is None or not hasattr(
+        model, "scale_shift"
+    ):
+        return
+    if not (use_scale or use_shift):
+        return
+    repeats = _head_repeat_factor(model_foundations, model_heads)
+    if use_scale:
+        model.scale_shift.scale = model_foundations.scale_shift.scale.repeat(
+            repeats
+        ).clone()
+    if use_shift:
+        model.scale_shift.shift = model_foundations.scale_shift.shift.repeat(
+            repeats
+        ).clone()
+
+
 def _same_embedding_spec(spec: dict, other: dict) -> bool:
     """Whether two joint-embedding specs build the same embedder.
 
@@ -447,19 +471,7 @@ def load_foundations_elements_default(
                         / (num_species_foundations / num_species) ** 0.5
                     )
 
-    if getattr(model_foundations, "scale_shift", None) is not None and hasattr(
-        model, "scale_shift"
-    ):
-        if use_scale or use_shift:
-            repeats = _head_repeat_factor(model_foundations, model_heads)
-        if use_scale:
-            model.scale_shift.scale = model_foundations.scale_shift.scale.repeat(
-                repeats
-            ).clone()
-        if use_shift:
-            model.scale_shift.shift = model_foundations.scale_shift.shift.repeat(
-                repeats
-            ).clone()
+    _copy_scale_shift(model, model_foundations, model_heads, use_scale, use_shift)
 
     model.to(target_dtype)
 
@@ -664,29 +676,13 @@ def load_foundations_elements_magnetic(
         model.readouts[1].linear_2.weight = torch.nn.Parameter(
             model_readouts_one_linear_2_weight
         )
-    if model_foundations.scale_shift is not None:
-        if use_scale or use_shift:
-            repeats = _head_repeat_factor(model_foundations, model_heads)
-        if use_scale:
-            model.scale_shift.scale = model_foundations.scale_shift.scale.repeat(
-                repeats
-            ).clone()
-        if use_shift:
-            model.scale_shift.shift = model_foundations.scale_shift.shift.repeat(
-                repeats
-            ).clone()
+    _copy_scale_shift(model, model_foundations, model_heads, use_scale, use_shift)
     if hasattr(model, "onebody_magmombasis_coeffs") and hasattr(
         model_foundations, "onebody_magmombasis_coeffs"
     ):
         # per element and head, like the readouts: reorder the elements and share
         # a single-head foundation's values across the target heads
-        num_heads_foundation = model_foundations.onebody_magmombasis_coeffs.shape[-1]
-        if num_heads_foundation not in (1, len(model_heads)):
-            raise ValueError(
-                f"Cannot map the one-body magmom terms of {num_heads_foundation} "
-                f"foundation heads onto {len(model_heads)} target heads"
-            )
-        repeats = len(model_heads) // num_heads_foundation
+        repeats = _head_repeat_factor(model_foundations, model_heads)
         model.onebody_magmombasis_coeffs = torch.nn.Parameter(
             model_foundations.onebody_magmombasis_coeffs[indices_weights]
             .repeat(1, 1, repeats)

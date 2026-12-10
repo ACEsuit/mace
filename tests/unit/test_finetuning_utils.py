@@ -624,21 +624,29 @@ def _build_multihead_scale_shift_mace(heads, seed):
     return model, table
 
 
-def test_load_foundations_elements_multihead_to_multihead_preserves_shapes_and_outputs():
-    """Loading a multi-head foundation into matching heads must not repeat readout/scale_shift weights."""
-    foundation, table = _build_multihead_scale_shift_mace(["h1", "h2"], seed=31)
-    target, _ = _build_multihead_scale_shift_mace(["h1", "h2"], seed=32)
+@pytest.mark.parametrize(
+    "foundation_heads,target_heads",
+    [
+        (["h1", "h2"], ["h1", "h2"]),
+        (["Default"], ["h1", "h2"]),
+    ],
+)
+def test_load_foundations_elements_multihead_readout_parity(
+    foundation_heads, target_heads
+):
+    """Loading 1- or N-head foundations into matching/multi-head targets preserves shapes and energies."""
+    foundation, table = _build_multihead_scale_shift_mace(foundation_heads, seed=31)
+    target, _ = _build_multihead_scale_shift_mace(target_heads, seed=32)
 
     load_foundations_elements(
         target, foundation, table=table, load_readout=True, use_scale=True, use_shift=True
     )
 
-    assert target.readouts[0].linear.weight.shape == foundation.readouts[0].linear.weight.shape
-    assert target.scale_shift.scale.shape == foundation.scale_shift.scale.shape
+    assert target.scale_shift.scale.shape == (len(target_heads),)
     batch = water_batch(table, cutoff=R_MAX)
-    for head_idx in (0, 1):
+    for head_idx in range(len(target_heads)):
         d_f = batch.to_dict()
-        d_f["head"] = torch.tensor([head_idx])
+        d_f["head"] = torch.tensor([0 if len(foundation_heads) == 1 else head_idx])
         d_t = batch.to_dict()
         d_t["head"] = torch.tensor([head_idx])
         torch.testing.assert_close(
@@ -650,9 +658,15 @@ def test_load_foundations_elements_multihead_to_multihead_preserves_shapes_and_o
 
 
 def test_load_foundations_elements_mismatched_multihead_readout_raises():
-    """Mapping 2 foundation heads onto 1 target head with load_readout=True must fail clearly."""
+    """Mapping 2 foundation heads onto 1 target head raises when transferring head-indexed weights, but succeeds without."""
     foundation, table = _build_multihead_scale_shift_mace(["h1", "h2"], seed=33)
     target, _ = _build_multihead_scale_shift_mace(["Default"], seed=34)
 
     with pytest.raises(ValueError, match="Cannot map 2 foundation heads onto 1 target heads"):
         load_foundations_elements(target, foundation, table=table, load_readout=True)
+
+    load_foundations_elements(
+        target, foundation, table=table, load_readout=False, use_scale=False, use_shift=False
+    )
+    out = target(water_batch(table, cutoff=R_MAX).to_dict(), compute_force=False)
+    assert torch.isfinite(out["energy"]).all()
