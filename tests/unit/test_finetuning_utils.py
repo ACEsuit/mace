@@ -596,3 +596,32 @@ def test_configure_model_with_foundation_elements_sorts_them_and_keeps_e0s():
 
     assert model.atomic_numbers.tolist() == [1, 6, 8]
     assert model.atomic_energies_fn.atomic_energies.tolist() == atomic_energies.tolist()
+
+
+def test_load_foundations_elements_att_residual_block():
+    """RealAgnosticAttResidualInteractionBlock uses skip_linear instead of skip_tp."""
+    foundation, _ = build_scale_shift_mace(
+        FOUNDATION_ZS,
+        seed=21,
+        interaction="RealAgnosticAttResidualInteractionBlock",
+    )
+    target, target_table = build_scale_shift_mace(
+        TARGET_ZS,
+        seed=22,
+        interaction="RealAgnosticAttResidualInteractionBlock",
+    )
+
+    load_foundations_elements(target, foundation, table=target_table, load_readout=True)
+
+    for tgt_block, src_block in zip(target.interactions, foundation.interactions):
+        torch.testing.assert_close(tgt_block.skip_linear.weight, src_block.skip_linear.weight)
+        assert tgt_block.skip_linear.weight.data_ptr() != src_block.skip_linear.weight.data_ptr()
+        torch.testing.assert_close(tgt_block.linear_down.weight, src_block.linear_down.weight)
+
+    batch = water_batch(target_table, cutoff=R_MAX)
+    out = target(batch.to_dict(), training=False, compute_force=True)
+    assert out["energy"].shape == (1,)
+    assert torch.isfinite(out["energy"]).all()
+    assert out["forces"].shape == (3, 3)
+    assert torch.isfinite(out["forces"]).all()
+
