@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import List, Optional
 
 import torch
 
@@ -22,6 +22,38 @@ def _copy_radial_weights(
     if attr is None:
         return
     getattr(dst, attr).data.copy_(getattr(src, attr).data)
+
+
+def _copy_skip_weights(
+    dst_block: torch.nn.Module,
+    src_block: torch.nn.Module,
+    indices_weights: List[int],
+    num_species_foundations: int,
+    num_channels_foundation: int,
+    species_scale: float,
+) -> None:
+    """Copy or element-subselect an interaction block's skip connection weights."""
+    if dst_block.__class__.__name__ == "RealAgnosticAttResidualInteractionBlock":
+        dst_block.skip_linear.weight = torch.nn.Parameter(
+            src_block.skip_linear.weight.clone()
+        )
+        return
+    if dst_block.__class__.__name__ == "RealAgnosticResidualNonLinearInteractionBlock":
+        dst_block.skip_tp.weight = torch.nn.Parameter(
+            src_block.skip_tp.weight.clone()
+        )
+        return
+    # one [mul_in, species, channels] block per path, so this also covers
+    # higher-order irreps (keep_last_layer_irreps, non-residual blocks)
+    foundation_skip = src_block.skip_tp.weight
+    dst_block.skip_tp.weight = torch.nn.Parameter(
+        foundation_skip.reshape(
+            -1, num_species_foundations, num_channels_foundation
+        )[:, indices_weights, :]
+        .flatten()
+        .clone()
+        / species_scale
+    )
 
 
 def _same_embedding_spec(spec: dict, other: dict) -> bool:
@@ -256,24 +288,14 @@ def load_foundations_elements_default(
             model.interactions[i].beta = torch.nn.Parameter(
                 model_foundations.interactions[i].beta.clone()
             )
-        if model.interactions[i].__class__.__name__ in [
-            "RealAgnosticResidualNonLinearInteractionBlock",
-        ]:
-            model.interactions[i].skip_tp.weight = torch.nn.Parameter(
-                model_foundations.interactions[i].skip_tp.weight.clone()
-            )
-        else:
-            # one [mul_in, species, channels] block per path, so this also covers
-            # higher-order irreps (keep_last_layer_irreps, non-residual blocks)
-            foundation_skip = model_foundations.interactions[i].skip_tp.weight
-            model.interactions[i].skip_tp.weight = torch.nn.Parameter(
-                foundation_skip.reshape(
-                    -1, num_species_foundations, num_channels_foundation
-                )[:, indices_weights, :]
-                .flatten()
-                .clone()
-                / (num_species_foundations / num_species) ** 0.5
-            )
+        _copy_skip_weights(
+            model.interactions[i],
+            model_foundations.interactions[i],
+            indices_weights,
+            num_species_foundations,
+            num_channels_foundation,
+            (num_species_foundations / num_species) ** 0.5,
+        )
         if hasattr(model.interactions[i], "density_fn"):
             for (_, param_1), (_, param_2) in zip(
                 model.interactions[i].density_fn.named_parameters(),
@@ -806,26 +828,14 @@ def load_foundations_mdp(
             model.interactions[i].beta = torch.nn.Parameter(
                 model_foundations.interactions[i].beta.clone()
             )
-        # skip_tp: use general reshape [-1, N_sp, N_ch] to handle higher-order irreps
-        if model.interactions[i].__class__.__name__ in [
-            "RealAgnosticResidualNonLinearInteractionBlock",
-        ]:
-            model.interactions[i].skip_tp.weight = torch.nn.Parameter(
-                model_foundations.interactions[i].skip_tp.weight
-            )
-        else:
-            foundation_skip = model_foundations.interactions[i].skip_tp.weight
-            rest_dim = foundation_skip.numel() // (
-                num_species_foundations * num_channels_foundation
-            )
-            model.interactions[i].skip_tp.weight = torch.nn.Parameter(
-                foundation_skip.reshape(
-                    rest_dim, num_species_foundations, num_channels_foundation
-                )[:, indices_weights, :]
-                .flatten()
-                .clone()
-                / species_scale
-            )
+        _copy_skip_weights(
+            model.interactions[i],
+            model_foundations.interactions[i],
+            indices_weights,
+            num_species_foundations,
+            num_channels_foundation,
+            species_scale,
+        )
         if hasattr(model.interactions[i], "density_fn"):
             for (_, param_1), (_, param_2) in zip(
                 model.interactions[i].density_fn.named_parameters(),
