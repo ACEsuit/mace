@@ -1,9 +1,13 @@
 import argparse
+import copy
 
 import torch
 from e3nn.util import jit
 
 from mace.calculators import LAMMPS_MACE
+from mace.calculators.lammps_mliap_mace import LAMMPS_MLIAP_MACE
+from mace.cli.convert_e3nn_cueq import run as run_e3nn_to_cueq
+from mace.tools import deprecation
 
 
 def parse_args():
@@ -29,7 +33,15 @@ def parse_args():
         help="Data type of the model to be converted to LAMMPS",
         default="float64",
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--format",
+        type=str,
+        help="Old libtorch format, or new mliap format",
+        default="libtorch",
+    )
+    args = parser.parse_args()
+    deprecation.warn_args("cli.create_lammps_model", parser)
+    return args
 
 
 def select_head(model):
@@ -66,12 +78,18 @@ def main():
     model = torch.load(
         model_path,
         map_location=torch.device("cuda" if torch.cuda.is_available() else "cpu"),
+        weights_only=False,
     )
     if args.dtype == "float64":
         model = model.double().to("cpu")
     elif args.dtype == "float32":
         print("Converting model to float32, this may cause loss of precision.")
         model = model.float().to("cpu")
+
+    if args.format == "mliap":
+        # Enabling cuequivariance by default. TODO: switch?
+        model = run_e3nn_to_cueq(copy.deepcopy(model))
+        model.lammps_mliap = True
 
     if args.head is None:
         head = select_head(model)
@@ -81,11 +99,16 @@ def main():
             f"Selected head: {head} from command line in the list available heads: {model.heads}"
         )
 
+    lammps_class = LAMMPS_MLIAP_MACE if args.format == "mliap" else LAMMPS_MACE
     lammps_model = (
-        LAMMPS_MACE(model, head=head) if head is not None else LAMMPS_MACE(model)
+        lammps_class(model, head=head) if head is not None else lammps_class(model)
     )
-    lammps_model_compiled = jit.compile(lammps_model)
-    lammps_model_compiled.save(model_path + "-lammps.pt")
+    if args.format == "mliap":
+        torch.save(lammps_model, model_path + "-mliap_lammps.pt")
+    else:
+        deprecation.warn("lammps.torchscript_wrapper")
+        lammps_model_compiled = jit.compile(lammps_model)
+        lammps_model_compiled.save(model_path + "-lammps.pt")
 
 
 if __name__ == "__main__":

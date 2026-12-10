@@ -4,11 +4,14 @@
 # This program is distributed under the MIT License (see MIT.md)
 ###########################################################################################
 
+import itertools
 import json
 import logging
 import os
 import sys
-from typing import Any, Dict, Iterable, Optional, Sequence, Union
+from datetime import timedelta
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, Optional, Sequence, Union
 
 import numpy as np
 import torch
@@ -56,14 +59,17 @@ def setup_logger(
     logger = logging.getLogger()
     logger.setLevel(logging.DEBUG)  # Set to DEBUG to capture all levels
 
+    if rank != 0:
+        # Only rank 0 logs. A filter on the root logger would miss records of named
+        # loggers, and the NullHandler stops logging falling back to stderr.
+        logger.addHandler(logging.NullHandler())
+        return
+
     # Create formatters
     formatter = logging.Formatter(
         "%(asctime)s.%(msecs)03d %(levelname)s: %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
-
-    # Add filter for rank
-    logger.addFilter(lambda _: rank == 0)
 
     # Create console handler
     ch = logging.StreamHandler(stream=sys.stdout)
@@ -145,3 +151,100 @@ class MetricsLogger:
         with open(self.path, mode="a", encoding="utf-8") as f:
             f.write(json.dumps(d, cls=UniversalEncoder))
             f.write("\n")
+
+
+# pylint: disable=abstract-method, arguments-differ
+class LAMMPS_MP(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, *args):
+        feats, data = args  # unpack
+        ctx.vec_len = feats.shape[-1]
+        ctx.data = data
+        out = torch.empty_like(feats)
+        data.forward_exchange(feats, out, ctx.vec_len)
+        return out
+
+    @staticmethod
+    def backward(ctx, *grad_outputs):
+        (grad,) = grad_outputs  # unpack
+        gout = torch.empty_like(grad)
+        ctx.data.reverse_exchange(grad, gout, ctx.vec_len)
+        return gout, None
+
+
+def is_root_rank() -> bool:
+    return not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0
+
+
+# Rank 0's work in run_on_root_rank, e.g. a replay download and selection, can outlast
+# the process group's timeout (10 min for NCCL), so the other ranks wait for it on the
+# group's store instead of in a collective
+_ROOT_RANK_TIMEOUT = timedelta(hours=24)
+_root_rank_calls = itertools.count()
+
+
+def run_on_root_rank(func: Callable[..., Any], *args: Any) -> Any:
+    """Run func on rank 0 alone and return its result there, None on the other ranks.
+
+    The other ranks wait until func is done, and raise if it raised.
+    """
+    if not torch.distributed.is_initialized():
+        return func(*args)
+    # pylint: disable=protected-access
+    store = torch.distributed.distributed_c10d._get_default_store()
+    key = f"mace_run_on_root_rank_{next(_root_rank_calls)}"
+    if torch.distributed.get_rank() == 0:
+        try:
+            result = func(*args)
+        except BaseException as exc:
+            store.set(key, f"{type(exc).__name__}: {exc}")
+            raise
+        store.set(key, "")
+        return result
+    store.wait([key], _ROOT_RANK_TIMEOUT)
+    if error := store.get(key).decode():
+        raise RuntimeError(f"rank 0 failed: {error}")
+    return None
+
+
+def get_cache_dir() -> Path:
+    # get cache dir from XDG_CACHE_HOME if set, otherwise appropriate default
+    return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "mace"
+
+
+def filter_nonzero_weight(
+    batch,
+    quantity_lists,
+    weight,
+    quantity_weight,
+    spread_atoms=False,
+    spread_quantity_vector=True,
+) -> float:
+    # drop zero-weight entries from the last tensor of each list (all of one shape);
+    # return 1.0 if any entry is left
+    shape = quantity_lists[0][-1].shape
+    # repeat with interleaving for per-atom quantities
+    if spread_atoms:
+        weight = torch.repeat_interleave(
+            weight, batch.ptr[1:] - batch.ptr[:-1]
+        ).unsqueeze(-1)
+        quantity_weight = torch.repeat_interleave(
+            quantity_weight, batch.ptr[1:] - batch.ptr[:-1]
+        ).unsqueeze(-1)
+
+    # repeat for additional dimensions
+    if len(shape) > 1:
+        repeats = [1] + list(shape[1:])
+        view = [-1] + [1] * (len(shape) - 1)
+        weight = weight.view(*view).repeat(*repeats)
+        if spread_quantity_vector:
+            quantity_weight = quantity_weight.view(*view).repeat(*repeats)
+    mask = weight * quantity_weight > 0
+    if not mask.any():
+        for quantity_l in quantity_lists:
+            quantity_l.pop()
+        return 0.0
+
+    for quantity_l in quantity_lists:
+        quantity_l[-1] = quantity_l[-1][mask]
+    return 1.0

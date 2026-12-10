@@ -1,3 +1,4 @@
+import ast
 import logging
 import os
 
@@ -104,6 +105,8 @@ def check_args(args):
     if args.swa:
         if args.start_swa is None:
             args.start_swa = max(1, args.max_num_epochs // 4 * 3)
+        if args.start_swa < 1:  # stage one would train no epoch, so save no model
+            raise ValueError(f"--start_swa must be 1 or more, got {args.start_swa}")
         if args.start_swa > args.max_num_epochs:
             log_messages.append(
                 (
@@ -118,5 +121,26 @@ def check_args(args):
                 )
             )
             args.swa = False
+
+    # fail now rather than at the first step (or at stage two) of a run whose
+    # loss weights forces the model was told not to predict
+    if (
+        not args.compute_forces
+        and args.loss in ("weighted", "l1l2energyforces")
+        and (args.forces_weight or (args.swa and args.swa_forces_weight))
+    ):
+        raise ValueError(
+            "--compute_forces=False needs --forces_weight=0, and "
+            "--stage_two_forces_weight=0 with --stage_two"
+        )
+
+    if args.embedding_specs:
+        # mace.modules imports mace.tools, which imports this module
+        from mace.modules.embeddings import validate_embedding_spec
+
+        args.embedding_specs = ast.literal_eval(args.embedding_specs)
+        # fail on a typo before any data is loaded, not when the model is built
+        for name, spec in args.embedding_specs.items():
+            validate_embedding_spec(name, spec)
 
     return args, log_messages
