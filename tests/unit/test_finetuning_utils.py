@@ -596,3 +596,63 @@ def test_configure_model_with_foundation_elements_sorts_them_and_keeps_e0s():
 
     assert model.atomic_numbers.tolist() == [1, 6, 8]
     assert model.atomic_energies_fn.atomic_energies.tolist() == atomic_energies.tolist()
+
+
+def _build_multihead_scale_shift_mace(heads, seed):
+    torch.manual_seed(seed)
+    table = tools.AtomicNumberTable(TARGET_ZS)
+    model = modules.ScaleShiftMACE(
+        r_max=R_MAX,
+        num_bessel=8,
+        num_polynomial_cutoff=6,
+        max_ell=2,
+        interaction_cls=modules.interaction_classes["RealAgnosticResidualInteractionBlock"],
+        interaction_cls_first=modules.interaction_classes["RealAgnosticInteractionBlock"],
+        num_interactions=2,
+        num_elements=len(TARGET_ZS),
+        hidden_irreps=o3.Irreps("8x0e + 8x1o"),
+        MLP_irreps=o3.Irreps("8x0e"),
+        gate=torch.nn.functional.silu,
+        atomic_energies=np.zeros((len(heads), len(TARGET_ZS))),
+        avg_num_neighbors=4.0,
+        atomic_numbers=table.zs,
+        correlation=2,
+        atomic_inter_scale=[1.0 + i for i in range(len(heads))],
+        atomic_inter_shift=[0.1 * i for i in range(len(heads))],
+        heads=heads,
+    )
+    return model, table
+
+
+def test_load_foundations_elements_multihead_to_multihead_preserves_shapes_and_outputs():
+    """Loading a multi-head foundation into matching heads must not repeat readout/scale_shift weights."""
+    foundation, table = _build_multihead_scale_shift_mace(["h1", "h2"], seed=31)
+    target, _ = _build_multihead_scale_shift_mace(["h1", "h2"], seed=32)
+
+    load_foundations_elements(
+        target, foundation, table=table, load_readout=True, use_scale=True, use_shift=True
+    )
+
+    assert target.readouts[0].linear.weight.shape == foundation.readouts[0].linear.weight.shape
+    assert target.scale_shift.scale.shape == foundation.scale_shift.scale.shape
+    batch = water_batch(table, cutoff=R_MAX)
+    for head_idx in (0, 1):
+        d_f = batch.to_dict()
+        d_f["head"] = torch.tensor([head_idx])
+        d_t = batch.to_dict()
+        d_t["head"] = torch.tensor([head_idx])
+        torch.testing.assert_close(
+            target(d_t, compute_force=True)["energy"],
+            foundation(d_f, compute_force=True)["energy"],
+            rtol=0,
+            atol=1e-10,
+        )
+
+
+def test_load_foundations_elements_mismatched_multihead_readout_raises():
+    """Mapping 2 foundation heads onto 1 target head with load_readout=True must fail clearly."""
+    foundation, table = _build_multihead_scale_shift_mace(["h1", "h2"], seed=33)
+    target, _ = _build_multihead_scale_shift_mace(["Default"], seed=34)
+
+    with pytest.raises(ValueError, match="Cannot map 2 foundation heads onto 1 target heads"):
+        load_foundations_elements(target, foundation, table=table, load_readout=True)
