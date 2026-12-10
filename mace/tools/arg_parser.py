@@ -183,9 +183,9 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--apply_cutoff",
-        help="apply cutoff to the radial basis functions before MLP",
+        help="apply cutoff to the radial basis before MLP (default: as in --foundation_model, else False for the nonlinear and attention residual interactions and True otherwise)",
         type=str2bool,
-        default=True,
+        default=None,
     )
     parser.add_argument(
         "--use_last_readout_only",
@@ -723,21 +723,27 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--elec_temp_key",
-        help="Key of electronic temperature in training xyz",
+        help="atoms.info key of the electronic temperature",
         type=str,
         default=DefaultKeys.ELEC_TEMP.value,
     )
     parser.add_argument(
         "--total_spin_key",
-        help="Key of total spin in training xyz",
+        help="atoms.info key of the total spin multiplicity",
         type=str,
         default=DefaultKeys.TOTAL_SPIN.value,
     )
     parser.add_argument(
         "--total_charge_key",
-        help="Key of total charge in training xyz",
+        help="atoms.info key of the total charge",
         type=str,
         default=DefaultKeys.TOTAL_CHARGE.value,
+    )
+    parser.add_argument(
+        "--external_field_key",
+        help="atoms.info key of the external electric field",
+        type=str,
+        default=DefaultKeys.EXTERNAL_FIELD.value,
     )
     parser.add_argument(
         "--embedding_specs",
@@ -759,6 +765,7 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
             "    per: graph\n"
             "    in_dim: 1\n"
             "    emb_dim: 32\n"
+            "    num_hidden_layers: 1  # optional, continuous only, default 1\n"
         ),
         default=None,
     )
@@ -934,7 +941,8 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--lr_params_factors",
-        help="Learning rate factors to multiply on the original lr",
+        help="Learning rate factors to multiply on the original lr. Optional "
+        "submodules take '<name>_lr_factor', e.g. 'les_alpha_1o_readouts_lr_factor'",
         type=str,
         default='{"embedding_lr_factor": 1.0, "interactions_lr_factor": 1.0, "products_lr_factor": 1.0, "readouts_lr_factor": 1.0}',
     )
@@ -946,8 +954,12 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--amsgrad",
-        help="use amsgrad variant of optimizer",
-        action="store_true",
+        help="Use the amsgrad variant of the optimizer (default: True)",
+        # `nargs="?"` keeps the bare flag of older scripts meaning True, while
+        # `--amsgrad False` or `amsgrad: false` in a YAML config can turn it off.
+        nargs="?",
+        const=True,
+        type=str2bool,
         default=True,
     )
     parser.add_argument(
@@ -1112,6 +1124,12 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
         type=str2bool,
         default=False,
     )
+    parser.add_argument(
+        "--cueq_conv_fusion",
+        help="Enable cuEquivariance convolution fusion during training",
+        type=str2bool,
+        default=False,
+    )
     # option for openequivariance acceleration
     parser.add_argument(
         "--enable_oeq",
@@ -1203,7 +1221,7 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--use_magmom_one_body",
-        help="If true, use one body mangetic moment contribution in the model",
+        help="If true, use one body magnetic moment contribution in the model",
         type=str2bool,
         default=False,
     )
@@ -1350,6 +1368,30 @@ def build_preprocess_arg_parser() -> argparse.ArgumentParser:
         help="Key of atomic charges in training xyz",
         type=str,
         default=DefaultKeys.CHARGES.value,
+    )
+    parser.add_argument(
+        "--elec_temp_key",
+        help="atoms.info key of the electronic temperature",
+        type=str,
+        default=DefaultKeys.ELEC_TEMP.value,
+    )
+    parser.add_argument(
+        "--total_spin_key",
+        help="atoms.info key of the total spin multiplicity",
+        type=str,
+        default=DefaultKeys.TOTAL_SPIN.value,
+    )
+    parser.add_argument(
+        "--total_charge_key",
+        help="atoms.info key of the total charge",
+        type=str,
+        default=DefaultKeys.TOTAL_CHARGE.value,
+    )
+    parser.add_argument(
+        "--external_field_key",
+        help="atoms.info key of the external electric field",
+        type=str,
+        default=DefaultKeys.EXTERNAL_FIELD.value,
     )
     parser.add_argument(
         "--atomic_numbers",

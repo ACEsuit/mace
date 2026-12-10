@@ -193,6 +193,30 @@ def test_training_reduces_the_validation_loss_and_writes_a_model(
 
 
 @pytest.mark.timeout(600)
+@pytest.mark.parametrize("loss", ["weighted", "l1l2energyforces"])
+def test_energy_only_training_runs_through_stage_two(tmp_path, regression_set, loss):
+    """`--compute_forces=False --forces_weight=0` fits energies alone."""
+    frames = ase.io.read(regression_set, index=":")
+    for atoms in frames:
+        del atoms.arrays["REF_forces"]
+    energies_only = tmp_path / "energies_only.xyz"
+    ase.io.write(energies_only, frames)
+    params = base_training_params(
+        tmp_path,
+        energies_only,
+        loss=loss,
+        forces_weight=0.0,
+        compute_forces=False,
+        max_num_epochs=3,
+        stage_two=None,
+        start_stage_two=2,
+        stage_two_forces_weight=0.0,
+    )
+    run_mace_train(params)
+    assert (tmp_path / "contract_stagetwo.model").exists()
+
+
+@pytest.mark.timeout(600)
 def test_the_end_of_training_error_table_is_printed_and_parseable(
     tmp_path, regression_set
 ):
@@ -259,6 +283,67 @@ def test_restart_latest_continues_from_the_checkpoint_epoch(tmp_path, regression
         f"against {before[max(before)]:.6g} where the first run stopped. That "
         f"is the size of a reinitialised model, not of a resumed one."
     )
+
+
+@pytest.mark.parametrize("damage", ["missing", "pre_1538", "key_mismatch"])
+def test_restart_latest_trains_from_scratch_only_without_a_checkpoint(
+    tmp_path, regression_set, damage
+):
+    """--restart_latest starts over only when no checkpoint exists; one that exists but cannot load stops the run."""
+    import torch
+
+    if damage != "missing":
+        run_mace_train(base_training_params(tmp_path, regression_set, max_num_epochs=2))
+        checkpoints = sorted(tmp_path.glob("contract_run-7_epoch-*.pt"))
+        assert checkpoints, "the first run wrote no checkpoint to damage"
+        for checkpoint in checkpoints:
+            state = torch.load(checkpoint, map_location="cpu", weights_only=False)
+            if damage == "key_mismatch":
+                state["model"]["extra.weight"] = torch.zeros(1)
+            else:  # checkpoints from before avg_num_neighbors was a buffer
+                state["model"] = {
+                    key: value
+                    for key, value in state["model"].items()
+                    if not key.endswith("avg_num_neighbors")
+                }
+            torch.save(state, checkpoint)
+    resumed = base_training_params(tmp_path, regression_set, max_num_epochs=3, restart_latest=None)
+    completed = run_mace_train(resumed, check=False, capture_output=True, text=True)
+    printed = completed.stdout + completed.stderr
+    if damage == "key_mismatch":
+        assert completed.returncode != 0, "an unloadable checkpoint was skipped"
+        assert "Started training" not in printed, "the run trained before failing"
+        assert "unexpected keys ['extra.weight']" in printed, printed[-2000:]
+        return
+    assert completed.returncode == 0, printed[-2000:]
+    assert ("training starts from scratch" in printed) == (damage == "missing")
+
+
+@pytest.mark.timeout(900)
+def test_a_stage_two_between_validation_epochs_still_saves_its_model(tmp_path, regression_set):
+    """Stage two holding no multiple of --eval_interval validates its last epoch, so its model is saved."""
+    run_mace_train(
+        base_training_params(
+            tmp_path, regression_set, max_num_epochs=4, start_swa=3, eval_interval=2, save_all_checkpoints=None
+        )
+    )
+    assert (tmp_path / "contract_stagetwo.model").exists()
+
+
+def test_final_evaluation_needs_a_checkpoint_of_each_stage(tmp_path, regression_set):
+    """A stage without a checkpoint fails instead of saving whatever weights the model last held as that stage."""
+    first = base_training_params(tmp_path, regression_set, max_num_epochs=2, save_all_checkpoints=None)
+    run_mace_train(first)
+    # resuming the finished run with stage two added trains no epoch, so stage
+    # two gets no checkpoint, which no check of the arguments can foresee
+    resumed = base_training_params(
+        tmp_path, regression_set, max_num_epochs=2, start_swa=1, restart_latest=None
+    )
+    completed = run_mace_train(resumed, check=False, capture_output=True, text=True)
+    printed = completed.stdout + completed.stderr
+    assert completed.returncode != 0, printed[-2000:]
+    assert "No stage-two checkpoint in" in printed, printed[-2000:]
+    assert (tmp_path / "contract.model").exists()  # stage one is saved first
 
 
 # ---------------------------------------------------------------------------
@@ -746,7 +831,7 @@ def test_eval_descriptor_layer_and_invariant_flags_change_the_width(
     for label, flags in (
         ("all_layers_invariant", {}),
         ("one_layer_invariant", {"descriptor_num_layers": 1}),
-        ("all_layers_equivariant", {"descriptor_invariants_only": ""}),
+        ("all_layers_equivariant", {"descriptor_invariants_only": "False"}),
     ):
         written = tmp_path / f"desc_{label}.xyz"
         run_eval(

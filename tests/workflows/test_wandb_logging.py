@@ -124,15 +124,22 @@ def test_a_hyperparameter_that_is_not_an_argument_is_refused(captured_init):
 def test_the_full_arguments_are_recorded_as_json(captured_init, monkeypatch):
     """Beyond the chosen hypers, the whole namespace goes into the run summary,
     which is what makes a logged run reproducible. It has to be serialisable:
-    `KeySpecification` needs the custom encoder, and an ndarray needs converting.
+    `KeySpecification` needs the custom encoder, arrays and tensors need
+    converting (fine-tuning copies the foundation's `avg_num_neighbors` tensor
+    into args), and anything else, such as a function, must not fail the run.
     """
     import numpy as np  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
 
     from mace.data.utils import KeySpecification  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
 
-    args = args_for()
-    args.key_specification = KeySpecification()
+    import torch  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    args = args_for(wandb_log_hypers=["lr", "avg_num_neighbors"])
+    args.key_specification = KeySpecification(required_keys={"field"})
+    args.heads = {"Default": {"key_specification": args.key_specification}}
     args.atomic_energies = np.array([1.0, 2.0])
+    args.avg_num_neighbors = torch.tensor(15.5)
+    args.activation = torch.nn.functional.silu
 
     scripts_utils.setup_wandb(args)
 
@@ -141,7 +148,14 @@ def test_the_full_arguments_are_recorded_as_json(captured_init, monkeypatch):
     recorded = json.loads(wandb.run.summary["params"])
     assert recorded["wandb_project"] == "a-project"
     assert recorded["atomic_energies"] == [1.0, 2.0], "an ndarray must be listified"
-    assert isinstance(recorded["key_specification"], dict)
+    assert recorded["key_specification"]["required_keys"] == ["field"]
+    assert recorded["heads"]["Default"]["key_specification"]["required_keys"] == [
+        "field"
+    ]
+    assert recorded["avg_num_neighbors"] == 15.5
+    assert "silu" in recorded["activation"]
+    assert captured_init["config"] == {"lr": 0.005, "avg_num_neighbors": 15.5}
+    assert isinstance(args.atomic_energies, np.ndarray), "args must not be mutated"
 
 
 # ---------------------------------------------------------------------------

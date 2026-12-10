@@ -36,11 +36,6 @@ Three things about this file are not obvious and each was paid for once:
 
 This file commits no new reference and regenerates none.
 """
-# pylint: disable=wrong-import-position
-import os
-
-os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
-
 import pytest
 import torch
 

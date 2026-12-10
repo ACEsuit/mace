@@ -3,7 +3,7 @@ Pure-torch gated equivariant nonlinearity, drop-in replacement for e3nn nn.Gate.
 
 Eliminates graph breaks caused by:
   - if gates.shape[-1]: (data-dependent control flow)
-  - _Sortcut / Extract (fx.Graph codegen with dynamic slicing)
+  - _Shortcut / Extract (fx.Graph codegen with dynamic slicing)
   - ElementwiseTensorProduct (TorchScript)
 
 Supports both mul_ir (e3nn default) and ir_mul (cuequivariance) layouts,

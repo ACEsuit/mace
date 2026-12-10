@@ -25,6 +25,7 @@ from mace.tools.arg_parser import (
     read_yaml,
     str2bool,
 )
+from mace.tools.arg_parser_tools import check_args
 
 MINIMAL_ARGV = ["--name", "test_experiment"]
 
@@ -96,6 +97,18 @@ def test_default_parser_critical_defaults():
     assert args.virials_key == "REF_virials"
 
 
+def test_cueq_convolution_fusion_is_opt_in():
+    parser = build_default_arg_parser()
+
+    assert parser.parse_args(MINIMAL_ARGV).cueq_conv_fusion is False
+    assert (
+        parser.parse_args(
+            MINIMAL_ARGV + ["--cueq_conv_fusion", "True"]
+        ).cueq_conv_fusion
+        is True
+    )
+
+
 def test_stage_two_alias_maps_to_swa_dest():
     # --stage_two_* is the current spelling of the old --swa_* flags; both
     # must land in the same destination.
@@ -107,6 +120,57 @@ def test_stage_two_alias_maps_to_swa_dest():
         MINIMAL_ARGV + ["--swa_energy_weight", "88.0"]
     )
     assert args2.swa_energy_weight == 88.0
+
+
+@pytest.mark.parametrize("start_swa, raises", [(0, True), (-2, True), (1, False)])
+def test_stage_two_from_epoch_zero_fails_before_training(start_swa, raises):
+    """A stage two starting at epoch 0 leaves stage one no epoch, so no model to save."""
+    args = build_default_arg_parser().parse_args(
+        MINIMAL_ARGV + ["--swa", f"--start_swa={start_swa}", "--max_num_epochs=4"]
+    )
+    if raises:
+        with pytest.raises(ValueError, match="--start_swa must be 1 or more"):
+            check_args(args)
+    else:
+        check_args(args)
+
+
+@pytest.mark.parametrize(
+    "extra_argv, raises",
+    [
+        ([], True),
+        (["--forces_weight=0", "--stage_two"], True),
+        (["--forces_weight=0", "--stage_two", "--stage_two_forces_weight=0"], False),
+        (["--forces_weight=0", "--stage_two_forces_weight=5"], False),
+    ],
+)
+def test_disabled_forces_require_zero_force_weights(extra_argv, raises):
+    """`--compute_forces=False` with a weighted force term fails before training."""
+    args = build_default_arg_parser().parse_args(
+        MINIMAL_ARGV + ["--compute_forces=False", *extra_argv]
+    )
+    if raises:
+        with pytest.raises(ValueError, match="--compute_forces=False needs"):
+            check_args(args)
+    else:
+        check_args(args)
+
+
+@pytest.mark.parametrize(
+    "spec, match",
+    [
+        ({"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4, "num_hidden_layers": 2}, None),
+        ({"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4, "num_hidden_layer": 2}, r"\['num_hidden_layer'\] do not apply"),
+    ],
+)
+def test_embedding_specs_are_parsed_and_validated_before_training(spec, match):
+    """--embedding_specs becomes a dict, and a typo in it fails in check_args, before any data is loaded."""
+    args = build_default_arg_parser().parse_args(MINIMAL_ARGV + ["--embedding_specs", str({"temp": spec})])
+    if match:
+        with pytest.raises(ValueError, match=match):
+            check_args(args)
+    else:
+        assert check_args(args)[0].embedding_specs == {"temp": spec}
 
 
 # ---------------------------------------------------------------------------

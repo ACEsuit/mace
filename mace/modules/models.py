@@ -28,6 +28,8 @@ from .blocks import (
     NonLinearDipoleReadoutBlock,
     NonLinearReadoutBlock,
     RadialEmbeddingBlock,
+    RealAgnosticAttResidualInteractionBlock,
+    RealAgnosticResidualNonLinearInteractionBlock,
     ScaleShiftBlock,
 )
 from .utils import (
@@ -41,6 +43,30 @@ from .utils import (
     prepare_graph,
     safe_double,
 )
+
+
+def _resolve_apply_cutoff(
+    apply_cutoff: Optional[bool],
+    interaction_cls_first: Type[InteractionBlock],
+    interaction_cls: Type[InteractionBlock],
+    num_interactions: int,
+) -> bool:
+    """Whether the radial basis carries the cutoff envelope.
+
+    The nonlinear and attention residual blocks feed node information into their
+    radial MLPs, so with the envelope only in the basis the energy steps as a
+    neighbour crosses r_max. By default (`None`) they get the bare basis and apply
+    the envelope to the MLP outputs. An explicit value is kept, so a model rebuilt
+    from its stored config (`extract_config_mace_model`) matches the trained one.
+    """
+    if apply_cutoff is not None:
+        return apply_cutoff
+    built = [interaction_cls_first] + [interaction_cls] * (num_interactions - 1)
+    deferred_cutoff_blocks = (
+        RealAgnosticResidualNonLinearInteractionBlock,
+        RealAgnosticAttResidualInteractionBlock,
+    )
+    return not any(issubclass(cls, deferred_cutoff_blocks) for cls in built)
 
 
 @compile_mode("script")
@@ -63,7 +89,7 @@ class MACE(torch.nn.Module):
         correlation: Union[int, List[int]],
         gate: Optional[Callable],
         pair_repulsion: bool = False,
-        apply_cutoff: bool = True,
+        apply_cutoff: Optional[bool] = None,
         use_reduced_cg: bool = True,
         use_so3: bool = False,
         use_agnostic_product: bool = False,
@@ -98,7 +124,9 @@ class MACE(torch.nn.Module):
         if isinstance(correlation, int):
             correlation = [correlation] * num_interactions
         self.lammps_mliap = lammps_mliap
-        self.apply_cutoff = apply_cutoff
+        self.apply_cutoff = _resolve_apply_cutoff(
+            apply_cutoff, interaction_cls_first, interaction_cls, num_interactions
+        )
         self.edge_irreps = edge_irreps
         self.use_reduced_cg = use_reduced_cg
         self.use_agnostic_product = use_agnostic_product
@@ -136,7 +164,7 @@ class MACE(torch.nn.Module):
             num_polynomial_cutoff=num_polynomial_cutoff,
             radial_type=radial_type,
             distance_transform=distance_transform,
-            apply_cutoff=apply_cutoff,
+            apply_cutoff=self.apply_cutoff,
         )
         edge_feats_irreps = o3.Irreps(f"{self.radial_embedding.out_dim}x0e")
         if pair_repulsion:
@@ -344,6 +372,7 @@ class MACE(torch.nn.Module):
             node_feats += self.joint_embedding(
                 data["batch"],
                 embedding_features,
+                num_graphs,
             )
             if hasattr(self, "embedding_readout"):
                 embedding_node_energy = self.embedding_readout(
@@ -468,7 +497,17 @@ class ScaleShiftMACE(MACE):
         compute_edge_forces: bool = False,
         compute_atomic_stresses: bool = False,
         lammps_mliap: bool = False,
+        energy_accumulation_dtype: Optional[str] = "float64",
     ) -> Dict[str, Optional[torch.Tensor]]:
+        # Widen only the reported graph-energy reductions. Keep the original
+        # interaction-energy path for force and stress differentiation. None
+        # keeps the reductions in the working dtype. MPS has no float64, so
+        # there the reductions stay in the working dtype either way.
+        use_float64_accumulation = False
+        if energy_accumulation_dtype is not None:
+            if energy_accumulation_dtype != "float64":
+                raise ValueError("energy_accumulation_dtype must be None or 'float64'")
+            use_float64_accumulation = data["node_attrs"].device.type != "mps"
         # Setup
         ctx = prepare_graph(
             data,
@@ -501,6 +540,14 @@ class ScaleShiftMACE(MACE):
         ).to(
             vectors.dtype
         )  # [n_graphs, num_heads]
+        e0_accumulated = e0
+        if use_float64_accumulation:
+            e0_accumulated = scatter_sum(
+                src=node_e0.to(torch.float64),
+                index=data["batch"],
+                dim=0,
+                dim_size=num_graphs,
+            )
 
         # Embeddings
         node_feats = self.node_embedding(data["node_attrs"])
@@ -526,6 +573,7 @@ class ScaleShiftMACE(MACE):
             node_feats += self.joint_embedding(
                 data["batch"],
                 embedding_features,
+                num_graphs,
             )
             if hasattr(self, "embedding_readout"):
                 embedding_node_energy = torch.atleast_1d(
@@ -540,6 +588,13 @@ class ScaleShiftMACE(MACE):
                     dim_size=num_graphs,
                 )
                 e0 += embedding_energy
+                if use_float64_accumulation:
+                    e0_accumulated = e0_accumulated + scatter_sum(
+                        src=embedding_node_energy.to(torch.float64),
+                        index=data["batch"],
+                        dim=0,
+                        dim_size=num_graphs,
+                    )
 
         # Interactions
         node_es_list = [pair_node_energy]
@@ -583,6 +638,16 @@ class ScaleShiftMACE(MACE):
         inter_e = scatter_sum(node_inter_es, data["batch"], dim=-1, dim_size=num_graphs)
 
         total_energy = e0 + inter_e
+        if use_float64_accumulation:
+            total_energy = (
+                e0_accumulated
+                + scatter_sum(
+                    src=node_inter_es.to(torch.float64),
+                    index=data["batch"],
+                    dim=-1,
+                    dim_size=num_graphs,
+                )
+            ).to(total_energy.dtype)
         node_energy = safe_double(node_e0.clone()) + safe_double(node_inter_es.clone())
 
         forces, virials, stress, hessian, edge_forces, _ = get_outputs(
@@ -649,7 +714,7 @@ class AtomicDipolesMACE(torch.nn.Module):
         atomic_energies: Optional[
             None
         ] = None,  # Just here to make it compatible with energy models, MUST be None
-        apply_cutoff: bool = True,  # pylint: disable=unused-argument
+        apply_cutoff: Optional[bool] = None,
         use_agnostic_product: bool = False,  # pylint: disable=unused-argument
         use_reduced_cg: bool = True,  # pylint: disable=unused-argument
         use_so3: bool = False,  # pylint: disable=unused-argument
@@ -670,6 +735,9 @@ class AtomicDipolesMACE(torch.nn.Module):
             "num_interactions", torch.tensor(num_interactions, dtype=torch.int64)
         )
         assert atomic_energies is None
+        self.apply_cutoff = _resolve_apply_cutoff(
+            apply_cutoff, interaction_cls_first, interaction_cls, num_interactions
+        )
 
         # Embedding
         node_attr_irreps = o3.Irreps([(num_elements, (0, 1))])
@@ -682,6 +750,7 @@ class AtomicDipolesMACE(torch.nn.Module):
             num_bessel=num_bessel,
             num_polynomial_cutoff=num_polynomial_cutoff,
             radial_type=radial_type,
+            apply_cutoff=self.apply_cutoff,
         )
         edge_feats_irreps = o3.Irreps(f"{self.radial_embedding.out_dim}x0e")
 
@@ -846,6 +915,9 @@ class AtomicDipolesMACE(torch.nn.Module):
 
 @compile_mode("script")
 class AtomicDielectricMACE(torch.nn.Module):
+    # per-structure inputs read from the batch, besides embedding features
+    graph_inputs = ("total_charge",)
+
     def __init__(
         self,
         r_max: float,
@@ -865,7 +937,7 @@ class AtomicDielectricMACE(torch.nn.Module):
         atomic_energies: Optional[
             None
         ] = None,  # Just here to make it compatible with energy models, MUST be None
-        apply_cutoff: bool = True,  # pylint: disable=unused-argument
+        apply_cutoff: Optional[bool] = None,
         use_agnostic_product: bool = False,  # pylint: disable=unused-argument
         use_reduced_cg: bool = True,  # pylint: disable=unused-argument
         use_so3: bool = False,  # pylint: disable=unused-argument
@@ -929,6 +1001,9 @@ class AtomicDielectricMACE(torch.nn.Module):
         if heads is None:
             heads = ["Default"]
         self.heads = heads
+        self.apply_cutoff = _resolve_apply_cutoff(
+            apply_cutoff, interaction_cls_first, interaction_cls, num_interactions
+        )
 
         # Embedding
         node_attr_irreps = o3.Irreps([(num_elements, (0, 1))])
@@ -943,6 +1018,7 @@ class AtomicDielectricMACE(torch.nn.Module):
             num_bessel=num_bessel,
             num_polynomial_cutoff=num_polynomial_cutoff,
             radial_type=radial_type,
+            apply_cutoff=self.apply_cutoff,
         )
         edge_feats_irreps = o3.Irreps(f"{self.radial_embedding.out_dim}x0e")
 
@@ -1107,22 +1183,18 @@ class AtomicDielectricMACE(torch.nn.Module):
                 node_attrs=data["node_attrs"],
             )
 
-            node_out = readout(node_feats).squeeze(-1)  # [n_nodes,3]
+            node_out = readout(node_feats).squeeze(-1)
             charges.append(node_out[:, 0])
 
+            # Readouts emit [charge, alpha_0, dipole (3), alpha_2 (5)], except those
+            # of old dipole-only checkpoints, which emit [charge, dipole (3)]
+            legacy_dipole_only = node_out.shape[-1] == 4
+            dipoles.append(node_out[:, 1:4] if legacy_dipole_only else node_out[:, 2:5])
             if self.use_polarizability:
-                node_dipoles = node_out[:, 2:5]
                 node_polarizability = torch.cat(
                     (node_out[:, 1].unsqueeze(-1), node_out[:, 5:]), dim=-1
                 )
                 polarizabilities.append(node_polarizability)
-                dipoles.append(node_dipoles)
-            else:
-                node_dipoles = node_out[:, 1:4]
-                dipoles.append(node_dipoles)
-                # raise ValueError(
-                #    "Polarizability is not used in this model, but it is required for the AtomicDielectricMACE."
-                # )
         contributions_dipoles = torch.stack(
             dipoles, dim=-1
         )  # [n_nodes,3,n_contributions]
@@ -1220,7 +1292,7 @@ class EnergyDipolesMACE(torch.nn.Module):
         correlation: int,
         gate: Optional[Callable],
         atomic_energies: Optional[np.ndarray],
-        apply_cutoff: bool = True,  # pylint: disable=unused-argument
+        apply_cutoff: Optional[bool] = None,
         use_reduced_cg: bool = True,  # pylint: disable=unused-argument
         use_so3: bool = False,  # pylint: disable=unused-argument
         distance_transform: str = "None",  # pylint: disable=unused-argument
@@ -1238,6 +1310,9 @@ class EnergyDipolesMACE(torch.nn.Module):
         self.register_buffer(
             "num_interactions", torch.tensor(num_interactions, dtype=torch.int64)
         )
+        self.apply_cutoff = _resolve_apply_cutoff(
+            apply_cutoff, interaction_cls_first, interaction_cls, num_interactions
+        )
         # Embedding
         node_attr_irreps = o3.Irreps([(num_elements, (0, 1))])
         node_feats_irreps = o3.Irreps([(hidden_irreps.count(o3.Irrep(0, 1)), (0, 1))])
@@ -1248,6 +1323,7 @@ class EnergyDipolesMACE(torch.nn.Module):
             r_max=r_max,
             num_bessel=num_bessel,
             num_polynomial_cutoff=num_polynomial_cutoff,
+            apply_cutoff=self.apply_cutoff,
         )
         edge_feats_irreps = o3.Irreps(f"{self.radial_embedding.out_dim}x0e")
 
@@ -1408,12 +1484,12 @@ class EnergyDipolesMACE(torch.nn.Module):
                 node_attrs=data["node_attrs"],
             )
             node_out = readout(node_feats).squeeze(-1)  # [n_nodes, ]
-            # node_energies = readout(node_feats).squeeze(-1)  # [n_nodes, ]
             node_energies = node_out[:, 0]
             energy = scatter_sum(
                 src=node_energies, index=data["batch"], dim=-1, dim_size=num_graphs
             )  # [n_graphs,]
             energies.append(energy)
+            node_energies_list.append(node_energies)
             node_dipoles = node_out[:, 1:]
             dipoles.append(node_dipoles)
 

@@ -11,6 +11,8 @@ files:
   (a real ``import`` where files did a real import, ``find_spec`` otherwise).
 * ``base_mace_params()`` — a fresh copy of the standard training params dict
   from ``test_run_train.py``.
+* ``destroy_process_group()`` — tear down a gloo process group without the
+  deadlock torch < 2.8 can hit there.
 
 Note: the shared ``fitting_configs`` / ``pretraining_configs`` fixtures live
 in ``tests/conftest.py``.
@@ -22,6 +24,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import torch
@@ -53,12 +56,8 @@ try:
 except (ImportError, ModuleNotFoundError):
     CUET_OPS_AVAILABLE = False
 
-try:
-    import openequivariance as oeq  # noqa: F401  # pylint: disable=unused-import
-
-    OEQ_AVAILABLE = True
-except ImportError:
-    OEQ_AVAILABLE = False
+from mace.modules.wrapper_ops import OEQ_AVAILABLE
+from mace.tools import utils
 
 try:
     import graph_longrange  # noqa: F401  # pylint: disable=unused-import
@@ -216,3 +215,38 @@ def run_mace_train(
         text=text,
         cwd=cwd,
     )
+
+
+def destroy_process_group() -> None:
+    """Destroy the default process group without deadlocking on torch < 2.8.
+
+    Before torch 2.8 the Python binding of ProcessGroup drops its reference
+    to the backend with the GIL held. The gloo backend's destructor joins its
+    worker threads, and a worker still freeing the tensors of the last
+    collective needs the GIL, so neither thread can continue. The bindings of
+    the backends themselves release the GIL when they drop their reference.
+    Holding one reference per backend across the teardown makes that the
+    last reference, so the worker threads are joined without the GIL.
+
+    run_train does not need this: once a DistributedDataParallel wrapper has
+    been built, the group stays alive until the process exits and its
+    destructor never runs.
+    """
+    group = torch.distributed.group.WORLD
+    backends = [
+        group._get_backend(device)  # pylint: disable=protected-access
+        for device in group._device_types  # pylint: disable=protected-access
+    ]
+    # Otherwise this frame keeps the group alive past the backends.
+    del group
+    torch.distributed.destroy_process_group()
+    del backends
+
+
+def init_gloo_ranks(rank: int, init_method: str) -> None:
+    """Join a 2-rank gloo group whose waits, run_on_root_rank's included, end after 20 s."""
+    timeout = timedelta(seconds=20)
+    torch.distributed.init_process_group(
+        "gloo", init_method=init_method, rank=rank, world_size=2, timeout=timeout
+    )
+    utils._ROOT_RANK_TIMEOUT = timeout  # pylint: disable=protected-access

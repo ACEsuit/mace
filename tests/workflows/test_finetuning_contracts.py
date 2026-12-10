@@ -379,10 +379,8 @@ def test_pseudolabel_replay_accepts_a_replay_set_with_no_labels_at_all(
 def run_selection(cwd, **flags):
     """Drive ``mace_finetuning_select``, from a scratch directory.
 
-    ``cwd`` is not optional and is not cosmetic: the selection CLI writes a
-    ``<pool>_descriptors.npy`` cache **next to wherever it was started**, not
-    next to its output, so a test run from the checkout leaves a stray array
-    in the repository root. Discovered by finding one there.
+    ``cwd`` is not optional: should the selection CLI again write its descriptor
+    caches into its working directory, they must not litter the checkout.
     """
     params = {"device": "cpu", "default_dtype": "float64"}
     params.update(flags)
@@ -653,3 +651,46 @@ def test_random_padding_tops_up_a_short_pool_and_disallowing_it_does_not(
         "the refusal did not name the shortfall:\n"
         + (refused.stdout + refused.stderr)[-2000:]
     )
+
+
+@pytest.mark.timeout(300)
+def test_foundation_elements_keep_requested_e0s_and_pad_from_the_foundation(
+    tmp_path, anchor_scaleshift
+):
+    """--foundation_model_elements keeps the requested E0s and pads the rest from the foundation."""
+    import torch  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    rng = np.random.default_rng(3)
+    frames = []
+    for _ in range(8):  # H and O only, so carbon is absent from the data
+        atoms = Atoms("OH2", positions=rng.uniform(0.0, 2.5, (3, 3)))
+        atoms.info["REF_energy"] = float(rng.normal())
+        atoms.arrays["REF_forces"] = rng.normal(size=(3, 3))
+        frames.append(atoms)
+    ase.io.write(tmp_path / "ho.xyz", frames)
+
+    params = finetuning_params(
+        tmp_path,
+        tmp_path / "ho.xyz",
+        tmp_path / "unused.xyz",
+        E0s="{1: -10.0, 8: -30.0}",
+        foundation_model=str(anchor_scaleshift),
+        foundation_model_elements=True,
+        multiheads_finetuning=False,
+        max_num_epochs=1,
+        energy_key="REF_energy",
+        forces_key="REF_forces",
+    )
+    for replay_only in ("pt_train_file", "force_mh_ft_lr"):
+        del params[replay_only]
+    run_mace_train(params)
+
+    foundation = torch.load(anchor_scaleshift, map_location="cpu", weights_only=False)
+    model = torch.load(tmp_path / "ft.model", map_location="cpu", weights_only=False)
+    foundation_e0s = foundation.atomic_energies_fn.atomic_energies.flatten().tolist()
+    assert model.atomic_numbers.tolist() == [1, 6, 8]
+    assert model.atomic_energies_fn.atomic_energies.flatten().tolist() == [
+        -10.0,
+        foundation_e0s[1],  # carbon, absent from the data
+        -30.0,
+    ]

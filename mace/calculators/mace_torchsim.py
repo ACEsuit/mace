@@ -8,8 +8,13 @@ from typing import Any, Callable, Dict, Optional, Union
 
 import torch
 
+from mace.data.padding_tools import (
+    ATOM_LEVEL_OUTPUTS,
+    GRAPH_LEVEL_OUTPUTS,
+    fake_atom_positions,
+)
 from mace.modules.extensions import PolarMACE
-from mace.tools import atomic_numbers_to_indices, utils
+from mace.tools import atomic_numbers_to_indices, torch_tools, utils
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +61,7 @@ class MaceTorchSimModel(ModelInterface):
         self,
         model: Union[str, Path, torch.nn.Module],
         device: Optional[torch.device] = None,
-        dtype: torch.dtype = torch.float64,
+        dtype: Optional[torch.dtype] = torch.float64,
         neighbor_list_fn: Optional[Callable] = None,
         compute_forces: bool = True,
         compute_stress: bool = True,
@@ -113,8 +118,9 @@ class MaceTorchSimModel(ModelInterface):
             raise TypeError("model must be a path or torch.nn.Module")
 
         self.model = self.model.eval().to(device=self._device)
-        if self._dtype is not None:
-            self.model = self.model.to(dtype=self._dtype)
+        if self._dtype is None:  # keep the model's own precision
+            self._dtype = next(self.model.parameters()).dtype
+        self.model = self.model.to(dtype=self._dtype)
 
         if enable_cueq and enable_oeq:
             from mace.cli.convert_e3nn_hybrid import run as run_hybrid
@@ -124,7 +130,11 @@ class MaceTorchSimModel(ModelInterface):
             from mace.cli.convert_e3nn_cueq import run as run_cueq
 
             try:
-                self.model = run_cueq(self.model, device=self._device.type)
+                self.model = run_cueq(
+                    self.model,
+                    device=self._device.type,
+                    conv_fusion=True,
+                )
             except (RuntimeError, ValueError):
                 from mace.cli.convert_e3nn_hybrid import run as run_hybrid
 
@@ -145,17 +155,18 @@ class MaceTorchSimModel(ModelInterface):
         available_heads = list(getattr(self.model, "heads", ["Default"]))
         self._head_index = self._resolve_head(head, available_heads)
 
-        if compile_mode is not None:
-            self._setup_compile(compile_mode)
-
-        for p in self.model.parameters():
-            p.requires_grad = False
-
+        # before compiling: torch.compile wraps the model, so isinstance fails after
         self._is_polar = isinstance(self.model, PolarMACE)
         if self._is_polar:
             self._density_dim = (
                 getattr(self.model, "atomic_multipoles_max_l", 0) + 1
             ) ** 2
+
+        if compile_mode is not None:
+            self._setup_compile(compile_mode)
+
+        for p in self.model.parameters():
+            p.requires_grad = False
 
         self.r_max = float(self.model.r_max)
         self.z_table = utils.AtomicNumberTable(
@@ -205,7 +216,14 @@ class MaceTorchSimModel(ModelInterface):
         # Side effect: ensure Dynamo is initialized before torch.compile.
         import torch._dynamo as dynamo  # pylint: disable=unused-import  # noqa: F401
 
-        from mace.tools.compile import configure_autograd_for_compile, simplify
+        from mace.tools.compile import (
+            compile_kwargs,
+            configure_autograd_for_compile,
+            disable_e3nn_codegen,
+            prepare,
+            simplify,
+        )
+        from mace.tools.scripts_utils import extract_model
 
         if self._enable_oeq:
             # oeq ops are opaque to AOTAutograd; autograd.grad must run in eager
@@ -217,11 +235,18 @@ class MaceTorchSimModel(ModelInterface):
         else:
             configure_autograd_for_compile(allow_autograd=True)
 
-        self.model = simplify(self.model)
+        # Rebuild e3nn models as MACECalculator does: loaded models carry e3nn's
+        # TorchScript submodules, which Dynamo mishandles (zero forces or errors)
+        if self._uses_accelerated:
+            with disable_e3nn_codegen():
+                self.model = simplify(self.model)
+        else:
+            self.model = prepare(extract_model)(
+                model=self.model, map_location=self._device
+            ).eval()
+
         self.model = torch.compile(
-            self.model,
-            mode=compile_mode,
-            fullgraph=False,
+            self.model, **compile_kwargs(self._device, compile_mode), fullgraph=False
         )
 
     def setup_from_system_idx(
@@ -307,7 +332,9 @@ class MaceTorchSimModel(ModelInterface):
 
     def _ensure_budgets(self, n_atoms: int, n_edges: int, n_systems: int) -> None:
         changed = False
-        if n_atoms > self._atom_budget:
+        # >= keeps a dummy atom (A - 1) and system (S - 1) that padding edges
+        # and atoms attach to, so they never land on a real atom or system
+        if n_atoms >= self._atom_budget:
             old = self._atom_budget
             self._atom_budget = _round_up(int(n_atoms * _PAD_HEADROOM), _PAD_MULTIPLE)
             if old:
@@ -319,7 +346,7 @@ class MaceTorchSimModel(ModelInterface):
             if old:
                 log.warning("Edge budget %d -> %d (recompile)", old, self._edge_budget)
             changed = True
-        if n_systems > self._system_budget:
+        if n_systems >= self._system_budget:
             old = self._system_budget
             self._system_budget = _round_up(
                 int(n_systems * _PAD_HEADROOM), _PAD_MULTIPLE
@@ -351,7 +378,10 @@ class MaceTorchSimModel(ModelInterface):
         dt = self._dtype
         cell_scale = self.r_max * 2.0
 
-        self._buf_positions = torch.zeros(A, 3, device=dev, dtype=dt)
+        # padding atoms take rows n_real_atoms: of these, cell_scale apart
+        self._buf_positions = fake_atom_positions(
+            A, cell_scale, like=torch.empty(0, device=dev, dtype=dt)
+        )
         self._buf_node_attrs = torch.zeros(A, self._n_elements, device=dev, dtype=dt)
         self._buf_node_attrs[:, 0] = 1.0
         self._buf_batch = torch.zeros(A, dtype=torch.long, device=dev)
@@ -379,9 +409,10 @@ class MaceTorchSimModel(ModelInterface):
         n_real_edges: int,
         n_real_systems: int,
     ) -> Dict[str, torch.Tensor]:
-        """Copy real data into fixed-size buffers; padding tail is pre-filled."""
+        """Copy real data into fixed-size buffers and reset the padding tail."""
         A = self._atom_budget
         S = self._system_budget
+        cell_scale = self.r_max * 2.0
 
         self._buf_node_attrs[:n_real_atoms] = data_dict["node_attrs"]
         self._buf_batch[:n_real_atoms] = data_dict["batch"]
@@ -390,7 +421,11 @@ class MaceTorchSimModel(ModelInterface):
         self._buf_edge_index[:, :n_real_edges] = data_dict["edge_index"]
         self._buf_edge_index[:, n_real_edges:] = A - 1
         self._buf_shifts[:n_real_edges] = data_dict["shifts"]
+        self._buf_shifts[n_real_edges:, 0] = cell_scale
+        self._buf_shifts[n_real_edges:, 1:] = 0.0
         self._buf_unit_shifts[:n_real_edges] = data_dict["unit_shifts"]
+        self._buf_unit_shifts[n_real_edges:, 0] = 1.0
+        self._buf_unit_shifts[n_real_edges:, 1:] = 0.0
 
         real_ptr = data_dict["ptr"]
         self._buf_ptr[: n_real_systems + 1] = real_ptr
@@ -401,9 +436,9 @@ class MaceTorchSimModel(ModelInterface):
         self._buf_head.fill_(self._head_index)
         self._buf_head[:n_real_systems] = data_dict["head"]
 
-        pad_count = A - n_real_atoms
-        pad_pos = torch.zeros(pad_count, 3, device=self._device, dtype=self._dtype)
-        padded_positions = torch.cat([data_dict["positions"], pad_pos])
+        padded_positions = torch.cat(
+            [data_dict["positions"], self._buf_positions[n_real_atoms:]]
+        )
 
         padded: Dict[str, torch.Tensor] = {
             "positions": padded_positions,
@@ -415,7 +450,9 @@ class MaceTorchSimModel(ModelInterface):
             "ptr": self._buf_ptr,
             "cell": self._buf_cell,
             "head": self._buf_head,
-            "pbc": data_dict["pbc"],
+            "pbc": torch.cat(
+                [data_dict["pbc"], data_dict["pbc"].new_zeros(S - n_real_systems, 3)]
+            ),
         }
 
         if "displacement" in data_dict:
@@ -438,7 +475,6 @@ class MaceTorchSimModel(ModelInterface):
             )
 
         if "rcell" in data_dict:
-            cell_scale = self.r_max * 2.0
             rcell_pad = (
                 (2 * torch.pi * torch.eye(3, device=dev, dtype=dt) / cell_scale)
                 .unsqueeze(0)
@@ -580,7 +616,7 @@ class MaceTorchSimModel(ModelInterface):
                 dtype=torch.long,
                 device=self._device,
             ),
-            "pbc": sim_state.pbc,
+            "pbc": sim_state.pbc.expand(self.n_systems, 3),
             "cell": sim_state.row_vector_cell,
             "positions": wrapped_positions,
             "edge_index": edge_index,
@@ -648,12 +684,15 @@ class MaceTorchSimModel(ModelInterface):
         if self._use_cudagraphs:
             torch.compiler.cudagraph_mark_step_begin()
 
-        out = self.model(
-            data_dict,
-            compute_force=self._compute_forces,
-            compute_stress=self._compute_stress,
-            training=training,
-        )
+        # Scoped like MACECalculator's forward: tensors the model creates
+        # mid-forward without a dtype would follow the process default
+        with torch_tools.default_dtype(self._dtype):
+            out = self.model(
+                data_dict,
+                compute_force=self._compute_forces,
+                compute_stress=self._compute_stress,
+                training=training,
+            )
 
         n_systems = self.n_systems
         results: Dict[str, torch.Tensor] = {}
@@ -684,33 +723,14 @@ class MaceTorchSimModel(ModelInterface):
             results["stress"] = s.clone() if self._use_cudagraphs else s
 
         if self._is_polar:
-            per_system_keys = {
-                "dipole",
-                "electrostatic_energy",
-                "electron_energy",
-                "interaction_energy",
-                "total_charge",
-                "fermi_level",
-                "external_field",
-                "polarizability",
-                "polarizability_sh",
-            }
-            per_atom_keys = {
-                "charges",
-                "density_coefficients",
-                "spin_density",
-                "spin_charge_density",
-                "spins",
-                "node_energy",
-            }
             for key, val in out.items():
                 if key in ("energy", "forces", "stress") or not isinstance(
                     val, torch.Tensor
                 ):
                     continue
-                if key in per_system_keys:
+                if key in GRAPH_LEVEL_OUTPUTS:
                     v = val[:n_systems].detach()
-                elif key in per_atom_keys:
+                elif key in ATOM_LEVEL_OUTPUTS:
                     v = val[:n_real_atoms].detach()
                 else:
                     v = val.detach()

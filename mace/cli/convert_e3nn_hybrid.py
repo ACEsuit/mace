@@ -6,7 +6,8 @@ import os
 
 import torch
 
-from mace.modules.wrapper_ops import CuEquivarianceConfig, OEQConfig
+from mace.modules.wrapper_ops import OEQ_AVAILABLE, CuEquivarianceConfig, OEQConfig
+from mace.tools import deprecation
 from mace.tools.scripts_utils import extract_config_mace_model
 from mace.tools.torch_tools import restores_default_dtype
 
@@ -16,13 +17,6 @@ try:
     CUEQ_AVAILABLE = True
 except (ImportError, ModuleNotFoundError):
     CUEQ_AVAILABLE = False
-
-try:
-    import openequivariance as _oeq  # noqa: F401
-
-    OEQ_AVAILABLE = True
-except ImportError:
-    OEQ_AVAILABLE = False
 
 
 @restores_default_dtype
@@ -38,7 +32,7 @@ def run(
         raise ImportError("openequivariance is required for hybrid conversion")
 
     if isinstance(input_model, str):
-        source_model = torch.load(input_model, map_location=device)
+        source_model = torch.load(input_model, map_location=device, weights_only=False)
     else:
         source_model = input_model
 
@@ -139,6 +133,7 @@ def _shapes_match_up_to_unsqueeze(a, b):
 
 
 def main():
+    deprecation.warn("ep.convert_e3nn_hybrid")
     parser = argparse.ArgumentParser()
     parser.add_argument("input_model", help="Path to input MACE model")
     parser.add_argument(

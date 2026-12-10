@@ -5,8 +5,15 @@ from typing import Dict, List, Tuple, Union
 
 import numpy as np
 import torch
-from e3nn import o3
 
+# isort: off
+# run as a file, this must import mace (which allowlists slice) before e3nn
+import mace  # noqa: F401  # pylint: disable=unused-import
+from e3nn import o3  # pylint: disable=wrong-import-order
+
+# isort: on
+
+from mace.tools import deprecation
 from mace.tools.cg import O3_e3nn
 from mace.tools.cg_cueq_tools import symmetric_contraction_proj
 from mace.tools.scripts_utils import extract_config_mace_model
@@ -234,7 +241,7 @@ def run(input_model, output_model="_e3nn.model", device="cpu", return_model=True
 
     # Load CuEq model
     if isinstance(input_model, str):
-        source_model = torch.load(input_model, map_location=device)
+        source_model = torch.load(input_model, map_location=device, weights_only=False)
     else:
         source_model = input_model
     default_dtype = next(source_model.parameters()).dtype
@@ -280,6 +287,7 @@ def run(input_model, output_model="_e3nn.model", device="cpu", return_model=True
 
 
 def main():
+    deprecation.warn("ep.mace_cueq_to_e3nn")
     parser = argparse.ArgumentParser()
     parser.add_argument("input_model", help="Path to input CuEq model")
     parser.add_argument(

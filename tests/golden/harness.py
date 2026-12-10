@@ -369,6 +369,11 @@ CHANNELS: Dict[str, Channel] = {
     "node_feats": _channel("node_feats", PER_ATOM_MATRIX, "arb"),
     # --- dipole / polarisability family -----------------------------------
     "dipole": _channel("dipole", GRAPH_VECTOR, "Debye"),
+    # The polar model's d(energy)/d(external_field), returned only by the
+    # "energy" polarizability route. A channel of its own rather than an alias
+    # of `dipole`: the model is not variational, so the two differ, and the
+    # same forward returns both.
+    "dipole_from_energy": _channel("dipole_from_energy", GRAPH_VECTOR, "e*Ang"),
     # The per-atom terms the graph dipole is the sum of.
     "atomic_dipoles": _channel("atomic_dipoles", PER_ATOM_VECTOR, "Debye"),
     "polarizability": _channel("polarizability", GRAPH_TENSOR, "Debye*Ang/V"),
@@ -1005,13 +1010,12 @@ INPUT_ARRAY_KEYS: Dict[str, tuple] = {
     "input_charges": ("REF_charges", "Qs"),
 }
 
-#: The same, for graph-level inputs read off ``atoms.info``. Two spellings
-#: are live for charge and spin -- the long one the data pipeline writes and
-#: the short one the calculators default to -- so both are accepted, and
-#: disagreement between them is an error rather than a coin toss.
+#: The same, for graph-level inputs read off ``atoms.info``. Training, the
+#: data pipeline and the calculators all read charge and spin from the short
+#: spelling; the package refuses a different value under the long one.
 INPUT_INFO_KEYS: Dict[str, tuple] = {
-    "total_charge": ("total_charge", "charge"),
-    "total_spin": ("total_spin", "spin"),
+    "total_charge": ("charge",),
+    "total_spin": ("spin",),
     "elec_temp": ("elec_temp",),
     "external_field": ("external_field",),
 }

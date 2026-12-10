@@ -19,6 +19,7 @@ from tqdm import tqdm
 
 from mace.calculators import MACECalculator, mace_mp
 from mace.calculators.foundations_models import mace_mp_names
+from mace.tools import deprecation
 
 try:
     import fpsample  # type: ignore
@@ -398,7 +399,7 @@ def _load_descriptors(
 
 def _maybe_save_descriptors(
     atoms: List[ase.Atoms],
-    output_path: str,
+    output_path: str | Path,
     delete: bool = True,
 ) -> None:
     """
@@ -529,9 +530,11 @@ def select_samples(
             f"filename '{settings.output}' does no have "
             "suffix compatible with extxyz format"
         )
-    output_path = Path(settings.configs_pt).name
-    _maybe_save_descriptors(filtered_pt_atoms, output_path, True)
-    _maybe_save_descriptors(subsampled_atoms, settings.output)
+    # Save the pool's descriptors as <output>_pool_descriptors.npy, keeping them for the selection's
+    output = Path(settings.output)
+    pool_path = output.parent / f"{output.stem}_pool{output.suffix}"
+    _maybe_save_descriptors(filtered_pt_atoms, pool_path, delete=False)
+    _maybe_save_descriptors(subsampled_atoms, output)
 
     _write_metadata(
         subsampled_atoms,
@@ -552,7 +555,6 @@ def select_samples(
     logging.info("Saving a combined XYZ file")
     atoms_fps_pt_ft = subsampled_atoms + atoms_list_ft
 
-    output = Path(settings.output)
     ase.io.write(
         output.parent / (output.stem + "_combined" + output.suffix),
         atoms_fps_pt_ft,
@@ -560,6 +562,7 @@ def select_samples(
 
 
 def main() -> None:
+    deprecation.warn("ep.mace_finetuning_select")
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)-8s %(message)s",

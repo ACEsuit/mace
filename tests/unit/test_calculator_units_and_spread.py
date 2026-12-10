@@ -77,7 +77,7 @@ def fixture_water():
     return atoms
 
 
-def _results(water, models, **kwargs):
+def _results(water, models, with_hessian=False, **kwargs):
     """Evaluate in a float64 scope, since the graph reads the default dtype."""
     previous = torch.get_default_dtype()
     torch.set_default_dtype(torch.float64)
@@ -87,7 +87,12 @@ def _results(water, models, **kwargs):
             models=models, device="cpu", default_dtype="float64", **kwargs
         )
         atoms.get_potential_energy()
-        return dict(atoms.calc.results)
+        results = dict(atoms.calc.results)
+        if with_hessian:
+            results["hessian"] = atoms.calc.get_hessian(atoms)
+            operator = atoms.calc.get_hessian_operator(atoms)
+            results["hessian_operator"] = operator @ np.eye(operator.shape[0])
+        return results
     finally:
         torch.set_default_dtype(previous)
 
@@ -97,25 +102,55 @@ def _results(water, models, **kwargs):
 # ---------------------------------------------------------------------------
 
 
-def test_the_energy_conversion_scales_the_energy_and_the_forces(water):
-    """`energy_units_to_eV` is linear in the energy and in the force, since a
-    force is an energy over a length and only the energy is being converted."""
-    plain = _results(water, [_tiny_model(1)])
-    scaled = _results(water, [_tiny_model(1)], energy_units_to_eV=ENERGY_FACTOR)
+def test_the_energy_conversion_scales_every_energy_derived_result(water):
+    """`energy_units_to_eV` is linear in every energy-derived result (energy,
+    forces, Hessian, atomic virials and stresses), since only the energy is
+    converted."""
+    plain = _results(
+        water, [_tiny_model(1)], compute_atomic_stresses=True, with_hessian=True
+    )
+    scaled = _results(
+        water,
+        [_tiny_model(1)],
+        compute_atomic_stresses=True,
+        with_hessian=True,
+        energy_units_to_eV=ENERGY_FACTOR,
+    )
 
-    assert scaled["energy"] == pytest.approx(plain["energy"] * ENERGY_FACTOR)
-    assert scaled["forces"] == pytest.approx(plain["forces"] * ENERGY_FACTOR)
+    for key in (
+        "energy",
+        "forces",
+        "hessian",
+        "hessian_operator",
+        "virials",
+        "stresses",
+    ):
+        assert scaled[key] == pytest.approx(plain[key] * ENERGY_FACTOR)
 
 
 def test_the_length_conversion_divides_the_forces_and_cubes_for_the_stress(water):
-    """A force is an energy per length and a stress an energy per volume, so the
-    length factor enters once and three times respectively -- and inversely."""
-    plain = _results(water, [_tiny_model(1)])
-    scaled = _results(water, [_tiny_model(1)], length_units_to_A=LENGTH_FACTOR)
+    """A force is an energy per length, a Hessian an energy per length squared
+    and a stress an energy per volume, so the length factor enters once, twice
+    and three times respectively -- and inversely. An atomic virial (r * F) is
+    an energy, so the length factor cancels."""
+    plain = _results(
+        water, [_tiny_model(1)], compute_atomic_stresses=True, with_hessian=True
+    )
+    scaled = _results(
+        water,
+        [_tiny_model(1)],
+        compute_atomic_stresses=True,
+        with_hessian=True,
+        length_units_to_A=LENGTH_FACTOR,
+    )
 
     assert scaled["energy"] == pytest.approx(plain["energy"])
+    assert scaled["virials"] == pytest.approx(plain["virials"])
     assert scaled["forces"] == pytest.approx(plain["forces"] / LENGTH_FACTOR)
-    assert scaled["stress"] == pytest.approx(plain["stress"] / LENGTH_FACTOR**3)
+    for key in ("hessian", "hessian_operator"):
+        assert scaled[key] == pytest.approx(plain[key] / LENGTH_FACTOR**2)
+    for key in ("stress", "stresses"):
+        assert scaled[key] == pytest.approx(plain[key] / LENGTH_FACTOR**3)
 
 
 def test_the_default_conversions_change_nothing(water):
@@ -413,3 +448,30 @@ def test_a_single_model_advertises_no_committee_keys(water):
     assert not [
         key for key in calc.implemented_properties if key.endswith(("_comm", "_var"))
     ]
+
+
+# ---------------------------------------------------------------------------
+# node-energy reference subtraction (energy units)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("factor", [0.5, 2.5])
+@pytest.mark.parametrize("n_models", [1, 2])
+def test_node_energy_reference_subtraction_scales_with_energy_units(
+    water, factor, n_models
+):
+    """The atomic reference E0 is stored in model units, so subtracting it from
+    the converted node energy must scale E0 by the same factor. Otherwise the
+    reference-subtracted node energy is not linear in the unit conversion, and
+    `energies - node_energy` no longer recovers the per-atom references."""
+    with torch.random.fork_rng(devices=[]):
+        models = [_tiny_model(seed) for seed in range(1, n_models + 1)]
+
+    plain = _results(water, models)
+    scaled = _results(water, models, energy_units_to_eV=factor)
+
+    assert scaled["node_energy"] == pytest.approx(plain["node_energy"] * factor)
+    assert scaled["energies"] - scaled["node_energy"] == pytest.approx(
+        factor * np.array([-1.0, -1.0, -5.0])
+    )
+    assert np.sum(scaled["energies"]) == pytest.approx(scaled["energy"])

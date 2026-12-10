@@ -45,6 +45,7 @@ def fixture_magnetic_configs():
 
     fit_configs[0].info["REF_energy"] = 0.0
     fit_configs[0].info["config_type"] = "IsolatedAtom"
+    fit_configs[0].info["temp"] = 300.0
     fit_configs[0].arrays["REF_magmom"] = np.array([[0.0, 0.0, 2.2]])
 
     np.random.seed(5)
@@ -55,6 +56,7 @@ def fixture_magnetic_configs():
         c.new_array("REF_forces", np.random.normal(0, 0.01, size=c.positions.shape))
         c.new_array("REF_magforces", np.random.normal(0, 0.01, size=c.positions.shape))
         c.new_array("REF_magmom", np.tile([[0.0, 0.0, 2.2]], (len(c), 1)))
+        c.info["temp"] = np.random.uniform(100.0, 1000.0)
         fit_configs.append(c)
 
     return fit_configs
@@ -97,10 +99,13 @@ _magnetic_mace_params = {
 # Training tests
 # ----------------------------------------------------------
 def test_run_train_magnetic_mace(tmp_path, magnetic_configs):
-    """Train a tiny magnetic MACE model on synthetic data and check energies."""
+    """Train a tiny magnetic MACE model with a temperature embedding and check its energies follow the temperature."""
     ase.io.write(tmp_path / "fit.xyz", magnetic_configs)
 
     mace_params = _magnetic_mace_params.copy()
+    mace_params["embedding_specs"] = str(
+        {"temp": {"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 8}}
+    )
     mace_params["checkpoints_dir"] = str(tmp_path)
     mace_params["model_dir"] = str(tmp_path)
     mace_params["train_file"] = tmp_path / "fit.xyz"
@@ -125,6 +130,15 @@ def test_run_train_magnetic_mace(tmp_path, magnetic_configs):
         Es.append(at.get_potential_energy())
 
     assert all(np.isfinite(Es)), "Non-finite energies in magnetic MACE output."
+
+    # the calculator reads the embedding feature from atoms.info by itself
+    dimer = magnetic_configs[1].copy()
+    dimer.calc = calc
+    temp_energies = []
+    for temp in (300.0, 900.0):
+        dimer.info["temp"] = temp
+        temp_energies.append(dimer.get_potential_energy())
+    assert temp_energies[0] != temp_energies[1]
 
 
 def test_run_eval_magnetic_mace(tmp_path, magnetic_configs):
@@ -433,37 +447,90 @@ def _make_magnetic_cluster_data(dtype=torch.float32):
     }
 
 
-def _build_small_magnetic_model(seed=42):
+def _build_small_magnetic_model(seed=42, atomic_numbers=(26,), **overrides):
     torch.manual_seed(seed)
+    num_elements = len(atomic_numbers)
+    params = dict(
+        r_max=3.5,
+        num_bessel=4,
+        num_polynomial_cutoff=4,
+        max_ell=2,
+        interaction_cls=interaction_classes[
+            "MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"
+        ],
+        interaction_cls_first=interaction_classes[
+            "MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"
+        ],
+        num_interactions=1,
+        num_elements=num_elements,
+        hidden_irreps=o3.Irreps("8x0e"),
+        MLP_irreps=o3.Irreps("4x0e"),
+        atomic_energies=np.zeros(num_elements),
+        avg_num_neighbors=1.0,
+        atomic_numbers=list(atomic_numbers),
+        correlation=[1],
+        gate=torch.nn.functional.silu,
+        atomic_inter_shift=0.0,
+        atomic_inter_scale=1.0,
+        m_max=[3.0] * num_elements,
+        num_mag_radial_basis=8,
+        num_mag_radial_basis_one_body=10,
+        max_m_ell=1,
+        use_magmom_one_body=False,
+    )
+    params.update(overrides)
     with default_dtype(torch.float32):
-        return MagneticScaleShiftMACE(
-            r_max=3.5,
-            num_bessel=4,
-            num_polynomial_cutoff=4,
-            max_ell=2,
-            interaction_cls=interaction_classes[
-                "MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"
-            ],
-            interaction_cls_first=interaction_classes[
-                "MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"
-            ],
-            num_interactions=1,
-            num_elements=1,
-            hidden_irreps=o3.Irreps("8x0e"),
-            MLP_irreps=o3.Irreps("4x0e"),
-            atomic_energies=np.zeros(1),
-            avg_num_neighbors=1.0,
-            atomic_numbers=[26],
-            correlation=[1],
-            gate=torch.nn.functional.silu,
-            atomic_inter_shift=0.0,
-            atomic_inter_scale=1.0,
-            m_max=[3.0],
-            num_mag_radial_basis=8,
-            num_mag_radial_basis_one_body=10,
-            max_m_ell=1,
-            use_magmom_one_body=False,
+        return MagneticScaleShiftMACE(**params)
+
+
+
+def test_load_foundations_elements_transfers_one_body_magmom_terms():
+    """The per-element one-body magmom terms follow their elements into the target."""
+    from mace.tools.finetuning_utils import (  # pylint: disable=import-outside-toplevel
+        load_foundations_elements,
+    )
+
+    foundation = _build_small_magnetic_model(
+        seed=1, atomic_numbers=(26, 27, 28), use_magmom_one_body=True
+    )
+    target = _build_small_magnetic_model(
+        seed=2, atomic_numbers=(26, 28), use_magmom_one_body=True
+    )
+    with torch.no_grad():  # one marker per element 26, 27, 28
+        foundation.onebody_magmombasis_coeffs.copy_(
+            torch.tensor([1.0, 2.0, 3.0]).view(3, 1, 1).expand(3, 10, 1)
         )
+        foundation.one_body_magmom_const_correction.copy_(
+            torch.tensor([[0.1], [0.2], [0.3]])
+        )
+
+    load_foundations_elements(target, foundation, utils.AtomicNumberTable([26, 28]))
+
+    assert target.onebody_magmombasis_coeffs[:, 0, 0].tolist() == [1.0, 3.0]
+    assert target.one_body_magmom_const_correction.flatten().tolist() == (
+        torch.tensor([0.1, 0.3]).tolist()
+    )
+
+@pytest.mark.parametrize("use_embedding_readout", [False, True])
+def test_magnetic_mace_applies_embeddings(use_embedding_readout):
+    """The energy follows an embedded feature, and the embedding readout, if any, contributes to it."""
+    model = _build_small_magnetic_model(
+        embedding_specs={
+            "temp": {"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4}
+        },
+        use_embedding_readout=use_embedding_readout,
+    ).eval()
+    energies = []
+    for temp in (1.0, 2.0):
+        data = _make_magnetic_cluster_data()
+        data["temp"] = torch.tensor([temp])
+        energies.append(model(data, compute_force=False)["energy"])
+    assert energies[0].item() != energies[1].item()
+    assert hasattr(model, "embedding_readout") == use_embedding_readout
+    if use_embedding_readout:
+        energies[1].sum().backward()
+        for param in model.embedding_readout.parameters():
+            assert param.grad is not None and param.grad.abs().sum() > 0
 
 
 def test_magnetic_mace_rotation_equivariance():
@@ -626,6 +693,17 @@ def test_magnetic_calculator_reports_missing_backend(
         )
 
 
+def test_magnetic_calculator_pins_buggy_cpu_compile(monkeypatch):
+    """MagneticMACECalculator compiles with the Inductor thread pin on affected torch versions."""
+    calls = []
+    monkeypatch.setattr(torch, "__version__", "2.13.0")
+    monkeypatch.setattr(torch, "compile", lambda model, **kw: calls.append(kw) or model)
+    MagneticMACECalculator(
+        models=[_tiny_magnetic_model()], device="cpu", compile_mode="default"
+    )
+    assert calls[0]["options"]["cpp.threads"] == 1
+
+
 def test_magnetic_calculator_converts_to_cueq_once(monkeypatch, tmp_path):
     """Loading from model_paths used to convert once on load and again later.
 
@@ -709,7 +787,7 @@ def test_eval_configs_unwraps_scf_wrapped_models(tmp_path, magnetic_configs):
 
     # reachable after a save/load round trip, which is where a __getattr__ that
     # touched self.magmom_mace instead of __dict__ would recurse
-    loaded = torch.load(model_path, map_location="cpu")
+    loaded = torch.load(model_path, map_location="cpu", weights_only=False)
     assert float(loaded.r_max) == float(loaded.magmom_mace.r_max)
 
     ase.io.write(tmp_path / "fit.xyz", magnetic_configs[1:3])
@@ -949,7 +1027,8 @@ def test_hessian_refused_for_scf_wrapped_models():
 
 
 def test_hessian_still_works_for_plain_magnetic_models():
-    """The refusal must be scoped to wrappers, not to magnetic models at large."""
+    """The refusal must be scoped to wrappers, not to magnetic models at large,
+    and the Hessian follows the calculator's unit conversions."""
     with default_dtype(torch.float32):
         model = _tiny_magnetic_model()
 
@@ -960,13 +1039,21 @@ def test_hessian_still_works_for_plain_magnetic_models():
         pbc=True,
     )
     atoms.arrays["REF_magmom"] = np.tile([[0.0, 0.0, 2.2]], (2, 1))
-    calc = MagneticMACECalculator(
-        models=[model], device="cpu", default_dtype="float32", magmom_key="REF_magmom"
+    hessian, scaled = (
+        MagneticMACECalculator(
+            models=[model],
+            device="cpu",
+            default_dtype="float32",
+            magmom_key="REF_magmom",
+            energy_units_to_eV=energy_factor,
+            length_units_to_A=length_factor,
+        ).get_hessian(atoms=atoms)
+        for energy_factor, length_factor in ((1.0, 1.0), (2.5, 1.25))
     )
-
-    hessian = calc.get_hessian(atoms=atoms)
     assert hessian.shape == (3 * len(atoms), len(atoms), 3)
     assert np.isfinite(hessian).all()
+    # a Hessian is an energy per length squared
+    np.testing.assert_allclose(scaled, hessian * 2.5 / 1.25**2, rtol=1e-6)
 
 
 def _fe_dimer():

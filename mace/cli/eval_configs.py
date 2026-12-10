@@ -12,14 +12,20 @@ import ase.data
 import ase.io
 import numpy as np
 import torch
-from e3nn import o3
+
+# isort: off
+# run as a file, this must import mace (which allowlists slice) before e3nn
+import mace  # noqa: F401  # pylint: disable=unused-import
+from e3nn import o3  # pylint: disable=wrong-import-order
+
+# isort: on
 
 from mace import data
 from mace.calculators.mace import get_model_dtype
 from mace.cli.convert_e3nn_cueq import run as run_e3nn_to_cueq
-from mace.data import KeySpecification, update_keyspec_from_kwargs
 from mace.modules.utils import extract_invariant
-from mace.tools import torch_geometric, torch_tools, utils
+from mace.tools import deprecation, torch_geometric, torch_tools, utils
+from mace.tools.arg_parser import str2bool
 from mace.tools.default_keys import DefaultKeys
 
 
@@ -90,7 +96,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--descriptor_invariants_only",
         help="save invariant (l=0) descriptors only",
-        type=bool,
+        type=str2bool,
         default=True,
     )
     parser.add_argument(
@@ -120,12 +126,38 @@ def parse_args() -> argparse.Namespace:
         default=DefaultKeys.MAGMOM.value,
     )
     parser.add_argument(
+        "--elec_temp_key",
+        help="atoms.info key of the electronic temperature",
+        type=str,
+        default=DefaultKeys.ELEC_TEMP.value,
+    )
+    parser.add_argument(
+        "--total_spin_key",
+        help="atoms.info key of the total spin multiplicity",
+        type=str,
+        default=DefaultKeys.TOTAL_SPIN.value,
+    )
+    parser.add_argument(
+        "--total_charge_key",
+        help="atoms.info key of the total charge",
+        type=str,
+        default=DefaultKeys.TOTAL_CHARGE.value,
+    )
+    parser.add_argument(
+        "--external_field_key",
+        help="atoms.info key of the external electric field",
+        type=str,
+        default=DefaultKeys.EXTERNAL_FIELD.value,
+    )
+    parser.add_argument(
         "--return_magforces",
         help="compute magnetic forces (dE/dm) from a magnetic MACE model and write them to atoms.arrays",
         action="store_true",
         default=False,
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    deprecation.warn_args("cli.eval_configs", parser)
+    return args
 
 
 def get_model_output(
@@ -159,7 +191,7 @@ def run(args: argparse.Namespace) -> None:
     device = torch_tools.init_device(args.device)
 
     # Load model
-    model = torch.load(f=args.model, map_location=args.device)
+    model = torch.load(f=args.model, map_location=args.device, weights_only=False)
 
     # Reconcile the requested dtype with the checkpoint's, as the ase
     # calculator already does. Without this, `--default_dtype float32` against a
@@ -208,7 +240,7 @@ def run(args: argparse.Namespace) -> None:
         head_name = args.head
     else:
         head_name = "Default"
-    key_specification = update_keyspec_from_kwargs(KeySpecification(), vars(args))
+    key_specification = data.model_key_specification(model, vars(args))
     configs = [
         data.config_from_atoms(
             atoms, key_specification=key_specification, head_name=head_name
@@ -259,13 +291,14 @@ def run(args: argparse.Namespace) -> None:
             args.compute_bec,
             compute_magforces=args.return_magforces,
         )
+        split_indices = torch_tools.to_numpy(batch.ptr[1:])
         energies_list.append(torch_tools.to_numpy(output["energy"]))
         if args.compute_stress:
             stresses_list.append(torch_tools.to_numpy(output["stress"]))
         if args.compute_bec:
             becs = np.split(
                 torch_tools.to_numpy(output["BEC"]),
-                indices_or_sections=batch.ptr[1:],
+                indices_or_sections=split_indices,
                 axis=0,
             )
             bec_list.append(becs[:-1])  # drop last as its empty
@@ -273,7 +306,7 @@ def run(args: argparse.Namespace) -> None:
         if "latent_charges" in output and output["latent_charges"] is not None:
             qs = np.split(
                 torch_tools.to_numpy(output["latent_charges"]),
-                indices_or_sections=batch.ptr[1:],
+                indices_or_sections=split_indices,
                 axis=0,
             )
             qs_list.append(qs[:-1])  # drop last as its empty
@@ -281,7 +314,7 @@ def run(args: argparse.Namespace) -> None:
         if "latent_dipoles" in output and output["latent_dipoles"] is not None:
             us = np.split(
                 torch_tools.to_numpy(output["latent_dipoles"]),
-                indices_or_sections=batch.ptr[1:],
+                indices_or_sections=split_indices,
                 axis=0,
             )
             us_list.append(us[:-1])
@@ -289,7 +322,7 @@ def run(args: argparse.Namespace) -> None:
         if "latent_kappas" in output and output["latent_kappas"] is not None:
             kappas = np.split(
                 torch_tools.to_numpy(output["latent_kappas"]),
-                indices_or_sections=batch.ptr[1:],
+                indices_or_sections=split_indices,
                 axis=0,
             )
             kappas_list.append(kappas[:-1])
@@ -297,7 +330,7 @@ def run(args: argparse.Namespace) -> None:
         if "latent_alphas" in output and output["latent_alphas"] is not None:
             alphas = np.split(
                 torch_tools.to_numpy(output["latent_alphas"]),
-                indices_or_sections=batch.ptr[1:],
+                indices_or_sections=split_indices,
                 axis=0,
             )
             alphas_list.append(alphas[:-1])
@@ -305,7 +338,7 @@ def run(args: argparse.Namespace) -> None:
         if "latent_quads" in output and output["latent_quads"] is not None:
             quads = np.split(
                 torch_tools.to_numpy(output["latent_quads"]),
-                indices_or_sections=batch.ptr[1:],
+                indices_or_sections=split_indices,
                 axis=0,
             )
             quads_list.append(quads[:-1])
@@ -342,7 +375,7 @@ def run(args: argparse.Namespace) -> None:
 
             descriptors = np.split(
                 descriptors,
-                indices_or_sections=batch.ptr[1:],
+                indices_or_sections=split_indices,
                 axis=0,
             )
             descriptors_list.extend(descriptors[:-1])  # drop last as its empty
@@ -356,7 +389,7 @@ def run(args: argparse.Namespace) -> None:
             node_energies_list.extend(
                 np.split(
                     torch_tools.to_numpy(output["node_energy"]),
-                    indices_or_sections=batch.ptr[1:],
+                    indices_or_sections=split_indices,
                     axis=0,
                 )[
                     :-1
@@ -365,7 +398,7 @@ def run(args: argparse.Namespace) -> None:
 
         forces = np.split(
             torch_tools.to_numpy(output["forces"]),
-            indices_or_sections=batch.ptr[1:],
+            indices_or_sections=split_indices,
             axis=0,
         )
         forces_collection.append(forces[:-1])  # drop last as its empty
@@ -373,7 +406,7 @@ def run(args: argparse.Namespace) -> None:
         if args.return_magforces and output.get("magforces") is not None:
             magforces = np.split(
                 torch_tools.to_numpy(output["magforces"]),
-                indices_or_sections=batch.ptr[1:],
+                indices_or_sections=split_indices,
                 axis=0,
             )
             magforces_collection.append(magforces[:-1])
@@ -410,7 +443,7 @@ def run(args: argparse.Namespace) -> None:
         assert len(atoms_list) == contributions.shape[0]
 
     if args.return_descriptors:
-        # no concatentation  - elements of descriptors_list have non-uniform shapes
+        # no concatenation  - elements of descriptors_list have non-uniform shapes
         assert len(atoms_list) == len(descriptors_list)
 
     if args.return_node_energies:
