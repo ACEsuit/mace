@@ -94,6 +94,18 @@ def test_the_two_models_disagree_on_the_energy(batch):
     assert not torch.allclose(every, last)
 
 
+def test_single_interaction_with_last_readout_only_has_one_readout(batch):
+    """With a single layer, the first layer is also the last layer."""
+    model = build(num_interactions=1, use_last_readout_only=True)
+
+    assert len(model.readouts) == 1
+    out = model(batch.to_dict(), training=False, compute_force=True)
+    assert out["energy"].shape == (1,)
+    assert torch.isfinite(out["energy"]).all()
+    assert out["forces"].shape == (3, 3)
+    assert torch.isfinite(out["forces"]).all()
+
+
 # ---------------------------------------------------------------------------
 # --use_embedding_readout
 # ---------------------------------------------------------------------------
