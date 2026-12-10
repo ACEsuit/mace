@@ -944,14 +944,9 @@ def test_non_linear_first_interaction_block_runs_and_is_equivariant():
     )
 
 
-def test_non_linear_first_interaction_block_cannot_be_torchscripted():
-    """Characterization of a real limitation, not a wish: TorchScript cannot
-    resolve the `-> o3.Irreps` annotation on `GatedEquivariantBlock.irreps_in`
-    (`mace/modules/gate.py:205`), so a model with this block compiles nowhere
-    -- which rules out the LAMMPS export path, whose whole artifact is a
-    scripted module. Every other interaction block scripts fine, so this is
-    the block's property and not the model's.
-    """
+def test_non_linear_first_interaction_block_scripts_like_eager():
+    """The gated block scripts (#1713), so such models export to LAMMPS, and
+    the scripted model gives the eager energy bit for bit."""
     model = modules.ScaleShiftMACE(
         **_energy_model_config(
             interaction_cls_first=modules.interaction_classes[
@@ -959,11 +954,20 @@ def test_non_linear_first_interaction_block_cannot_be_torchscripted():
             ]
         )
     )
-    with pytest.raises(RuntimeError, match="o3.Irreps"):
-        jit.compile(model)
+    compiled = jit.compile(model)
+    atomic_data = data.AtomicData.from_config(config, z_table=table, cutoff=3.0)
+    batch = next(
+        iter(torch_geometric.dataloader.DataLoader(dataset=[atomic_data], batch_size=1))
+    )
 
-    # the same model with the default first block scripts without complaint
-    assert jit.compile(modules.ScaleShiftMACE(**_energy_model_config())) is not None
+    expected = model(batch.to_dict())
+    actual = compiled(batch.to_dict())
+    torch.testing.assert_close(actual["energy"], expected["energy"], rtol=0, atol=0)
+    # TorchScript's backward orders its sums differently: forces differ by a few
+    # float64 eps (1e-17 absolute) with or without the gate, so allow ~1000 eps.
+    torch.testing.assert_close(
+        actual["forces"], expected["forces"], rtol=2e-13, atol=1e-15
+    )
 
 
 # ===========================================================================
