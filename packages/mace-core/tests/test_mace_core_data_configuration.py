@@ -26,11 +26,10 @@ from mace_core.data import (
     DefaultKeys,
     EmbeddingFeatureSpec,
     KeySpecification,
-    configuration_from_atoms,
     group_by_config_type,
     random_train_valid_split,
-    read_configurations,
 )
+from mace_core.data.xyz import configuration_from_atoms, read_configurations
 
 #: The default file keys, where each is stored and the shape of one value (of
 #: one atom's entry, for a per-atom property), written out rather than read

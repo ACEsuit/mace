@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from mace_core.data.configuration import RESERVED_PROPERTY_NAMES
-from mace_core.elements.default_keys import STORAGES, DefaultKeys, Storage
+from mace_core.data.default_keys import STORAGES, DefaultKeys, Storage
 
 __all__ = [
     "ATOM_CONVENTION_NAMES",

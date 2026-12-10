@@ -10,9 +10,24 @@ harmonics and the radial embedding inside its kernel.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from torch import Tensor, nn
 
-__all__ = ["EdgeInputs"]
+__all__ = ["EdgeInputs", "edge_vectors"]
+
+
+def edge_vectors(
+    graph: Mapping[str, Tensor], sender: Tensor, receiver: Tensor
+) -> Tensor:
+    """``[n_edges, 3]`` in Angstrom, each edge's receiver minus its sender plus
+    its periodic ``shifts``.
+
+    The one place an edge vector is formed from the positions, so a
+    derivative with respect to the positions reaches every term built on it.
+    """
+    positions = graph["positions"]
+    return positions[receiver] - positions[sender] + graph["shifts"]
 
 
 class EdgeInputs:

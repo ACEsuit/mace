@@ -30,7 +30,7 @@ from mace_core.kernels.precision import Precision
 from mace_core.kernels.specs import RadialBasisSpec
 from torch import Tensor
 
-from mace_torch.backends.reference import TORCH_DTYPES
+from mace_torch.kernels.dtypes import TORCH_DTYPES
 from mace_torch.kernels.initialization import standard_normal_like
 from mace_torch.nn.radial import (
     AgnesiTransform,
@@ -43,6 +43,7 @@ __all__ = [
     "ElementEncoding",
     "RadialEmbeddingBlock",
     "build_distance_transform",
+    "element_table",
     "radial_basis_spec",
 ]
 
@@ -100,10 +101,7 @@ class ElementEmbedding(torch.nn.Module):
         precision: Precision = "float64",
     ) -> None:
         super().__init__()
-        try:
-            table = _element_table(atomic_numbers)
-        except ValueError as error:
-            raise ValueError(f"atomic_numbers: {error}") from None
+        table = element_table(atomic_numbers)
         self.num_elements = len(table)
         self.normalization = 1.0 / math.sqrt(self.num_elements)
         self.register_buffer("atomic_numbers", torch.tensor(table, dtype=torch.int64))
@@ -152,6 +150,19 @@ class ElementEmbedding(torch.nn.Module):
             f"atomic_numbers={self.atomic_numbers.tolist()}, "
             f"num_channels={self.weight.shape[1]}"
         )
+
+
+def element_table(atomic_numbers: Iterable[SupportsIndex]) -> tuple[int, ...]:
+    """The elements ``atomic_numbers`` names, ascending and each once.
+
+    Raises:
+        ValueError: Naming ``atomic_numbers``, for the reasons
+            :func:`_element_table` gives.
+    """
+    try:
+        return _element_table(atomic_numbers)
+    except ValueError as error:
+        raise ValueError(f"atomic_numbers: {error}") from None
 
 
 def _element_table(atomic_numbers: Iterable[SupportsIndex]) -> tuple[int, ...]:

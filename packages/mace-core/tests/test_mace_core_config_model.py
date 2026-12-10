@@ -19,6 +19,7 @@ from mace_core.config import (
     NoDistanceTransformConfig,
     PolynomialCutoffConfig,
     RadialBasisConfig,
+    ScaleShiftConfig,
     SoftTransformConfig,
 )
 from pydantic import ValidationError
@@ -213,3 +214,43 @@ def test_edge_irreps_are_accepted_where_a_nonlinear_layer_reads_them():
         interaction_first="nonlinear",
         use_edge_irreps_first=True,
     )
+
+
+# ---------------------------------------------------------------------------
+# Scale and shift
+# ---------------------------------------------------------------------------
+
+
+def test_a_dipole_scale_with_an_energy_shift_is_refused():
+    with pytest.raises(ValidationError, match="cannot shift"):
+        ScaleShiftConfig(scale="rms_dipoles", shift="mean")
+
+
+def test_scale_shift_is_one_entry_per_named_head():
+    config = ModelConfig.model_validate(
+        {
+            "scale_shift": {
+                "pbe": {"scale": "std", "shift": "mean"},
+                "mp2": {"scale": "none"},
+            }
+        }
+    )
+    assert config.scale_shift == {
+        "pbe": ScaleShiftConfig(scale="std", shift="mean"),
+        "mp2": ScaleShiftConfig(scale="none", shift="none"),
+    }
+    assert ModelConfig.model_validate(config.model_dump(mode="json")) == config
+
+
+@pytest.mark.parametrize(
+    ("scale_shift", "message"),
+    [
+        ({}, "at least 1 item"),
+        ({" ": {"scale": "std"}}, "empty or only whitespace"),
+        ({"pbe": {"scale": "rms"}}, "rms"),
+        ({"pbe": {"shift": "median"}}, "median"),
+    ],
+)
+def test_scale_shift_refuses_what_names_no_head_or_no_method(scale_shift, message):
+    with pytest.raises(ValidationError, match=message):
+        ModelConfig.model_validate({"scale_shift": scale_shift})
