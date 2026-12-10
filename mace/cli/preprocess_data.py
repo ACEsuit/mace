@@ -122,10 +122,28 @@ def multi_valid_hdf5(process, args, split_valid, drop_last):
         save_configurations_as_HDF5(split_valid[process], process, f)
 
 
+def test_set_dir(args, name: str) -> str:
+    """One folder per test set, holding its shards, as run_train's --test_dir reads it.
+
+    Set names are `<config_type>_<head>`; the head is empty here, so drop its separator.
+    """
+    return f"{args.h5_prefix}test/{name.removesuffix('_')}"
+
+
+def expand_glob(pattern: str | None) -> List[str] | None:
+    """The files a --*_file value names, which may be a quoted glob such as "data/*.xyz"."""
+    if pattern is None:
+        return None
+    if os.path.isfile(pattern):  # a literal name, even one containing [ or *
+        return [pattern]
+    paths = sorted(glob(pattern))  # sorted, so the shuffle and split are reproducible
+    if not paths:
+        raise FileNotFoundError(f"No files match {pattern}")
+    return paths
+
+
 def multi_test_hdf5(process, name, args, split_test, drop_last):
-    with h5py.File(
-        args.h5_prefix + "test/" + name + "/" + "test_" + str(process) + ".h5", "w"
-    ) as f:
+    with h5py.File(f"{test_set_dir(args, name)}/test_{process}.h5", "w") as f:
         f.attrs["drop_last"] = drop_last
         save_configurations_as_HDF5(split_test[process], process, f)
 
@@ -178,11 +196,11 @@ def run(args: argparse.Namespace):
     # Data preparation
     collections, atomic_energies_dict = get_dataset_from_xyz(
         work_dir=args.work_dir,
-        train_path=args.train_file,
-        valid_path=args.valid_file,
+        train_path=expand_glob(args.train_file),
+        valid_path=expand_glob(args.valid_file),
         valid_fraction=args.valid_fraction,
         config_type_weights=config_type_weights,
-        test_path=args.test_file,
+        test_path=expand_glob(args.test_file),
         seed=args.seed,
         key_specification=args.key_specification,
         head_name="",
@@ -282,8 +300,7 @@ def run(args: argparse.Namespace):
     if args.test_file is not None:
         logging.info("Preparing test sets")
         for name, subset in collections.tests:
-            if not os.path.exists(args.h5_prefix + "test/" + name):
-                os.makedirs(args.h5_prefix + "test/" + name)
+            os.makedirs(test_set_dir(args, name), exist_ok=True)
             drop_last = False
             if len(subset) % 2 == 1:
                 drop_last = True
