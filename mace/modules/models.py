@@ -237,7 +237,19 @@ class MACE(torch.nn.Module):
         self.products = torch.nn.ModuleList([prod])
 
         self.readouts = torch.nn.ModuleList()
-        if not use_last_readout_only:
+        if num_interactions == 1 and use_last_readout_only:
+            self.readouts.append(
+                readout_cls(
+                    hidden_irreps_out,
+                    (len(heads) * MLP_irreps).simplify(),
+                    gate,
+                    o3.Irreps(f"{len(heads)}x0e"),
+                    len(heads),
+                    cueq_config,
+                    oeq_config,
+                )
+            )
+        elif not use_last_readout_only:
             self.readouts.append(
                 LinearReadoutBlock(
                     hidden_irreps_out,
