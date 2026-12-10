@@ -18,6 +18,7 @@ from torch import nn
 
 HEADS = ("pbe", "mp2")
 ATOMIC_NUMBERS = (1, 8)
+ELEMENT_TABLE = torch.tensor(ATOMIC_NUMBERS)
 #: Neither is a float32 number, so a table held at float32 would show it.
 E0S = {"pbe": {1: -13.6, 8: -2041.3}, "mp2": {1: -13.2, 8: -2040.1}}
 RESOLVED = ResolvedE0s(values=E0S, provenance={"pbe": "average", "mp2": "table"})
@@ -44,7 +45,7 @@ def _head(
     node_energy_dtype="float64",
     dtypes=None,
     pair_repulsion=None,
-    atomic_numbers=ATOMIC_NUMBERS,
+    atomic_numbers=ELEMENT_TABLE,
 ):
     return EnergyObservable(
         SiteEnergies(),
@@ -107,9 +108,9 @@ def test_each_structure_reads_its_heads_row(dtype):
     assert_close(terms["node_energies"], expected, "node energies")
 
 
-def test_the_table_columns_are_the_element_embeddings(dtype):
-    """The head takes the embedding's own table, buffer included, and its
-    columns are the embedding's."""
+def test_the_table_columns_are_the_element_embeddings():
+    """The observable takes the embedding's own table, buffer included, and
+    its columns are the embedding's."""
     embedding = ElementEmbedding((8, 1, 8), 4)
     head = _head(torch.get_default_dtype(), atomic_numbers=embedding.atomic_numbers)
     columns = embedding.atomic_numbers.tolist()
@@ -117,17 +118,13 @@ def test_the_table_columns_are_the_element_embeddings(dtype):
 
 
 @pytest.mark.parametrize(
-    ("atomic_numbers", "message"),
-    [
-        ((8, 1), "is not ascending with each element once"),
-        ((1, 1, 8), "is not ascending with each element once"),
-        ((0, 1), r"^atomic_numbers: .*holds \[0\]"),
-    ],
+    "atomic_numbers",
+    [torch.tensor([8, 1]), torch.tensor([1, 1, 8]), torch.tensor([1.0, 8.0])],
+    ids=["out of order", "a repeat", "not int64"],
 )
-def test_a_table_that_is_not_an_element_embeddings_is_refused(atomic_numbers, message):
-    """A table in another order would put each E0 in another element's
-    column, so it is refused rather than sorted."""
-    with pytest.raises(ValueError, match=message):
+def test_a_table_that_is_not_the_embeddings_fails_the_assertion(atomic_numbers):
+    """Any other order would put each E0 in another element's column."""
+    with pytest.raises(AssertionError, match="is not the element embedding's"):
         _head(torch.get_default_dtype(), atomic_numbers=atomic_numbers)
 
 
@@ -275,7 +272,7 @@ def test_the_saved_state_is_the_table_and_the_scale_and_shift(dtype):
             provenance=dict.fromkeys(HEADS, "table"),
         ),
         ResolvedScaleShift(heads=HEADS, scale=(1.0, 1.0), shift=(0.0, 0.0)),
-        ATOMIC_NUMBERS,
+        ELEMENT_TABLE,
         zbl_in_scale_shift=True,
         dtypes=model_dtypes(precision(), "float64", "cpu"),
     )
@@ -301,7 +298,7 @@ def test_a_head_without_energies_is_an_error_at_build(dtype):
             SiteEnergies(),
             RESOLVED,
             ResolvedScaleShift(heads=("pbe", "ccsd"), scale=SCALE, shift=SHIFT),
-            ATOMIC_NUMBERS,
+            ELEMENT_TABLE,
             zbl_in_scale_shift=True,
             dtypes=model_dtypes(precision(), "float64", "cpu"),
         )

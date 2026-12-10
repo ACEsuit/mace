@@ -100,7 +100,7 @@ def energy_observable_from(
         readout,
         resolved_e0s(legacy, heads),
         ResolvedScaleShift(heads=heads, scale=scale, shift=shift),
-        sorted(int(z) for z in legacy.atomic_numbers),
+        torch.tensor(sorted(int(z) for z in legacy.atomic_numbers)),
         zbl_in_scale_shift=scale_shift,
         dtypes=model_dtypes(precision, "float64" if scale_shift else precision, "cpu"),
         pair_repulsion=pair_repulsion,

@@ -22,8 +22,7 @@ model is built for, and keeps one rule of its own:
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from typing import SupportsIndex
+from collections.abc import Mapping
 
 import torch
 from mace_core.data import ResolvedE0s, ResolvedScaleShift
@@ -34,7 +33,6 @@ from mace_torch.kernels import segment_sum
 from mace_torch.kernels.dtypes import ModelDtypes
 from mace_torch.nn.backbone import NodeFeatures
 from mace_torch.nn.edges import edge_vectors
-from mace_torch.nn.embedding import element_table
 from mace_torch.nn.radial import ZBLBasis
 
 __all__ = ["EnergyObservable"]
@@ -51,9 +49,10 @@ class EnergyObservable(nn.Module):
         e0s: The isolated-atom energies of every head.
         scale_shift: Every head's scale and shift. Its head order is the order
             a graph's ``head`` index counts, and the rows of the E0 table.
-        atomic_numbers: The element embedding's table, ascending with each
-            element once. Its order is the order of the E0 table's columns,
-            which an atom's element index reads.
+        atomic_numbers: The element embedding's table,
+            :attr:`ElementEmbedding.atomic_numbers`: ``[n_elements]``, int64,
+            ascending with each element once. The E0 table's columns are
+            these elements in this order, which an atom's element index reads.
         zbl_in_scale_shift: Whether the pair repulsion is multiplied by the
             head's scale before it is added. The repulsion is already in eV,
             so ``False``, unscaled, is the physical choice. ``True``
@@ -73,8 +72,6 @@ class EnergyObservable(nn.Module):
             whatever dtype it was built in.
 
     Raises:
-        ValueError: If ``atomic_numbers`` is not an element table as the
-            element embedding holds it.
         KeyError: If a head or an element has no isolated-atom energy.
     """
 
@@ -87,23 +84,20 @@ class EnergyObservable(nn.Module):
         readout: nn.Module,
         e0s: ResolvedE0s,
         scale_shift: ResolvedScaleShift,
-        atomic_numbers: Sequence[SupportsIndex] | Tensor,
+        atomic_numbers: Tensor,
         *,
         zbl_in_scale_shift: bool,
         dtypes: ModelDtypes,
         pair_repulsion: ZBLBasis | None = None,
     ) -> None:
         super().__init__()
-        if isinstance(atomic_numbers, Tensor):
-            atomic_numbers = atomic_numbers.tolist()
-        columns = element_table(atomic_numbers)
-        if list(columns) != [int(z) for z in atomic_numbers]:
-            raise ValueError(
-                f"atomic_numbers {list(atomic_numbers)} is not ascending with "
-                f"each element once; pass the element embedding's table, "
-                f"ElementEmbedding.atomic_numbers, whose order the E0 table's "
-                f"columns follow."
-            )
+        columns = atomic_numbers.tolist()
+        assert atomic_numbers.dtype == torch.int64 and columns == sorted(
+            set(columns)
+        ), (
+            f"atomic_numbers {atomic_numbers} is not the element embedding's "
+            f"table, which is int64 and ascending with each element once"
+        )
         self.readout = readout
         self.pair_repulsion = (
             None if pair_repulsion is None else pair_repulsion.to(dtypes.compute)
