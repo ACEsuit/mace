@@ -69,6 +69,42 @@ def _resolve_apply_cutoff(
     return not any(issubclass(cls, deferred_cutoff_blocks) for cls in built)
 
 
+def _initial_readouts(
+    num_interactions: int,
+    use_last_readout_only: bool,
+    readout_cls: Type[NonLinearReadoutBlock],
+    hidden_irreps_out: o3.Irreps,
+    MLP_irreps: o3.Irreps,
+    gate: Optional[Callable],
+    heads: List[str],
+    cueq_config: Optional[Dict[str, Any]],
+    oeq_config: Optional[Dict[str, Any]],
+) -> torch.nn.ModuleList:
+    readouts = torch.nn.ModuleList()
+    if num_interactions == 1 and use_last_readout_only:
+        readouts.append(
+            readout_cls(
+                hidden_irreps_out,
+                (len(heads) * MLP_irreps).simplify(),
+                gate,
+                o3.Irreps(f"{len(heads)}x0e"),
+                len(heads),
+                cueq_config,
+                oeq_config,
+            )
+        )
+    elif not use_last_readout_only:
+        readouts.append(
+            LinearReadoutBlock(
+                hidden_irreps_out,
+                o3.Irreps(f"{len(heads)}x0e"),
+                cueq_config,
+                oeq_config,
+            )
+        )
+    return readouts
+
+
 @compile_mode("script")
 class MACE(torch.nn.Module):
     def __init__(
@@ -236,16 +272,17 @@ class MACE(torch.nn.Module):
         )
         self.products = torch.nn.ModuleList([prod])
 
-        self.readouts = torch.nn.ModuleList()
-        if not use_last_readout_only:
-            self.readouts.append(
-                LinearReadoutBlock(
-                    hidden_irreps_out,
-                    o3.Irreps(f"{len(heads)}x0e"),
-                    cueq_config,
-                    oeq_config,
-                )
-            )
+        self.readouts = _initial_readouts(
+            num_interactions,
+            use_last_readout_only,
+            readout_cls,
+            hidden_irreps_out,
+            MLP_irreps,
+            gate,
+            heads,
+            cueq_config,
+            oeq_config,
+        )
 
         for i in range(num_interactions - 1):
             if i == num_interactions - 2 and not keep_last_layer_irreps:

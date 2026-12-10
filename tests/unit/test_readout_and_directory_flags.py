@@ -94,6 +94,26 @@ def test_the_two_models_disagree_on_the_energy(batch):
     assert not torch.allclose(every, last)
 
 
+@pytest.mark.parametrize(
+    "use_last_readout_only,expected_cls",
+    [
+        (False, modules.blocks.LinearReadoutBlock),
+        (True, modules.blocks.NonLinearReadoutBlock),
+    ],
+)
+def test_single_interaction_readout(batch, use_last_readout_only, expected_cls):
+    """With a single layer, use_last_readout_only=True attaches the nonlinear readout instead of none."""
+    model = build(num_interactions=1, use_last_readout_only=use_last_readout_only)
+
+    assert len(model.readouts) == 1
+    assert isinstance(model.readouts[0], expected_cls)
+    out = model(batch.to_dict(), training=False, compute_force=True)
+    assert out["energy"].shape == (1,)
+    assert torch.isfinite(out["energy"]).all()
+    assert out["forces"].shape == (3, 3)
+    assert torch.isfinite(out["forces"]).all()
+
+
 # ---------------------------------------------------------------------------
 # --use_embedding_readout
 # ---------------------------------------------------------------------------
