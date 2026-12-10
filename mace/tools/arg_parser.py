@@ -475,16 +475,10 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--test_dir",
-        help="Path to directory with test files named as test_*.h5",
+        help="Directory of test sets: one folder of HDF5 shards per set, as "
+        "mace_prepare_data writes them, and/or single <name>_test.h5 files",
         type=str,
         default=None,
-        required=False,
-    )
-    parser.add_argument(
-        "--multi_processed_test",
-        help="Boolean value for whether the test data was multiprocessed",
-        type=str2bool,
-        default=False,
         required=False,
     )
     parser.add_argument(
@@ -1274,14 +1268,14 @@ def build_preprocess_arg_parser() -> argparse.ArgumentParser:
         )
     parser.add_argument(
         "--train_file",
-        help="Training set h5 file",
+        help="Training set xyz file, or a quoted glob matching several",
         type=str,
         default=None,
         required=True,
     )
     parser.add_argument(
         "--valid_file",
-        help="Training set xyz file",
+        help="Validation set xyz file, or a quoted glob matching several",
         type=str,
         default=None,
         required=False,
@@ -1301,7 +1295,7 @@ def build_preprocess_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--test_file",
-        help="Test set xyz file",
+        help="Test set xyz file, or a quoted glob matching several",
         type=str,
         default=None,
         required=False,
