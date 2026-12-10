@@ -26,6 +26,7 @@ from mace_core.data import (
 )
 from mace_core.data.backends.hdf5 import HDF5Backend
 from mace_core.data.backends.parts import OPEN_PARTS, OpenParts
+from mace_core.data.configuration import Configuration
 from mace_core.data.conformance import _same_sequence
 from mace_core.data_spec import (
     MANIFEST_NAME,
@@ -538,6 +539,26 @@ def test_a_property_name_hdf5_reads_as_a_path_is_refused_before_writing(tmp_path
     with pytest.raises(ValueError, match=re.escape(repr(name))):
         write_dataset(configurations(), directory, shard_size=2, key_spec=spec)
     assert not directory.exists()
+
+
+def test_a_shard_where_every_structure_holds_every_property_round_trips(tmp_path):
+    """Its list of absent properties is empty, which HDF5 stores as an
+    attribute like any other."""
+    spec = KeySpecification(
+        graph_keys={"energy": "REF_energy"}, atom_keys={"forces": "REF_forces"}
+    )
+    items = [
+        Configuration(
+            atomic_numbers=np.array([1, 8]),
+            positions=np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.96]]),
+            properties={"energy": -1.5 * index, "forces": np.full((2, 3), index)},
+            property_weights={"energy": 1.0, "forces": 1.0},
+        )
+        for index in range(3)
+    ]
+    write_dataset(items, tmp_path / "out", shard_size=2, key_spec=spec)
+    backend = HDF5Backend.open(str(tmp_path / "out"), key_spec=spec)
+    assert _same_sequence(list(backend.iter_range(0, len(backend))), items)
 
 
 def test_a_link_to_the_manifest_opens_the_dataset_it_belongs_to(tmp_path):

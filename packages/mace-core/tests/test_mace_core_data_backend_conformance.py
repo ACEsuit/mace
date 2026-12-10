@@ -12,6 +12,7 @@ import json
 import multiprocessing
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import h5py
 import numpy as np
@@ -126,6 +127,27 @@ def test_a_forked_worker_reads_through_files_of_its_own(source):
     child.join()
     assert read == expected, read
     assert opened >= 1, "the child read through the file its parent opened"
+
+
+def test_threads_reading_one_backend_read_what_one_thread_reads(source):
+    """The file cache hands every thread the same open file. Reads through it
+    from several threads at once return the structures a single reader gets,
+    whether by index or by range."""
+    path, name, _ = source
+    backend = _open(path, name)
+    expected = list(backend.iter_range())
+    order = [index % len(backend) for index in range(0, 7 * 200, 7)]
+    with ThreadPoolExecutor(8) as pool:
+        by_index = list(pool.map(backend.__getitem__, order))
+        by_range = list(pool.map(lambda _: list(backend.iter_range()), range(16)))
+    assert all(
+        _same(read, expected[index])
+        for read, index in zip(by_index, order, strict=True)
+    )
+    assert all(
+        len(read) == len(expected) and all(map(_same, read, expected))
+        for read in by_range
+    )
 
 
 def test_no_backend_imports_a_framework(source):
