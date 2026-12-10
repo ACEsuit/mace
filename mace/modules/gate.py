@@ -52,7 +52,10 @@ class GatedEquivariantBlock(torch.nn.Module):
     the ``layout`` keyword.
     """
 
+    # TorchScript cannot compare a function attribute with None, so forward
+    # branches on these flags, which scripting folds to a single path.
     __constants__ = ["_has_act_scalar", "_has_act_gate"]
+    # Declared on the class so scripting knows the element type when it is empty.
     _gated_info: List[Tuple[int, int, int, int, int]]
 
     def __init__(
@@ -160,7 +163,7 @@ class GatedEquivariantBlock(torch.nn.Module):
             g_off = gate_offset_by_gated_orig[gated_orig_idx]
             gated_info.append((gd_start, gd_len, ir_dim, mul, g_off))
 
-        self._gated_info: List[Tuple[int, int, int, int, int]] = gated_info
+        self._gated_info = gated_info
 
         if len(act_scalars) == 1 and len(irreps_scalars) > 1:
             act_scalars = list(act_scalars) * len(irreps_scalars)
@@ -184,7 +187,7 @@ class GatedEquivariantBlock(torch.nn.Module):
 
     def __setstate__(self, state):
         super().__setstate__(state)
-        # Full-module checkpoints predating TorchScript support lack these flags.
+        # Models pickled by mace-torch <= 0.3.17 lack these flags.
         self._has_act_scalar = self._act_scalar is not None
         self._has_act_gate = self._act_gate is not None
 

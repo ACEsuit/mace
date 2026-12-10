@@ -2,8 +2,11 @@
 
 Parametrized over irreps configs, dtypes, batch sizes, and layouts.
 Compares forward values, backward gradients, second derivatives, and
-verifies zero graph breaks under torch.compile for both mul_ir and ir_mul.
+verifies zero graph breaks under torch.compile and TorchScript parity for
+both mul_ir and ir_mul.
 """
+
+import io
 
 import pytest
 import torch
@@ -297,6 +300,45 @@ def test_no_graph_breaks(config_name, layout):
         f"Graph breaks found ({layout}): {explanation.graph_break_count}\n"
         f"Break reasons: {explanation.break_reasons}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Test: TorchScript (the libtorch LAMMPS export scripts the whole model)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("config_name", IRREPS_CONFIGS.keys())
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("activation", [True, False], ids=["act", "no_act"])
+@pytest.mark.parametrize("pickled_by_0_3_17", [False, True], ids=["new", "legacy"])
+def test_torchscript_matches_eager(config_name, layout, activation, pickled_by_0_3_17):
+    """A scripted, saved and reloaded gate gives the eager values and gradients bit for bit."""
+    config = IRREPS_CONFIGS[config_name]
+    _, ours = _make_gates(
+        config,
+        layout=layout,
+        act_scalars=None if activation else [None for _ in config["irreps_scalars"]],
+        act_gates=None if activation else [None] * len(config["irreps_gates"]),
+    )
+    ours = ours.double()
+    if pickled_by_0_3_17:  # 0.3.17 pickled the gate without the constant flags
+        del ours._has_act_scalar, ours._has_act_gate
+        buffer = io.BytesIO()
+        torch.save(ours, buffer)
+        buffer.seek(0)
+        ours = torch.load(buffer, weights_only=False)
+
+    buffer = io.BytesIO()
+    torch.jit.save(torch.jit.script(ours), buffer)
+    buffer.seek(0)
+    scripted = torch.jit.load(buffer)
+
+    torch.manual_seed(0)
+    x = torch.randn(2, 3, ours.irreps_in.dim, dtype=torch.float64, requires_grad=True)
+    expected = ours(x)
+    actual = scripted(x)
+    expected_grad = torch.autograd.grad(expected.square().sum(), x)[0]
+    actual_grad = torch.autograd.grad(actual.square().sum(), x)[0]
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(actual_grad, expected_grad, rtol=0, atol=0)
 
 
 # ---------------------------------------------------------------------------
