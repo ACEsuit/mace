@@ -35,18 +35,30 @@ dependencies = [
     # the release whose reserved-key behaviour the parser is written against.
     "numpy>=1.23",
     "ase>=3.23",
+    # The v2 shards, the one prepared dataset format, are HDF5, read through
+    # a binding that hands back numpy arrays and brings no framework.
+    "h5py>=3.8",
 ]
 
 # The all-pairs backend needs nothing beyond numpy, so neighbour-list
 # libraries are extras.
 [project.optional-dependencies]
+# Fairchem corpora (OMat24, OMol25) are LMDB databases, read in place by the
+# lmdb backend, which says to install this extra when it is missing.
+lmdb = ["lmdb>=1.4"]
 # mace-jax's default, and the backend the legacy list searches with, so the
 # order-exact parity tests need it. It brings scipy and no framework.
 matscipy = ["matscipy>=1.0"]
 
 [project.entry-points."mace.data_backends"]
 # Discovered the same way a third-party format is, through its entry point.
+# format="auto" needs exactly one claim. Each sniff recognises one kind of
+# source: an XYZ file, a directory with a dataset.json, LMDB files. A source two
+# of them claim, such as a dataset directory that also holds an LMDB file, is an
+# error naming both.
 xyz = "mace_core.data.backends.xyz:XYZBackend"
+hdf5 = "mace_core.data.backends.hdf5:HDF5Backend"
+lmdb = "mace_core.data.backends.lmdb:ASEDBBackend"
 
 [project.entry-points."mace.neighbor_backends"]
 # Discovered the same way a third-party backend is, through its entry point.

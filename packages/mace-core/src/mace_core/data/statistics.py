@@ -24,12 +24,14 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Annotated
 
 import numpy as np
-from pydantic import Field, FiniteFloat, NonNegativeInt, PositiveInt, model_validator
+from pydantic import Field, FiniteFloat, NonNegativeInt, model_validator
 
 from mace_core.config.base import ConfigSection
 from mace_core.data.backend import DataBackend, DataBackendError
 from mace_core.data.configuration import Configuration
+from mace_core.data.e0s import E0Source
 from mace_core.neighbors import NeighborListBackend, get_neighborhood
+from mace_core.quantities import AtomicNumberKey, Cutoff
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +58,7 @@ class DatasetStatistics(ConfigSection):
         cutoff: The neighbour cutoff the counts were taken at, in Angstrom.
         atomic_energies: ``{atomic number: eV}``, the isolated-atom energies
             the interaction energies were measured against.
+        e0_source: Where ``atomic_energies`` came from.
         n_edges: Directed edges over the set; each neighbour pair counts
             twice.
         n_receivers: Atoms that receive at least one edge. An atom without a
@@ -69,8 +72,9 @@ class DatasetStatistics(ConfigSection):
         rms_dipoles: Root mean square over every dipole component, in e A.
     """
 
-    cutoff: Annotated[float, Field(gt=0, allow_inf_nan=False)]
-    atomic_energies: dict[PositiveInt, FiniteFloat]
+    cutoff: Cutoff
+    atomic_energies: dict[AtomicNumberKey, FiniteFloat]
+    e0_source: E0Source
     n_edges: NonNegativeInt
     n_receivers: NonNegativeInt
     energy_mean: FiniteFloat | None = None
@@ -223,6 +227,7 @@ def compute_statistics(
     *,
     cutoff: float,
     atomic_energies: Mapping[int, float],
+    e0_source: E0Source,
     neighbor_backend: NeighborListBackend,
 ) -> DatasetStatistics:
     """Measure one head's structures in one pass.
@@ -236,6 +241,7 @@ def compute_statistics(
         atomic_energies: ``{atomic number: eV}``, the head's resolved
             isolated-atom energies. Required for every element of a structure
             labelled with an energy.
+        e0_source: Where ``atomic_energies`` came from, recorded beside them.
         neighbor_backend: The neighbour-list backend the run resolved. Every
             backend yields the same edge set, so it changes the time and not
             the counts.
@@ -292,6 +298,7 @@ def compute_statistics(
     return DatasetStatistics(
         cutoff=cutoff,
         atomic_energies={int(z): float(e) for z, e in atomic_energies.items()},
+        e0_source=e0_source,
         n_edges=n_edges,
         n_receivers=n_receivers,
         energy_mean=(

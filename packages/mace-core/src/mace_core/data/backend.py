@@ -26,11 +26,19 @@ from typing import Protocol, runtime_checkable
 
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
+from mace_core.neighbors import NeighborList
 
 __all__ = [
+    "REQUIRED_LABELS",
     "DataBackend",
     "DataBackendError",
+    "StoredNeighbors",
+    "required_labels",
 ]
+
+#: The labels ``require_labels`` asks for, any one of which makes a structure
+#: labelled, among those the key specification declares.
+REQUIRED_LABELS = ("energy", "forces", "dipole")
 
 
 class DataBackendError(ValueError):
@@ -41,13 +49,46 @@ class DataBackendError(ValueError):
         index: The structure that failed, or ``None`` when the source as a
             whole did.
         reason: What went wrong and, where there is one, the fix.
+
+    It pickles with its three fields, so it reaches another process whole.
+    Built from a message alone, as a loader re-raises a worker's exception, it
+    reads as that message.
     """
 
     def __init__(self, source: str, index: int | None = None, reason: str = "") -> None:
         self.source = source
         self.index = index
+        self.reason = reason
+        if index is None and not reason:
+            super().__init__(source)
+            return
         where = f"{source!r}" if index is None else f"structure {index} of {source!r}"
         super().__init__(f"{where}: {reason}" if reason else where)
+
+    def __reduce__(self) -> tuple[type[DataBackendError], tuple[str, int | None, str]]:
+        return type(self), (self.source, self.index, self.reason)
+
+
+def required_labels(key_spec: KeySpecification, source: str) -> dict[str, str]:
+    """The labels ``require_labels`` looks for, each with the key it is read
+    from: those of :data:`REQUIRED_LABELS` that ``key_spec`` declares.
+
+    Raises:
+        DataBackendError: naming ``source``, if ``key_spec`` declares none of
+            them, so no structure could show the dataset labelled.
+    """
+    keys = {**key_spec.atom_keys, **key_spec.graph_keys}
+    labels = {name: keys[name] for name in REQUIRED_LABELS if name in keys}
+    if not labels:
+        raise DataBackendError(
+            source,
+            reason=(
+                f"the key specification declares none of {list(REQUIRED_LABELS)}, "
+                f"so require_labels has no label to look for. Declare one, or "
+                f"pass require_labels=False."
+            ),
+        )
+    return labels
 
 
 @runtime_checkable
@@ -56,7 +97,9 @@ class DataBackend(Protocol):
 
     A backend is picklable, so a loader worker or another rank can receive
     it: a backend holding an open file handle drops it in ``__getstate__`` and
-    reopens it on the next read.
+    reopens it on the next read. What it pickles stays small whatever the
+    dataset's length, since every worker receives a copy: an index of a
+    hundred million rows is a ``range`` or an array, not a list.
 
     The head is not read from the source. Every structure a backend yields
     carries the ``head`` its :meth:`open` was given, so one opened backend
@@ -104,7 +147,7 @@ class DataBackend(Protocol):
                 ``config_type_weights`` by a format that stores parsed
                 configurations.
             require_labels: Refuse a dataset in which no structure it yields
-                carries an energy, forces or a dipole; isolated-atom
+                carries one of :data:`REQUIRED_LABELS`; isolated-atom
                 references taken out of it do not count. ``False`` reads an
                 unlabelled dataset, such as structures to evaluate.
 
@@ -153,5 +196,30 @@ class DataBackend(Protocol):
 
         Empty when the source has none. A conflict between two references of
         one element was already refused when the source was opened.
+        """
+        ...
+
+
+@runtime_checkable
+class StoredNeighbors(Protocol):
+    """A backend whose dataset may store a neighbour list per structure.
+
+    Asked for with ``isinstance``, once, where a run decides to read stored
+    lists instead of searching. A backend never searches and never
+    substitutes a list.
+    """
+
+    def read_with_neighbors(
+        self, index: int
+    ) -> tuple[Configuration, NeighborList | None]:
+        """The structure at ``index`` and the list stored for it, read together.
+
+        The configuration is the one :meth:`DataBackend.__getitem__` returns,
+        whether a list is stored or not. The list is ``None`` when the dataset
+        stores none; its ``cutoff`` is the one it was searched at, and its
+        ``shifts`` are measured in the structure's own cell.
+
+        Raises:
+            DataBackendError: with the index, as :meth:`DataBackend.__getitem__`.
         """
         ...

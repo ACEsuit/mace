@@ -31,6 +31,7 @@ from pydantic import Field, model_validator
 from mace_core.clebsch_gordan.irreps import Irrep, Irreps, IrrepsError
 from mace_core.config.base import ConfigSection
 from mace_core.heads import DEFAULT_HEAD, HeadName
+from mace_core.quantities import Cutoff
 
 __all__ = [
     "AgnesiTransformConfig",
@@ -210,7 +211,7 @@ class ModelConfig(ConfigSection):
 
     #: The cutoff radius in Angstrom, shared by the radial basis, the envelope
     #: and the neighbour list.
-    r_max: float = Field(default=5.0, gt=0.0)
+    r_max: Cutoff = 5.0
     num_interactions: int = Field(default=2, ge=1)
     num_channels: int = Field(default=128, ge=1)
     #: The highest degree of the node features.

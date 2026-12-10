@@ -41,7 +41,7 @@ jobs:
         # installed it would stop noticing if that changed.
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e packages/mace-core \
+          python -m pip install -e "packages/mace-core[lmdb]" \
                                 -e packages/mace-torch \
                                 -e packages/mace-jax \
                                 -e packages/mace-launcher
@@ -121,7 +121,7 @@ jobs:
           pip-packages: import-linter
       - name: Install the v1 packages
         run: |
-          python -m pip install -e packages/mace-core \
+          python -m pip install -e "packages/mace-core[lmdb]" \
                                 -e packages/mace-torch \
                                 -e packages/mace-jax
       - name: Check the import contracts
@@ -181,7 +181,7 @@ jobs:
         # sees the local path in the same run.
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e packages/mace-core \
+          python -m pip install -e "packages/mace-core[lmdb]" \
                                 -e packages/mace-torch \
                                 -e packages/mace-jax \
                                 -e packages/mace-launcher
@@ -218,7 +218,7 @@ jobs:
         # published, so pip only resolves it when it sees the local path in
         # the same run.
         run: |
-          python -m pip install -e packages/mace-core \
+          python -m pip install -e "packages/mace-core[lmdb]" \
                                 -e packages/mace-torch
       - uses: ./.github/actions/run-tests
         with:

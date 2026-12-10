@@ -57,6 +57,59 @@ class NeighborList:
     shifts: np.ndarray
     cutoff: float
 
+    @classmethod
+    def from_edges(
+        cls,
+        edge_index: Any,
+        unit_shifts: Any,
+        *,
+        n_atoms: int,
+        pbc: tuple[bool, bool, bool],
+        cell: Any,
+        cutoff: float,
+        origin: str = "the neighbour list",
+    ) -> NeighborList:
+        """The list of ``edge_index`` and ``unit_shifts`` for a structure of
+        ``n_atoms`` atoms, whoever produced them: a search, or a list stored
+        with the data.
+
+        The arrays are checked by :func:`checked_edges` and copied as int64,
+        so the caller's own arrays stay as they were. ``shifts`` are computed
+        in the cell the graph carries, and every array of the list is
+        read-only.
+
+        Raises:
+            ValueError: naming ``origin``, as :func:`checked_edges` does.
+        """
+        edge_index, unit_shifts = checked_edges(
+            edge_index, unit_shifts, n_atoms, pbc, origin=origin
+        )
+        return cls._of_checked_edges(
+            edge_index, unit_shifts, pbc=pbc, cell=cell, cutoff=cutoff
+        )
+
+    @classmethod
+    def _of_checked_edges(
+        cls,
+        edge_index: np.ndarray,
+        unit_shifts: np.ndarray,
+        *,
+        pbc: tuple[bool, bool, bool],
+        cell: Any,
+        cutoff: float,
+    ) -> NeighborList:
+        """The list of int64 arrays :func:`checked_edges` returned, which no
+        caller holds, made read-only as they are."""
+        shifts = np.dot(unit_shifts, graph_cell(pbc, cell))
+        for array in (edge_index, unit_shifts, shifts):
+            array.setflags(write=False)
+        return cls(
+            edge_index=edge_index,
+            unit_shifts=unit_shifts,
+            shifts=shifts,
+            cutoff=float(cutoff),
+        )
+
 
 def get_neighborhood(
     positions: Any,
@@ -91,16 +144,13 @@ def get_neighborhood(
     )
 
     true_self_edge = (edge_index[0] == edge_index[1]) & np.all(unit_shifts == 0, axis=1)
-    edge_index = edge_index[:, ~true_self_edge]
-    unit_shifts = unit_shifts[~true_self_edge]
-    shifts = np.dot(unit_shifts, graph_cell(geometry.pbc, cell))
-    for array in (edge_index, unit_shifts, shifts):
-        array.setflags(write=False)
-    return NeighborList(
-        edge_index=edge_index,
-        unit_shifts=unit_shifts,
-        shifts=shifts,
-        cutoff=float(cutoff),
+    # Boolean indexing copies, so the arrays are this function's own.
+    return NeighborList._of_checked_edges(
+        edge_index[:, ~true_self_edge],
+        unit_shifts[~true_self_edge],
+        pbc=geometry.pbc,
+        cell=cell,
+        cutoff=cutoff,
     )
 
 
@@ -161,4 +211,5 @@ def checked_edges(
             f"{origin} gave an image along the aperiodic axes {aperiodic}. "
             f"Images exist only along periodic axes."
         )
+    # astype copies, so what is returned never aliases what was passed in.
     return edge_index.astype(np.int64), unit_shifts.astype(np.int64)

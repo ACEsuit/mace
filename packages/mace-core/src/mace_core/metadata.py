@@ -31,6 +31,7 @@ __all__ = [
     "StageSummary",
     "TrainingSummary",
     "format_citations",
+    "schema_version_problem",
 ]
 
 #: The schema version this code writes, `"<major>.<minor>"`. A minor bump only
@@ -60,44 +61,89 @@ def _parse_schema_version(version: object) -> tuple[int, int] | None:
     return int(match[1]), int(match[2])
 
 
-def _check_schema_version(version: object, *, present: bool = True) -> None:
-    """Raise `ValueError` unless this code reads a record of `version`.
+def _is_readable_schema_version(version: object, writes: str) -> bool:
+    """Whether code that writes schema_version `writes` reads a record of
+    `version`: the same major, and the same minor or an older one. Every
+    versioned record mace-core writes is read by this rule."""
+    record, current = _parse_schema_version(version), _parse_schema_version(writes)
+    return (
+        record is not None
+        and current is not None
+        and record[0] == current[0]
+        and record[1] <= current[1]
+    )
 
-    `present` is False when the record has no `schema_version` key at all.
-    Every message names the record's version, the version this code writes and
-    the installed mace-core release."""
+
+def _what_this_code_reads(writes: str) -> str:
     # Here rather than at the top: `mace_core` imports this module.
     from mace_core import __version__
 
-    major, minor = (int(part) for part in SCHEMA_VERSION.split("."))
-    reads = (
-        f"mace-core {__version__} reads schema_version {SCHEMA_VERSION} and the "
-        f"older minors of major {major}"
+    return (
+        f"mace-core {__version__} reads schema_version {writes} and the "
+        f"older minors of major {writes.split('.')[0]}"
     )
-    if not present:
-        raise ValueError(
-            f"model metadata has no schema_version; {reads}. A record written "
-            "by to_json always carries one, so this one was not written by "
-            "mace-core or was edited"
-        )
-    record = _parse_schema_version(version)
-    if record is None:
-        raise ValueError(
-            f"model metadata has schema_version {version!r}, which is not a "
+
+
+def schema_version_problem(
+    version: object, *, writes: str, record: str, rebuild: str
+) -> str | None:
+    """Why code that writes schema_version ``writes`` does not read ``record``
+    at ``version``, or None when it does.
+
+    Every versioned record mace-core writes is refused with these messages.
+    Each names the record's version, the version this code writes and the
+    installed mace-core release, and says what to do: upgrade mace-core for a
+    newer record, or ``rebuild`` for one of an older major.
+
+    Args:
+        version: The record's ``schema_version`` value, as read.
+        writes: The ``schema_version`` this code writes.
+        record: What the message calls the record, such as "model metadata".
+        rebuild: How to rebuild a record of an older major, as an imperative
+            clause, such as "reconvert the model with this mace-core".
+    """
+    if _is_readable_schema_version(version, writes):
+        return None
+    major = int(writes.split(".")[0])
+    reads = _what_this_code_reads(writes)
+    parsed = _parse_schema_version(version)
+    if parsed is None:
+        return (
+            f"{record} has schema_version {version!r}, which is not a "
             f"'<major>.<minor>' string; {reads}"
         )
-    if record[0] < major:
-        raise ValueError(
-            f"model metadata has schema_version {version!r}, of an older major "
-            f"than this code; {reads}. Records are not migrated across majors: "
-            "reconvert the model with this mace-core"
+    if parsed[0] < major:
+        return (
+            f"{record} has schema_version {version!r}, of an older major than "
+            f"this code; {reads}. Records are not migrated across majors: "
+            f"{rebuild}"
         )
-    if record[0] > major or record[1] > minor:
+    return (
+        f"{record} has schema_version {version!r}, newer than this code; "
+        f"{reads}. Upgrade mace-core to a release that reads schema_version "
+        f"{version}"
+    )
+
+
+def _check_schema_version(version: object, *, present: bool = True) -> None:
+    """Raise `ValueError` unless this code reads model metadata of `version`.
+
+    `present` is False when the record has no `schema_version` key at all."""
+    if not present:
         raise ValueError(
-            f"model metadata has schema_version {version!r}, newer than this "
-            f"code; {reads}. Upgrade mace-core to a release that reads "
-            f"schema_version {version}"
+            f"model metadata has no schema_version; "
+            f"{_what_this_code_reads(SCHEMA_VERSION)}. A record written by "
+            "to_json always carries one, so this one was not written by "
+            "mace-core or was edited"
         )
+    problem = schema_version_problem(
+        version,
+        writes=SCHEMA_VERSION,
+        record="model metadata",
+        rebuild="reconvert the model with this mace-core",
+    )
+    if problem is not None:
+        raise ValueError(problem)
 
 
 class _Record(BaseModel):

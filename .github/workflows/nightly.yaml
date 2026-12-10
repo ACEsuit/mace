@@ -90,7 +90,7 @@ jobs:
         # mace-core, which is unpublished, so pip resolves it only when it sees
         # the local path in the same run.
         run: |
-          python -m pip install -e packages/mace-core \
+          python -m pip install -e "packages/mace-core[lmdb]" \
                                 -e packages/mace-torch \
                                 -e packages/mace-jax
       - name: Both stacks import in one process
