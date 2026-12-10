@@ -39,17 +39,15 @@ def _copy_skip_weights(
         )
         return
     if dst_block.__class__.__name__ == "RealAgnosticResidualNonLinearInteractionBlock":
-        dst_block.skip_tp.weight = torch.nn.Parameter(
-            src_block.skip_tp.weight.clone()
-        )
+        dst_block.skip_tp.weight = torch.nn.Parameter(src_block.skip_tp.weight.clone())
         return
     # one [mul_in, species, channels] block per path, so this also covers
     # higher-order irreps (keep_last_layer_irreps, non-residual blocks)
     foundation_skip = src_block.skip_tp.weight
     dst_block.skip_tp.weight = torch.nn.Parameter(
-        foundation_skip.reshape(
-            -1, num_species_foundations, num_channels_foundation
-        )[:, indices_weights, :]
+        foundation_skip.reshape(-1, num_species_foundations, num_channels_foundation)[
+            :, indices_weights, :
+        ]
         .flatten()
         .clone()
         / species_scale
