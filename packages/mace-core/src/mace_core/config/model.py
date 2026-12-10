@@ -311,6 +311,16 @@ class OutputsConfig(ConfigSection):
         return self
 
 
+#: The fields of the output the energy's derivatives fill, each with the
+#: input it is taken against and its sign, as :mod:`mace_core.units` states
+#: the conventions.
+_ENERGY_DERIVATIVE_FIELDS: dict[str, tuple[str, int]] = {
+    "forces": ("pos", -1),
+    "stress": ("strain", +1),
+    "virials": ("strain", -1),
+}
+
+
 def _repeated(names: Sequence[str]) -> list[str]:
     """The names ``names`` holds more than once, sorted."""
     return sorted({name for name in names if names.count(name) > 1})
@@ -326,8 +336,9 @@ def _check_reported_names(
     per-atom values under the name ``atomic_contributions`` gives. Neither
     takes a field of the output, nor a name another value is reported under:
     a declared observable, a derivative, the energy's interaction energy or
-    another of these. Two values with one name would leave the one written
-    last.
+    another of these. A derivative takes no such name either, nor a field of
+    the output other than the energy's own forces, stress and virials. Two
+    values with one name would leave the one written last.
     """
     reported = {
         spec.name: f"the observable {spec.name!r}" for spec in catalogue.observables
@@ -335,7 +346,32 @@ def _check_reported_names(
     if ENERGY in reported:
         reported[INTERACTION_ENERGY] = "the energy"
     for derivative in catalogue.requested_derivatives():
-        reported[derivative.name] = f"the derivative {derivative.name!r}"
+        name, of = derivative.name, derivative.of
+        field = FIELD_BY_OBSERVABLE.get(name, name)
+        wanted = _ENERGY_DERIVATIVE_FIELDS.get(field)
+        if wanted is not None and (of, derivative.wrt, derivative.sign) != (
+            ENERGY,
+            *wanted,
+        ):
+            wrt, sign = wanted
+            raise ValueError(
+                f"the derivative {name!r} of {of!r} against {derivative.wrt!r} "
+                f"with sign {derivative.sign} fills the output's {field!r} "
+                f"field, which holds the energy's against {wrt!r} with sign "
+                f"{sign}; declare it so, or under another name."
+            )
+        if wanted is None and field in CORE_FIELD_NAMES:
+            raise ValueError(
+                f"the derivative {name!r} of {of!r} would fill the output's "
+                f"{field!r} field, which holds a quantity of its own, not a "
+                f"derivative; declare it under another name."
+            )
+        if name in reported:
+            raise ValueError(
+                f"the derivative {name!r} of {of!r} and {reported[name]} would "
+                f"both be reported as {name!r}; declare it under another name."
+            )
+        reported[name] = f"the derivative {name!r}"
     extra = [
         (f"{name}_sh", f"the components of {name!r}")
         for name in outputs.symmetric_matrices
@@ -617,7 +653,7 @@ class ModelConfig(ConfigSection):
                         f"{_per(spec.per_atom)}. Declare it '1o' per structure, "
                         f"or under another name."
                     )
-            elif field in ("forces", "stress", "virials"):
+            elif field in _ENERGY_DERIVATIVE_FIELDS:
                 raise ValueError(
                     f"the observable {spec.name!r} names the output's {field!r} "
                     f"field, which the derivatives of the energy fill; declare "

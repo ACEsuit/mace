@@ -558,6 +558,78 @@ def test_a_dipole_without_a_charge_part_may_be_in_any_unit():
     ModelConfig.model_validate(_document([_DIPOLE | {"units": "a.u."}]))
 
 
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("interaction_energy", "would both be reported as 'interaction_energy'"),
+        ("node_energies", "fill the output's 'node_energies' field"),
+        ("dipole", "fill the output's 'dipole' field"),
+        ("stress", "holds the energy's against 'strain' with sign 1"),
+    ],
+)
+def test_a_derivative_named_like_another_reported_value_is_refused(name, message):
+    energy = {"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"}
+    charge = {
+        "name": "q",
+        "irreps": "0e",
+        "per_atom": False,
+        "units": "e",
+        "derivatives": [{"wrt": "pos", "name": name, "sign": 1}],
+    }
+    positions = {"name": "pos", "irreps": "1o", "per_atom": True, "units": "A"}
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        ModelConfig.model_validate(_document([energy, charge], [positions]))
+
+
+@pytest.mark.parametrize(
+    ("wrt", "name", "sign"),
+    [("pos", "stress", 1), ("strain", "forces", -1), ("pos", "forces", 1)],
+)
+def test_an_energy_derivative_fills_a_field_only_as_that_field_is_defined(
+    wrt, name, sign
+):
+    energy = {
+        "name": "energy",
+        "irreps": "0e",
+        "per_atom": False,
+        "units": "eV",
+        "derivatives": [{"wrt": wrt, "name": name, "sign": sign}],
+    }
+    inputs = [
+        {"name": "pos", "irreps": "1o", "per_atom": True, "units": "A"},
+        {"name": "strain", "irreps": "0e+2e", "per_atom": False, "units": "1"},
+    ]
+    with pytest.raises(ValidationError, match=f"fills the output's '{name}' field"):
+        ModelConfig.model_validate(_document([energy], inputs))
+
+
+def test_a_derivative_named_energy_is_refused_without_an_energy():
+    charge = {
+        "name": "q",
+        "irreps": "0e",
+        "per_atom": False,
+        "units": "e",
+        "derivatives": [{"wrt": "pos", "name": "energy", "sign": 1}],
+    }
+    positions = {"name": "pos", "irreps": "1o", "per_atom": True, "units": "A"}
+    with pytest.raises(
+        ValidationError, match=re.escape("fill the output's 'total_energy' field")
+    ):
+        ModelConfig.model_validate(_document([charge], [positions]))
+
+
+def test_the_energys_virials_are_its_negative_strain_derivative():
+    energy = {
+        "name": "energy",
+        "irreps": "0e",
+        "per_atom": False,
+        "units": "eV",
+        "derivatives": [{"wrt": "strain", "name": "virials", "sign": -1}],
+    }
+    strain = {"name": "strain", "irreps": "0e+2e", "per_atom": False, "units": "1"}
+    ModelConfig.model_validate(_document([energy], [strain]))
+
+
 def test_a_contribution_named_like_a_derivative_is_refused():
     dipole = _DIPOLE | {
         "derivatives": [{"wrt": "pos", "name": "atomic_dipoles", "sign": 1}]
