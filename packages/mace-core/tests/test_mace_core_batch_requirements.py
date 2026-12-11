@@ -1,9 +1,10 @@
-"""Batch requirements: data, collection and the builder registry.
+"""Batch requirements: data, collection, the builder registry and the numpy build.
 
 The kind exercised here, ``test_pairs``, is registered through an entry point
 that points back at this module, so it is found the way a third-party kind
-is. It declares every ordered pair of atoms of each real structure, over an
-own dimension, and refuses a structure of more than ``max_atoms`` atoms.
+is. It lists every ordered pair of atoms of each real structure, which depends
+on structure membership only: an own dimension, padding rows, and a structure
+it refuses (more atoms than ``max_atoms``).
 """
 
 from __future__ import annotations
@@ -17,28 +18,44 @@ from typing import ClassVar, Literal, get_args
 import numpy as np
 import pytest
 from mace_core.batch import (
+    BatchHostView,
     BatchRequirement,
     BatchRequirementError,
     DuplicateRequirementBuilderError,
     RequirementBuilder,
     RequirementBuilderNotAvailableError,
     available_requirement_builders,
+    batch_host_view,
+    build_requirements,
     collect_requirements,
     get_framework_builder,
     get_requirement_builder,
     requirement_from_record,
     requirement_record,
 )
+from mace_core.batch.build import NUMPY_BATCH, _checked_build, _requirement_budgets
 from mace_core.config import BaseConfig
 from mace_core.data import Configuration
 from mace_core.graph import (
+    AutoPadding,
+    FixedPadding,
+    GraphInfo,
     GraphLayout,
+    NoPadding,
+    PaddingInfo,
+    PaddingOverflowError,
+    check_layout,
+    check_padding_policy,
     graph_layout,
     graph_sample,
+    padding_atom,
+    padding_budget,
     requirement_registry,
 )
 from mace_core.graph.schema import FieldSpec
+from mace_core.neighbors import AllPairsBackend
 from mace_core.observables import InputSpec
+from mace_core_batches import padded_batch
 
 ELEMENTS = (1, 8)
 CUTOFF = 2.0
@@ -67,8 +84,40 @@ class Pairs(BatchRequirement):
         return frozenset({"ptr"})
 
 
-def _not_built(*args):
-    raise AssertionError("a declared requirement is never built here")
+def _real_pairs(view: BatchHostView) -> tuple[np.ndarray, np.ndarray]:
+    ptr, padding = view["ptr"], view.info.padding
+    assert padding is not None
+    index, structure = [], []
+    for graph in range(padding.n_real_graphs):
+        nodes = np.arange(ptr[graph], ptr[graph + 1])
+        senders, receivers = np.meshgrid(nodes, nodes, indexing="ij")
+        keep = senders != receivers
+        index.append(np.stack((senders[keep], receivers[keep])))
+        structure.append(np.full(int(keep.sum()), graph))
+    return (
+        np.concatenate(index or [np.zeros((2, 0))], axis=1).astype(np.int64),
+        np.concatenate(structure or [np.zeros(0)]).astype(np.int64),
+    )
+
+
+def _build_pairs(requirement, view, budgets):
+    index, structure = _real_pairs(view)
+    rows = len(structure) if budgets is None else budgets["pairs:count"]
+    padding = rows - len(structure)
+    atom = padding_atom(view.info)
+    assert padding == 0 or atom is not None
+    return {
+        "pairs_index": np.concatenate(
+            (index, np.full((2, padding), atom or 0, dtype=np.int64)), axis=1
+        ),
+        "pairs_structure": np.concatenate(
+            (structure, np.full(padding, view.info.num_graphs - 1, dtype=np.int64))
+        ),
+    }
+
+
+def _measure_pairs(requirement, view):
+    return {"pairs:count": len(_real_pairs(view)[1])}
 
 
 def _validate_pairs(requirement, structure):
@@ -79,16 +128,20 @@ def _validate_pairs(requirement, structure):
         )
 
 
+def _check_pairs(requirement, graph, info):
+    del requirement, graph, info
+
+
 #: Neither a RequirementBuilder nor a function.
 NOT_A_BUILDER = 42
 
 #: A builder whose requirement type is not a requirement.
 NOT_A_REQUIREMENT = RequirementBuilder(
     int,  # ty: ignore[invalid-argument-type]
-    _not_built,
-    _not_built,
+    _build_pairs,
+    _measure_pairs,
     _validate_pairs,
-    _not_built,
+    _check_pairs,
 )
 
 
@@ -106,10 +159,14 @@ class Tabled(BatchRequirement):
 
 
 #: A builder whose requirement type holds a dict.
-TABLED = RequirementBuilder(Tabled, _not_built, _not_built, _validate_pairs, _not_built)
+TABLED = RequirementBuilder(
+    Tabled, _build_pairs, _measure_pairs, _validate_pairs, _check_pairs
+)
 
 #: The entry point ``test_pairs`` names.
-PAIRS = RequirementBuilder(Pairs, _not_built, _not_built, _validate_pairs, _not_built)
+PAIRS = RequirementBuilder(
+    Pairs, _build_pairs, _measure_pairs, _validate_pairs, _check_pairs
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -125,7 +182,7 @@ class Elsewhere(BatchRequirement):
 
 #: A registration whose requirement type is registered under another kind.
 MISNAMED = RequirementBuilder(
-    Elsewhere, _not_built, _not_built, _validate_pairs, _not_built
+    Elsewhere, _build_pairs, _measure_pairs, _validate_pairs, _check_pairs
 )
 
 
@@ -150,6 +207,10 @@ def _structure(n_atoms, seed=0, periodic=False):
         cell=np.eye(3) * 4.0 if periodic else None,
         pbc=(True, True, True) if periodic else None,
     )
+
+
+def _padded(structures, layout, policy):
+    return padded_batch(structures, layout, policy, AllPairsBackend())
 
 
 # --- a requirement is data ------------------------------------------------------------
@@ -322,7 +383,9 @@ def fixture_nested_registered(install_distribution):
 
 
 #: The entry point ``test_nested`` names.
-NESTED = RequirementBuilder(Nested, _not_built, _not_built, _validate_pairs, _not_built)
+NESTED = RequirementBuilder(
+    Nested, _build_pairs, _measure_pairs, _validate_pairs, _check_pairs
+)
 
 
 def test_a_nested_record_reads_back_through_its_declared_type(nested_registered):
@@ -659,6 +722,282 @@ def test_a_structure_the_requirement_refuses_raises_from_graph_sample(registered
         graph_sample(_structure(4), None, layout, source="file.xyz:7")
     assert "file.xyz:7" in str(raised.value)
     assert "Raise max_atoms" in str(raised.value)
+
+
+# --- the host view --------------------------------------------------------------------
+
+
+def test_a_host_view_without_info_or_padding_is_refused():
+    graph = {"ptr": np.array([0, 2])}
+    with pytest.raises(BatchRequirementError, match="GraphInfo"):
+        batch_host_view(graph, None, Pairs())  # ty: ignore[invalid-argument-type]
+    with pytest.raises(BatchRequirementError, match="pad_batch"):
+        batch_host_view(graph, GraphInfo(1, 2, 0, (2,)), Pairs())
+    view = batch_host_view(
+        graph, GraphInfo(1, 2, 0, (2,), PaddingInfo(2, 0, 1, NoPadding())), Pairs()
+    )
+    assert "ptr" in view and "cell" not in view
+    assert list(view) == ["ptr"]
+    with pytest.raises(BatchRequirementError, match="reads 'cell'"):
+        view["cell"]
+
+
+def test_a_host_view_names_the_requirement_reading_a_missing_key():
+    info = GraphInfo(1, 2, 0, (2,), PaddingInfo(2, 0, 1, NoPadding()))
+    with pytest.raises(BatchRequirementError, match=r"Pairs\(.*\) reads \['ptr'\]"):
+        batch_host_view({}, info, Pairs())
+
+
+def test_a_builder_writing_into_its_view_leaves_the_batch_as_it_was():
+    graph = {"ptr": np.array([0, 2])}
+    info = GraphInfo(1, 2, 0, (2,), PaddingInfo(2, 0, 1, NoPadding()))
+    batch_host_view(graph, info, Pairs())["ptr"][0] = 7
+    assert graph["ptr"].tolist() == [0, 2]
+
+
+# --- building on a padded batch -------------------------------------------------------
+
+
+def _layout():
+    return graph_layout(ELEMENTS, cutoff=CUTOFF, requirements=[Pairs()])
+
+
+STRUCTURES = [_structure(3, 0), _structure(2, 1, periodic=True), _structure(1, 2)]
+#: 3 * 2 + 2 * 1 + 0 ordered pairs.
+REAL_PAIRS = 8
+
+
+def test_unpadded_requirements_take_their_real_sizes(registered):
+    del registered
+    layout = _layout()
+    graph, info = _padded(STRUCTURES, layout, NoPadding())
+    built = build_requirements(
+        graph,
+        info,
+        layout.requirements,
+    )
+    assert built["pairs_index"].shape == (2, REAL_PAIRS)
+    check_layout(built, layout, info)
+    assert graph.keys() < built.keys()
+
+
+def test_a_fixed_budget_pads_an_own_dimension_on_the_padding_structure(registered):
+    del registered
+    layout = _layout()
+    policy = FixedPadding(
+        nodes_budget=10,
+        edges_budget=40,
+        graphs_budget=5,
+        extra_budgets={"pairs:count": 12},
+    )
+    graph, info = _padded(STRUCTURES, layout, policy)
+    assert info.num_nodes - info.padding.n_real_nodes > 1, "several padding atoms"
+    built = build_requirements(
+        graph,
+        info,
+        layout.requirements,
+    )
+    check_layout(built, layout, info)
+    index, structure = built["pairs_index"], built["pairs_structure"]
+    assert index.shape == (2, 12)
+    padding = slice(REAL_PAIRS, None)
+    assert np.all(index[0, padding] == index[1, padding])
+    assert np.all(index[:, padding] == info.num_nodes - 1)
+    assert np.all(structure[padding] == info.num_graphs - 1)
+    unpadded, unpadded_info = _padded(STRUCTURES, layout, NoPadding())
+    real = build_requirements(
+        unpadded,
+        unpadded_info,
+        layout.requirements,
+    )
+    assert np.array_equal(index[:, :REAL_PAIRS], real["pairs_index"])
+
+
+def test_an_own_dimension_never_goes_below_its_floor(registered):
+    del registered
+    layout = _layout()
+    lone = [_structure(1, 3)]
+    for policy in (
+        AutoPadding(edge_multiple=1),
+        FixedPadding(
+            nodes_budget=2,
+            edges_budget=0,
+            graphs_budget=1,
+            extra_budgets={"pairs:count": 1},
+        ),
+    ):
+        graph, info = _padded(lone, layout, policy)
+        built = build_requirements(
+            graph,
+            info,
+            layout.requirements,
+        )
+        assert built["pairs_index"].shape == (2, 2), policy
+        assert np.all(built["pairs_index"] == info.num_nodes - 1)
+    graph, info = _padded(lone, layout, NoPadding())
+    built = build_requirements(
+        graph,
+        info,
+        layout.requirements,
+    )
+    assert built["pairs_index"].shape == (2, 0)
+
+
+def test_an_own_dimension_over_its_fixed_budget_raises_naming_it():
+    policy = FixedPadding(
+        nodes_budget=10,
+        edges_budget=0,
+        graphs_budget=4,
+        extra_budgets={"pairs:count": 4},
+        on_overflow="error",
+    )
+    assert _requirement_budgets(Pairs(), {"pairs:count": 4}, _padded_under(policy)) == {
+        "pairs:count": 4
+    }
+    with pytest.raises(PaddingOverflowError, match="'pairs:count'"):
+        _requirement_budgets(Pairs(), {"pairs:count": 5}, _padded_under(policy))
+    grow = policy.model_copy(update={"on_overflow": "grow"})
+    assert _requirement_budgets(Pairs(), {"pairs:count": 5}, _padded_under(grow)) == {
+        "pairs:count": 5
+    }
+
+
+def _padded_under(policy):
+    return PaddingInfo(1, 0, 1, policy)
+
+
+def test_an_automatic_own_dimension_follows_the_edge_rule():
+    policy = AutoPadding(edge_multiple=8, headroom=1.5)
+    padding = _padded_under(policy)
+    assert _requirement_budgets(Pairs(), {"pairs:count": 5}, padding) == {
+        "pairs:count": 8
+    }
+    assert _requirement_budgets(Pairs(), {"pairs:count": 0}, padding) == {
+        "pairs:count": 2
+    }
+    unpadded = _padded_under(NoPadding())
+    assert _requirement_budgets(Pairs(), {"pairs:count": 5}, unpadded) is None
+
+
+def test_with_own_dimensions_real_nodes_at_the_node_budget_are_over_budget():
+    policy = FixedPadding(
+        nodes_budget=6, edges_budget=0, graphs_budget=4, on_overflow="error"
+    )
+    plain = padding_budget(policy, n_nodes=6, n_edges=0, n_graphs=3)
+    assert plain is not None and plain.nodes == 6
+    with pytest.raises(PaddingOverflowError, match="nodes"):
+        padding_budget(
+            policy, n_nodes=6, n_edges=0, n_graphs=3, reserve_padding_atom=True
+        )
+    auto = padding_budget(
+        AutoPadding(), n_nodes=6, n_edges=0, n_graphs=3, reserve_padding_atom=True
+    )
+    assert auto is not None and (auto.nodes, auto.graphs) == (7, 4)
+
+
+def test_a_builder_returning_other_fields_than_declared_is_refused(
+    registered, monkeypatch
+):
+    del registered
+    layout = _layout()
+    graph, info = _padded(STRUCTURES, layout, NoPadding())
+
+    def partial(requirement, view, budgets):
+        return {"pairs_index": _build_pairs(requirement, view, budgets)["pairs_index"]}
+
+    broken = dataclasses.replace(PAIRS, build=partial)
+    monkeypatch.setitem(
+        requirement_registry._RESOLVED,
+        ("mace.batch_requirements", "test_pairs"),
+        broken,
+    )
+    with pytest.raises(BatchRequirementError, match="come all together"):
+        build_requirements(
+            graph,
+            info,
+            layout.requirements,
+        )
+
+
+def test_a_builder_writing_the_wrong_shape_or_dtype_is_refused():
+    info = GraphInfo(1, 3, 0, (3,), PaddingInfo(3, 0, 1, NoPadding()))
+    good = {
+        "pairs_index": np.zeros((2, 6), dtype=np.int64),
+        "pairs_structure": np.zeros(6, dtype=np.int64),
+    }
+    _checked_build(Pairs(), good, info, {"pairs:count": 6}, NUMPY_BATCH)
+    with pytest.raises(BatchRequirementError, match=r"which is \[2, 5\]"):
+        _checked_build(Pairs(), good, info, {"pairs:count": 5}, NUMPY_BATCH)
+    flat = {**good, "pairs_index": np.zeros(12, dtype=np.int64)}
+    with pytest.raises(BatchRequirementError, match="'pairs_index' with shape"):
+        _checked_build(Pairs(), flat, info, {"pairs:count": 6}, NUMPY_BATCH)
+    fractional = {**good, "pairs_structure": np.full(6, 0.7)}
+    with pytest.raises(BatchRequirementError, match="declared int64"):
+        _checked_build(Pairs(), fractional, info, {"pairs:count": 6}, NUMPY_BATCH)
+
+
+#: What ``_measure_as_reported`` returns, set per test.
+REPORTED: dict[str, object] = {}
+
+
+def _measure_as_reported(requirement, view):
+    del requirement, view
+    return REPORTED["measured"]
+
+
+#: The entry point ``test_pairs`` names in the measure tests.
+MISMEASURED = RequirementBuilder(
+    Pairs, _build_pairs, _measure_as_reported, _validate_pairs, _check_pairs
+)
+
+
+@pytest.mark.parametrize("policy", [NoPadding(), AutoPadding()], ids=["none", "auto"])
+@pytest.mark.parametrize(
+    ("measured", "message"),
+    [
+        ({}, "declares the own dimensions"),
+        ({"pairs:count": 3, "pairs:other": 1}, "declares the own dimensions"),
+        ([3], "declares the own dimensions"),
+        ({"pairs:count": -1}, "non-negative integer"),
+        ({"pairs:count": 2.0}, "non-negative integer"),
+        ({"pairs:count": True}, "non-negative integer"),
+    ],
+)
+def test_a_measure_that_misreports_the_own_dimensions_is_refused(
+    monkeypatch, policy, measured, message, install_distribution
+):
+    install_distribution(
+        "mismeasured",
+        {"mace.batch_requirements": [f"test_pairs = {__name__}:MISMEASURED"]},
+    )
+    monkeypatch.setitem(REPORTED, "measured", measured)
+    layout = _layout()
+    graph, info = _padded(STRUCTURES, layout, policy)
+    with pytest.raises(BatchRequirementError, match=message):
+        build_requirements(
+            graph,
+            info,
+            layout.requirements,
+        )
+
+
+# --- budgets checked before padding ---------------------------------------------------
+
+
+def test_a_fixed_policy_budgets_exactly_the_layouts_own_dimensions():
+    layout = graph_layout(ELEMENTS, cutoff=CUTOFF, requirements=[Pairs()])
+    fixed = FixedPadding(nodes_budget=8, edges_budget=0, graphs_budget=2)
+    check_padding_policy(
+        fixed.model_copy(update={"extra_budgets": {"pairs:count": 4}}), layout
+    )
+    check_padding_policy(AutoPadding(), layout)
+    with pytest.raises(ValueError, match=r"leaves out \['pairs:count'\]"):
+        check_padding_policy(fixed, layout)
+    with pytest.raises(ValueError, match=r"budgets \['typo:count'\]"):
+        check_padding_policy(
+            fixed.model_copy(update={"extra_budgets": {"typo:count": 4}}),
+            graph_layout(ELEMENTS, cutoff=CUTOFF),
+        )
 
 
 @dataclasses.dataclass(frozen=True)

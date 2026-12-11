@@ -130,8 +130,7 @@ class BatchRequirement:
         return {}
 
     def reads(self) -> frozenset[str]:
-        """The keys of the batch its builder reads: from
-        :data:`HOST_VIEW_KEYS` and the declared per-structure inputs."""
+        """The keys of :class:`BatchHostView` its builder reads."""
         return frozenset()
 
 
