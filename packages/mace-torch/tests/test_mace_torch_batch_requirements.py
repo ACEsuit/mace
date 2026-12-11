@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import multiprocessing
 import pickle
 import types
 from typing import ClassVar
@@ -127,8 +128,7 @@ class DummyModelConfig:
 
 
 @pytest.fixture(autouse=True)
-def _registered(monkeypatch, install_distribution):
-    monkeypatch.setattr(requirement_registry, "_RESOLVED", {})
+def _registered(fresh_requirement_registry, install_distribution):
     install_distribution(
         "structure_pairs",
         {
@@ -229,13 +229,11 @@ ONE_DTYPE = pytest.mark.parametrize(
 
 
 @ONE_DTYPE
-def test_a_dummy_kind_is_built_in_loader_workers_from_its_kind_alone():
-    """Workers spawn, so the dataset and the batch builder are pickled into
-    them; no function is among what crosses, and each worker imports the
-    kind's builder through its entry point."""
-    builder = BatchBuilder(LAYOUT, BUDGET)
-    dataset = Structures(STRUCTURES)
-    named = _pickled_by_name(dataset, builder)
+def test_what_crosses_to_a_worker_names_the_kind_and_no_function():
+    """The dataset and the batch builder are pickled into spawned workers; no
+    function is among what crosses, so each worker imports the kind's
+    builder through its entry point."""
+    named = _pickled_by_name(Structures(STRUCTURES), BatchBuilder(LAYOUT, BUDGET))
     ours = [
         obj
         for obj in named
@@ -244,12 +242,21 @@ def test_a_dummy_kind_is_built_in_loader_workers_from_its_kind_alone():
     ]
     assert ours == []
     assert StructurePairs in named and RequirementBuilder not in named
+
+
+@ONE_DTYPE
+@pytest.mark.parametrize("start_method", multiprocessing.get_all_start_methods())
+def test_a_dummy_kind_is_built_in_loader_workers_from_its_kind_alone(start_method):
+    """Under every start method a worker builds what the main process does:
+    a forked worker inherits the resolved builder, a spawned or forkserver
+    one resolves it again."""
+    builder = BatchBuilder(LAYOUT, BUDGET)
     loader = torch.utils.data.DataLoader(
-        dataset,
+        Structures(STRUCTURES),
         batch_size=3,
         num_workers=2,
         collate_fn=builder,
-        multiprocessing_context="spawn",
+        multiprocessing_context=start_method,
     )
     batches = list(loader)
     assert len(batches) == 2

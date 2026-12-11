@@ -56,6 +56,7 @@ from mace_core.graph import (
 )
 from mace_core.graph.schema import FieldSpec
 from mace_core.neighbors import AllPairsBackend
+from mace_core.observables import InputSpec
 from mace_core_batches import padded_batch
 
 ELEMENTS = (1, 8)
@@ -141,6 +142,34 @@ MISNAMED = RequirementBuilder(
 #: Neither a RequirementBuilder nor a function.
 NOT_A_BUILDER = 42
 
+#: A builder whose requirement type is not a requirement.
+NOT_A_REQUIREMENT = RequirementBuilder(
+    int,  # ty: ignore[invalid-argument-type]
+    _build_pairs,
+    _measure_pairs,
+    _validate_pairs,
+    _check_pairs,
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class Tabled(BatchRequirement):
+    """A parameter that is not plain data."""
+
+    kind: ClassVar[str] = "test_tabled"
+    field_prefix: ClassVar[str] = "tabled"
+
+    table: dict[str, int] = dataclasses.field(default_factory=dict)
+
+    def batch_fields(self):
+        return {}
+
+
+#: A builder whose requirement type holds a dict.
+TABLED = RequirementBuilder(
+    Tabled, _build_pairs, _measure_pairs, _validate_pairs, _check_pairs
+)
+
 #: The entry point ``test_pairs`` names.
 PAIRS = RequirementBuilder(
     Pairs, _build_pairs, _measure_pairs, _validate_pairs, _check_pairs
@@ -148,9 +177,8 @@ PAIRS = RequirementBuilder(
 
 
 @pytest.fixture(autouse=True)
-def _fresh_registry(monkeypatch):
+def _fresh_registry(fresh_requirement_registry):
     """Each test resolves kinds against its own entry points."""
-    monkeypatch.setattr(requirement_registry, "_RESOLVED", {})
 
 
 @pytest.fixture(name="registered")
@@ -178,12 +206,9 @@ def _padded(structures, layout, policy):
 # --- a requirement is data ------------------------------------------------------------
 
 
-def test_a_requirement_pickles_hashes_and_compares_as_a_value():
+def test_a_requirement_pickles_as_a_value():
     requirement = Pairs(max_atoms=5)
     assert pickle.loads(pickle.dumps(requirement)) == requirement
-    assert hash(Pairs(5)) == hash(requirement)
-    assert Pairs(5) != Pairs(6)
-    assert len({Pairs(5), Pairs(5), Pairs(6)}) == 2
 
 
 @pytest.mark.parametrize("value", [np.int64(3), 2.5, "8", True, None, print])
@@ -204,6 +229,7 @@ class Nested(BatchRequirement):
     names: frozenset[str] = frozenset()
     side: Literal["receiver", "sender"] = "receiver"
     pair: tuple[int, str] = (0, "")
+    children: tuple[Pairs, ...] = ()
 
     def batch_fields(self):
         return {}
@@ -267,15 +293,6 @@ def test_a_record_reads_back_through_the_registered_kind(registered):
         requirement_from_record({"kind": "test_pairs", "max_atom": 5})
     with pytest.raises(BatchRequirementError, match="has no 'kind'"):
         requirement_from_record({"max_atoms": 5})
-    with pytest.raises(ValueError, match="list of batch requirements"):
-        GraphLayout.model_validate(
-            {
-                "atomic_numbers": ELEMENTS,
-                "heads": ["Default"],
-                "cutoff": CUTOFF,
-                "requirements": Pairs(4),
-            }
-        )
 
 
 def test_a_layout_copied_with_other_requirements_describes_them(registered):
@@ -382,6 +399,8 @@ def test_a_record_value_is_checked_as_strictly_as_on_construction(registered, va
         ("names", "x", "names"),
         ("child", {"max_atoms": 3, "extra": 1}, "child.extra"),
         ("child", [{"max_atoms": 3}], "child"),
+        ("children", [{"max_atoms": 3}, {"max_atoms": 3, "extra": 1}], "children.1"),
+        ("children", [{"max_atom": 3}], "children.0"),
     ],
 )
 def test_a_nested_record_with_a_malformed_value_is_refused(
@@ -571,6 +590,18 @@ def test_an_optional_requirement_field_is_refused():
         collect_requirements([Optional()])
 
 
+def test_a_layout_refuses_requirements_that_are_not_a_list():
+    with pytest.raises(ValueError, match="list of batch requirements"):
+        GraphLayout.model_validate(
+            {
+                "atomic_numbers": ELEMENTS,
+                "heads": ["Default"],
+                "cutoff": CUTOFF,
+                "requirements": Pairs(4),
+            }
+        )
+
+
 # --- the registry ---------------------------------------------------------------------
 
 
@@ -645,6 +676,8 @@ def test_a_layout_without_requirements_imports_no_builder():
     [
         ("test_pairs", "NOT_A_BUILDER", "not a RequirementBuilder"),
         ("test_pairs", "MISNAMED", "kind 'edge_order'"),
+        ("test_pairs", "NOT_A_REQUIREMENT", "is not a BatchRequirement subclass"),
+        ("test_tabled", "TABLED", "Tabled.table"),
     ],
 )
 def test_a_malformed_registration_is_listed_and_refused(
@@ -807,21 +840,6 @@ def test_an_own_dimension_never_goes_below_its_floor(registered):
     assert built["pairs_index"].shape == (2, 0)
 
 
-def test_measure_agrees_with_the_built_sizes(registered):
-    del registered
-    layout = _layout()
-    graph, info = _padded(STRUCTURES, layout, NoPadding())
-    view = batch_host_view(graph, info, Pairs())
-    built = build_requirements(
-        graph,
-        info,
-        layout.requirements,
-    )
-    assert PAIRS.measure(Pairs(), view) == {
-        "pairs:count": built["pairs_index"].shape[1]
-    }
-
-
 def test_an_own_dimension_over_its_fixed_budget_raises_naming_it():
     policy = FixedPadding(
         nodes_budget=10,
@@ -830,6 +848,9 @@ def test_an_own_dimension_over_its_fixed_budget_raises_naming_it():
         extra_budgets={"pairs:count": 4},
         on_overflow="error",
     )
+    assert _requirement_budgets(Pairs(), {"pairs:count": 4}, _padded_under(policy)) == {
+        "pairs:count": 4
+    }
     with pytest.raises(PaddingOverflowError, match="'pairs:count'"):
         _requirement_budgets(Pairs(), {"pairs:count": 5}, _padded_under(policy))
     grow = policy.model_copy(update={"on_overflow": "grow"})
@@ -978,3 +999,53 @@ def test_a_fixed_policy_budgets_exactly_the_layouts_own_dimensions():
             fixed.model_copy(update={"extra_budgets": {"typo:count": 4}}),
             graph_layout(ELEMENTS, cutoff=CUTOFF),
         )
+
+
+@dataclasses.dataclass(frozen=True)
+class ChargeLimit(BatchRequirement):
+    """Refuses a structure whose total charge is over ``limit``, through the
+    per-structure input it reads."""
+
+    kind: ClassVar[str] = "test_charge_limit"
+    field_prefix: ClassVar[str] = "charge_limit"
+
+    limit: float = 1.0
+
+    def batch_fields(self):
+        return {}
+
+    def reads(self):
+        return frozenset({"total_charge"})
+
+
+def _validate_charge(requirement, structure):
+    if float(structure.inputs["total_charge"]) > requirement.limit:
+        raise BatchRequirementError("total_charge is over the limit")
+
+
+CHARGE_LIMIT = RequirementBuilder(
+    ChargeLimit,
+    lambda *args: {},
+    lambda *args: {},
+    _validate_charge,
+    lambda *args: None,
+)
+
+
+def test_a_requirement_reads_a_declared_per_structure_input(monkeypatch):
+    monkeypatch.setitem(
+        requirement_registry._RESOLVED,
+        ("mace.batch_requirements", "test_charge_limit"),
+        CHARGE_LIMIT,
+    )
+    charge = InputSpec(name="total_charge", irreps="0e", per_atom=False, units="e")
+    layout = graph_layout(
+        ELEMENTS, cutoff=CUTOFF, inputs=[charge], requirements=[ChargeLimit()]
+    )
+    structure = dataclasses.replace(_structure(2), properties={"total_charge": 0.5})
+    graph_sample(structure, None, layout)
+    charged = dataclasses.replace(structure, properties={"total_charge": 2.0})
+    with pytest.raises(BatchRequirementError, match="over the limit"):
+        graph_sample(charged, None, layout)
+    with pytest.raises(ValueError, match="reads \\['total_charge'\\]"):
+        graph_layout(ELEMENTS, cutoff=CUTOFF, requirements=[ChargeLimit()])

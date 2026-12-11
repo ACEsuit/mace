@@ -20,6 +20,8 @@ The scan is over syntax trees, so docstrings do not count.
 import ast
 from pathlib import Path
 
+import pytest
+
 from tests.architecture.test_no_legacy_leak import names_used
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -29,14 +31,20 @@ BOUNDARY_ONLY = frozenset({"check_layout", "check_batch_invariants"})
 HOST_VALUES = frozenset({"GraphInfo", "PaddingInfo", "structure_sizes"})
 BATCH_BUILDING = frozenset(
     {
+        "EDGE_ORDER",
         "apply_batch_requirements",
         "argsort",
         "build_requirements",
         "edge_order_for",
+        "get_framework_builder",
+        "get_requirement_builder",
         "join_device_edges",
+        "lexsort",
+        "msort",
         "plan_edges",
         "resolve_neighbor_provider",
         "sort",
+        "stable_node_order",
     }
 )
 
@@ -138,11 +146,44 @@ def test_no_forward_builds_a_batch_requirement_or_sorts():
     offenders = []
     for path in _sources():
         source = path.read_text(encoding="utf-8")
-        hits = names_used(source) & BATCH_BUILDING
-        if _defines_forward(ast.parse(source)) and hits:
+        hits = _batch_building_in_a_forward(source)
+        if hits:
             offenders.append(f"{path.relative_to(REPO_ROOT)}: {sorted(hits)}")
     assert not offenders, (
         f"{offenders}: a forward plans, builds or joins a batch requirement, or "
         f"sorts. Declare the edge order the backend reads and let the batch "
         f"builders complete it."
     )
+
+
+def _batch_building_in_a_forward(source: str) -> set[str]:
+    """What a module defining a forward names of the batch building."""
+    if not _defines_forward(ast.parse(source)):
+        return set()
+    return names_used(source) & BATCH_BUILDING
+
+
+_FORWARD = "class M:\n    def forward(self, batch):\n        {}\n"
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "return torch.sort(batch['edge_index'][0])",
+        "return batch['edge_index'][0].argsort()",
+        "from torch import argsort as order",
+        "return torch.msort(batch['edge_index'][0])",
+        "return np.lexsort(batch['edge_index'])",
+        "return get_requirement_builder('edge_order').build",
+        "return get_framework_builder('edge_order', 'torch')",
+        "return EDGE_ORDER.build",
+        "return edge_order.build_requirements(batch, None, ())",
+        "return stable_node_order(batch['edge_index'][0], 4)",
+    ],
+)
+def test_the_scan_flags_each_form_of_building_in_a_forward(statement):
+    assert _batch_building_in_a_forward(_FORWARD.format(statement))
+
+
+def test_the_scan_leaves_a_forward_that_builds_nothing():
+    assert not _batch_building_in_a_forward(_FORWARD.format("return batch"))

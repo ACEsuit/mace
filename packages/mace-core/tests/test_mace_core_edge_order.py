@@ -9,7 +9,13 @@ from typing import ClassVar
 
 import numpy as np
 import pytest
-from mace_core.batch import BatchRequirementError, build_requirements
+from mace_core.batch import (
+    BatchRequirement,
+    BatchRequirementError,
+    RequirementBuilder,
+    batch_host_view,
+    build_requirements,
+)
 from mace_core.data import Configuration
 from mace_core.edges import (
     EDGE_ADAPTERS,
@@ -29,6 +35,7 @@ from mace_core.graph import (
     graph_layout,
     requirement_registry,
 )
+from mace_core.graph.schema import EDGE_LEVEL, FieldSpec
 from mace_core.kernels import BackendCapabilities
 from mace_core.neighbors import (
     AllPairsBackend,
@@ -257,22 +264,55 @@ def test_sorting_a_padded_batch_keeps_its_padding_edges_last():
         assert np.array_equal(built[key], graph[key][permutation])
 
 
-def test_check_fields_rejects_inconsistent_runs():
+def _with_runs_of(edge_index, order, info):
+    """``edge_index`` with the runs of ``order`` built on it as it is, so
+    only the sortedness ``order`` promises is broken."""
+    runs = EdgeOrder(order.plan - {"sort_by_sender"})
+    view = batch_host_view({"edge_index": edge_index}, info, runs)
+    return {"edge_index": edge_index, **EDGE_ORDER.build(runs, view, None)}
+
+
+#: Two atoms farther apart than the cutoff: a batch with no edge.
+ISOLATED = Configuration(
+    atomic_numbers=np.ones(2, dtype=np.int64),
+    positions=np.array([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]]),
+)
+
+
+@pytest.mark.parametrize(
+    "order", ORDERS, ids=lambda order: "-".join(sorted(order.plan))
+)
+def test_a_batch_without_edges_gets_empty_runs(order):
+    layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
+    graph, info = padded_batch([ISOLATED], layout, NoPadding(), _Unsorted())
+    assert info.num_edges == 0
+    built = build_requirements(graph, info, layout.requirements, validate=True)
+    for side in order.sides():
+        assert built[EdgeOrder.order_field(side)].shape == (0,)
+        assert built[EdgeOrder.counts_field(side)].tolist() == [0, 0]
+
+
+@pytest.mark.parametrize(
+    ("key", "message"),
+    [
+        ("edge_runs_receiver_order", "is not the stable permutation that groups"),
+        ("edge_runs_sender_counts", "is not the number of edges of each sender"),
+        ("edge_index", "row 0 decreases"),
+    ],
+)
+def test_check_fields_names_the_field_that_disagrees(key, message):
     order = ORDERS[2]
     layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
     graph, info = _padded(layout, NoPadding())
-    built = build_requirements(
-        graph,
-        info,
-        layout.requirements,
-    )
-    for key, broken in (
-        ("edge_runs_receiver_order", built["edge_runs_receiver_order"][::-1]),
-        ("edge_runs_sender_counts", built["edge_runs_sender_counts"] + 1),
-        ("edge_index", built["edge_index"][:, ::-1]),
-    ):
-        with pytest.raises(BatchRequirementError):
-            EDGE_ORDER.check_fields(order, {**built, key: broken}, info)
+    built = build_requirements(graph, info, layout.requirements)
+    if key == "edge_index":
+        broken = _with_runs_of(built["edge_index"][:, ::-1].copy(), order, info)
+    elif key.endswith("_counts"):
+        broken = {**built, key: built[key] + 1}
+    else:
+        broken = {**built, key: built[key][::-1]}
+    with pytest.raises(BatchRequirementError, match=message):
+        EDGE_ORDER.check_fields(order, broken, info)
 
 
 def test_building_never_runs_the_value_checks(monkeypatch):
@@ -331,6 +371,48 @@ def test_a_permutation_that_is_not_one_of_the_real_edges_is_refused(
     )
     with pytest.raises(BatchRequirementError, match=message):
         build_requirements(graph, info, layout.requirements, validate=True)
+
+
+@dataclasses.dataclass(frozen=True)
+class EdgeSenders(BatchRequirement):
+    """The sender of every edge: a field that is only right when it is built
+    after the edges are sorted, and a kind named to sort before it."""
+
+    kind: ClassVar[str] = "aa_edge_senders"
+    field_prefix: ClassVar[str] = "edge_senders"
+
+    def batch_fields(self):
+        return {"edge_senders_row": FieldSpec(shape=(EDGE_LEVEL,), dtype="int64")}
+
+    def reads(self):
+        return frozenset({"edge_index"})
+
+
+def _build_senders(requirement, view, budgets):
+    return {"edge_senders_row": view["edge_index"][0].copy()}
+
+
+EDGE_SENDERS = RequirementBuilder(
+    EdgeSenders,
+    _build_senders,
+    lambda *args: {},
+    lambda *args: None,
+    lambda *args: None,
+)
+
+
+def test_the_kind_that_permutes_edges_is_built_before_every_other(monkeypatch):
+    monkeypatch.setitem(
+        requirement_registry._RESOLVED,
+        ("mace.batch_requirements", "aa_edge_senders"),
+        EDGE_SENDERS,
+    )
+    order = EdgeOrder(frozenset({"sort_by_sender"}))
+    layout = graph_layout([1], cutoff=CUTOFF, requirements=[EdgeSenders(), order])
+    graph, info = _padded(layout, NoPadding())
+    assert np.any(np.diff(graph["edge_index"][0]) < 0)
+    built = build_requirements(graph, info, layout.requirements)
+    assert np.array_equal(built["edge_senders_row"], built["edge_index"][0])
 
 
 def test_validation_runs_once_per_requirement_given_as_a_generator(monkeypatch):

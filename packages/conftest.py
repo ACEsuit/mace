@@ -29,3 +29,12 @@ def install_distribution(tmp_path, monkeypatch):
         monkeypatch.syspath_prepend(str(tmp_path))
 
     return install
+
+
+@pytest.fixture
+def fresh_requirement_registry(monkeypatch):
+    """A requirement registry that has resolved no kind yet, so a test's
+    kinds resolve against the entry points it installs."""
+    from mace_core.graph import requirement_registry
+
+    monkeypatch.setattr(requirement_registry, "_RESOLVED", {})

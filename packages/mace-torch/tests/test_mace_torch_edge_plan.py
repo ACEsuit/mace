@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import logging
 
 import numpy as np
 import pytest
 import torch
 from mace_core import batch as batch_module
-from mace_core.batch import build_requirements
+from mace_core.batch import BatchRequirementError, build_requirements
 from mace_core.config import ModelConfig
 from mace_core.data import Configuration
 from mace_core.edges import EdgeOrder
@@ -132,6 +133,50 @@ def test_the_torch_builder_gives_what_the_numpy_builder_gives(order):
     )
     for key, value in host.items():
         assert np.array_equal(applied[key].numpy(), value), key
+
+
+@pytest.mark.parametrize("order", ORDERS, ids=plan_id)
+def test_the_torch_builder_gives_empty_runs_on_a_batch_without_edges(order):
+    isolated = Configuration(
+        atomic_numbers=np.ones(2, dtype=np.int64),
+        positions=np.array([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]]),
+    )
+    layout = graph_layout(ELEMENTS, cutoff=CUTOFF, requirements=[order])
+    graph, _, info = build_batch(
+        [isolated], layout, neighbor_backend=_Reversed(), check=False
+    )
+    graph, info = pad_batch(graph, info, NoPadding(), layout)
+    assert info.num_edges == 0
+    device = torch_builder.build(order, graph, info, None)
+    host = EDGE_ORDER.build(
+        order, batch_module.batch_host_view(graph, info, order), None
+    )
+    assert set(device) == set(host)
+    for key in device:
+        assert np.array_equal(device[key].numpy(), host[key]), key
+
+
+def test_validate_runs_the_value_checks_on_a_torch_batch(monkeypatch):
+    """A builder whose runs are wrong passes a plain build and is refused
+    with ``validate``, whose checks read the torch fields on the host."""
+    order = EdgeOrder(frozenset({"receiver_runs"}))
+    graph, info, layout = _padded(order, POLICIES[1])
+
+    def reversed_runs(requirement, view, budgets):
+        built = EDGE_ORDER.build(requirement, view, budgets)
+        return {
+            key: value[::-1].copy() if key.endswith("_order") else value
+            for key, value in built.items()
+        }
+
+    monkeypatch.setitem(
+        requirement_registry._RESOLVED,
+        ("mace.batch_requirements", "edge_order"),
+        dataclasses.replace(EDGE_ORDER, build=reversed_runs),
+    )
+    apply_batch_requirements(graph, info, layout.requirements)
+    with pytest.raises(BatchRequirementError, match="edge_runs_receiver_order"):
+        apply_batch_requirements(graph, info, layout.requirements, validate=True)
 
 
 @pytest.mark.parametrize("order", ORDERS, ids=plan_id)

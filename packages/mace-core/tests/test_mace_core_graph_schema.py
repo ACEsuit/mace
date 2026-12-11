@@ -164,10 +164,10 @@ class Single(BatchRequirement):
 
 
 @dataclasses.dataclass(frozen=True)
-class Pairs(BatchRequirement):
+class PairLengths(BatchRequirement):
     """A requirement with an own dimension: pairs of atoms and their lengths."""
 
-    kind: ClassVar[str] = "test_pairs"
+    kind: ClassVar[str] = "test_pair_lengths"
     field_prefix: ClassVar[str] = "pairs"
 
     def batch_fields(self):
@@ -1199,7 +1199,7 @@ def test_an_embedding_feature_is_checked_on_its_declared_shape():
 
 # --- batch-requirement fields ---------------------------------------------------------
 
-WITH_REQUIREMENTS = _with(LAYOUT, requirements=[Pairs(), Marks()])
+WITH_REQUIREMENTS = _with(LAYOUT, requirements=[PairLengths(), Marks()])
 
 
 def test_a_batch_before_its_requirement_fields_are_built_passes(batch):

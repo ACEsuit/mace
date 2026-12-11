@@ -27,7 +27,6 @@ from mace_core.graph import (
     PaddingOverflowError,
     graph_layout,
     graph_sample,
-    requirement_registry,
 )
 from mace_core.graph.schema import FieldSpec
 from mace_core.kernels import BackendCapabilities
@@ -163,8 +162,7 @@ ENTRY_POINTS = {
 
 
 @pytest.fixture(autouse=True)
-def _registered(monkeypatch, install_distribution):
-    monkeypatch.setattr(requirement_registry, "_RESOLVED", {})
+def _registered(fresh_requirement_registry, install_distribution):
     install_distribution("test_providers", ENTRY_POINTS)
 
 
@@ -192,6 +190,47 @@ def test_every_torch_provider_passes_conformance():
     assert "test_torch_pairs" in names
     for name in names:
         check_torch_neighbor_backend(name)
+
+
+class _ShortIndices(TorchPairsOneByOne):
+    def search(self, positions, cutoff, geometry):
+        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
+        return edge_index.to(torch.int32), unit_shifts
+
+
+class _OnAnotherDevice(TorchPairsOneByOne):
+    def search(self, positions, cutoff, geometry):
+        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
+        return edge_index.to("meta"), unit_shifts.to("meta")
+
+
+class _DropsAnEdgeOfAView(TorchPairsOneByOne):
+    """Passes the search checks and drops an edge in the join, which hands
+    each structure a slice of one positions tensor."""
+
+    def search(self, positions, cutoff, geometry):
+        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
+        if positions._base is None or not edge_index.shape[1]:
+            return edge_index, unit_shifts
+        return edge_index[:, 1:], unit_shifts[1:]
+
+
+@pytest.mark.parametrize(
+    ("broken", "message"),
+    [
+        ("_ShortIndices", "int64"),
+        ("_OnAnotherDevice", "meta"),
+        ("_DropsAnEdgeOfAView", "real edges, the host search finds"),
+    ],
+)
+def test_the_torch_contract_check_catches_each_broken_part(
+    install_distribution, broken, message
+):
+    install_distribution(
+        "broken_torch", {TORCH_GROUP: [f"broken = {__name__}:{broken}"]}
+    )
+    with pytest.raises(AssertionError, match=message):
+        check_torch_neighbor_backend("broken")
 
 
 def test_a_torch_provider_is_found_in_its_group_and_resolved_on_the_device():
@@ -361,11 +400,14 @@ FIXED = FixedPadding(nodes_budget=16, edges_budget=200, graphs_budget=6)
 POLICIES = [NoPadding(), AutoPadding(edge_multiple=16), FIXED]
 
 
+@pytest.mark.parametrize("searches", [TorchPairs, TorchPairsOneByOne])
 @pytest.mark.parametrize("policy", POLICIES, ids=["none", "auto", "fixed"])
-def test_device_edges_give_the_batch_host_edges_give(policy):
+def test_device_edges_give_the_batch_host_edges_give(policy, searches):
+    """With ``search_batch`` and without it, one structure per call."""
     host, host_info = _host(LAYOUT, policy)
     graph, info = _edgeless(LAYOUT, policy)
-    joined, joined_info = _join(graph, info, LAYOUT, _provider("test_torch_pairs"))
+    provider = dataclasses.replace(_provider("test_torch_pairs"), backend=searches())
+    joined, joined_info = _join(graph, info, LAYOUT, provider)
     assert joined_info == host_info
     assert joined.keys() == host.keys()
     for key in host:
@@ -472,6 +514,8 @@ class _Malformed(TorchPairsOneByOne):
             raise ValueError("cell too small for my bins")
         if self.broken == "triple":
             return edge_index, unit_shifts, None
+        if self.broken == "elsewhere":
+            return edge_index.to("meta"), unit_shifts.to("meta")
         return edge_index, unit_shifts
 
 
@@ -483,6 +527,7 @@ class _Malformed(TorchPairsOneByOne):
         ("float_shifts", "structure 0: .*unit_shifts as torch.float64"),
         ("refused", "structure 1: cell too small for my bins"),
         ("triple", "structure 0: too many values to unpack"),
+        ("elsewhere", "structure 0: .*meta"),
     ],
 )
 def test_a_malformed_device_list_is_refused_by_the_join_naming_the_structure(

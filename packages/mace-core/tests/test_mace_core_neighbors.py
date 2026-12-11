@@ -22,6 +22,7 @@ from mace_core.neighbors import (
     AllPairsBackend,
     DuplicateNeighborBackendError,
     NeighborBackendNotAvailableError,
+    NeighborListCapabilities,
     NeighborListConfig,
     available_neighbor_backends,
     get_neighbor_backend,
@@ -32,7 +33,11 @@ from mace_core.neighbors import (
     search_geometry,
 )
 from mace_core.neighbors import geometry as geometry_module
-from mace_core.neighbors.conformance import CONFORMANCE_CASES, canonical_edges
+from mace_core.neighbors.conformance import (
+    CONFORMANCE_CASES,
+    canonical_edges,
+    check_neighbor_search,
+)
 from mace_core.neighbors.matscipy_backend import MatscipyBackend
 from mace_core.neighbors.neighborhood import StructureSearchError
 
@@ -630,3 +635,62 @@ def test_a_batched_search_returning_too_few_lists_is_refused():
         get_neighborhood(p, 2.0, backend=AllPairsBackend()).edge_index.shape[1]
         for p, _, _ in structures
     ]
+
+
+# --- the neighbour contract check ---------------------------------------------------
+
+
+class _DropsAnEdge(AllPairsBackend):
+    def search(self, positions, cutoff, geometry):
+        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
+        return edge_index[:, 1:], unit_shifts[1:]
+
+
+class _ReversesWhileSorted(AllPairsBackend):
+    capabilities = NeighborListCapabilities(features=frozenset({"sorted_by_sender"}))
+
+    def search(self, positions, cutoff, geometry):
+        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
+        return edge_index[:, ::-1], unit_shifts[::-1]
+
+
+class _KeepsItsFirstAnswer(AllPairsBackend):
+    """A stateful provider that never refreshes its list."""
+
+    def __init__(self):
+        self.first = None
+
+    def search(self, positions, cutoff, geometry):
+        if self.first is None:
+            self.first = super().search(positions, cutoff, geometry)
+        return self.first
+
+
+class _BatchesInAnotherOrder(AllPairsBackend):
+    def search_batch(self, positions, cutoff, geometries):
+        return [
+            tuple(
+                array[..., ::-1] if array.shape[0] == 2 else array[::-1]
+                for array in self.search(p, cutoff, g)
+            )
+            for p, g in zip(positions, geometries, strict=True)
+        ]
+
+
+@pytest.mark.parametrize(
+    ("broken", "message"),
+    [
+        (_DropsAnEdge, "not the all-pairs edge set"),
+        (_ReversesWhileSorted, "declares sorted_by_sender and its senders decrease"),
+        (_KeepsItsFirstAnswer, "step 1: not the all-pairs edge set"),
+        (_BatchesInAnotherOrder, "search_batch gives structure"),
+    ],
+    ids=["drops_an_edge", "reverses_while_sorted", "stale", "batch_order"],
+)
+def test_the_neighbour_contract_check_catches_each_broken_part(broken, message):
+    with pytest.raises(AssertionError, match=message):
+        check_neighbor_search("broken", broken)
+
+
+def test_the_neighbour_contract_check_passes_the_reference():
+    check_neighbor_search("all_pairs", AllPairsBackend)
