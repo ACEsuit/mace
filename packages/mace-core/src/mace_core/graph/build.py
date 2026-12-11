@@ -15,7 +15,8 @@ declared name must be a declared property of the structure, so a misspelling
 is an error rather than an absent value.
 
 The per-sample value checks run here, on every structure, in the worker that
-builds it, and name the structure.
+builds it, and name the structure. So does each batch requirement's
+``validate``, since the layout carries the requirements.
 """
 
 from __future__ import annotations
@@ -26,7 +27,9 @@ import numpy as np
 
 from mace_core.data.configuration import Configuration
 from mace_core.graph.layout import STRUCTURE_WEIGHT, GraphLayout
-from mace_core.graph.schema import FieldSpec, presence_key, weight_key
+from mace_core.graph.requirement import BatchRequirementError, StructureHostView
+from mace_core.graph.requirement_registry import get_requirement_builder
+from mace_core.graph.schema import GRAPH_LEVEL, FieldSpec, presence_key, weight_key
 from mace_core.neighbors.geometry import graph_cell
 from mace_core.neighbors.neighborhood import NeighborList, checked_edges
 
@@ -71,6 +74,8 @@ def graph_sample(
             declare; an input, feature or label of the wrong shape; a declared
             feature the structure lacks; or a malformed neighbour list, or one
             searched with another cutoff.
+        BatchRequirementError: naming the structure, for one a batch
+            requirement of the layout cannot serve.
     """
     where = _where(config, source)
     n_atoms = len(config)
@@ -110,7 +115,32 @@ def graph_sample(
     for name, spec in layout.features.items():
         value = config.properties[name] if _labelled(config, name, where) else None
         graph[name] = _feature_value(name, spec, value, n_atoms, where)
+    if layout.requirements:
+        _validate_requirements(layout, graph, n_atoms, where)
     return graph, _targets(config, layout, n_atoms, pbc, cell, where)
+
+
+def _validate_requirements(
+    layout: GraphLayout, graph: dict[str, Any], n_atoms: int, where: str
+) -> None:
+    """Run each requirement's ``validate`` on the structure, which it sees
+    through copies: a requirement's code never writes into the sample."""
+    structure = StructureHostView(
+        n_atoms=n_atoms,
+        cell=np.array(graph["cell"]),
+        pbc=(bool(graph["pbc"][0]), bool(graph["pbc"][1]), bool(graph["pbc"][2])),
+        inputs={
+            name: np.array(graph[name])
+            for name, spec in layout.inputs.items()
+            if spec.level() == GRAPH_LEVEL
+        },
+    )
+    for requirement in layout.requirements:
+        builder = get_requirement_builder(requirement.kind)
+        try:
+            builder.validate(requirement, structure)
+        except BatchRequirementError as error:
+            raise BatchRequirementError(f"{where}: {error}") from error
 
 
 def _where(config: Configuration, source: str | None) -> str:

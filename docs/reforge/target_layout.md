@@ -70,7 +70,17 @@ packages/mace-core/
 │   ├── neighbors/
 │   │   └── neighborhood.py             # matscipy neighbor construction (mirror of data/neighborhood.py; numpy, no torch)
 │   │
-│   ├── edges.py                        # edge-order vocabulary, neighbour-list capabilities, adapters and plan_edges (DATA-4)
+│   ├── entry_points.py                 # plugin discovery every registry shares: one name registered once, groups per framework
+│   ├── graph/
+│   │   ├── requirement.py              # the plain-data BatchRequirement, its record, collection and build order (DATA-4)
+│   │   ├── requirement_registry.py     # the builder registry (mace.batch_requirements[.<framework>]) and reading a record back (DATA-4)
+│   │   └── policy.py                   # the padding policies a PaddingInfo records
+│   ├── batch/                          # batch requirements (DATA-4); re-exports graph's requirement and registry
+│   │   └── build.py                    # build_requirements, the one loop every framework runs through its hooks: host views, own-dimension budgets, checks
+│   │
+│   ├── edges/
+│   │   ├── __init__.py                 # edge-order vocabulary, neighbour-list capabilities, adapters, plan_edges and the EdgeOrder requirement (DATA-4)
+│   │   └── builder.py                  # EdgeOrder's numpy builder, imported by kind only
 │   │
 │   ├── data_spec/
 │   │   ├── configuration.py            # Configuration (raw parsed structure; mirror of data/utils.py without torch)
@@ -105,7 +115,10 @@ packages/mace-torch/
 │   │
 │   ├── graph/
 │   │   ├── batch.py                    # torch tensorization of the rfc-03 flat graph dict; replaces AtomicData+torch_geometric in the model INTERFACE
-│   │   └── collate.py                  # collation of configurations → flat graph dict (no torch_geometric.data.Data)
+│   │   ├── collate.py                  # collation of configurations → flat graph dict (no torch_geometric.data.Data)
+│   │   ├── requirements.py             # apply_batch_requirements: builds a layout's requirements on the padded batch, on its device (DATA-4)
+│   │   ├── edge_order.py               # EdgeOrder's torch builder, for edges a device search left on the device (DATA-4)
+│   │   └── device_edges.py             # join_device_edges: a device search over the batch's float64 search inputs, its edges joined into a batch built without them (DATA-4)
 │   │
 │   ├── kernels/
 │   │   ├── dtypes.py                   # binds mace_core's Precision names to torch.dtype — the framework seam

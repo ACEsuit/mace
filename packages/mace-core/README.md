@@ -28,10 +28,11 @@ What is here so far:
   `NeighborListConfig` section. `all_pairs` needs only numpy and `matscipy`
   comes with the extra of the same name; mace-torch registers `vesin`, since
   importing vesin also imports torch when it is installed. A section that
-  names no backend gets the framework's default through
-  `resolve_neighbor_backend`: vesin for mace-torch, matscipy for mace-jax,
-  all_pairs without a framework. A named backend is used as named, or
-  refused. A backend that bins may take its box from `search_geometry`; the
+  names no backend gets the framework's default: vesin for mace-torch, which
+  resolves the section with `mace_torch.neighbors.resolve_neighbor_provider`
+  so the provider is checked against the kernel backend, matscipy for
+  mace-jax and all_pairs without a framework, through
+  `resolve_neighbor_backend`. A named backend is used as named, or refused. A backend that bins may take its box from `search_geometry`; the
   graph carries the parsed cell, `graph_cell`, whichever backend runs.
 - `mace_core.graph` — the flat graph dict a model is handed: the structural
   core `GRAPH_CORE`, the per-run `GraphLayout` of declared inputs, embedding

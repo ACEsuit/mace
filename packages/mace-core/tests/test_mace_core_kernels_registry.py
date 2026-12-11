@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
+from mace_core import entry_points as entry_points_module
 from mace_core.clebsch_gordan.irreps import Irrep
 from mace_core.kernels import (
     CANONICAL_LAYOUT,
@@ -44,7 +45,6 @@ from mace_core.kernels import (
     radial_mlp_layer_normalization,
     symmetric_contraction_initial_scale,
 )
-from mace_core.kernels import registry as registry_module
 
 #: Every op the contract names, for a capability under test that should be
 #: refused for some other reason than not declaring the op.
@@ -339,7 +339,7 @@ class PretendEntryPoint:
 def registered(monkeypatch):
     def install(*entries):
         monkeypatch.setattr(
-            registry_module, "entry_points", lambda group: list(entries)
+            entry_points_module, "entry_points", lambda group: list(entries)
         )
 
     return install

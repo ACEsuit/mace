@@ -1,15 +1,15 @@
 """The neighbour list: the pinned edge set, and the parsed cell its shifts use.
 
-Every registered backend is held to the all-pairs backend's edge set on the
-characterization cases below (triclinic, a cell smaller than the cutoff, an
-aperiodic cluster, mixed periodicity with and without a zero vacuum row, and a
-structure with no edges). The all-pairs backend itself is checked against
-counts known from crystallography and against an independent oracle on the
-committed fixtures in ``tests/parity/test_graph_parity.py``.
+Every registered backend is held to the all-pairs backend's edge set on
+:data:`mace_core.neighbors.conformance.CONFORMANCE_CASES`. The all-pairs
+backend itself is checked against counts known from crystallography and
+against an independent oracle on the committed fixtures in
+``tests/parity/test_graph_parity.py``.
 """
 
 from __future__ import annotations
 
+import pickle
 import sys
 import textwrap
 from typing import Any
@@ -22,24 +22,30 @@ from mace_core.neighbors import (
     AllPairsBackend,
     DuplicateNeighborBackendError,
     NeighborBackendNotAvailableError,
+    NeighborListCapabilities,
     NeighborListConfig,
     available_neighbor_backends,
     get_neighbor_backend,
     get_neighborhood,
+    get_neighborhoods,
     graph_cell,
     resolve_neighbor_backend,
     search_geometry,
 )
 from mace_core.neighbors import geometry as geometry_module
+from mace_core.neighbors.conformance import (
+    CONFORMANCE_CASES,
+    canonical_edges,
+    check_neighbor_search,
+)
 from mace_core.neighbors.matscipy_backend import MatscipyBackend
+from mace_core.neighbors.neighborhood import StructureSearchError
 
 MATSCIPY = MatscipyBackend()
 
 
 def _edges(neighbors):
-    """The edge set as sorted ``(sender, receiver, n0, n1, n2)`` integers."""
-    rows = np.concatenate((neighbors.edge_index.T, neighbors.unit_shifts), axis=1)
-    return sorted(map(tuple, rows.tolist()))
+    return canonical_edges(neighbors.edge_index, neighbors.unit_shifts)
 
 
 def _physical(cell):
@@ -52,59 +58,9 @@ def _cluster(n_atoms=8, spread=1.8, seed=20260810):
     return np.random.default_rng(seed).uniform(0.0, spread, size=(n_atoms, 3))
 
 
-TRICLINIC = np.array([[3.1, 0.2, 0.1], [0.9, 2.8, -0.2], [0.4, -0.3, 3.3]])
-HEXAGONAL_SLAB = np.array([[3.0, 0.0, 0.0], [1.5, 2.598, 0.0], [0.0, 0.0, 0.0]])
-
-CASES = {
-    "triclinic": (_cluster(5, 2.5, 1), 3.2, (True, True, True), TRICLINIC),
-    "cell_smaller_than_cutoff": (
-        np.zeros((1, 3)),
-        3.0,
-        (True, True, True),
-        np.eye(3) * 1.5,
-    ),
-    "aperiodic_cluster": (_cluster(), 2.0, (False, False, False), None),
-    "mixed_pbc_with_vacuum": (
-        _cluster(6, 2.0, 2),
-        3.5,
-        (True, True, False),
-        np.array([[3.0, 0.0, 0.0], [1.5, 2.598, 0.0], [0.0, 0.0, 12.0]]),
-    ),
-    "mixed_pbc_zero_vacuum_row": (
-        _cluster(6, 2.0, 3),
-        3.5,
-        (True, True, False),
-        HEXAGONAL_SLAB,
-    ),
-    "mixed_pbc_one_axis": (
-        _cluster(4, 2.0, 4),
-        3.0,
-        (True, False, False),
-        np.eye(3) * 2.7,
-    ),
-    "zero_edges": (np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]]), 2.0, None, None),
-    # Far from the origin and, for the chain and the slab, with periodic
-    # vectors that have a component along an aperiodic axis: matscipy < 1.3
-    # wrapped these along that axis unless the search moved and tilted the box.
-    "displaced_molecule": (
-        _cluster(6, 2.0, 5) + np.array([40.0, -25.0, 60.0]),
-        2.5,
-        None,
-        None,
-    ),
-    "tilted_chain_far_away": (
-        _cluster(4, 2.0, 6) + np.array([20.0, -15.0, 30.0]),
-        3.0,
-        (True, False, False),
-        np.array([[2.6, 0.8, 0.6], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]),
-    ),
-    "tilted_slab_far_away": (
-        _cluster(6, 2.0, 7) + np.array([0.0, 0.0, 40.0]),
-        3.5,
-        (True, True, False),
-        np.array([[3.0, 0.0, 0.6], [1.5, 2.598, 0.4], [0.0, 0.0, 0.0]]),
-    ),
-}
+TRICLINIC = CONFORMANCE_CASES["triclinic"][3]
+HEXAGONAL_SLAB = CONFORMANCE_CASES["mixed_pbc_zero_vacuum_row"][3]
+CASES = CONFORMANCE_CASES
 
 
 @pytest.fixture(params=sorted(CASES), name="case")
@@ -371,7 +327,7 @@ def test_only_the_search_box_is_sized_from_the_extent():
 
     from mace_core.neighbors import all_pairs, matscipy_backend, neighborhood
 
-    assert "search_geometry(" in inspect.getsource(neighborhood.get_neighborhood)
+    assert "search_geometry(" in inspect.getsource(neighborhood._search_input)
     for module in (all_pairs, matscipy_backend, neighborhood):
         source = inspect.getsource(module)
         assert "2 * cutoff" not in source, module.__name__
@@ -386,6 +342,19 @@ def test_only_the_search_box_is_sized_from_the_extent():
 def test_matscipy_and_all_pairs_are_registered():
     names = {backend.name for backend in available_neighbor_backends()}
     assert {"matscipy", "all_pairs"} <= names
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        lambda: available_neighbor_backends("trch"),
+        lambda: get_neighbor_backend("all_pairs", framework="trch"),
+    ],
+    ids=["listing", "lookup"],
+)
+def test_a_framework_nothing_registers_for_is_refused(lookup):
+    with pytest.raises(ValueError, match="'trch' is not a framework"):
+        lookup()
 
 
 def test_the_config_section_leaves_the_choice_to_the_framework_by_default():
@@ -405,40 +374,33 @@ def test_an_unregistered_name_is_refused_with_the_registered_ones():
         get_neighbor_backend("cell_list_on_the_moon")
 
 
-def _install(path, distribution, entry_point):
+def _install(install_distribution, distribution, entry_point):
     """A distribution whose metadata declares one neighbour backend."""
-    info = path / f"{distribution}-1.0.dist-info"
-    info.mkdir()
-    (info / "METADATA").write_text(
-        f"Metadata-Version: 2.1\nName: {distribution}\nVersion: 1.0\n"
-    )
-    (info / "entry_points.txt").write_text(f"[mace.neighbor_backends]\n{entry_point}\n")
+    install_distribution(distribution, {"mace.neighbor_backends": [entry_point]})
 
 
 def test_two_distributions_registering_different_backends_under_one_name_raise(
-    tmp_path, monkeypatch
+    install_distribution,
 ):
-    _install(tmp_path, "first_neighbors", "duplicate = first:Backend")
-    _install(tmp_path, "second_neighbors", "duplicate = second:Backend")
-    monkeypatch.syspath_prepend(str(tmp_path))
+    _install(install_distribution, "first_neighbors", "duplicate = first:Backend")
+    _install(install_distribution, "second_neighbors", "duplicate = second:Backend")
     with pytest.raises(DuplicateNeighborBackendError, match="duplicate"):
         available_neighbor_backends()
     with pytest.raises(DuplicateNeighborBackendError, match="duplicate"):
         get_neighbor_backend("matscipy")
 
 
-def test_two_identical_registrations_are_one(tmp_path, monkeypatch):
+def test_two_identical_registrations_are_one(install_distribution):
     target = "pairs = mace_core.neighbors.all_pairs:AllPairsBackend"
-    _install(tmp_path, "first_neighbors", target)
-    _install(tmp_path, "second_neighbors", target)
-    monkeypatch.syspath_prepend(str(tmp_path))
+    _install(install_distribution, "first_neighbors", target)
+    _install(install_distribution, "second_neighbors", target)
     names = [backend.name for backend in available_neighbor_backends()]
     assert names.count("pairs") == 1
     assert isinstance(get_neighbor_backend("pairs"), AllPairsBackend)
 
 
 def test_a_backend_registered_through_an_entry_point_is_discovered(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, install_distribution
 ):
     """A distribution installed beside this one, found through its metadata
     alone: nothing in mace_core names it."""
@@ -453,15 +415,9 @@ def test_a_backend_registered_through_an_entry_point_is_discovered(
             """
         )
     )
-    distribution = tmp_path / "dummy_neighbors-1.0.dist-info"
-    distribution.mkdir()
-    (distribution / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: dummy-neighbors\nVersion: 1.0\n"
+    _install(
+        install_distribution, "dummy_neighbors", "dummy = dummy_neighbors:DummyBackend"
     )
-    (distribution / "entry_points.txt").write_text(
-        "[mace.neighbor_backends]\ndummy = dummy_neighbors:DummyBackend\n"
-    )
-    monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, "dummy_neighbors", raising=False)
 
     assert "dummy" in {backend.name for backend in available_neighbor_backends()}
@@ -479,18 +435,22 @@ def test_a_backend_returning_malformed_edges_is_refused():
         get_neighborhood(_cluster(), 2.0, backend=Broken())
 
 
-def _register_module(path, monkeypatch, name, source):
+def _register_module(install_distribution, path, monkeypatch, name, source):
     """A module and a distribution registering ``name`` as its ``Backend``."""
     (path / f"{name}_neighbors.py").write_text(textwrap.dedent(source))
-    _install(path, f"{name}_neighbors", f"{name} = {name}_neighbors:Backend")
-    monkeypatch.syspath_prepend(str(path))
+    _install(
+        install_distribution, f"{name}_neighbors", f"{name} = {name}_neighbors:Backend"
+    )
     monkeypatch.delitem(sys.modules, f"{name}_neighbors", raising=False)
 
 
-def test_resolving_a_name_imports_only_that_backend(tmp_path, monkeypatch):
+def test_resolving_a_name_imports_only_that_backend(
+    tmp_path, monkeypatch, install_distribution
+):
     """A backend that sets up a device when imported costs nothing to a run
     that resolves another one."""
     _register_module(
+        install_distribution,
         tmp_path,
         monkeypatch,
         "heavy",
@@ -505,8 +465,11 @@ def test_resolving_a_name_imports_only_that_backend(tmp_path, monkeypatch):
     assert "sets up a device" in listed["heavy"].reason
 
 
-def test_the_settings_reach_the_backend_factory(tmp_path, monkeypatch):
+def test_the_settings_reach_the_backend_factory(
+    tmp_path, monkeypatch, install_distribution
+):
     _register_module(
+        install_distribution,
         tmp_path,
         monkeypatch,
         "skinned",
@@ -542,9 +505,10 @@ def test_the_settings_reach_the_backend_factory(tmp_path, monkeypatch):
 
 
 def test_a_settings_section_that_is_not_a_config_section_is_refused(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, install_distribution
 ):
     _register_module(
+        install_distribution,
         tmp_path,
         monkeypatch,
         "loose",
@@ -596,9 +560,10 @@ def test_a_named_backend_that_cannot_be_built_is_not_replaced():
 
 
 def test_a_default_that_did_not_import_is_an_error_not_a_fallback(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, install_distribution
 ):
     _register_module(
+        install_distribution,
         tmp_path,
         monkeypatch,
         "heavy",
@@ -617,3 +582,115 @@ def test_a_missing_matscipy_names_the_extra_to_install(monkeypatch):
     monkeypatch.delitem(sys.modules, "mace_core.neighbors.matscipy_backend")
     with pytest.raises(ImportError, match=r"mace-core\[matscipy\]"):
         importlib.import_module("mace_core.neighbors.matscipy_backend")
+
+
+class _FailsOnSecond(AllPairsBackend):
+    """Refuses, or returns a malformed list for, the second structure."""
+
+    def __init__(self, failure):
+        self.failure = failure
+        self.calls = 0
+
+    def search(self, positions, cutoff, geometry):
+        self.calls += 1
+        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
+        if self.calls != 2:
+            return edge_index, unit_shifts
+        if self.failure == "refused":
+            raise ValueError("the search refused this structure")
+        return edge_index + len(positions), unit_shifts
+
+
+@pytest.mark.parametrize("failure", ["input", "refused", "malformed"])
+def test_a_failed_structure_is_named_and_the_error_crosses_processes(failure):
+    second = (
+        (_cluster(4), (True, True, True), None)
+        if failure == "input"
+        else (
+            _cluster(4),
+            None,
+            None,
+        )
+    )
+    structures = [(_cluster(3), None, None), second, (_cluster(2), None, None)]
+    with pytest.raises(StructureSearchError) as raised:
+        get_neighborhoods(structures, 2.0, backend=_FailsOnSecond(failure))
+    error = raised.value
+    assert error.index == 1 and str(error).startswith("structure 1: ")
+    assert isinstance(error.__cause__, ValueError)
+    back = pickle.loads(pickle.dumps(error))
+    assert (type(back), back.index, str(back)) == (type(error), 1, str(error))
+
+
+def test_a_batched_search_returning_too_few_lists_is_refused():
+    class Short(AllPairsBackend):
+        def search_batch(self, positions, cutoff, geometries):
+            return [self.search(positions[0], cutoff, geometries[0])]
+
+    structures = [(_cluster(3), None, None), (_cluster(4), None, None)]
+    with pytest.raises(ValueError, match="1 results for 2 structures"):
+        get_neighborhoods(structures, 2.0, backend=Short())
+    found = get_neighborhoods(structures, 2.0, backend=AllPairsBackend())
+    assert [n.edge_index.shape[1] for n in found] == [
+        get_neighborhood(p, 2.0, backend=AllPairsBackend()).edge_index.shape[1]
+        for p, _, _ in structures
+    ]
+
+
+# --- the neighbour contract check ---------------------------------------------------
+
+
+class _DropsAnEdge(AllPairsBackend):
+    def search(self, positions, cutoff, geometry):
+        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
+        return edge_index[:, 1:], unit_shifts[1:]
+
+
+class _ReversesWhileSorted(AllPairsBackend):
+    capabilities = NeighborListCapabilities(features=frozenset({"sorted_by_sender"}))
+
+    def search(self, positions, cutoff, geometry):
+        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
+        return edge_index[:, ::-1], unit_shifts[::-1]
+
+
+class _KeepsItsFirstAnswer(AllPairsBackend):
+    """A stateful provider that never refreshes its list."""
+
+    def __init__(self):
+        self.first = None
+
+    def search(self, positions, cutoff, geometry):
+        if self.first is None:
+            self.first = super().search(positions, cutoff, geometry)
+        return self.first
+
+
+class _BatchesInAnotherOrder(AllPairsBackend):
+    def search_batch(self, positions, cutoff, geometries):
+        return [
+            tuple(
+                array[..., ::-1] if array.shape[0] == 2 else array[::-1]
+                for array in self.search(p, cutoff, g)
+            )
+            for p, g in zip(positions, geometries, strict=True)
+        ]
+
+
+@pytest.mark.parametrize(
+    ("broken", "message"),
+    [
+        (_DropsAnEdge, "not the all-pairs edge set"),
+        (_ReversesWhileSorted, "declares sorted_by_sender and its senders decrease"),
+        (_KeepsItsFirstAnswer, "step 1: not the all-pairs edge set"),
+        (_BatchesInAnotherOrder, "search_batch gives structure"),
+    ],
+    ids=["drops_an_edge", "reverses_while_sorted", "stale", "batch_order"],
+)
+def test_the_neighbour_contract_check_catches_each_broken_part(broken, message):
+    with pytest.raises(AssertionError, match=message):
+        check_neighbor_search("broken", broken)
+
+
+def test_the_neighbour_contract_check_passes_the_reference():
+    check_neighbor_search("all_pairs", AllPairsBackend)

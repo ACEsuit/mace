@@ -39,20 +39,21 @@ only slices, so it serves every framework.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal, overload
+from typing import Any, overload
 
 import numpy as np
-from pydantic import Field
 
-from mace_core.config.base import ConfigSection
 from mace_core.graph.info import GraphInfo, PaddingInfo
 from mace_core.graph.layout import GraphLayout
+from mace_core.graph.policy import AutoPadding, FixedPadding, NoPadding, PaddingPolicy
 from mace_core.observables import DEFAULT_CATALOGUE, ObservableCatalogue
 from mace_core.outputs import CORE_FIELD_NAMES, MACEOutput
 
 __all__ = [
+    "PADDING_UNIT_SHIFT",
     "AutoPadding",
     "FixedPadding",
     "NoPadding",
@@ -60,12 +61,22 @@ __all__ = [
     "PaddingInfo",
     "PaddingOverflowError",
     "PaddingPolicy",
+    "auto_padded_size",
+    "check_padding_policy",
+    "fixed_padded_size",
+    "padded_edge_count",
+    "padding_atom",
     "padding_budget",
+    "padding_cell",
     "padding_length",
     "padding_sample",
     "padding_samples",
+    "reserves_padding_atom",
     "unpad_outputs",
 ]
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -81,51 +92,76 @@ class PaddingOverflowError(ValueError):
     """A batch does not fit its fixed budget, and the policy says not to grow."""
 
 
-class NoPadding(ConfigSection):
-    """Leave the batch as it is: dynamic shapes, eager training."""
+def auto_padded_size(size: int, policy: AutoPadding) -> int:
+    """``int(size * headroom)`` rounded up to a multiple of ``edge_multiple``:
+    the padded size :class:`AutoPadding` gives edges and own dimensions."""
+    wanted = int(size * policy.headroom)
+    multiple = policy.edge_multiple
+    return (wanted + multiple - 1) // multiple * multiple
 
-    kind: Literal["none"] = "none"
+
+def reserves_padding_atom(
+    layout: GraphLayout,
+    policy: NoPadding | FixedPadding | AutoPadding,
+    *,
+    with_edges: bool,
+) -> bool:
+    """Whether a batch of ``layout`` padded under ``policy`` keeps one padding
+    atom whatever its sizes: when the layout's requirements have own
+    dimensions, whose padding rows are self-pairs on it, and when a device
+    search will join the edges, whose padding edges loop on it and are only
+    counted after the search. :func:`padding_budget` takes the answer; under
+    ``NoPadding`` nothing is padded."""
+    if isinstance(policy, NoPadding):
+        return False
+    return bool(layout.own_dims()) or not with_edges
 
 
-class FixedPadding(ConfigSection):
-    """Pad every batch to the same three sizes.
+def check_padding_policy(
+    policy: NoPadding | FixedPadding | AutoPadding, layout: GraphLayout
+) -> None:
+    """Before pad_batch pads the first batch: check that a fixed policy
+    budgets exactly the own dimensions of the layout's requirements.
+    ``mace_torch.graph.pad_batch`` calls it before it
+    pads, so a misspelt or missing budget is refused on the first batch,
+    before any requirement is built; a caller padding by other means calls
+    it itself.
 
-    Attributes:
-        nodes_budget: Padded node count.
-        edges_budget: Padded edge count.
-        graphs_budget: Padded structure count.
-        on_overflow: ``grow`` raises a budget a batch does not fit to the
-            smallest that fits, which costs one recompile; ``error`` raises
-            :class:`PaddingOverflowError`.
+    Raises:
+        ValueError: naming each extra budget no requirement declares and each
+            own dimension without a budget.
     """
-
-    kind: Literal["fixed"] = "fixed"
-    nodes_budget: int = Field(ge=1)
-    edges_budget: int = Field(ge=0)
-    graphs_budget: int = Field(ge=1)
-    on_overflow: Literal["grow", "error"] = "grow"
-
-
-class AutoPadding(ConfigSection):
-    """Size the budgets from the batch as the frozen calculator does: the edge
-    budget is ``int(n_edges * headroom)`` rounded up to a multiple of
-    ``edge_multiple``, and when that leaves padding edges they go on one
-    padding structure with one atom. A batch without edges is not padded.
-
-    Attributes:
-        edge_multiple: The edge budget is a multiple of this.
-        headroom: The real edge count is scaled by this, then truncated,
-            before rounding up.
-    """
-
-    kind: Literal["auto"] = "auto"
-    edge_multiple: int = Field(default=64, ge=1)
-    headroom: float = Field(default=1.25, ge=1.0, allow_inf_nan=False)
+    if not isinstance(policy, FixedPadding):
+        return
+    declared, budgeted = set(layout.own_dims()), set(policy.extra_budgets)
+    problems = []
+    if budgeted - declared:
+        problems.append(
+            f"budgets {sorted(budgeted - declared)}, which no batch requirement "
+            f"of the layout declares"
+        )
+    if declared - budgeted:
+        problems.append(f"leaves out {sorted(declared - budgeted)}")
+    if problems:
+        raise ValueError(
+            f"FixedPadding.extra_budgets {' and '.join(problems)}. Budget exactly "
+            f"the own dimensions {sorted(declared)}."
+        )
 
 
-PaddingPolicy = Annotated[
-    NoPadding | FixedPadding | AutoPadding, Field(discriminator="kind")
-]
+def padding_atom(info: GraphInfo) -> int | None:
+    """The padding atom of a padded batch that padding rows are self-pairs on:
+    its last node, which the padding structure holding every padding atom
+    owns; ``None`` when the batch has no padding atom."""
+    padding = info.padding
+    if padding is None or padding.n_real_nodes == info.num_nodes:
+        return None
+    return info.num_nodes - 1
+
+
+#: The unit shift of a padding edge: one padding cell along x, so the edge is
+#: ``padding_length`` long and the cutoff envelope is zero on it.
+PADDING_UNIT_SHIFT = (1, 0, 0)
 
 
 def padding_length(r_max: float) -> float:
@@ -135,12 +171,19 @@ def padding_length(r_max: float) -> float:
     return max(2.0 * float(r_max), 1.0)
 
 
+def padding_cell(r_max: float) -> np.ndarray:
+    """``[3, 3]`` float64: the cell of a padding structure, a cube of side
+    :func:`padding_length`."""
+    return np.eye(3) * padding_length(r_max)
+
+
 def padding_budget(
     policy: NoPadding | FixedPadding | AutoPadding,
     *,
     n_nodes: int,
     n_edges: int,
     n_graphs: int,
+    reserve_padding_atom: bool = False,
 ) -> PaddingBudget | None:
     """The padded sizes for a batch of these real sizes, or ``None`` for none.
 
@@ -153,6 +196,13 @@ def padding_budget(
     batch is padded, and it can add neither an atom nor a structure, so the
     padding atom and structure those edges loop on are reserved here.
 
+    ``reserve_padding_atom`` reserves one padding atom on one padding
+    structure whatever the other sizes: for a layout whose batch requirements
+    have own dimensions, whose padding rows are self-pairs on a padding atom,
+    and for a batch whose edges a device search joins.
+    Under a fixed policy a batch whose real nodes reach ``nodes_budget`` is
+    then over budget.
+
     Raises:
         PaddingOverflowError: for a fixed policy with ``on_overflow="error"``
             that the batch does not fit. The message names each size.
@@ -160,43 +210,108 @@ def padding_budget(
     if isinstance(policy, NoPadding):
         return None
     if isinstance(policy, AutoPadding):
-        wanted = int(n_edges * policy.headroom)
-        multiple = policy.edge_multiple
-        edges = (wanted + multiple - 1) // multiple * multiple
-        if edges == n_edges:
+        edges = auto_padded_size(n_edges, policy)
+        if edges == n_edges and not reserve_padding_atom:
             return PaddingBudget(nodes=n_nodes, edges=n_edges, graphs=n_graphs)
         return PaddingBudget(nodes=n_nodes + 1, edges=edges, graphs=n_graphs + 1)
 
     nodes = max(policy.nodes_budget, n_nodes)
     edges = max(policy.edges_budget, n_edges)
     graphs = max(policy.graphs_budget, n_graphs)
-    if (nodes > n_nodes or edges > n_edges) and graphs == n_graphs:
-        graphs += 1
-    if edges > n_edges and nodes == n_nodes:
+    if (edges > n_edges or reserve_padding_atom) and nodes == n_nodes:
         nodes += 1
+    if nodes > n_nodes and graphs == n_graphs:
+        graphs += 1
     grown = PaddingBudget(nodes=nodes, edges=edges, graphs=graphs)
     asked = PaddingBudget(
         nodes=policy.nodes_budget,
         edges=policy.edges_budget,
         graphs=policy.graphs_budget,
     )
-    if grown != asked and policy.on_overflow == "error":
-        over = [
-            f"{name} ({needed} needed, budget {budget})"
-            for name, needed, budget in (
-                ("nodes", grown.nodes, asked.nodes),
-                ("edges", grown.edges, asked.edges),
-                ("structures", grown.graphs, asked.graphs),
-            )
-            if needed > budget
-        ]
-        raise PaddingOverflowError(
-            f"a batch of {n_nodes} nodes, {n_edges} edges and {n_graphs} "
-            f"structures is over its fixed budget in {', '.join(over)}, counting "
-            f"one padding structure and one padding atom whenever anything is "
-            f"padded. Raise the budget, or set on_overflow to 'grow'."
-        )
+    _check_budget(
+        [
+            ("nodes", grown.nodes, asked.nodes),
+            ("edges", grown.edges, asked.edges),
+            ("structures", grown.graphs, asked.graphs),
+        ],
+        policy,
+        counted=(
+            f"A batch of {n_nodes} nodes, {n_edges} edges and {n_graphs} "
+            f"structures counts one padding structure and one padding atom "
+            f"whenever anything is padded or the layout reserves one."
+        ),
+    )
     return grown
+
+
+def fixed_padded_size(what: str, size: int, budget: int, policy: FixedPadding) -> int:
+    """The padded size of one dimension under a fixed budget: the budget, or
+    under ``grow`` the size of a batch it does not fit, at the cost of one
+    recompile.
+
+    Args:
+        what: The dimension, as the messages name it ("edges").
+        size: The batch's real size.
+        budget: The fixed budget.
+        policy: The fixed policy the budget belongs to, whose
+            ``on_overflow`` decides.
+
+    Raises:
+        PaddingOverflowError: naming ``what``, for a batch over the budget
+            under ``error``.
+    """
+    _check_budget([(what, size, budget)], policy)
+    return max(size, budget)
+
+
+def _check_budget(
+    sizes: list[tuple[str, int, int]], policy: FixedPadding, counted: str = ""
+) -> None:
+    """Refuse, or warn of the recompile, for each ``(what, needed, budget)``
+    over its fixed budget: the one overflow rule every padded dimension
+    follows."""
+    over = ", ".join(
+        f"{what} ({needed} needed, budget {budget})"
+        for what, needed, budget in sizes
+        if needed > budget
+    )
+    if not over:
+        return
+    if policy.on_overflow == "error":
+        raise PaddingOverflowError(
+            " ".join(
+                filter(
+                    None,
+                    [
+                        f"the batch is over its fixed budget in {over}.",
+                        counted,
+                        "Raise the budget, or set on_overflow to 'grow'.",
+                    ],
+                )
+            )
+        )
+    logger.warning(
+        "the batch is over its fixed budget in %s; batching it at the sizes it "
+        "needs instead, which recompiles a compiled model once",
+        over,
+    )
+
+
+def padded_edge_count(padding: PaddingInfo, n_edges: int) -> int:
+    """The padded edge count of a batch whose nodes and structures are padded
+    already, as a device search finds its ``n_edges`` real edges, under the
+    policy the batch was padded under.
+
+    Raises:
+        PaddingOverflowError: naming the edges, for a fixed budget the batch
+            does not fit under ``on_overflow="error"``.
+    """
+    policy = padding.policy
+    if isinstance(policy, NoPadding):
+        return n_edges
+    if isinstance(policy, AutoPadding):
+        return auto_padded_size(n_edges, policy)
+    return fixed_padded_size("edges", n_edges, policy.edges_budget, policy)
 
 
 def padding_sample(
@@ -230,13 +345,12 @@ def padding_sample(
     sample: dict[str, Any] = {
         "positions": np.zeros((n_atoms, 3)),
         "node_atomic_numbers": np.zeros(n_atoms, dtype=np.int64),
-        "cell": np.eye(3) * length,
+        "cell": padding_cell(layout.cutoff),
         "pbc": np.zeros(3, dtype=bool),
         "head": np.int64(0),
     }
     if n_edges is not None:
-        unit_shifts = np.zeros((n_edges, 3))
-        unit_shifts[:, 0] = 1.0
+        unit_shifts = np.tile(np.asarray(PADDING_UNIT_SHIFT, dtype=float), (n_edges, 1))
         sample["edge_index"] = np.full((2, n_edges), n_atoms - 1, dtype=np.int64)
         sample["unit_shifts"] = unit_shifts
         sample["shifts"] = unit_shifts * length
@@ -334,6 +448,7 @@ def unpad_outputs(
         n_real_nodes=info.num_nodes,
         n_real_edges=info.num_edges,
         n_real_graphs=info.num_graphs,
+        policy=NoPadding(),
     )
     if isinstance(outputs, MACEOutput):
         unpadded: MACEOutput = MACEOutput()

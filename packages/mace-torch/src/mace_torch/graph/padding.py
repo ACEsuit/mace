@@ -33,8 +33,10 @@ from mace_core.graph import (
     PaddingBudget,
     PaddingInfo,
     check_layout,
+    check_padding_policy,
     padding_budget,
     padding_samples,
+    reserves_padding_atom,
 )
 from mace_core.graph.schema import GRAPH_LEVEL, NODE_LEVEL
 
@@ -68,12 +70,17 @@ def pad_batch(
         PaddingOverflowError: for a fixed budget the batch does not fit, when
             the policy says ``error``.
         ValueError: for a batch that is padded already, or that carries the
-            field of a batch requirement, which is built after padding.
+            field of a batch requirement, which is built after padding; or,
+            from :func:`~mace_core.graph.check_padding_policy`, for a fixed
+            policy whose extra budgets are not exactly the layout's own
+            dimensions, so a misspelt or missing budget is refused on the
+            first batch, before any requirement is built.
         GraphValidationError: for a result that breaks its layout.
     """
     if info.padding is not None:
         raise ValueError("the batch is padded already; pad a batch once.")
-    built = sorted(set(graph) & set(layout.requirement_fields))
+    check_padding_policy(policy, layout)
+    built = sorted(set(graph) & set(layout.requirement_fields()))
     if built:
         raise ValueError(
             f"the batch carries the batch-requirement fields {built}. Pad first, "
@@ -83,27 +90,16 @@ def pad_batch(
         n_real_nodes=info.num_nodes,
         n_real_edges=info.num_edges,
         n_real_graphs=info.num_graphs,
+        policy=policy,
     )
+    reserve = reserves_padding_atom(layout, policy, with_edges="edge_index" in graph)
     budget = padding_budget(
-        policy, n_nodes=info.num_nodes, n_edges=info.num_edges, n_graphs=info.num_graphs
+        policy,
+        n_nodes=info.num_nodes,
+        n_edges=info.num_edges,
+        n_graphs=info.num_graphs,
+        reserve_padding_atom=reserve,
     )
-    if (
-        isinstance(policy, FixedPadding)
-        and budget is not None
-        and budget
-        != PaddingBudget(policy.nodes_budget, policy.edges_budget, policy.graphs_budget)
-    ):
-        logger.warning(
-            "the batch of %d nodes, %d edges and %d structures exceeds the "
-            "padding budget; batching it at %d, %d and %d instead, which "
-            "recompiles a compiled model once",
-            info.num_nodes,
-            info.num_edges,
-            info.num_graphs,
-            budget.nodes,
-            budget.edges,
-            budget.graphs,
-        )
     unpadded = PaddingBudget(info.num_nodes, info.num_edges, info.num_graphs)
     if budget is None or budget == unpadded:
         result, result_info = dict(graph), dataclasses.replace(info, padding=real)
@@ -120,6 +116,7 @@ def pad_batch(
         num_edges=budget.edges if "edge_index" in graph else 0,
         structure_sizes=info.structure_sizes + padding_info.structure_sizes,
         padding=real,
+        search=info.search,
     )
     check_layout(padded, layout, padded_info)
     return padded, padded_info
