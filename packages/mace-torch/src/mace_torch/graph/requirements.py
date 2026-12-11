@@ -7,10 +7,14 @@ the fields on the batch's device. Edge order is built first, since it is the
 one kind that permutes the edge axis of the core keys.
 
 A kind runs where its inputs are. One that reads the edges and has no own
-dimension runs through its torch builder when the edges are on a device; every
-other case runs the host builder on a :class:`~mace_core.batch.BatchHostView`
-and copies the result over, so a kind with own dimensions, which are measured
-on the host, reads a host copy of what it reads.
+dimension runs through its torch builder when the edges are on a device, as a
+device search leaves them; every other case runs the host builder on a
+:class:`~mace_core.batch.BatchHostView` and copies the result over. A kind
+that reads device edges and has no torch builder, or has own dimensions, which
+are measured on the host, is refused when the provider is resolved
+(:func:`mace_torch.neighbors.resolve_neighbor_provider`), not here. So the
+training loader builds the host kinds in its workers, before transfer, and the
+edge kinds after the device edges are joined.
 """
 
 from __future__ import annotations

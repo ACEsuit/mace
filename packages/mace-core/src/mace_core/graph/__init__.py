@@ -12,7 +12,7 @@ No framework is imported here.
 
 from mace_core.graph.build import SampleError, graph_sample
 from mace_core.graph.collate import COLLATED_KEYS, collate, collate_targets
-from mace_core.graph.info import GraphInfo, PaddingInfo
+from mace_core.graph.info import GraphInfo, PaddingInfo, SearchInputs
 from mace_core.graph.layout import FloatDtype, GraphLayout, graph_layout
 from mace_core.graph.padding import (
     AutoPadding,
@@ -23,8 +23,10 @@ from mace_core.graph.padding import (
     PaddingPolicy,
     auto_padded_size,
     check_padding_policy,
+    padded_edge_count,
     padding_atom,
     padding_budget,
+    padding_cell,
     padding_length,
     padding_sample,
     padding_samples,
@@ -64,6 +66,7 @@ __all__ = [
     "PaddingOverflowError",
     "PaddingPolicy",
     "SampleError",
+    "SearchInputs",
     "auto_padded_size",
     "check_batch_invariants",
     "check_layout",
@@ -73,8 +76,10 @@ __all__ = [
     "graph_layout",
     "graph_sample",
     "host_array",
+    "padded_edge_count",
     "padding_atom",
     "padding_budget",
+    "padding_cell",
     "padding_length",
     "padding_sample",
     "padding_samples",

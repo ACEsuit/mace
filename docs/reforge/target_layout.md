@@ -117,7 +117,8 @@ packages/mace-torch/
 │   │   ├── batch.py                    # torch tensorization of the rfc-03 flat graph dict; replaces AtomicData+torch_geometric in the model INTERFACE
 │   │   ├── collate.py                  # collation of configurations → flat graph dict (no torch_geometric.data.Data)
 │   │   ├── requirements.py             # apply_batch_requirements: builds a layout's requirements on the padded batch, on its device (DATA-4)
-│   │   └── edge_order.py               # EdgeOrder's torch builder, for a batch whose edges are on a device (DATA-4)
+│   │   ├── edge_order.py               # EdgeOrder's torch builder, for edges a device search left on the device (DATA-4)
+│   │   └── device_edges.py             # join_device_edges: a device search over the batch's float64 search inputs, its edges joined into a batch built without them (DATA-4)
 │   │
 │   ├── kernels/
 │   │   ├── dtypes.py                   # binds mace_core's Precision names to torch.dtype — the framework seam

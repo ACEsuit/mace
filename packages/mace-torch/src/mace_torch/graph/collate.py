@@ -24,16 +24,19 @@ from mace_core.graph import (
     GraphInfo,
     GraphLayout,
     SampleError,
+    SearchInputs,
     check_batch_invariants,
     check_layout,
     graph_sample,
 )
 from mace_core.graph.collate import sample_keys
 from mace_core.graph.schema import EDGE_LEVEL, FLOAT, NODE_LEVEL, FieldSpec
+from mace_core.graph.validation import host_array
 from mace_core.neighbors import (
     NeighborListBackend,
     StructureSearchError,
     get_neighborhoods,
+    search_geometry,
 )
 
 __all__ = ["build_batch", "collate", "collate_targets"]
@@ -47,7 +50,7 @@ def _float_dtype(layout: GraphLayout) -> torch.dtype:
 #: Where a batch is assembled and checked, named on every tensor created
 #: here so that a process default device set with ``torch.set_default_device``
 #: cannot move part of it.
-_HOST = torch.device("cpu")
+HOST_DEVICE = torch.device("cpu")
 
 
 #: The torch dtype of each fixed dtype name a field can declare.
@@ -58,7 +61,7 @@ def as_tensor(
     value: Any,
     spec: FieldSpec,
     float_dtype: torch.dtype,
-    device: torch.device = _HOST,
+    device: torch.device = HOST_DEVICE,
 ) -> torch.Tensor:
     """A tensor on ``device`` in the dtype ``spec`` declares, as the numpy
     reference casts it. A value that is not a tensor goes through numpy first,
@@ -128,24 +131,41 @@ def collate(
             batch[key] = torch.cat(shifted, dim=1)
         else:
             batch[key] = _join(tensors, fields[key])
-    counts = torch.tensor(node_counts, dtype=torch.int64, device=_HOST)
-    graph_ids = torch.arange(len(samples), device=_HOST)
+    counts = torch.tensor(node_counts, dtype=torch.int64, device=HOST_DEVICE)
+    graph_ids = torch.arange(len(samples), device=HOST_DEVICE)
     batch["batch"] = torch.repeat_interleave(graph_ids, counts)
     batch["ptr"] = torch.tensor(
-        [0, *np.cumsum(node_counts).tolist()], dtype=torch.int64, device=_HOST
+        [0, *np.cumsum(node_counts).tolist()], dtype=torch.int64, device=HOST_DEVICE
     )
-    n_edges = int(batch["edge_index"].shape[1]) if "edge_index" in batch else 0
+    with_edges = "edge_index" in batch
     info = GraphInfo(
         num_graphs=len(samples),
         num_nodes=sum(node_counts),
-        num_edges=n_edges,
+        num_edges=int(batch["edge_index"].shape[1]) if with_edges else 0,
         structure_sizes=tuple(node_counts),
+        search=None if with_edges else _search_inputs(samples, layout.cutoff),
     )
     if check:
         check_layout(batch, layout, info)
     if validate:
         check_batch_invariants(batch, info)
     return _to(batch, device), info
+
+
+def _search_inputs(samples: Sequence[Mapping[str, Any]], cutoff: float) -> SearchInputs:
+    """The float64 positions, cells and search geometries of samples built
+    without edges, read from the samples, which hold them in float64."""
+    positions = [np.array(host_array(s["positions"]), np.float64) for s in samples]
+    cells = [np.array(host_array(s["cell"]), np.float64) for s in samples]
+    geometries = tuple(
+        search_geometry(p, cutoff, tuple(bool(f) for f in host_array(s["pbc"])), c)
+        for p, c, s in zip(positions, cells, samples, strict=True)
+    )
+    joined = np.concatenate(positions or [np.zeros((0, 3))])
+    stacked = np.stack(cells) if cells else np.zeros((0, 3, 3))
+    for array in (joined, stacked):
+        array.setflags(write=False)
+    return SearchInputs(positions=joined, cells=stacked, geometries=geometries)
 
 
 def collate_targets(
@@ -188,7 +208,9 @@ def build_batch(
     from its neighbour list as the search yields it, so a backend searching one
     structure per call holds one list at a time. The caller resolves it once, with
     :func:`~mace_torch.neighbors.resolve_neighbor_provider` from its
-    ``neighbor_list`` section, and passes the same backend to every batch.
+    ``neighbor_list`` section, and passes the same host provider to every
+    batch; a provider whose edges stay on its device goes through
+    :func:`~mace_torch.graph.join_device_edges` instead.
     ``check`` is :func:`collate`'s: a caller that pads next turns it off.
 
     Raises:
