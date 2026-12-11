@@ -36,6 +36,7 @@ from mace_core.graph.schema import (
     EDGE_KEYS,
     EDGE_LEVEL,
     FLOAT,
+    GRAPH_CORE,
     GRAPH_LEVEL,
     NODE_LEVEL,
     FieldSpec,
@@ -131,14 +132,11 @@ def _check_missing(reads: frozenset[str], graph: Mapping[str, Any]) -> None:
 
 def _permute_edges(graph: Mapping[str, Any], permutation: Any) -> dict[str, Any]:
     """``graph`` with its edge keys reordered by ``permutation``, numpy or
-    torch alike: ``edge_index`` along its columns, the others along rows."""
+    torch alike, each along the axis its schema declares for the edges."""
     result = dict(graph)
     for key in EDGE_KEYS & set(result):
-        result[key] = (
-            result[key][:, permutation]
-            if key == "edge_index"
-            else result[key][permutation]
-        )
+        axis = GRAPH_CORE[key].shape.index(EDGE_LEVEL)
+        result[key] = result[key][(slice(None),) * axis + (permutation,)]
     return result
 
 

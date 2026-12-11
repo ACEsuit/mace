@@ -20,7 +20,7 @@ from mace_core.edges import (
     edge_order_for,
     plan_edges,
 )
-from mace_core.edges.builder import EDGE_ORDER
+from mace_core.edges.builder import EDGE_ORDER, stable_node_order
 from mace_core.graph import (
     FixedPadding,
     NoPadding,
@@ -362,19 +362,30 @@ def test_two_plans_of_the_same_adapters_are_one_requirement():
     assert EdgeOrder(frozenset({"sort_by_sender"})).permutes_edges() is True
 
 
-def test_validate_runs_the_value_checks_and_catches_a_wrong_guarantee():
-    """Sender runs from a list said to be sorted, on edges that are not: the
-    build trusts the guarantee, and only the value checks see through it."""
+def test_sender_runs_group_the_senders_of_a_list_that_is_not_sorted():
+    """A provider that declares sorted senders and gives unsorted ones: the
+    runs are the stable argsort of the row all the same, so they pass the
+    value checks."""
     order = EdgeOrder(frozenset({"sender_runs"}))
     layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
     graph, info = _padded(layout, NoPadding())
-    build_requirements(
-        graph,
-        info,
-        layout.requirements,
+    assert np.any(np.diff(graph["edge_index"][0]) < 0)
+    built = build_requirements(graph, info, layout.requirements, validate=True)
+    assert np.array_equal(
+        built["edge_runs_sender_order"],
+        np.argsort(graph["edge_index"][0], kind="stable"),
     )
-    with pytest.raises(BatchRequirementError, match="edge_runs_sender_order"):
-        build_requirements(graph, info, layout.requirements, validate=True)
+
+
+@pytest.mark.parametrize("num_nodes", [7, 1 << 16, (1 << 16) + 1, 1 << 20])
+def test_the_stable_node_order_is_the_stable_argsort(num_nodes):
+    rng = np.random.default_rng(num_nodes)
+    nodes = rng.integers(0, num_nodes, 5000)
+    nodes[:3] = num_nodes - 1
+    expected = np.argsort(nodes, kind="stable")
+    found = stable_node_order(nodes, num_nodes)
+    assert found.dtype == np.int64
+    assert np.array_equal(found, expected)
 
 
 @pytest.mark.parametrize(

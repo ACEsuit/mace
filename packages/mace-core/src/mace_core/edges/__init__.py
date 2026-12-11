@@ -92,10 +92,12 @@ class EdgeAdapter:
     cost: int
 
 
-#: The built-in adapters: sorting by sender, building receiver runs from any
-#: order (a stable argsort), and building sender runs from a sender-sorted list
-#: (counts only, the order is the identity). Builders apply them in this order:
-#: sorting before the runs that read the sorted order.
+#: The built-in adapters: sorting by sender, and building receiver or sender
+#: runs, each the stable argsort of its row and the counts per node. Sender
+#: runs are planned on a sender-sorted list, where their order is the identity,
+#: and built the same way on any list, so a provider that misdeclares its order
+#: changes no field. Builders apply them in this order: sorting before the runs
+#: that read the sorted order.
 EDGE_ADAPTERS: tuple[EdgeAdapter, ...] = (
     EdgeAdapter("sort_by_sender", frozenset(), frozenset({"sorted_by_sender"}), 2),
     EdgeAdapter("receiver_runs", frozenset(), frozenset({"receiver_runs"}), 2),

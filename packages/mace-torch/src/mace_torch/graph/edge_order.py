@@ -25,7 +25,9 @@ def build(
     budgets: Mapping[str, int] | None,
 ) -> dict[str, torch.Tensor]:
     """The runs the plan builds and, for a plan that sorts, the stable
-    permutation that sorts the edges by sender, on the edges' device."""
+    permutation that sorts the edges by sender, on the edges' device. Every
+    side's order is the stable argsort of its row, whatever the provider
+    declares."""
     edge_index = graph["edge_index"]
     built: dict[str, torch.Tensor] = {}
     if requirement.permutes_edges():
@@ -34,11 +36,7 @@ def build(
         edge_index = edge_index[:, permutation]
     for side in requirement.sides():
         nodes = edge_index[SIDE_ROWS[side]]
-        built[EdgeOrder.order_field(side)] = (
-            torch.arange(nodes.shape[0], device=nodes.device)
-            if side == "sender"
-            else torch.argsort(nodes, stable=True)
-        )
+        built[EdgeOrder.order_field(side)] = torch.argsort(nodes, stable=True)
         # Sized by the layout: bincount sizes its output by the largest
         # index, which on a device is a read back to the host.
         counts = torch.zeros(info.num_nodes, dtype=torch.int64, device=nodes.device)
