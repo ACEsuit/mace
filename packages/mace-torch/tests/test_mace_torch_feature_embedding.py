@@ -86,7 +86,7 @@ def test_a_label_is_offset_into_its_table():
         "batch": torch.tensor([0, 0, 1]),
     }
     expected = torch.nn.functional.silu(
-        table[torch.tensor([0, 0, 3])] @ embedding.projection.T
+        table[torch.tensor([0, 0, 3])] @ embedding.projection
     )
     assert_close(embedding(graph), expected, "offset")
 
@@ -113,11 +113,11 @@ def test_a_structure_input_is_each_of_its_atoms_input(irreps, value):
     weight_in = structure.embeddings[0].weight_in
     weight_out = structure.embeddings[0].weight_out
     hidden = torch.nn.functional.silu(
-        value.reshape(2, components)[batch] @ weight_in.T
+        value.reshape(2, components)[batch] @ weight_in
         + structure.embeddings[0].bias_in
     )
-    own = hidden @ weight_out.T + structure.embeddings[0].bias_out
-    expected = torch.nn.functional.silu(own @ structure.projection.T)
+    own = hidden @ weight_out + structure.embeddings[0].bias_out
+    expected = torch.nn.functional.silu(own @ structure.projection)
     assert_close(structure({"field": value, "batch": batch}), expected, "structure")
     assert_close(atoms({"field": value[batch], "batch": batch}), expected, "each atom")
 
@@ -129,7 +129,7 @@ def test_the_width_is_the_batched_fields_not_the_irreps():
     embedding = _embedding(
         [feature], inputs={"polarizability": _input("polarizability", "0e+2e")}
     )
-    assert embedding.embeddings[0].weight_in.shape == (3, 9)
+    assert embedding.embeddings[0].weight_in.shape == (9, 3)
     graph = {"polarizability": torch.rand(2, 3, 3), "batch": torch.tensor([0, 1, 1])}
     assert embedding(graph).shape == (3, 4)
 
@@ -181,7 +181,7 @@ def test_a_feature_may_be_named_like_an_attribute_of_a_module():
     assert embedding(graph).shape == (2, 4)
 
 
-def test_it_saves_every_table_map_and_bias_and_draws_them_from_its_seed():
+def test_it_saves_every_table_map_and_bias():
     embedding = _embedding([CHARGE, TEMPERATURE, LABEL, VECTOR], seed=3)
     state = canonical_state(embedding)
     continuous = {"weight_in", "bias_in", "weight_out", "bias_out"}
@@ -192,13 +192,55 @@ def test_it_saves_every_table_map_and_bias_and_draws_them_from_its_seed():
         "embeddings.2": {"table"},
         "embeddings.3": continuous,
     }
-    assert state["embeddings.3"]["weight_in"].shape == (3, 2)
-    assert state[""]["projection"].shape == (4, 12)
-    again = canonical_state(_embedding([CHARGE, TEMPERATURE, LABEL, VECTOR], seed=3))
-    for path, tensors in again.items():
+    assert state["embeddings.3"]["weight_in"].shape == (2, 3)
+    assert state[""]["projection"].shape == (12, 4)
+
+
+def _drawn(seed):
+    """A table of 64 x 64 and maps whose fan-in differs from their fan-out,
+    so a law read off the wrong axis shows."""
+    label = CategoricalFeatureConfig(name="label", num_classes=64, embedding_dim=64)
+    vector = ContinuousFeatureConfig(name="field", embedding_dim=64)
+    inputs = {"label": INPUTS["label"], "field": _input("field", "8x0e", per_atom=True)}
+    embedding = FeatureEmbedding(
+        [(feature, input_field(inputs[feature.name])) for feature in (label, vector)],
+        16,
+        torch.get_default_dtype(),
+    )
+    initialize_model_weights(embedding, seed)
+    return canonical_state(embedding)
+
+
+def test_it_draws_torchs_starting_points_from_its_seed():
+    """A table is a standard normal, as ``torch.nn.Embedding`` draws it; a map
+    and its bias are uniform within ``1 / sqrt(fan_in)``, as
+    ``torch.nn.Linear`` draws them, the bias after the weight in one stream
+    and each map from a stream of its own."""
+    state = _drawn(3)
+    table = state["embeddings.0"]["table"].double()
+    assert abs(table.std().item() - 1.0) < 0.05
+    maps = state["embeddings.1"]
+    for weight, bias, fan_in in (
+        (maps["weight_in"], maps["bias_in"], 8),
+        (maps["weight_out"], maps["bias_out"], 64),
+        (state[""]["projection"], None, 128),
+    ):
+        bound = fan_in**-0.5
+        assert weight.shape[0] == fan_in
+        assert weight.abs().max() <= bound
+        assert abs(weight.double().std().item() * 3**0.5 / bound - 1.0) < 0.1
+        if bias is not None:
+            assert bound / 2 < bias.abs().max() <= bound
+    first = maps["weight_in"].flatten() * 8**0.5
+    second = maps["weight_out"].flatten()[: first.numel()] * 64**0.5
+    assert not torch.allclose(first, second)
+    after = maps["bias_in"]
+    assert not torch.allclose(after, maps["weight_in"].flatten()[: after.numel()])
+    other = _drawn(4)
+    for path, tensors in state.items():
         for name, tensor in tensors.items():
-            assert torch.equal(tensor, state[path][name]), (path, name)
-            assert tensor.abs().max() > 0, (path, name)
+            assert torch.equal(_drawn(3)[path][name], tensor), (path, name)
+            assert not torch.equal(other[path][name], tensor), (path, name)
 
 
 def test_a_map_without_bias_saves_none():

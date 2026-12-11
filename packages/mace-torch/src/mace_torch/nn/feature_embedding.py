@@ -12,11 +12,8 @@ first given to each of its atoms.
 
 The weights are plain matrices rather than kernel ops: a gather of rows and a
 few scalar maps, which no backend accelerates. Each feature's embedding saves
-and draws its own; the joint embedding holds the projection.
-
-Every map starts uniform within ``1 / sqrt(fan_in)``, its bias too, and every
-table a standard normal: torch's own starting points
-for a linear map and an embedding, drawn from the module's seed.
+and draws its own; the joint embedding holds the projection. Their layout and
+their draw are :mod:`mace_core.kernels.canonical`'s dense maps and tables.
 """
 
 from __future__ import annotations
@@ -33,22 +30,15 @@ from mace_core.config import (
 from mace_core.graph.schema import NODE_LEVEL, FieldSpec
 from torch import Tensor, nn
 
-from mace_torch.kernels.initialization import standard_normal_like, uniform_like
+from mace_torch.kernels.initialization import linear_uniform_, standard_normal_like
 
 __all__ = ["FeatureEmbedding"]
 
 
-def _zeros(*shape: int, dtype: torch.dtype) -> nn.Parameter:
-    return nn.Parameter(torch.zeros(shape, dtype=dtype))
-
-
-def _uniform_within_fan_in(weights: Sequence[Tensor], fan_in: int, seed: int) -> None:
-    """Every tensor of one map uniform within ``1 / sqrt(fan_in)``, in turn
-    from one generator."""
-    generator = torch.Generator().manual_seed(seed)
-    with torch.no_grad():
-        for weight in weights:
-            weight.copy_(uniform_like(weight, 1.0 / math.sqrt(fan_in), generator))
+def _dense(values: Tensor, weight: Tensor, bias: Tensor | None) -> Tensor:
+    """``values @ weight``, plus ``bias`` when there is one."""
+    mapped = values @ weight
+    return mapped if bias is None else mapped + bias
 
 
 class _CategoricalEmbedding(nn.Module):
@@ -57,7 +47,9 @@ class _CategoricalEmbedding(nn.Module):
     def __init__(self, feature: CategoricalFeatureConfig, dtype: torch.dtype) -> None:
         super().__init__()
         self.offset = feature.offset
-        self.table = _zeros(feature.num_classes, feature.embedding_dim, dtype=dtype)
+        self.table = nn.Parameter(
+            torch.zeros(feature.num_classes, feature.embedding_dim, dtype=dtype)
+        )
 
     def forward(self, values: Tensor) -> Tensor:
         """``[n_nodes, 1]`` labels -> ``[n_nodes, embedding_dim]``."""
@@ -86,30 +78,31 @@ class _ContinuousEmbedding(nn.Module):
     ) -> None:
         super().__init__()
         width = feature.embedding_dim
-        self.weight_in = _zeros(width, components, dtype=dtype)
-        self.weight_out = _zeros(width, width, dtype=dtype)
-        self.bias_in = _zeros(width, dtype=dtype) if feature.bias else None
-        self.bias_out = _zeros(width, dtype=dtype) if feature.bias else None
+        self.weight_in = nn.Parameter(torch.zeros(components, width, dtype=dtype))
+        self.weight_out = nn.Parameter(torch.zeros(width, width, dtype=dtype))
+        self.bias_in = (
+            nn.Parameter(torch.zeros(width, dtype=dtype)) if feature.bias else None
+        )
+        self.bias_out = (
+            nn.Parameter(torch.zeros(width, dtype=dtype)) if feature.bias else None
+        )
 
     def forward(self, values: Tensor) -> Tensor:
         """``[n_nodes, components]`` -> ``[n_nodes, embedding_dim]``."""
-        hidden = nn.functional.silu(
-            nn.functional.linear(
-                values.to(self.weight_in.dtype), self.weight_in, self.bias_in
-            )
-        )
-        return nn.functional.linear(hidden, self.weight_out, self.bias_out)
+        values = values.to(self.weight_in.dtype)
+        hidden = nn.functional.silu(_dense(values, self.weight_in, self.bias_in))
+        return _dense(hidden, self.weight_out, self.bias_out)
 
     def initialize_weights(self, seed: int) -> None:
         for offset, (weight, bias) in enumerate(
             ((self.weight_in, self.bias_in), (self.weight_out, self.bias_out))
         ):
             tensors = [weight] if bias is None else [weight, bias]
-            _uniform_within_fan_in(tensors, weight.shape[1], seed + offset)
+            linear_uniform_(tensors, weight.shape[0], seed + offset)
 
     def to_canonical(self) -> dict[str, Tensor]:
         """``weight_in``, ``weight_out`` and, with biases, ``bias_in`` and
-        ``bias_out``, each map ``[out, in]``."""
+        ``bias_out``, each map ``[fan_in, fan_out]``."""
         return {
             name: tensor.detach()
             for name, tensor in self.named_parameters(recurse=False)
@@ -163,7 +156,7 @@ class FeatureEmbedding(nn.Module):
             else:
                 self.embeddings.append(_ContinuousEmbedding(feature, components, dtype))
         total = sum(feature.embedding_dim for feature, _ in declarations)
-        self.projection = _zeros(num_channels, total, dtype=dtype)
+        self.projection = nn.Parameter(torch.zeros(total, num_channels, dtype=dtype))
 
     def forward(self, graph: Mapping[str, Tensor]) -> Tensor:
         """``[n_nodes, num_channels]``, what is added to the element embedding.
@@ -182,14 +175,14 @@ class FeatureEmbedding(nn.Module):
             value = graph[name] if per_atom else graph[name][batch]
             pieces.append(embedding(value.reshape(num_nodes, components)))
         joined = torch.cat(pieces, dim=-1)
-        return nn.functional.silu(nn.functional.linear(joined, self.projection))
+        return nn.functional.silu(joined @ self.projection)
 
     def initialize_weights(self, seed: int) -> None:
         """The projection; each feature's embedding draws its own."""
-        _uniform_within_fan_in([self.projection], self.projection.shape[1], seed)
+        linear_uniform_([self.projection], self.projection.shape[0], seed)
 
     def to_canonical(self) -> dict[str, Tensor]:
-        """``projection``, ``[num_channels, total embedding_dim]``."""
+        """``projection``, ``[total embedding_dim, num_channels]``."""
         return {"projection": self.projection.detach()}
 
     def load_canonical(self, state: Mapping[str, Tensor]) -> None:

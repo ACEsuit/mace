@@ -31,7 +31,6 @@ from mace_core.kernels.canonical import (
     SILU_SECOND_MOMENT_SCALE,
     fully_connected_tp_path_normalization,
     linear_path_normalization,
-    radial_mlp_initial_bound,
     radial_mlp_layer_normalization,
     symmetric_contraction_initial_scale,
 )
@@ -59,7 +58,7 @@ from mace_torch.backends.radial import (
     PolynomialCutoff,
 )
 from mace_torch.kernels.dtypes import TORCH_DTYPES
-from mace_torch.kernels.initialization import standard_normal_like, uniform_like
+from mace_torch.kernels.initialization import linear_uniform_, standard_normal_like
 from mace_torch.kernels.ops import (
     channelwise_tp_conv,
     equivariant_linear,
@@ -820,14 +819,11 @@ class ReferenceLayerNormSiluMLP(nn.Module):
         drawn on the host in float64 for the reason
         :func:`~mace_torch.kernels.initialization.standard_normal_like` gives.
         """
+        for index, (weight, bias) in enumerate(
+            zip(self.weights, self.biases, strict=True)
+        ):
+            linear_uniform_((weight, bias), int(weight.shape[0]), seed + index)
         with torch.no_grad():
-            for index, (weight, bias) in enumerate(
-                zip(self.weights, self.biases, strict=True)
-            ):
-                bound = radial_mlp_initial_bound(int(weight.shape[0]))
-                generator = torch.Generator().manual_seed(seed + index)
-                for parameter in (weight, bias):
-                    parameter.copy_(uniform_like(parameter, bound, generator))
             for norm_weight, norm_bias in zip(
                 self.norm_weights, self.norm_biases, strict=True
             ):

@@ -333,7 +333,8 @@ def carry_embedding_readout(legacy, readout) -> None:
 def carry_joint_embedding(legacy, embedding) -> None:
     """The frozen tree's ``GenericJointEmbedding`` into a v1
     ``FeatureEmbedding`` of the same features: each feature's table or
-    two maps, and the projection."""
+    two maps, and the projection. A ``torch.nn.Linear`` holds the transpose of
+    a canonical dense map."""
     ours = {
         name: module
         for (name, _, _), module in zip(
@@ -347,10 +348,10 @@ def carry_joint_embedding(legacy, embedding) -> None:
             continue
         first, _, second = embedder
         state = {
-            "weight_in": first.weight.detach(),
-            "weight_out": second.weight.detach(),
+            "weight_in": first.weight.detach().T,
+            "weight_out": second.weight.detach().T,
         }
         if first.bias is not None:
             state |= {"bias_in": first.bias.detach(), "bias_out": second.bias.detach()}
         target.load_canonical(state)
-    embedding.load_canonical({"projection": legacy.project[0].weight.detach()})
+    embedding.load_canonical({"projection": legacy.project[0].weight.detach().T})
