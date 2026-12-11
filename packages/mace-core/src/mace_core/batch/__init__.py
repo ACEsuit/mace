@@ -38,13 +38,15 @@ dimensions are padded beside nodes, edges and structures:
 :func:`requirement_budgets` sizes them under each policy and never below their
 floor.
 
-Nothing here imports a framework.
+The requirement type and its builder registry live below the layout, in
+:mod:`mace_core.graph.requirement` and
+:mod:`mace_core.graph.requirement_registry`, since a layout holds
+requirements and reads their records back; this package builds them on a
+batch and re-exports both. Nothing here imports a framework.
 """
 
 from mace_core.batch.build import (
-    HOST_VIEW_KEYS,
     BatchHostView,
-    StructureHostView,
     batch_host_view,
     build_requirements,
     check_reads,
@@ -54,7 +56,17 @@ from mace_core.batch.build import (
     permute_edges,
     requirement_budgets,
 )
-from mace_core.batch.registry import (
+from mace_core.graph.requirement import (
+    EDGE_PERMUTATION,
+    HOST_VIEW_KEYS,
+    BatchRequirement,
+    BatchRequirementError,
+    StructureHostView,
+    build_order,
+    collect_requirements,
+    requirement_record,
+)
+from mace_core.graph.requirement_registry import (
     REQUIREMENT_GROUP,
     DiscoveredRequirementBuilder,
     DuplicateRequirementBuilderError,
@@ -64,14 +76,6 @@ from mace_core.batch.registry import (
     get_framework_builder,
     get_requirement_builder,
     requirement_from_record,
-)
-from mace_core.batch.requirement import (
-    EDGE_PERMUTATION,
-    BatchRequirement,
-    BatchRequirementError,
-    build_order,
-    collect_requirements,
-    requirement_record,
 )
 
 __all__ = [

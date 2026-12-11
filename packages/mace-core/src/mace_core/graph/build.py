@@ -27,6 +27,8 @@ import numpy as np
 
 from mace_core.data.configuration import Configuration
 from mace_core.graph.layout import STRUCTURE_WEIGHT, GraphLayout
+from mace_core.graph.requirement import BatchRequirementError, StructureHostView
+from mace_core.graph.requirement_registry import get_requirement_builder
 from mace_core.graph.schema import GRAPH_LEVEL, FieldSpec, presence_key, weight_key
 from mace_core.neighbors.geometry import graph_cell
 from mace_core.neighbors.neighborhood import NeighborList, checked_edges
@@ -121,23 +123,14 @@ def graph_sample(
 def _validate_requirements(
     layout: GraphLayout, graph: dict[str, Any], n_atoms: int, where: str
 ) -> None:
-    """Run each requirement's ``validate`` on the structure.
-
-    ``mace_core.batch`` builds on this package, so it is imported here, for a
-    layout that has requirements, rather than at import.
-    """
-    from mace_core.batch import (
-        BatchRequirementError,
-        StructureHostView,
-        get_requirement_builder,
-    )
-
+    """Run each requirement's ``validate`` on the structure, which it sees
+    through copies: a requirement's code never writes into the sample."""
     structure = StructureHostView(
         n_atoms=n_atoms,
-        cell=graph["cell"],
+        cell=np.array(graph["cell"]),
         pbc=(bool(graph["pbc"][0]), bool(graph["pbc"][1]), bool(graph["pbc"][2])),
         inputs={
-            name: graph[name]
+            name: np.array(graph[name])
             for name, spec in layout.inputs.items()
             if spec.level() == GRAPH_LEVEL
         },

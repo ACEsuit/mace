@@ -30,8 +30,13 @@ from dataclasses import dataclass
 from typing import Any
 
 import torch
-from mace_core.batch import BatchRequirement
+from mace_core.batch import (
+    BatchRequirement,
+    BatchRequirementError,
+    get_framework_builder,
+)
 from mace_core.edges import EdgeOrder, edge_order_for
+from mace_core.graph.schema import EDGE_KEYS
 from mace_core.kernels import BackendCapabilities
 from mace_core.neighbors import (
     NEIGHBOR_BACKEND_GROUP,
@@ -42,7 +47,6 @@ from mace_core.neighbors import (
     registered_neighbor_backends,
 )
 
-from mace_torch.graph.requirements import check_device_edge_requirements
 from mace_torch.neighbors.protocols import TorchNeighborListBackend
 
 __all__ = ["DEFAULT_NEIGHBOR_BACKEND", "NeighborProvider", "resolve_neighbor_provider"]
@@ -125,7 +129,26 @@ def resolve_neighbor_provider(
         named=config.kind is not None,
     )
     if on_device and kind != "cpu":
-        check_device_edge_requirements(
+        _check_device_edge_requirements(
             [*requirements, *([edge_order] if edge_order else [])]
         )
     return NeighborProvider(name, backend, on_device, edge_order)
+
+
+def _check_device_edge_requirements(requirements: Iterable[BatchRequirement]) -> None:
+    """Refuse a requirement that reads the edges and has no torch builder, for a
+    provider whose edges stay on the device.
+
+    Raises:
+        BatchRequirementError: naming the requirement and its kind.
+    """
+    for requirement in requirements:
+        if requirement.reads() & EDGE_KEYS and (
+            get_framework_builder(requirement.kind, "torch") is None
+        ):
+            raise BatchRequirementError(
+                f"{requirement!r} reads the edges, and the neighbour-list provider "
+                f"keeps them on its device, but the kind {requirement.kind!r} "
+                f"registers no builder in 'mace.batch_requirements.torch'. Choose a "
+                f"provider that searches on the host."
+            )

@@ -36,7 +36,6 @@ from mace_core.batch import (
     requirement_from_record,
     requirement_record,
 )
-from mace_core.batch import registry as batch_registry
 from mace_core.config import BaseConfig
 from mace_core.data import Configuration
 from mace_core.edges import EdgeOrder
@@ -54,6 +53,7 @@ from mace_core.graph import (
     graph_sample,
     padding_atom,
     padding_budget,
+    requirement_registry,
 )
 from mace_core.graph.schema import FieldSpec
 from mace_core.neighbors import AllPairsBackend
@@ -151,7 +151,7 @@ PAIRS = RequirementBuilder(
 @pytest.fixture(autouse=True)
 def _fresh_registry(monkeypatch):
     """Each test resolves kinds against its own entry points."""
-    monkeypatch.setattr(batch_registry, "_RESOLVED", {})
+    monkeypatch.setattr(requirement_registry, "_RESOLVED", {})
 
 
 @pytest.fixture(name="registered")
@@ -843,7 +843,9 @@ def test_a_builder_returning_other_fields_than_declared_is_refused(
 
     broken = dataclasses.replace(PAIRS, build=partial)
     monkeypatch.setitem(
-        batch_registry._RESOLVED, ("mace.batch_requirements", "test_pairs"), broken
+        requirement_registry._RESOLVED,
+        ("mace.batch_requirements", "test_pairs"),
+        broken,
     )
     with pytest.raises(BatchRequirementError, match="come all together"):
         build_requirements(graph, info, layout.requirements, NoPadding())

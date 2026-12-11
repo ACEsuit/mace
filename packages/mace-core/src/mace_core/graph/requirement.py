@@ -1,9 +1,16 @@
-"""The requirement type, how it is recorded, and how a run collects them.
+"""The batch requirement type, how it is recorded, and how a run collects them.
 
 A requirement is a frozen dataclass of plain values, checked against its
 declared types on construction. :func:`collect_requirements` deduplicates a
 run's requirements into a canonical order and refuses those that would write
-the same field or own dimension, or both reorder the edges.
+the same field or own dimension, or both reorder the edges. Also here: the
+keys a builder may read (:data:`HOST_VIEW_KEYS`) and the structure a
+requirement validates (:class:`StructureHostView`).
+
+It sits below :mod:`mace_core.graph.layout`, which holds a run's
+requirements, and :func:`~mace_core.graph.graph_sample`, which validates each
+structure against them. Building them on a batch is :mod:`mace_core.batch`'s,
+which re-exports everything here.
 """
 
 from __future__ import annotations
@@ -14,6 +21,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, get_args, get_origin, get_type_hints
 
+import numpy as np
 from pydantic import ConfigDict, TypeAdapter, ValidationError
 
 from mace_core.graph.schema import (
@@ -26,8 +34,10 @@ from mace_core.graph.schema import (
 
 __all__ = [
     "EDGE_PERMUTATION",
+    "HOST_VIEW_KEYS",
     "BatchRequirement",
     "BatchRequirementError",
+    "StructureHostView",
     "build_order",
     "collect_requirements",
     "requirement_record",
@@ -36,6 +46,12 @@ __all__ = [
 #: What a builder of a kind that permutes edges returns beside its fields: the
 #: permutation of the edge axis, applied to every edge key of the core.
 EDGE_PERMUTATION = "edge_permutation"
+
+#: The keys of a collated batch a builder may read, beside the declared
+#: per-structure inputs. Nothing that depends on positions or parameters.
+HOST_VIEW_KEYS: frozenset[str] = frozenset(
+    {"ptr", "cell", "pbc", "unit_shifts", "edge_index"}
+)
 
 #: The dimensions a requirement field may name besides its own.
 _SHARED_DIMENSIONS = frozenset({NODE_LEVEL, EDGE_LEVEL, GRAPH_LEVEL})
@@ -361,3 +377,20 @@ def build_order(
     """The requirements in the order they are built: a kind that permutes the
     edges first, since every other kind's edge-level reads follow it."""
     return sorted(requirements, key=lambda r: not r.permutes_edges())
+
+
+@dataclass(frozen=True, eq=False)
+class StructureHostView:
+    """One structure as a requirement's ``validate`` sees it.
+
+    Attributes:
+        n_atoms: How many atoms it has.
+        cell: ``[3, 3]`` its parsed cell, Angstrom; zero without one. A copy.
+        pbc: Its periodicity per axis.
+        inputs: Its declared per-structure inputs, by name, each a copy.
+    """
+
+    n_atoms: int
+    cell: np.ndarray
+    pbc: tuple[bool, bool, bool]
+    inputs: Mapping[str, np.ndarray]

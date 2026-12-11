@@ -29,13 +29,20 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BeforeValidator, Field, PlainSerializer, model_validator
 
 from mace_core.config.base import ConfigSection
 from mace_core.data.configuration import RESERVED_PROPERTY_NAMES
 from mace_core.data.default_keys import STORAGES, DefaultKeys, Storage
+from mace_core.graph.requirement import (
+    HOST_VIEW_KEYS,
+    BatchRequirement,
+    collect_requirements,
+    requirement_record,
+)
+from mace_core.graph.requirement_registry import requirement_from_record
 from mace_core.graph.schema import (
     FLOAT,
     GRAPH_CORE,
@@ -51,9 +58,6 @@ from mace_core.heads import DEFAULT_HEAD, HeadName
 from mace_core.observables import InputSpec, ObservableSpec
 from mace_core.observables.defaults import DEFAULT_CATALOGUE
 from mace_core.observables.grammar import irreps_dimension, parse_irreps
-
-if TYPE_CHECKING:
-    from mace_core.batch import BatchRequirement
 
 __all__ = [
     "ENGINE_INPUTS",
@@ -281,18 +285,8 @@ def _check_declared(name: str, spec: FieldSpec, kind: str) -> None:
         )
 
 
-def _read_requirements(value: Any) -> tuple[Any, ...]:
-    """Requirements, or their records, deduplicated in canonical order.
-
-    ``mace_core.batch`` builds on this package, so it is imported here, when
-    a layout is validated, rather than at import.
-    """
-    from mace_core.batch import (
-        BatchRequirement,
-        collect_requirements,
-        requirement_from_record,
-    )
-
+def _read_requirements(value: Any) -> tuple[BatchRequirement, ...]:
+    """Requirements, or their records, deduplicated in canonical order."""
     if isinstance(value, str | bytes | Mapping) or not isinstance(value, Iterable):
         raise ValueError(
             f"requirements is {value!r}; it is a list of batch requirements."
@@ -303,9 +297,9 @@ def _read_requirements(value: Any) -> tuple[Any, ...]:
     )
 
 
-def _write_requirements(requirements: tuple[Any, ...]) -> list[dict[str, Any]]:
-    from mace_core.batch import requirement_record
-
+def _write_requirements(
+    requirements: tuple[BatchRequirement, ...],
+) -> list[dict[str, Any]]:
     return [requirement_record(requirement) for requirement in requirements]
 
 
@@ -313,7 +307,7 @@ def _write_requirements(requirements: tuple[Any, ...]) -> list[dict[str, Any]]:
 #: sorted, so the record is stable. A tuple rather than a frozenset because a
 #: config section's export keeps its order.
 Requirements = Annotated[
-    tuple[Any, ...],
+    tuple[BatchRequirement, ...],
     BeforeValidator(_read_requirements),
     PlainSerializer(_write_requirements, return_type=list),
 ]
@@ -400,8 +394,6 @@ class GraphLayout(ConfigSection):
     def _check_requirements(self) -> None:
         """Each requirement reads only the host view's keys and the declared
         per-structure inputs, and its fields are named as declared ones are."""
-        from mace_core.batch import HOST_VIEW_KEYS
-
         readable = HOST_VIEW_KEYS | {
             name for name, spec in self.inputs.items() if spec.level() == GRAPH_LEVEL
         }

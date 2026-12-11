@@ -12,13 +12,6 @@ from typing import Any
 
 import numpy as np
 
-from mace_core.batch.registry import RequirementBuilder, get_requirement_builder
-from mace_core.batch.requirement import (
-    EDGE_PERMUTATION,
-    BatchRequirement,
-    BatchRequirementError,
-    build_order,
-)
 from mace_core.graph.info import GraphInfo
 from mace_core.graph.padding import (
     AutoPadding,
@@ -27,13 +20,21 @@ from mace_core.graph.padding import (
     auto_padded_size,
     fixed_padded_size,
 )
+from mace_core.graph.requirement import (
+    EDGE_PERMUTATION,
+    BatchRequirement,
+    BatchRequirementError,
+    build_order,
+)
+from mace_core.graph.requirement_registry import (
+    RequirementBuilder,
+    get_requirement_builder,
+)
 from mace_core.graph.schema import EDGE_KEYS, EDGE_LEVEL, GRAPH_LEVEL, NODE_LEVEL
 from mace_core.graph.validation import host_array
 
 __all__ = [
-    "HOST_VIEW_KEYS",
     "BatchHostView",
-    "StructureHostView",
     "batch_host_view",
     "build_requirements",
     "check_reads",
@@ -43,12 +44,6 @@ __all__ = [
     "permute_edges",
     "requirement_budgets",
 ]
-
-#: The keys of a collated batch a builder may read, beside the declared
-#: per-structure inputs. Nothing that depends on positions or parameters.
-HOST_VIEW_KEYS: frozenset[str] = frozenset(
-    {"ptr", "cell", "pbc", "unit_shifts", "edge_index"}
-)
 
 
 @dataclass(frozen=True)
@@ -137,23 +132,6 @@ def permute_edges(graph: Mapping[str, Any], permutation: Any) -> dict[str, Any]:
             else result[key][permutation]
         )
     return result
-
-
-@dataclass(frozen=True)
-class StructureHostView:
-    """One structure as :func:`BatchRequirement` validation sees it.
-
-    Attributes:
-        n_atoms: Its atoms.
-        cell: ``[3, 3]`` its parsed cell, Angstrom; zero without one.
-        pbc: Its periodicity per axis.
-        inputs: Its declared per-structure inputs, by name.
-    """
-
-    n_atoms: int
-    cell: np.ndarray
-    pbc: tuple[bool, bool, bool]
-    inputs: Mapping[str, np.ndarray]
 
 
 def measure_own_dimensions(

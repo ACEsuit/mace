@@ -10,12 +10,17 @@ import pytest
 import torch
 from mace_core import batch as batch_module
 from mace_core.batch import build_requirements
-from mace_core.batch import registry as batch_registry
 from mace_core.config import ModelConfig
 from mace_core.data import Configuration
 from mace_core.edges import EdgeOrder
 from mace_core.edges.builder import EDGE_ORDER
-from mace_core.graph import FixedPadding, NoPadding, check_layout, graph_layout
+from mace_core.graph import (
+    FixedPadding,
+    NoPadding,
+    check_layout,
+    graph_layout,
+    requirement_registry,
+)
 from mace_core.kernels import BackendCapabilities, Precision
 from mace_core.neighbors import AllPairsBackend, NeighborListConfig
 from mace_torch.backends.reference import ReferenceBackend
@@ -184,7 +189,7 @@ def _no_sorting_building_or_host_reads(monkeypatch):
         (torch.Tensor, "numpy"),
         (torch.Tensor, "cpu"),
         # Every lookup of a host or framework builder goes through here.
-        (batch_registry, "_resolve"),
+        (requirement_registry, "_resolve"),
     ):
         monkeypatch.setattr(
             target, name, refuse(f"{getattr(target, '__name__', target)}.{name}")

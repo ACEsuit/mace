@@ -56,6 +56,17 @@ forbidden_modules =
     mace_jax
     mace_launcher
 
+[importlinter:contract:core-graph-below-batch]
+name = The graph layout sits below the batch requirement builders
+type = forbidden
+source_modules =
+    mace_core.graph
+forbidden_modules =
+    mace_core.batch
+; A layout holds requirements and reads their records back, so the requirement
+; type and its registry live in mace_core.graph; mace_core.batch builds them on
+; a batch and re-exports them. A deferred import counts too.
+
 [importlinter:contract:siblings-do-not-mix]
 name = The torch and jax implementations never import each other
 type = forbidden

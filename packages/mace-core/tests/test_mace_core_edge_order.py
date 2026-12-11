@@ -10,7 +10,6 @@ from typing import ClassVar
 import numpy as np
 import pytest
 from mace_core.batch import BatchRequirementError, build_requirements
-from mace_core.batch import registry as batch_registry
 from mace_core.data import Configuration
 from mace_core.edges import (
     EDGE_ADAPTERS,
@@ -28,6 +27,7 @@ from mace_core.graph import (
     check_batch_invariants,
     check_layout,
     graph_layout,
+    requirement_registry,
 )
 from mace_core.kernels import BackendCapabilities
 from mace_core.neighbors import (
@@ -274,7 +274,9 @@ def test_building_never_runs_the_value_checks(monkeypatch):
 
     broken = dataclasses.replace(EDGE_ORDER, check_fields=refuse)
     monkeypatch.setitem(
-        batch_registry._RESOLVED, ("mace.batch_requirements", "edge_order"), broken
+        requirement_registry._RESOLVED,
+        ("mace.batch_requirements", "edge_order"),
+        broken,
     )
     build_requirements(graph, info, layout.requirements, NoPadding())
 

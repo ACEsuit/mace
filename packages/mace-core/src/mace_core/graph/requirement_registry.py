@@ -1,5 +1,7 @@
-"""The builder registry: one :class:`RequirementBuilder` per kind, found
-through entry points, and reading a recorded requirement back through it.
+"""The batch requirement builder registry: one :class:`RequirementBuilder`
+per kind, found through entry points, and reading a recorded requirement back
+through it. Below :mod:`mace_core.graph.layout`, which reads records back, and
+re-exported by :mod:`mace_core.batch`.
 
 A kind registers its host builder in ``mace.batch_requirements`` and may
 register a framework builder in ``mace.batch_requirements.<framework>``.
@@ -17,12 +19,12 @@ from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
 
-from mace_core.batch.requirement import (
+from mace_core.entry_points import plugin_group, registered
+from mace_core.graph.requirement import (
     BatchRequirement,
     BatchRequirementError,
     _parameter_hints,
 )
-from mace_core.entry_points import plugin_group, registered
 
 __all__ = [
     "REQUIREMENT_GROUP",

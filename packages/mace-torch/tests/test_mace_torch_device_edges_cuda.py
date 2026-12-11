@@ -19,7 +19,7 @@ import pytest
 import test_mace_torch_edge_plan as edge_plan
 import test_mace_torch_neighbor_providers as base
 import torch
-from mace_core.batch import registry as batch_registry
+from mace_core.graph import requirement_registry
 from mace_core.kernels import BackendCapabilities
 from mace_core.neighbors import (
     NeighborList,
@@ -121,7 +121,7 @@ ENTRY_POINTS = {
 
 @pytest.fixture(autouse=True)
 def _registered(monkeypatch, install_distribution):
-    monkeypatch.setattr(batch_registry, "_RESOLVED", {})
+    monkeypatch.setattr(requirement_registry, "_RESOLVED", {})
     install_distribution("test_cuda_providers", ENTRY_POINTS)
 
 

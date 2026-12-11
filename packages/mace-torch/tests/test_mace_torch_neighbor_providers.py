@@ -17,7 +17,6 @@ import numpy as np
 import pytest
 import torch
 from mace_core.batch import BatchRequirement, BatchRequirementError, RequirementBuilder
-from mace_core.batch import registry as batch_registry
 from mace_core.data import Configuration
 from mace_core.edges import EdgeOrder
 from mace_core.graph import (
@@ -27,6 +26,7 @@ from mace_core.graph import (
     PaddingOverflowError,
     graph_layout,
     graph_sample,
+    requirement_registry,
 )
 from mace_core.graph.schema import FieldSpec
 from mace_core.kernels import BackendCapabilities
@@ -163,7 +163,7 @@ ENTRY_POINTS = {
 
 @pytest.fixture(autouse=True)
 def _registered(monkeypatch, install_distribution):
-    monkeypatch.setattr(batch_registry, "_RESOLVED", {})
+    monkeypatch.setattr(requirement_registry, "_RESOLVED", {})
     install_distribution("test_providers", ENTRY_POINTS)
 
 

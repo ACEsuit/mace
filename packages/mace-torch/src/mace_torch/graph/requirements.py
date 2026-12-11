@@ -11,9 +11,9 @@ torch builder when the edges are on a device, as a device search leaves them;
 every other case runs the host builder on a :class:`~mace_core.batch.BatchHostView`
 and copies the result over. A kind that reads device edges and has no torch
 builder is refused when the provider is resolved
-(:func:`check_device_edge_requirements`), not here. So the training loader
-builds the host kinds in its workers, before transfer, and the edge kinds
-after the device edges are joined.
+(:func:`mace_torch.neighbors.resolve_neighbor_provider`), not here. So the
+training loader builds the host kinds in its workers, before transfer, and the
+edge kinds after the device edges are joined.
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ from collections.abc import Iterable, Mapping
 import torch
 from mace_core.batch import (
     BatchRequirement,
-    BatchRequirementError,
     batch_host_view,
     build_order,
     check_reads,
@@ -40,7 +39,7 @@ from mace_core.graph.schema import EDGE_KEYS
 
 from mace_torch.graph.collate import as_tensor
 
-__all__ = ["apply_batch_requirements", "check_device_edge_requirements"]
+__all__ = ["apply_batch_requirements"]
 
 
 def apply_batch_requirements(
@@ -119,22 +118,3 @@ def _build(
         for name, value in fields.items()
     }
     return tensors, permutation
-
-
-def check_device_edge_requirements(requirements: Iterable[BatchRequirement]) -> None:
-    """Refuse, at resolution, a requirement that reads the edges and has no
-    torch builder, for a provider whose edges stay on the device.
-
-    Raises:
-        BatchRequirementError: naming the requirement and its kind.
-    """
-    for requirement in requirements:
-        if requirement.reads() & EDGE_KEYS and (
-            get_framework_builder(requirement.kind, "torch") is None
-        ):
-            raise BatchRequirementError(
-                f"{requirement!r} reads the edges, and the neighbour-list provider "
-                f"keeps them on its device, but the kind {requirement.kind!r} "
-                f"registers no builder in 'mace.batch_requirements.torch'. Choose a "
-                f"provider that searches on the host."
-            )
