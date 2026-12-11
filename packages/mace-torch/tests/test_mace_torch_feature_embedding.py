@@ -56,7 +56,7 @@ CHARGE = CategoricalFeatureConfig(
 )
 TEMPERATURE = ContinuousFeatureConfig(name="elec_temp", embedding_dim=3)
 LABEL = CategoricalFeatureConfig(name="label", num_classes=2, embedding_dim=3)
-VECTOR = ContinuousFeatureConfig(name="field", embedding_dim=3)
+QUANTITY = ContinuousFeatureConfig(name="field", embedding_dim=3)
 
 #: The inputs the features above embed.
 INPUTS = {
@@ -65,7 +65,7 @@ INPUTS = {
         _input("total_charge"),
         _input("elec_temp"),
         _input("label", per_atom=True),
-        _input("field", "2x0e", per_atom=True),
+        _input("field", per_atom=True),
     )
 }
 
@@ -98,47 +98,26 @@ def test_a_label_is_offset_into_its_table():
     assert_close(embedding(graph), expected, "offset")
 
 
-@pytest.mark.parametrize(
-    ("irreps", "value"),
-    [
-        ("0e", [0.3, 1.2]),
-        ("3x0e", [[0.3, -0.1, 0.8], [1.2, 0.4, -0.5]]),
-    ],
-)
-def test_a_structure_input_is_each_of_its_atoms_input(irreps, value):
-    """Such as an electronic temperature, ``[n_graphs]``, or an external field,
-    ``[n_graphs, 3]``: the level and the width are the declared input's."""
+def test_a_structure_input_is_each_of_its_atoms_input():
+    """Such as an electronic temperature, ``[n_graphs]``: the level is the
+    declared input's."""
     feature = ContinuousFeatureConfig(name="field", embedding_dim=3)
-    structure = _embedding([feature], inputs={"field": _input("field", irreps)})
+    structure = _embedding([feature], inputs={"field": _input("field")})
     atoms = _embedding(
-        [feature], seed=1, inputs={"field": _input("field", irreps, per_atom=True)}
+        [feature], seed=1, inputs={"field": _input("field", per_atom=True)}
     )
     load_canonical_state(atoms, canonical_state(structure))
-    value = torch.tensor(value)
+    value = torch.tensor([0.3, 1.2])
     batch = torch.tensor([0, 0, 1, 1, 1])
-    components = 1 if value.ndim == 1 else value.shape[1]
     weight_in = structure.embeddings[0].weight_in
     weight_out = structure.embeddings[0].weight_out
     hidden = torch.nn.functional.silu(
-        value.reshape(2, components)[batch] @ weight_in
-        + structure.embeddings[0].bias_in
+        value[batch].unsqueeze(-1) @ weight_in + structure.embeddings[0].bias_in
     )
     own = hidden @ weight_out + structure.embeddings[0].bias_out
     expected = torch.nn.functional.silu(own @ structure.projection)
     assert_close(structure({"field": value, "batch": batch}), expected, "structure")
     assert_close(atoms({"field": value[batch], "batch": batch}), expected, "each atom")
-
-
-def test_the_width_is_the_batched_fields_not_the_irreps():
-    """A symmetric 3x3 default declared '0e+2e' spans six components and is
-    stored as nine values, all of which the embedding reads."""
-    feature = ContinuousFeatureConfig(name="polarizability", embedding_dim=3)
-    embedding = _embedding(
-        [feature], inputs={"polarizability": _input("polarizability", "0e+2e")}
-    )
-    assert embedding.embeddings[0].weight_in.shape == (9, 3)
-    graph = {"polarizability": torch.rand(2, 3, 3), "batch": torch.tensor([0, 1, 1])}
-    assert embedding(graph).shape == (3, 4)
 
 
 def test_a_padded_batch_finds_a_row_for_every_label():
@@ -184,7 +163,7 @@ def test_a_feature_may_be_named_like_an_attribute_of_a_module():
 
 
 def test_it_saves_every_table_map_and_bias():
-    embedding = _embedding([CHARGE, TEMPERATURE, LABEL, VECTOR], seed=3)
+    embedding = _embedding([CHARGE, TEMPERATURE, LABEL, QUANTITY], seed=3)
     state = canonical_state(embedding)
     continuous = {"weight_in", "bias_in", "weight_out", "bias_out"}
     assert {path: set(tensors) for path, tensors in state.items()} == {
@@ -194,7 +173,7 @@ def test_it_saves_every_table_map_and_bias():
         "embeddings.2": {"table"},
         "embeddings.3": continuous,
     }
-    assert state["embeddings.3"]["weight_in"].shape == (2, 3)
+    assert state["embeddings.3"]["weight_in"].shape == (1, 3)
     assert state[""]["projection"].shape == (12, 4)
 
 
@@ -202,10 +181,9 @@ def _drawn(seed):
     """A table of 64 x 64 and maps whose fan-in differs from their fan-out,
     so a law read off the wrong axis shows."""
     label = CategoricalFeatureConfig(name="label", num_classes=64, embedding_dim=64)
-    vector = ContinuousFeatureConfig(name="field", embedding_dim=64)
-    inputs = {"label": INPUTS["label"], "field": _input("field", "8x0e", per_atom=True)}
+    quantity = ContinuousFeatureConfig(name="field", embedding_dim=128)
     embedding = FeatureEmbedding(
-        [(feature, input_field(inputs[feature.name])) for feature in (label, vector)],
+        [(feature, input_field(INPUTS[feature.name])) for feature in (label, quantity)],
         16,
         torch.get_default_dtype(),
     )
@@ -223,9 +201,9 @@ def test_it_draws_torchs_starting_points_from_its_seed():
     assert abs(table.std().item() - 1.0) < 0.05
     maps = state["embeddings.1"]
     for weight, bias, fan_in in (
-        (maps["weight_in"], maps["bias_in"], 8),
-        (maps["weight_out"], maps["bias_out"], 64),
-        (state[""]["projection"], None, 128),
+        (maps["weight_in"], maps["bias_in"], 1),
+        (maps["weight_out"], maps["bias_out"], 128),
+        (state[""]["projection"], None, 192),
     ):
         bound = fan_in**-0.5
         assert weight.shape[0] == fan_in
@@ -233,8 +211,8 @@ def test_it_draws_torchs_starting_points_from_its_seed():
         assert abs(weight.double().std().item() * 3**0.5 / bound - 1.0) < 0.1
         if bias is not None:
             assert bound / 2 < bias.abs().max() <= bound
-    first = maps["weight_in"].flatten() * 8**0.5
-    second = maps["weight_out"].flatten()[: first.numel()] * 64**0.5
+    first = maps["weight_in"].flatten()
+    second = maps["weight_out"].flatten()[: first.numel()] * 128**0.5
     assert not torch.allclose(first, second)
     after = maps["bias_in"]
     assert not torch.allclose(after, maps["weight_in"].flatten()[: after.numel()])
@@ -392,14 +370,14 @@ def test_each_structure_reads_its_heads_embedding_energy():
 # ---------------------------------------------------------------------------
 
 #: Inputs the data side reads through embedding_specs, each one per structure.
-FIELD_INPUTS = (_input("fermi_level"), _input("external_field", "1o"))
+FIELD_INPUTS = (_input("fermi_level"), _input("electrode_potential"))
 FIELD_CATALOGUE = ObservableCatalogue(
     inputs=DEFAULT_CATALOGUE.inputs + FIELD_INPUTS,
     observables=DEFAULT_CATALOGUE.observables,
 )
 FIELD_FEATURES = (
     ContinuousFeatureConfig(name="fermi_level", embedding_dim=3),
-    ContinuousFeatureConfig(name="external_field", embedding_dim=3),
+    ContinuousFeatureConfig(name="electrode_potential", embedding_dim=3),
 )
 
 
@@ -418,7 +396,7 @@ def _read(tmp_path, structures, name):
     path = tmp_path / name
     ase.io.write(path, structures, format="extxyz")
     key_spec = KeySpecification.from_defaults().add_embedding_features(
-        {"fermi_level": {"per": "graph"}, "external_field": {"per": "graph"}}
+        {"fermi_level": {"per": "graph"}, "electrode_potential": {"per": "graph"}}
     )
     return read_configurations(str(path), key_spec, no_data_ok=True).configurations
 
@@ -435,14 +413,13 @@ def test_an_embedded_input_reads_from_a_file_to_the_model(tmp_path):
         ],
         float_dtype=precision(),
     )
-    labelled = _water_atoms(fermi_level=0.3, external_field=np.array([0.1, 0.2, 0.3]))
+    labelled = _water_atoms(fermi_level=0.3, electrode_potential=0.2)
     lacking = _read(tmp_path, [labelled, _water_atoms()], "lacking.xyz")
-    zero = _water_atoms(fermi_level=0.0, external_field=np.zeros(3))
+    zero = _water_atoms(fermi_level=0.0, electrode_potential=0.0)
     given = _read(tmp_path, [labelled, zero], "given.xyz")
     graph, _, _ = build_batch(lacking, layout, neighbor_backend=MATSCIPY)
     assert graph["fermi_level"].tolist() == pytest.approx([0.3, 0.0])
-    expected_field = torch.tensor([[0.1, 0.2, 0.3], [0.0, 0.0, 0.0]])
-    assert_close(graph["external_field"], expected_field, "field")
+    assert graph["electrode_potential"].tolist() == pytest.approx([0.2, 0.0])
     explicit, _, _ = build_batch(given, layout, neighbor_backend=MATSCIPY)
     assert_close(backbone(graph).embedding, backbone(explicit).embedding, "absent")
 
@@ -466,35 +443,35 @@ def _with_inputs(graph):
     num_graphs = int(graph["ptr"].shape[0]) - 1
     num_nodes = int(graph["batch"].shape[0])
     generator = torch.Generator().manual_seed(5)
-    graph["site_pair"] = torch.rand(num_nodes, 2, generator=generator)
-    graph["external_field"] = torch.rand(num_graphs, 3, generator=generator)
+    graph["site_occupancy"] = torch.rand(num_nodes, generator=generator)
+    graph["elec_temp"] = torch.rand(num_graphs, generator=generator)
     graph["total_charge"] = torch.randint(-2, 3, (num_graphs,), generator=generator)
     return graph.copy() | {
         key: value.to(torch.get_default_dtype())
         for key, value in graph.items()
-        if key in ("site_pair", "external_field", "total_charge")
+        if key in ("site_occupancy", "elec_temp", "total_charge")
     }
 
 
 SAVED_CATALOGUE = ObservableCatalogue(
     inputs=(
         *DEFAULT_CATALOGUE.inputs,
-        _input("site_pair", "2x0e", per_atom=True),
-        _input("external_field", "1o"),
+        _input("site_occupancy", per_atom=True),
+        _input("elec_temp"),
         _input("total_charge"),
     ),
     observables=DEFAULT_CATALOGUE.observables,
 )
 SAVED_FEATURES = (
-    ContinuousFeatureConfig(name="site_pair", embedding_dim=3),
-    ContinuousFeatureConfig(name="external_field", embedding_dim=3, bias=False),
+    ContinuousFeatureConfig(name="site_occupancy", embedding_dim=3),
+    ContinuousFeatureConfig(name="elec_temp", embedding_dim=3, bias=False),
     CHARGE,
 )
 
 
 def test_a_featured_backbone_rebuilds_from_its_saved_record():
     """The configuration and the canonical state are all a featured model
-    needs: each input's level and width are read back from the record."""
+    needs: each input's level is read back from the record."""
     config = ModelConfig(
         r_max=3.0,
         num_channels=4,
@@ -513,10 +490,8 @@ def test_a_featured_backbone_rebuilds_from_its_saved_record():
 
 @fp64_only
 def test_a_featured_backbone_compiles_whole():
-    """Each input's level and width are fixed when the module is built, so a
-    batch of another size runs the same frame. The batches hold four and five
-    structures, so no count coincides with a width (2 or 3), which dynamo
-    would otherwise give one symbol and specialize together."""
+    """Each input's level is fixed when the module is built, so a batch of
+    another size runs the same frame."""
     from torch._dynamo import reset
     from torch._dynamo.testing import CompileCounter
 

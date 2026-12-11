@@ -34,6 +34,7 @@ from mace_core.neighbors import get_neighbor_backend
 from mace_core.observables import DEFAULT_CATALOGUE, InputSpec, ObservableCatalogue
 from mace_torch.graph import build_batch
 from mace_torch.nn.feature_embedding import FeatureEmbedding
+from pydantic import ValidationError
 
 from tests.golden import anchors, harness
 from tests.parity.legacy_models import (
@@ -70,11 +71,10 @@ GRAPH_SPECS = {
 #: And of the atom features.
 ATOM_SPECS = {
     "cat": {"type": "categorical", "per": "atom", "emb_dim": 8, "num_classes": 2},
-    "quant": {"type": "continuous", "per": "atom", "in_dim": 1, "emb_dim": 8},
-    "quant_v": {
+    "quant": {
         "type": "continuous",
         "per": "atom",
-        "in_dim": 2,
+        "in_dim": 1,
         "emb_dim": 8,
         "use_bias": False,
     },
@@ -102,17 +102,38 @@ def _v1_features(specs):
 
 
 def _v1_inputs(specs):
-    """The inputs the features embed: one scalar, or ``in_dim`` of them, per
-    structure or per atom as the frozen spec stores it."""
+    """The inputs the features embed: one scalar per structure or per atom,
+    as the frozen spec stores it."""
     return tuple(
         InputSpec(
             name=name,
-            irreps="0e" if spec.get("in_dim", 1) == 1 else f"{spec['in_dim']}x0e",
+            irreps="0e",
             per_atom=spec["per"] == "atom",
             units="1",
         )
         for name, spec in specs.items()
     )
+
+
+def test_a_feature_of_several_components_has_no_v1_form():
+    """The frozen tree embeds an ``in_dim`` of 3, such as an external field,
+    through one dense map, as three unrelated numbers. A v1 feature embeds one
+    scalar, so such a feature is refused rather than carried."""
+    with pytest.raises(ValidationError, match="embeds one scalar"):
+        ModelConfig(
+            observables=ObservableCatalogue(
+                inputs=(
+                    *DEFAULT_CATALOGUE.inputs,
+                    InputSpec(
+                        name="external_field", irreps="3x0e", per_atom=False, units="1"
+                    ),
+                ),
+                observables=DEFAULT_CATALOGUE.observables,
+            ),
+            embedding_features=(
+                ContinuousFeatureConfig(name="external_field", embedding_dim=8),
+            ),
+        )
 
 
 @pytest.fixture(name="fixtures", scope="module")
@@ -144,7 +165,6 @@ def test_the_joint_embedding_is_reproduced(fp64, specs):
         "total_spin": torch.tensor([1.0, 3.0, 2.0], dtype=torch.float64),
         "cat": torch.tensor([0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0]),
         "quant": torch.randn(9, generator=generator, dtype=torch.float64),
-        "quant_v": torch.randn(9, 2, generator=generator, dtype=torch.float64),
     }
     graph = {name: values[name] for name in specs}
     graph["batch"] = batch

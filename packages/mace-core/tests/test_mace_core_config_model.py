@@ -697,17 +697,11 @@ def test_a_feature_kind_picks_its_section_with_its_defaults():
 
 @pytest.mark.parametrize(
     "declared",
-    [
-        _input("fermi_level"),
-        _input("external_field", "1o"),
-        _input("quant_v", "2x0e", per_atom=True),
-        _input("charges", per_atom=True),
-        _input("polarizability", "0e+2e"),
-    ],
+    [_input("fermi_level"), _input("charges", per_atom=True)],
     ids=lambda declared: declared["name"],
 )
-def test_any_declared_input_can_be_embedded(declared):
-    """Its level and width are the input's, whatever its irreps."""
+def test_a_declared_scalar_input_can_be_embedded(declared):
+    """Its level is the input's."""
     feature = {"kind": "continuous", "name": declared["name"], "embedding_dim": 4}
     ModelConfig.model_validate(_featured([declared], [feature]))
 
@@ -728,17 +722,19 @@ def test_any_declared_input_can_be_embedded(declared):
         *(
             (
                 [_input("field", irreps)],
-                [
-                    {
-                        "kind": "categorical",
-                        "name": "field",
-                        "num_classes": 2,
-                        "embedding_dim": 4,
-                    }
-                ],
-                f"is a label, one number, and the input is declared {irreps!r}",
+                [feature],
+                f"embeds one scalar, and the input is declared {irreps!r}",
             )
-            for irreps in ("1o", "2x0e", "0o")
+            for irreps in ("1o", "1e", "3x0e", "0e+2e", "0o")
+            for feature in (
+                {"kind": "continuous", "name": "field", "embedding_dim": 4},
+                {
+                    "kind": "categorical",
+                    "name": "field",
+                    "num_classes": 2,
+                    "embedding_dim": 4,
+                },
+            )
         ),
     ],
 )

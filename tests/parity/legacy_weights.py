@@ -337,9 +337,7 @@ def carry_joint_embedding(legacy, embedding) -> None:
     a canonical dense map."""
     ours = {
         name: module
-        for (name, _, _), module in zip(
-            embedding.reads, embedding.embeddings, strict=True
-        )
+        for (name, _), module in zip(embedding.reads, embedding.embeddings, strict=True)
     }
     for name, embedder in legacy.embedders.items():
         target = ours[name]

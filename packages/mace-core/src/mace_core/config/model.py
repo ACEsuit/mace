@@ -214,17 +214,17 @@ class ScaleShiftConfig(ConfigSection):
 
 
 class _EmbeddingFeature(ConfigSection):
-    #: The declared input it embeds, in `observables.inputs`. Whether it is
-    #: one value per structure or per atom, and how many components it has,
-    #: are the input's.
+    #: The declared input it embeds, in `observables.inputs`: one '0e' number,
+    #: per structure or per atom as the input is declared. Several numbers are
+    #: several inputs and several features, so a feature is never a vector
+    #: whose components the model would read as unrelated scalars.
     name: str
     #: The width it is embedded to.
     embedding_dim: int = Field(ge=1)
 
 
 class CategoricalFeatureConfig(_EmbeddingFeature):
-    """An integer label, one '0e' number, embedded by a table of one row
-    per class."""
+    """An integer label embedded by a table of one row per class."""
 
     kind: Literal["categorical"] = "categorical"
     num_classes: int = Field(ge=1)
@@ -250,8 +250,7 @@ class CategoricalFeatureConfig(_EmbeddingFeature):
 
 
 class ContinuousFeatureConfig(_EmbeddingFeature):
-    """A real value of any number of components, embedded by a linear map, a
-    SiLU and a linear map."""
+    """A real value embedded by a linear map, a SiLU and a linear map."""
 
     kind: Literal["continuous"] = "continuous"
     #: Whether the two maps carry biases.
@@ -673,8 +672,8 @@ class ModelConfig(ConfigSection):
 
     @model_validator(mode="after")
     def _a_feature_is_a_declared_input(self) -> "ModelConfig":
-        """A feature embeds a declared input, which a batch carries, and a
-        label is one '0e' number."""
+        """A feature embeds a declared input, which a batch carries, of one
+        '0e' number."""
         declared = {spec.name: spec for spec in self.observables.inputs}
         for feature in self.embedding_features:
             if feature.name in ENGINE_INPUTS:
@@ -690,13 +689,13 @@ class ModelConfig(ConfigSection):
                     f"declare it there with its irreps and per_atom. The "
                     f"declared inputs that can be embedded are {embeddable}."
                 )
-            if isinstance(feature, CategoricalFeatureConfig) and parse_irreps(
-                spec.irreps
-            ) != parse_irreps("0e"):
+            if parse_irreps(spec.irreps) != parse_irreps("0e"):
                 raise ValueError(
-                    f"embedding feature {feature.name!r} is a label, one number, "
-                    f"and the input is declared {spec.irreps!r}; declare the "
-                    f"input '0e', or embed it as continuous."
+                    f"embedding feature {feature.name!r} embeds one scalar, and "
+                    f"the input is declared {spec.irreps!r}; declare one '0e' "
+                    f"input, and one feature, for each number. Embedding a "
+                    f"vector or another object that transforms is not "
+                    f"supported."
                 )
         return self
 
