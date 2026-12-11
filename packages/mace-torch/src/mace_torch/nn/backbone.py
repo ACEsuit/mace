@@ -25,7 +25,7 @@ is rebuilt from it.
 
 **The graph.** A flat dict, read and never written. The backbone reads
 ``positions``, ``node_atomic_numbers``, ``edge_index`` and ``shifts``, and
-with declared graph features ``batch``, ``ptr`` and each feature by name,
+with declared graph features ``batch`` and each embedded input by name,
 nothing else. The element one-hot is formed here from the atomic numbers, and
 the edge vectors from the positions and the shifts, so a strain applied to
 both upstream reaches every edge quantity.
@@ -45,6 +45,7 @@ from mace_core.config.model import (
     ModelConfig,
     NoDistanceTransformConfig,
 )
+from mace_core.graph.layout import input_field
 from mace_core.kernels.precision import Precision
 from mace_core.kernels.specs import (
     DistanceTransformSpec,
@@ -278,7 +279,14 @@ class MACEBackbone(nn.Module):
             atomic_numbers, self.num_features, precision
         )
         self.graph_feature_embedding = (
-            GraphFeatureEmbedding(config.graph_features, self.num_features, precision)
+            GraphFeatureEmbedding(
+                [
+                    (feature, input_field(config.observables.input(feature.name)))
+                    for feature in config.graph_features
+                ],
+                self.num_features,
+                TORCH_DTYPES[precision],
+            )
             if config.graph_features
             else None
         )

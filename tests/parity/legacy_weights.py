@@ -335,9 +335,9 @@ def carry_joint_embedding(legacy, embedding) -> None:
     ``GraphFeatureEmbedding`` of the same features: each feature's table or
     two maps, and the projection."""
     ours = {
-        feature.name: module
-        for feature, module in zip(
-            embedding.features, embedding.embeddings, strict=True
+        name: module
+        for (name, _, _), module in zip(
+            embedding.reads, embedding.embeddings, strict=True
         )
     }
     for name, embedder in legacy.embedders.items():

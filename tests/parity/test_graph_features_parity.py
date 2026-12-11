@@ -23,6 +23,7 @@ from mace_core.config import (
     ModelConfig,
     ReadoutConfig,
 )
+from mace_core.graph.layout import input_field
 from mace_core.observables import DEFAULT_CATALOGUE, InputSpec, ObservableCatalogue
 from mace_torch.nn.graph_features import GraphFeatureEmbedding
 
@@ -70,7 +71,7 @@ def _v1_features(specs):
     """The same declarations as model configuration sections."""
     features = []
     for name, spec in specs.items():
-        common = {"name": name, "per": spec["per"], "embedding_dim": spec["emb_dim"]}
+        common = {"name": name, "embedding_dim": spec["emb_dim"]}
         if spec["type"] == "categorical":
             features.append(
                 CategoricalFeatureConfig(
@@ -80,8 +81,22 @@ def _v1_features(specs):
                 )
             )
         else:
-            features.append(ContinuousFeatureConfig(input_dim=spec["in_dim"], **common))
+            features.append(ContinuousFeatureConfig(**common))
     return tuple(features)
+
+
+def _v1_inputs(specs):
+    """The inputs the features embed: one scalar, or ``in_dim`` of them, per
+    structure or per atom as the frozen spec stores it."""
+    return tuple(
+        InputSpec(
+            name=name,
+            irreps="0e" if spec.get("in_dim", 1) == 1 else f"{spec['in_dim']}x0e",
+            per_atom=spec["per"] == "atom",
+            units="1",
+        )
+        for name, spec in specs.items()
+    )
 
 
 @pytest.fixture(name="fixtures", scope="module")
@@ -93,7 +108,16 @@ def fixture_fixtures():
 def test_the_joint_embedding_is_reproduced(fp64, specs):
     torch.manual_seed(41)
     legacy = GenericJointEmbedding(base_dim=16, embedding_specs=specs).double()
-    ours = GraphFeatureEmbedding(_v1_features(specs), 16)
+    ours = GraphFeatureEmbedding(
+        [
+            (feature, input_field(spec))
+            for feature, spec in zip(
+                _v1_features(specs), _v1_inputs(specs), strict=True
+            )
+        ],
+        16,
+        torch.float64,
+    )
     carry_joint_embedding(legacy, ours)
 
     generator = torch.Generator().manual_seed(42)
@@ -107,7 +131,6 @@ def test_the_joint_embedding_is_reproduced(fp64, specs):
         "quant_v": torch.randn(9, 2, generator=generator, dtype=torch.float64),
     }
     graph = {name: values[name] for name in specs}
-    graph["ptr"] = torch.tensor([0, 3, 5, 9])
     graph["batch"] = batch
     torch.testing.assert_close(
         ours(graph),
@@ -123,11 +146,7 @@ def _v1(legacy) -> V1Model:
         interaction_first="plain",
         interaction="residual",
         observables=ObservableCatalogue(
-            inputs=DEFAULT_CATALOGUE.inputs
-            + tuple(
-                InputSpec(name=name, irreps="0e", per_atom=False, units="1")
-                for name in GRAPH_SPECS
-            ),
+            inputs=(*DEFAULT_CATALOGUE.inputs, *_v1_inputs(GRAPH_SPECS)),
             observables=DEFAULT_CATALOGUE.observables,
         ),
         graph_features=_v1_features(GRAPH_SPECS),

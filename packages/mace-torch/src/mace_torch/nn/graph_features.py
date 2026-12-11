@@ -1,6 +1,9 @@
 """Inputs embedded beside the elements: a structure's charge, spin, temperature.
 
-Each declared feature is embedded on its own, a label by a table of one row
+Each feature embeds one declared input, read from the batch under the
+input's name in the field :func:`~mace_core.graph.layout.input_field` gives
+it, which also says whether there is one value per structure or per atom and
+how many components it has. Each is embedded on its own, a label by a table of one row
 per class and a real value by a linear map, a SiLU and a linear map. The
 embeddings of every feature are joined, projected to the node width by a
 linear map without bias and passed through a SiLU, and the result is added to
@@ -27,10 +30,9 @@ from mace_core.config import (
     ContinuousFeatureConfig,
     GraphFeatureConfig,
 )
-from mace_core.kernels.precision import Precision
+from mace_core.graph.schema import NODE_LEVEL, FieldSpec
 from torch import Tensor, nn
 
-from mace_torch.kernels.dtypes import torch_dtype
 from mace_torch.kernels.initialization import standard_normal_like, uniform_like
 
 __all__ = ["GraphFeatureEmbedding"]
@@ -79,16 +81,18 @@ class _CategoricalEmbedding(nn.Module):
 class _ContinuousEmbedding(nn.Module):
     """A real value through a linear map, a SiLU and a linear map."""
 
-    def __init__(self, feature: ContinuousFeatureConfig, dtype: torch.dtype) -> None:
+    def __init__(
+        self, feature: ContinuousFeatureConfig, components: int, dtype: torch.dtype
+    ) -> None:
         super().__init__()
         width = feature.embedding_dim
-        self.weight_in = _zeros(width, feature.input_dim, dtype=dtype)
+        self.weight_in = _zeros(width, components, dtype=dtype)
         self.weight_out = _zeros(width, width, dtype=dtype)
         self.bias_in = _zeros(width, dtype=dtype) if feature.bias else None
         self.bias_out = _zeros(width, dtype=dtype) if feature.bias else None
 
     def forward(self, values: Tensor) -> Tensor:
-        """``[n_nodes, input_dim]`` -> ``[n_nodes, embedding_dim]``."""
+        """``[n_nodes, components]`` -> ``[n_nodes, embedding_dim]``."""
         hidden = nn.functional.silu(
             nn.functional.linear(
                 values.to(self.weight_in.dtype), self.weight_in, self.bias_in
@@ -121,17 +125,17 @@ class GraphFeatureEmbedding(nn.Module):
     """The joint embedding of the declared graph features.
 
     Args:
-        features: The declarations, in the order their embeddings are joined.
+        features: Each feature with the batched field of the input it embeds,
+            in the order their embeddings are joined.
         num_channels: The width of the element embedding it is added to.
-        precision: The dtype of the weights and of what it returns.
-
+        dtype: The dtype of the weights and of what it returns.
     """
 
     def __init__(
         self,
-        features: Sequence[GraphFeatureConfig],
+        features: Sequence[tuple[GraphFeatureConfig, FieldSpec]],
         num_channels: int,
-        precision: Precision = "float64",
+        dtype: torch.dtype,
     ) -> None:
         super().__init__()
         if not features:
@@ -139,56 +143,41 @@ class GraphFeatureEmbedding(nn.Module):
                 "a graph-feature embedding needs at least one feature; a model "
                 "without graph features builds none."
             )
-        dtype = torch_dtype(precision)
-        self.features = tuple(features)
-        #: Each feature's embedding, in the order of ``features``.
-        self.embeddings = nn.ModuleList(
-            [
-                _CategoricalEmbedding(feature, dtype)
-                if isinstance(feature, CategoricalFeatureConfig)
-                else _ContinuousEmbedding(feature, dtype)
-                for feature in self.features
-            ]
+        #: The input each feature reads, whether it is one value per atom, and
+        #: how many components it has, in the order of ``embeddings``.
+        self.reads = tuple(
+            (
+                feature.name,
+                field.shape[0] == NODE_LEVEL,
+                math.prod(int(size) for size in field.shape[1:]),
+            )
+            for feature, field in features
         )
-        total = sum(feature.embedding_dim for feature in self.features)
+        #: Each feature's embedding, in the order of ``features``.
+        self.embeddings = nn.ModuleList()
+        for (feature, _), (_, _, components) in zip(features, self.reads, strict=True):
+            if isinstance(feature, CategoricalFeatureConfig):
+                self.embeddings.append(_CategoricalEmbedding(feature, dtype))
+            else:
+                self.embeddings.append(_ContinuousEmbedding(feature, components, dtype))
+        total = sum(feature.embedding_dim for feature, _ in features)
         self.projection = _zeros(num_channels, total, dtype=dtype)
 
     def forward(self, graph: Mapping[str, Tensor]) -> Tensor:
         """``[n_nodes, num_channels]``, what is added to the element embedding.
 
         Args:
-            graph: The flat dict; each feature is read under its name,
-                ``[n_graphs]`` or ``[n_graphs, input_dim]`` for a feature of a
-                structure, ``[n_nodes]`` or ``[n_nodes, input_dim]`` for one of
-                an atom; ``batch``, ``[n_nodes]``, each node's structure;
-                and ``ptr``, ``[n_graphs + 1]``.
+            graph: The flat dict; each feature's input is read under its name
+                in the shape of its batched field, ``batch``, ``[n_nodes]``,
+                gives each node's structure.
         """
         batch = graph["batch"]
         num_nodes = batch.shape[0]
-        rows = {"atom": num_nodes, "graph": graph["ptr"].shape[0] - 1}
         pieces = []
-        for feature, embedding in zip(self.features, self.embeddings, strict=True):
-            value = graph.get(feature.name)
-            components = (
-                1
-                if isinstance(feature, CategoricalFeatureConfig)
-                else feature.input_dim
-            )
-            expected = rows[feature.per]
-            if (
-                value is None
-                or value.ndim == 0
-                or value.shape[0] != expected
-                or value.numel() != expected * components
-            ):
-                found = "absent" if value is None else f"{tuple(value.shape)}"
-                raise ValueError(
-                    f"graph feature {feature.name!r} is {components} value(s) per "
-                    f"{feature.per}, {expected} row(s) in this batch, and the "
-                    f"graph holds it {found}."
-                )
-            if feature.per == "graph":
-                value = value[batch]
+        for (name, per_atom, components), embedding in zip(
+            self.reads, self.embeddings, strict=True
+        ):
+            value = graph[name] if per_atom else graph[name][batch]
             pieces.append(embedding(value.reshape(num_nodes, components)))
         joined = torch.cat(pieces, dim=-1)
         return nn.functional.silu(nn.functional.linear(joined, self.projection))

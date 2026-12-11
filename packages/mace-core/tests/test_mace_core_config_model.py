@@ -659,66 +659,135 @@ def test_a_middle_irrep_no_observable_has_is_refused():
 # Graph features
 # ---------------------------------------------------------------------------
 
+_ENERGY = {"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"}
+_TEMPERATURE_IN = {"name": "elec_temp", "irreps": "0e", "per_atom": False, "units": "1"}
+_SPIN_IN = {"name": "total_spin", "irreps": "0e", "per_atom": False, "units": "1"}
+_TEMPERATURE = {"kind": "continuous", "name": "elec_temp", "embedding_dim": 4}
+
+
+def _input(name, irreps="0e", per_atom=False):
+    return {"name": name, "irreps": irreps, "per_atom": per_atom, "units": "1"}
+
+
+def _featured(inputs, features, **settings):
+    """An energy model declaring ``inputs`` and embedding ``features``."""
+    return _document([_ENERGY], inputs, **settings) | {"graph_features": features}
+
 
 def test_a_feature_kind_picks_its_section_with_its_defaults():
     config = ModelConfig.model_validate(
-        _document([_ENERGY], [_SPIN_IN])
-        | {
-            "graph_features": [
+        _featured(
+            [_SPIN_IN, _input("quant", per_atom=True)],
+            [
                 {
                     "kind": "categorical",
                     "name": "total_spin",
                     "num_classes": 100,
                     "embedding_dim": 32,
                 },
-                {
-                    "kind": "continuous",
-                    "name": "quant",
-                    "per": "atom",
-                    "embedding_dim": 32,
-                },
-            ]
-        }
+                {"kind": "continuous", "name": "quant", "embedding_dim": 32},
+            ],
+        )
     )
     spin, quant = config.graph_features
     assert spin == CategoricalFeatureConfig(
-        name="total_spin", per="graph", num_classes=100, embedding_dim=32, offset=0
+        name="total_spin", num_classes=100, embedding_dim=32, offset=0
     )
-    assert quant == ContinuousFeatureConfig(
-        name="quant", per="atom", input_dim=1, embedding_dim=32, bias=True
-    )
+    assert quant == ContinuousFeatureConfig(name="quant", embedding_dim=32, bias=True)
     assert ModelConfig.model_validate(config.model_dump(mode="json")) == config
 
 
 @pytest.mark.parametrize(
-    ("features", "message"),
+    "declared",
     [
+        _input("fermi_level"),
+        _input("external_field", "1o"),
+        _input("quant_v", "2x0e", per_atom=True),
+        _input("charges", per_atom=True),
+        _input("polarizability", "0e+2e"),
+    ],
+    ids=lambda declared: declared["name"],
+)
+def test_any_declared_input_can_be_embedded(declared):
+    """Its level and width are the input's, whatever its irreps."""
+    feature = {"kind": "continuous", "name": declared["name"], "embedding_dim": 4}
+    ModelConfig.model_validate(_featured([declared], [feature]))
+
+
+@pytest.mark.parametrize(
+    ("inputs", "features", "message"),
+    [
+        ([], [_TEMPERATURE], "'elec_temp' is not declared in observables.inputs"),
         (
-            [{"kind": "continuous", "name": "forces", "embedding_dim": 4}],
-            "the only ones embedded are",
+            [_TEMPERATURE_IN],
+            [_TEMPERATURE | {"name": "forces"}],
+            "The declared inputs that can be embedded are ['elec_temp']",
         ),
-        (
-            [
-                {
-                    "kind": "continuous",
-                    "name": "elec_temp",
-                    "per": "atom",
-                    "embedding_dim": 4,
-                }
-            ],
-            "set per to 'graph'",
+        ([], [_TEMPERATURE | {"name": "pos"}], "created by the derivative engine"),
+        ([_TEMPERATURE_IN], [_TEMPERATURE] * 2, "declared more than once"),
+        ([], [{"kind": "ordinal", "name": "x", "embedding_dim": 4}], "ordinal"),
+        ([], [{"kind": "categorical", "name": "x", "embedding_dim": 4}], "num_classes"),
+        *(
+            (
+                [_input("field", irreps)],
+                [
+                    {
+                        "kind": "categorical",
+                        "name": "field",
+                        "num_classes": 2,
+                        "embedding_dim": 4,
+                    }
+                ],
+                f"is a label, one number, and the input is declared {irreps!r}",
+            )
+            for irreps in ("1o", "2x0e", "0o")
         ),
-        (
-            [{"kind": "continuous", "name": "x", "embedding_dim": 4}] * 2,
-            "declared more than once",
-        ),
-        ([{"kind": "ordinal", "name": "x", "embedding_dim": 4}], "ordinal"),
-        ([{"kind": "categorical", "name": "x", "embedding_dim": 4}], "num_classes"),
     ],
 )
-def test_a_feature_the_model_cannot_embed_is_refused(features, message):
-    with pytest.raises(ValidationError, match=message):
-        ModelConfig.model_validate({"graph_features": features})
+def test_a_feature_the_model_cannot_embed_is_refused(inputs, features, message):
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        ModelConfig.model_validate(_featured(inputs, features))
+
+
+@pytest.mark.parametrize(
+    ("declared", "message"),
+    [
+        (_input("batch"), "named like a key of the graph core"),
+        (
+            _input("positions", "1o", per_atom=True),
+            "named like a key of the graph core",
+        ),
+        (_input("head"), "named like a key of the graph core"),
+        (_input("energy_weight"), "ends like a presence flag or a loss weight"),
+        (_input("x_present"), "ends like a presence flag or a loss weight"),
+        (_input("weight"), "named like a field of a structure"),
+        (_input("config_type"), "named like a field of a structure"),
+        (_input("elec_temp", per_atom=True), "the data stores it as ('n_graphs',)"),
+        (_input("total_charge", per_atom=True), "the data stores it as ('n_graphs',)"),
+        (_input("elec_temp", "1o"), "which span 3 components"),
+    ],
+    ids=lambda case: case["name"] if isinstance(case, dict) else "",
+)
+def test_a_declared_input_no_batch_can_carry_is_refused(declared, message):
+    """Embedded or not, at configuration time."""
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        ModelConfig.model_validate(_document([_ENERGY], [declared]))
+    feature = {"kind": "continuous", "name": declared["name"], "embedding_dim": 4}
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        ModelConfig.model_validate(_featured([declared], [feature]))
+
+
+def test_an_embedding_readout_reads_out_the_energy_of_graph_features():
+    ModelConfig.model_validate(
+        _featured([_TEMPERATURE_IN], [_TEMPERATURE], from_embedding=True)
+    )
+    with pytest.raises(ValidationError, match="'energy' is not a declared observable"):
+        ModelConfig.model_validate(
+            _document([_DIPOLE], [_TEMPERATURE_IN], from_embedding=True)
+            | {"graph_features": [_TEMPERATURE]}
+        )
+    with pytest.raises(ValidationError, match="no graph feature is declared"):
+        ModelConfig.model_validate({"readout": {"from_embedding": True}})
 
 
 @pytest.mark.parametrize(
@@ -747,72 +816,3 @@ def test_a_total_spin_table_may_start_at_the_closed_shell():
         name="total_spin", num_classes=2, offset=-1, embedding_dim=4
     )
     assert spin.offset == -1
-
-
-_TEMPERATURE = {"kind": "continuous", "name": "elec_temp", "embedding_dim": 4}
-_ENERGY = {"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"}
-_TEMPERATURE_IN = {"name": "elec_temp", "irreps": "0e", "per_atom": False, "units": "1"}
-_SPIN_IN = {"name": "total_spin", "irreps": "0e", "per_atom": False, "units": "1"}
-
-
-@pytest.mark.parametrize(
-    ("document", "message"),
-    [
-        ({"graph_features": [_TEMPERATURE]}, "declare it in observables.inputs"),
-        (
-            _document([_ENERGY], [_TEMPERATURE_IN])
-            | {"graph_features": [_TEMPERATURE | {"input_dim": 3}]},
-            "set input_dim to 1",
-        ),
-        (
-            _document([_ENERGY, _ENERGY | {"name": "born"}])
-            | {"graph_features": [_TEMPERATURE | {"name": "born"}]},
-            "named like a declared input or observable",
-        ),
-        (
-            {"graph_features": [_TEMPERATURE | {"name": "pos"}]},
-            "named like a declared input or observable",
-        ),
-        (
-            _document([_ENERGY], [_TEMPERATURE_IN | {"per_atom": True}])
-            | {"graph_features": [_TEMPERATURE]},
-            "the input is declared '0e' per atom",
-        ),
-        (
-            _document([_ENERGY], [_TEMPERATURE_IN | {"irreps": "1o"}])
-            | {"graph_features": [_TEMPERATURE]},
-            "the input is declared '1o' per structure",
-        ),
-    ],
-)
-def test_a_feature_reads_a_value_of_its_own(document, message):
-    with pytest.raises(ValidationError, match=re.escape(message)):
-        ModelConfig.model_validate(document)
-
-
-@pytest.mark.parametrize(
-    "name", ["positions", "batch", "cell", "x_weight", "x_present"]
-)
-def test_a_feature_named_like_a_graph_key_is_refused(name):
-    with pytest.raises(ValidationError, match="Give it a name of its own"):
-        ModelConfig.model_validate({"graph_features": [_TEMPERATURE | {"name": name}]})
-
-
-def test_an_embedding_readout_reads_out_the_energy_of_graph_features():
-    ModelConfig.model_validate(
-        _document([_ENERGY], [_TEMPERATURE_IN], from_embedding=True)
-        | {"graph_features": [_TEMPERATURE]}
-    )
-    with pytest.raises(ValidationError, match="'energy' is not a declared observable"):
-        ModelConfig.model_validate(
-            _document([_DIPOLE], [_TEMPERATURE_IN], from_embedding=True)
-            | {"graph_features": [_TEMPERATURE]}
-        )
-    with pytest.raises(ValidationError, match="no graph feature is declared"):
-        ModelConfig.model_validate({"readout": {"from_embedding": True}})
-
-
-@pytest.mark.parametrize("name", ["a.b", "", "2x"])
-def test_a_feature_name_that_cannot_be_a_key_is_refused(name):
-    with pytest.raises(ValidationError, match="is not usable"):
-        ModelConfig.model_validate({"graph_features": [_TEMPERATURE | {"name": name}]})

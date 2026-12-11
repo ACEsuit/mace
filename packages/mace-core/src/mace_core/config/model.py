@@ -26,7 +26,6 @@ trainable. The trained value is saved with the weights, and is what a loaded
 model computes with.
 """
 
-import math
 from collections.abc import Sequence
 from typing import Annotated, Literal, NamedTuple
 
@@ -34,16 +33,22 @@ from pydantic import Field, field_validator, model_validator
 
 from mace_core.clebsch_gordan.irreps import Irrep, Irreps, IrrepsError
 from mace_core.config.base import ConfigSection
-from mace_core.data.default_keys import DEFAULT_KEYS_BY_NAME, DefaultKeys
+from mace_core.graph.layout import (
+    ENGINE_INPUTS,
+    absent_value,
+    engine_input_message,
+    input_field,
+)
 from mace_core.heads import DEFAULT_HEAD, HeadName
 from mace_core.kernels.canonical import gate_irreps_problem
 from mace_core.observables import (
     DEFAULT_CATALOGUE,
+    InputSpec,
     ObservableCatalogue,
-    check_name,
     check_observable_name,
     declared_as,
 )
+from mace_core.observables.grammar import parse_irreps
 from mace_core.outputs import (
     CORE_FIELD_NAMES,
     ENERGY,
@@ -207,63 +212,19 @@ class ScaleShiftConfig(ConfigSection):
 # Graph features
 # ---------------------------------------------------------------------------
 
-#: The default properties a model may embed: the structure's own inputs.
-#: Every other default property is a label, which a model is fitted to and
-#: cannot be given.
-_EMBEDDABLE_DEFAULTS = frozenset(
-    member.convention_name
-    for member in (
-        DefaultKeys.TOTAL_CHARGE,
-        DefaultKeys.TOTAL_SPIN,
-        DefaultKeys.ELEC_TEMP,
-    )
-)
-
 
 class _GraphFeature(ConfigSection):
-    #: The graph key it is read from.
+    #: The declared input it embeds, in `observables.inputs`. Whether it is
+    #: one value per structure or per atom, and how many components it has,
+    #: are the input's.
     name: str
-    #: One value per structure (`graph`) or per atom (`atom`).
-    per: Literal["graph", "atom"] = "graph"
     #: The width it is embedded to.
     embedding_dim: int = Field(ge=1)
 
-    @field_validator("name")
-    @classmethod
-    def _a_name_is_a_key(cls, value: str) -> str:
-        return check_name(value, "graph feature")
-
-    @model_validator(mode="after")
-    def _a_feature_is_not_a_label(self) -> "_GraphFeature":
-        # Imported here: the graph layout imports the config package.
-        from mace_core.graph.layout import check_graph_key
-
-        check_graph_key(self.name, "graph feature")
-        default = DEFAULT_KEYS_BY_NAME.get(self.name)
-        if default is None:
-            return self
-        if self.name not in _EMBEDDABLE_DEFAULTS:
-            raise ValueError(
-                f"graph feature {self.name!r} is a default property, and the "
-                f"only ones embedded are {sorted(_EMBEDDABLE_DEFAULTS)}; name "
-                f"the feature otherwise."
-            )
-        if self.per != default.storage:
-            raise ValueError(
-                f"graph feature {self.name!r} is stored per {default.storage}; "
-                f"set per to {default.storage!r}."
-            )
-        components = math.prod(default.value_shape)
-        if getattr(self, "input_dim", components) != components:
-            raise ValueError(
-                f"graph feature {self.name!r} has {components} component(s); "
-                f"set input_dim to {components}."
-            )
-        return self
-
 
 class CategoricalFeatureConfig(_GraphFeature):
-    """A small integer label, embedded by a table of one row per class."""
+    """An integer label, one '0e' number, embedded by a table of one row
+    per class."""
 
     kind: Literal["categorical"] = "categorical"
     num_classes: int = Field(ge=1)
@@ -275,8 +236,6 @@ class CategoricalFeatureConfig(_GraphFeature):
     def _an_absent_value_finds_a_row(self) -> "CategoricalFeatureConfig":
         """A structure without a value, a padding structure included, carries
         the layout's absent value, and the table holds a row for it."""
-        from mace_core.graph.layout import absent_value
-
         absent = absent_value(self.name)
         row = absent + self.offset
         if not 0 <= row < self.num_classes:
@@ -291,11 +250,10 @@ class CategoricalFeatureConfig(_GraphFeature):
 
 
 class ContinuousFeatureConfig(_GraphFeature):
-    """A real value, embedded by a linear map, a SiLU and a linear map."""
+    """A real value of any number of components, embedded by a linear map, a
+    SiLU and a linear map."""
 
     kind: Literal["continuous"] = "continuous"
-    #: How many components it has.
-    input_dim: int = Field(default=1, ge=1)
     #: Whether the two maps carry biases.
     bias: bool = True
 
@@ -695,32 +653,46 @@ class ModelConfig(ConfigSection):
         return self
 
     @model_validator(mode="after")
-    def _each_graph_feature_is_a_value_of_its_own(self) -> "ModelConfig":
+    def _declared_inputs_are_batched(self) -> "ModelConfig":
+        """Each declared input other than the engine's is one a batch can
+        carry: a name of its own, and a default name at the level and shape
+        the data stores it with."""
+        for spec in self.observables.inputs:
+            if spec.name not in ENGINE_INPUTS:
+                _batched_field(spec)
+        return self
+
+    @model_validator(mode="after")
+    def _features_are_named_once(self) -> "ModelConfig":
         repeated = _repeated([feature.name for feature in self.graph_features])
         if repeated:
             raise ValueError(f"graph features {repeated} are declared more than once.")
-        inputs = {spec.name for spec in self.observables.inputs}
-        observables = {spec.name for spec in self.observables.observables}
+        return self
+
+    @model_validator(mode="after")
+    def _a_feature_is_a_declared_input(self) -> "ModelConfig":
+        """A feature embeds a declared input, which a batch carries, and a
+        label is one '0e' number."""
+        declared = {spec.name: spec for spec in self.observables.inputs}
         for feature in self.graph_features:
-            if feature.name in _EMBEDDABLE_DEFAULTS:
-                if feature.name not in inputs:
-                    raise ValueError(
-                        f"graph feature {feature.name!r} is the structure's own "
-                        f"input, which reaches the graph only when declared; "
-                        f"declare it in observables.inputs."
-                    )
-                spec = self.observables.input(feature.name)
-                if not declared_as(spec, "0e", per_atom=feature.per == "atom"):
-                    raise ValueError(
-                        f"graph feature {feature.name!r} is one value "
-                        f"{_per(feature.per == 'atom')}, and the input is "
-                        f"declared {spec.irreps!r} {_per(spec.per_atom)}; "
-                        f"declare the input to match."
-                    )
-            elif feature.name in inputs | observables:
+            if feature.name in ENGINE_INPUTS:
+                raise ValueError(engine_input_message(feature.name, "graph feature"))
+            spec = declared.get(feature.name)
+            if spec is None:
+                embeddable = sorted(set(declared) - ENGINE_INPUTS)
                 raise ValueError(
-                    f"graph feature {feature.name!r} is named like a declared "
-                    f"input or observable; name the feature otherwise."
+                    f"graph feature {feature.name!r} embeds an input, and "
+                    f"{feature.name!r} is not declared in observables.inputs; "
+                    f"declare it there with its irreps and per_atom. The "
+                    f"declared inputs that can be embedded are {embeddable}."
+                )
+            if isinstance(feature, CategoricalFeatureConfig) and parse_irreps(
+                spec.irreps
+            ) != parse_irreps("0e"):
+                raise ValueError(
+                    f"graph feature {feature.name!r} is a label, one number, "
+                    f"and the input is declared {spec.irreps!r}; declare the "
+                    f"input '0e', or embed it as continuous."
                 )
         return self
 
@@ -728,11 +700,7 @@ class ModelConfig(ConfigSection):
     def _the_embedding_readout_reads_graph_features(self) -> "ModelConfig":
         if not self.readout.from_embedding:
             return self
-        if all(spec.name != ENERGY for spec in self.observables.observables):
-            raise ValueError(
-                "readout.from_embedding reads an energy out of the node "
-                "embedding, and 'energy' is not a declared observable."
-            )
+        _require(self.observables, "readout.from_embedding", "observable", ENERGY)
         if not self.graph_features:
             raise ValueError(
                 "readout.from_embedding reads the graph features' energy, and "
@@ -879,6 +847,14 @@ _DIPOLE_CHARGES_READ: dict[DipoleCharges, tuple[_Read, ...]] = {
         _Read("input", "total_charge", "0e", per_atom=False),
     ),
 }
+
+
+def _batched_field(spec: InputSpec) -> None:
+    """Refuse a declared input no batch can carry, naming the setting."""
+    try:
+        input_field(spec)
+    except ValueError as error:
+        raise ValueError(f"observables.inputs: {error}") from None
 
 
 def _require(
