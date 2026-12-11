@@ -164,6 +164,14 @@ class Single(BatchRequirement):
 
 
 @dataclasses.dataclass(frozen=True)
+class EnergySingle(Single):
+    """``Single`` under the prefix ``energy``."""
+
+    kind: ClassVar[str] = "test_energy_single"
+    field_prefix: ClassVar[str] = "energy"
+
+
+@dataclasses.dataclass(frozen=True)
 class PairLengths(BatchRequirement):
     """A requirement with an own dimension: pairs of atoms and their lengths."""
 
@@ -197,7 +205,8 @@ class Marks(BatchRequirement):
 def _declared(kind, name):
     """``name`` declared as a field of ``kind``, as layout keyword arguments."""
     if kind == "requirements":
-        return {"requirements": [Single(name)]}
+        single = EnergySingle if name.startswith("energy_") else Single
+        return {"requirements": [single(name)]}
     return {kind: {name: SCALAR_PER_STRUCTURE}}
 
 
@@ -305,6 +314,7 @@ def test_a_declared_name_colliding_with_the_core_is_refused(name, kind):
             for name in ("energy_present", "spin_present", "spin_weight")
             for kind in ("inputs", "features", "targets")
         ),
+        ("energy_present", "requirements"),
         ("spin_present", "requirements"),
         ("spin_weight", "requirements"),
     ],
