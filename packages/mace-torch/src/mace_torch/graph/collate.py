@@ -24,16 +24,19 @@ from mace_core.graph import (
     GraphInfo,
     GraphLayout,
     SampleError,
+    SearchInputs,
     check_batch_invariants,
     check_layout,
     graph_sample,
 )
 from mace_core.graph.collate import sample_keys
 from mace_core.graph.schema import EDGE_LEVEL, FLOAT, NODE_LEVEL, FieldSpec
+from mace_core.graph.validation import host_array
 from mace_core.neighbors import (
     NeighborListBackend,
     StructureSearchError,
     get_neighborhoods,
+    search_geometry,
 )
 
 __all__ = ["build_batch", "collate", "collate_targets"]
@@ -134,18 +137,35 @@ def collate(
     batch["ptr"] = torch.tensor(
         [0, *np.cumsum(node_counts).tolist()], dtype=torch.int64, device=_HOST
     )
-    n_edges = int(batch["edge_index"].shape[1]) if "edge_index" in batch else 0
+    with_edges = "edge_index" in batch
     info = GraphInfo(
         num_graphs=len(samples),
         num_nodes=sum(node_counts),
-        num_edges=n_edges,
+        num_edges=int(batch["edge_index"].shape[1]) if with_edges else 0,
         structure_sizes=tuple(node_counts),
+        search=None if with_edges else _search_inputs(samples, layout.cutoff),
     )
     if check:
         check_layout(batch, layout, info)
     if validate:
         check_batch_invariants(batch, info)
     return _to(batch, device), info
+
+
+def _search_inputs(samples: Sequence[Mapping[str, Any]], cutoff: float) -> SearchInputs:
+    """The float64 positions, cells and search geometries of samples built
+    without edges, read from the samples, which hold them in float64."""
+    positions = [np.array(host_array(s["positions"]), np.float64) for s in samples]
+    cells = [np.array(host_array(s["cell"]), np.float64) for s in samples]
+    geometries = tuple(
+        search_geometry(p, cutoff, tuple(bool(f) for f in host_array(s["pbc"])), c)
+        for p, c, s in zip(positions, cells, samples, strict=True)
+    )
+    joined = np.concatenate(positions or [np.zeros((0, 3))])
+    stacked = np.stack(cells) if cells else np.zeros((0, 3, 3))
+    for array in (joined, stacked):
+        array.setflags(write=False)
+    return SearchInputs(positions=joined, cells=stacked, geometries=geometries)
 
 
 def collate_targets(

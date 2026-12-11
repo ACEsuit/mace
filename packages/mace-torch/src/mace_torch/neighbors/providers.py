@@ -47,6 +47,8 @@ from mace_core.neighbors import (
     neighbor_capabilities,
 )
 
+from mace_torch.kernels.dtypes import holds_float64
+
 __all__ = ["DEFAULT_NEIGHBOR_BACKEND", "NeighborProvider", "resolve_neighbor_provider"]
 
 #: The provider a ``neighbor_list`` section that names none gets.
@@ -109,6 +111,13 @@ def resolve_neighbor_provider(
     on_device = group != NEIGHBOR_BACKEND_GROUP
     capabilities = neighbor_capabilities(backend, name)
     kind = torch.device(device).type
+    if on_device and not holds_float64(kind):
+        raise NeighborBackendNotAvailableError(
+            f"the neighbour-list provider {name!r} keeps its edges on the "
+            f"device, and {kind!r} holds no float64: a provider searches float64 "
+            f"positions, as the host does. Search on the host instead, with a "
+            f"provider of 'mace.neighbor_backends'."
+        )
     if on_device and kind not in capabilities.devices:
         raise NeighborBackendNotAvailableError(
             f"the neighbour-list provider {name!r} keeps its edges on "
@@ -130,16 +139,26 @@ def resolve_neighbor_provider(
 
 
 def _check_device_edge_requirements(requirements: Iterable[BatchRequirement]) -> None:
-    """Refuse a requirement that reads the edges and has no torch builder, for a
-    provider whose edges stay on the device.
+    """Refuse a requirement that reads the edges and could only be built by
+    copying them back to the host every batch, for a provider whose edges stay
+    on the device: one whose kind has no torch builder, and one with own
+    dimensions, whose sizes are measured on the host.
 
     Raises:
         BatchRequirementError: naming the requirement and its kind.
     """
     for requirement in requirements:
-        if requirement.reads() & EDGE_KEYS and (
-            get_framework_builder(requirement.kind, "torch") is None
-        ):
+        if not requirement.reads() & EDGE_KEYS:
+            continue
+        if requirement.own_dims():
+            raise BatchRequirementError(
+                f"{requirement!r} reads the edges and has the own dimensions "
+                f"{sorted(requirement.own_dims())}, and the neighbour-list "
+                f"provider keeps the edges on its device: measuring them would "
+                f"copy the edges back to the host every batch. Choose a provider "
+                f"that searches on the host."
+            )
+        if get_framework_builder(requirement.kind, "torch") is None:
             raise BatchRequirementError(
                 f"{requirement!r} reads the edges, and the neighbour-list provider "
                 f"keeps them on its device, but the kind {requirement.kind!r} "

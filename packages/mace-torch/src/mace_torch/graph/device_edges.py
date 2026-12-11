@@ -4,13 +4,17 @@ A caller with a torch neighbour-list provider builds its samples with
 ``graph_sample(config, None, layout)``, collates and pads the host part
 without edges (``pad_batch`` reserves the padding atom the padding edges loop
 on), builds the requirements that do not read edges in the worker, transfers
-the batch, and then calls :func:`join_device_edges`. The provider returns its
+the batch, and then calls :func:`join_device_edges`. Every host fact the
+search needs comes from the batch's :class:`~mace_core.graph.SearchInputs`,
+which :func:`~mace_torch.graph.collate` records for samples without edges:
+the provider searches the float64 positions a host search would, copied to the
+device once, with the same search geometries. The provider returns its
 edges at their real size, so their count is a shape and the join reads no
 value to learn it. The padding edges are sized from it under the padding
 policy and follow the real ones, as the rows ``padding_sample`` would write:
 self loops on the last padding atom, ``unit_shifts = (1, 0, 0)``. The join
-computes ``shifts`` from the unit shifts and the cell of each edge's
-structure, as the host path recomputes them from the parsed cell. The cell is
+computes ``shifts`` from the unit shifts and the float64 cell each edge's
+structure carries, as the host path computes them. The cell is
 not touched, so the graph keeps the parsed cell whatever provider searched.
 
 The joined batch is the one host edges give under the same budgets, provided
@@ -31,21 +35,19 @@ from __future__ import annotations
 import dataclasses
 import itertools
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import numpy as np
 import torch
 from mace_core.graph import (
     GraphInfo,
     GraphLayout,
+    SearchInputs,
     check_layout,
     padded_edge_count,
 )
 from mace_core.graph.padding import PADDING_UNIT_SHIFT, padding_atom, padding_length
-from mace_core.neighbors import SearchGeometry, search_all
-
-if TYPE_CHECKING:
-    from mace_torch.neighbors.providers import NeighborProvider
+from mace_core.neighbors import NeighborListBackend, search_all
 
 __all__ = ["check_edge_tensors", "device_matches", "join_device_edges"]
 
@@ -58,34 +60,39 @@ def join_device_edges(
     graph: Mapping[str, torch.Tensor],
     info: GraphInfo,
     layout: GraphLayout,
-    provider: NeighborProvider,
-    geometries: Sequence[SearchGeometry],
+    backend: NeighborListBackend,
+    *,
+    name: str,
 ) -> tuple[dict[str, torch.Tensor], GraphInfo]:
     """``graph`` with the edges of a device search joined, and its info.
 
     Args:
         graph: A padded batch without edge keys, on the provider's device.
             Not modified.
-        info: Its ``GraphInfo``, as ``pad_batch`` returned it.
+        info: Its ``GraphInfo``, as ``pad_batch`` returned it. Its ``search``
+            holds the float64 positions, cells and search geometries
+            :func:`~mace_torch.graph.collate` recorded on the host.
         layout: What the run batches; its cutoff is searched.
-        provider: A resolved torch provider.
-        geometries: One per real structure, computed on the host from its
-            positions, pbc and cell.
+        backend: A torch provider, :attr:`NeighborProvider.backend
+            <mace_torch.neighbors.NeighborProvider.backend>` of one resolved
+            with its edges on the device.
+        name: Its registered name, for the messages.
 
     Returns:
         The batch with its edges, checked against the layout, and its
         ``GraphInfo`` with the edge count and the real edges set.
 
     Raises:
-        ValueError: for a batch that has edges or is not padded, a provider
-            that is not a torch one, a geometry count that is not the real
-            structures', or a ``search_batch`` that returns another count.
+        ValueError: for a batch that has edges, is not padded or was not
+            collated without edges, or a ``search_batch`` that returns another
+            count.
         StructureSearchError: naming the structure, for a search that raises
-            ``ValueError`` or edges :func:`check_edge_tensors` refuses.
+            ``ValueError`` or edges :func:`check_edge_tensors` refuses: a host
+            provider's numpy arrays among them.
         PaddingOverflowError: for edges over a fixed budget under
             ``on_overflow="error"``, under the policy ``info`` records.
     """
-    padding = info.padding
+    padding, search = info.padding, info.search
     if "edge_index" in graph:
         raise ValueError(
             "the batch already has edges; join_device_edges takes one built "
@@ -96,34 +103,29 @@ def join_device_edges(
             "the batch is not padded; join_device_edges takes one padded with "
             "pad_batch, which records where the padding edges go."
         )
-    if not provider.on_device:
+    if search is None:
         raise ValueError(
-            f"the neighbour-list provider {provider.name!r} is a host provider; "
-            f"its edges go into the samples through graph_sample."
+            "the batch's GraphInfo has no search inputs; join_device_edges takes "
+            "the info collate returned for samples built without edges."
         )
-    if len(geometries) != padding.n_real_graphs:
-        raise ValueError(
-            f"{len(geometries)} search geometries for {padding.n_real_graphs} real "
-            f"structures."
-        )
+    device = graph["positions"].device
     offsets = list(
         itertools.accumulate(info.structure_sizes[: padding.n_real_graphs], initial=0)
     )
-    positions = graph["positions"]
-    found = _search(provider, positions, layout.cutoff, geometries, offsets)
+    found = _search(backend, name, search, layout.cutoff, offsets, device)
     edge_index = torch.cat(
         [edges + offset for (edges, _), offset in zip(found, offsets, strict=False)]
-        or [positions.new_zeros((2, 0), dtype=torch.int64)],
+        or [torch.zeros((2, 0), dtype=torch.int64, device=device)],
         dim=1,
     )
     unit_shifts = torch.cat(
         [shifts for _, shifts in found]
-        or [positions.new_zeros((0, 3), dtype=torch.int64)]
+        or [torch.zeros((0, 3), dtype=torch.int64, device=device)]
     )
     n_real = int(edge_index.shape[1])
     budget = padded_edge_count(padding, n_real)
     joined = _with_edges(
-        graph, info, layout, geometries, edge_index, unit_shifts, budget - n_real
+        graph, info, layout, search, edge_index, unit_shifts, budget - n_real
     )
     joined_info = dataclasses.replace(
         info,
@@ -144,25 +146,27 @@ def _padding_node(info: GraphInfo, n_padding_edges: int) -> int:
 
 
 def _search(
-    provider: NeighborProvider,
-    positions: torch.Tensor,
+    backend: NeighborListBackend,
+    name: str,
+    search: SearchInputs,
     cutoff: float,
-    geometries: Sequence[SearchGeometry],
     offsets: Sequence[int],
+    device: torch.device,
 ) -> list[tuple[torch.Tensor, torch.Tensor]]:
-    slices = [
-        positions[start:stop].to(torch.float64)
-        for start, stop in itertools.pairwise(offsets)
-    ]
-    where = f"the neighbour-list provider {provider.name!r}"
+    """Search the float64 positions the host would search, copied to the
+    device once; each structure's slice is the provider's own, never a view of
+    the batch."""
+    positions = _to_device(torch.from_numpy(np.array(search.positions)), device)
+    slices = [positions[start:stop] for start, stop in itertools.pairwise(offsets)]
+    where = f"the neighbour-list provider {name!r}"
 
     def check(
         edge_index: object, unit_shifts: object, index: int
     ) -> tuple[torch.Tensor, torch.Tensor]:
         del index
-        return check_edge_tensors(edge_index, unit_shifts, positions.device, where)
+        return check_edge_tensors(edge_index, unit_shifts, device, where)
 
-    return search_all(provider.backend, slices, cutoff, geometries, check)
+    return search_all(backend, slices, cutoff, search.geometries, check)
 
 
 def check_edge_tensors(
@@ -209,20 +213,17 @@ def device_matches(actual: torch.device, requested: torch.device) -> bool:
 def _structure_cells(
     info: GraphInfo,
     layout: GraphLayout,
-    geometries: Sequence[SearchGeometry],
+    search: SearchInputs,
     device: torch.device,
 ) -> torch.Tensor:
     """``[n_graphs, 3, 3]`` float64: the cell each structure's shifts are
-    measured in. A real structure's search box equals its parsed cell along
-    every periodic axis, and its unit shifts are zero along the others, so the
-    shifts come out in the parsed cell; a padding structure has the padding
-    cell. Built on the host from host data and copied over by
-    :func:`_to_device`. Not the batch's ``cell``, which a float32 layout has
-    already rounded: the host measures shifts in the float64 cell."""
+    measured in. A real structure's is the float64 cell its graph carries,
+    from the host record; a padding structure has the padding cell. Not the
+    batch's ``cell``, which a float32 layout has already rounded: the host
+    measures shifts in the float64 cell."""
     padding = padding_length(layout.cutoff)
     cells = np.tile(np.eye(3) * padding, (info.num_graphs, 1, 1))
-    for index, geometry in enumerate(geometries):
-        cells[index] = geometry.search_cell
+    cells[: len(search.cells)] = search.cells
     host = torch.as_tensor(cells, dtype=torch.float64, device=_HOST)
     return _to_device(host, device)
 
@@ -241,7 +242,7 @@ def _with_edges(
     graph: Mapping[str, torch.Tensor],
     info: GraphInfo,
     layout: GraphLayout,
-    geometries: Sequence[SearchGeometry],
+    search: SearchInputs,
     edge_index: torch.Tensor,
     unit_shifts: torch.Tensor,
     n_padding_edges: int,
@@ -249,7 +250,7 @@ def _with_edges(
     """The batch with the real edges and ``n_padding_edges`` padding edges
     after them, self loops on the padding atom with unit shift ``(1, 0, 0)``;
     and ``shifts`` computed here, from the unit shifts and the cell of each
-    edge's structure, whatever the provider measured."""
+    edge's structure."""
     device = edge_index.device
     node = _padding_node(info, n_padding_edges)
     padding_shift = _to_device(
@@ -259,7 +260,7 @@ def _with_edges(
         (edge_index, edge_index.new_full((2, n_padding_edges), node)), dim=1
     )
     unit_shifts = torch.cat((unit_shifts, padding_shift.expand(n_padding_edges, 3)))
-    cells = _structure_cells(info, layout, geometries, device)
+    cells = _structure_cells(info, layout, search, device)
     structure = graph["batch"][edge_index[0]]
     shifts = torch.einsum("ei,eij->ej", unit_shifts.to(torch.float64), cells[structure])
     dtype = graph["positions"].dtype

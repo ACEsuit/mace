@@ -133,6 +133,7 @@ def pad_batch(
         num_edges=budget.edges if "edge_index" in graph else 0,
         structure_sizes=info.structure_sizes + padding_info.structure_sizes,
         padding=real,
+        search=info.search,
     )
     check_layout(padded, layout, padded_info)
     return padded, padded_info

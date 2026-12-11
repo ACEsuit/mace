@@ -41,7 +41,6 @@ from mace_core.neighbors import (
     find_neighbor_backend,
     get_neighbor_backend,
     neighbor_backend_group,
-    search_geometry,
 )
 from mace_core.neighbors.conformance import check_neighbor_backend
 from mace_torch.graph import (
@@ -245,12 +244,53 @@ def test_a_device_provider_refuses_a_kind_reading_edges_without_a_torch_builder(
     )
 
 
+@dataclasses.dataclass(frozen=True)
+class EdgeCounts(EdgeDegree):
+    """An edge-reading kind with an own dimension, sized from the edges."""
+
+    kind: ClassVar[str] = "test_edge_counts"
+    field_prefix: ClassVar[str] = "edge_counts"
+
+    def batch_fields(self):
+        return {
+            "edge_counts_rows": FieldSpec(shape=("edge_counts:rows",), dtype="int64")
+        }
+
+    def own_dims(self):
+        return {"edge_counts:rows": 1}
+
+
+def test_an_edge_kind_with_an_own_dimension_is_refused_for_device_edges():
+    """Its sizes are measured on the host, which would copy the device edges
+    back every batch; on the CPU the edges are on the host already."""
+    config = NeighborListConfig(kind="test_torch_pairs")
+    with pytest.raises(BatchRequirementError, match="own dimensions"):
+        resolve_neighbor_provider(
+            config,
+            backend_capabilities=BackendCapabilities(),
+            requirements=[EdgeCounts()],
+            device="meta",
+        )
+    resolve_neighbor_provider(
+        config, backend_capabilities=BackendCapabilities(), requirements=[EdgeCounts()]
+    )
+
+
+def test_a_device_without_float64_is_refused_for_a_torch_provider():
+    with pytest.raises(
+        NeighborBackendNotAvailableError, match="'mps' holds no float64"
+    ):
+        resolve_neighbor_provider(
+            NeighborListConfig(kind="test_torch_pairs"),
+            backend_capabilities=BackendCapabilities(),
+            device="mps",
+        )
+
+
 def test_a_kind_without_a_torch_builder_reads_cpu_edges_from_a_torch_provider():
     layout = graph_layout([1], cutoff=CUTOFF, requirements=[EdgeDegree()])
     graph, info = _edgeless(layout, FIXED)
-    joined, joined_info = join_device_edges(
-        graph, info, layout, _provider("test_torch_pairs"), _geometries()
-    )
+    joined, joined_info = _join(graph, info, layout, _provider("test_torch_pairs"))
     built = apply_batch_requirements(
         joined,
         joined_info,
@@ -290,8 +330,8 @@ def _edgeless(layout, policy):
     return pad_batch(*collate(samples, layout, check=False), policy, layout)
 
 
-def _geometries():
-    return [search_geometry(c.positions, CUTOFF, c.pbc, c.cell) for c in _structures()]
+def _join(graph, info, layout, provider):
+    return join_device_edges(graph, info, layout, provider.backend, name=provider.name)
 
 
 def _provider(name):
@@ -309,9 +349,7 @@ POLICIES = [NoPadding(), AutoPadding(edge_multiple=16), FIXED]
 def test_device_edges_give_the_batch_host_edges_give(policy):
     host, host_info = _host(LAYOUT, policy)
     graph, info = _edgeless(LAYOUT, policy)
-    joined, joined_info = join_device_edges(
-        graph, info, LAYOUT, _provider("test_torch_pairs"), _geometries()
-    )
+    joined, joined_info = _join(graph, info, LAYOUT, _provider("test_torch_pairs"))
     assert joined_info == host_info
     assert joined.keys() == host.keys()
     for key in host:
@@ -353,9 +391,7 @@ def test_edges_over_a_fixed_budget_under_error_raise_naming_the_edges():
     )
     graph, info = _edgeless(LAYOUT, policy)
     with pytest.raises(PaddingOverflowError, match="edges"):
-        join_device_edges(
-            graph, info, LAYOUT, _provider("test_torch_pairs"), _geometries()
-        )
+        _join(graph, info, LAYOUT, _provider("test_torch_pairs"))
 
 
 def test_the_joined_batch_keeps_the_parsed_cell_and_builds_its_edge_order():
@@ -363,9 +399,7 @@ def test_the_joined_batch_keeps_the_parsed_cell_and_builds_its_edge_order():
     layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
     policy = POLICIES[2]
     graph, info = _edgeless(layout, policy)
-    joined, joined_info = join_device_edges(
-        graph, info, layout, _provider("test_torch_pairs"), _geometries()
-    )
+    joined, joined_info = _join(graph, info, layout, _provider("test_torch_pairs"))
     assert torch.equal(joined["cell"], graph["cell"])
     built = apply_batch_requirements(
         joined,
@@ -392,12 +426,11 @@ def test_padding_shifts_do_not_follow_the_process_default_dtype():
         policy = FixedPadding(nodes_budget=16, edges_budget=200, graphs_budget=6)
         host, host_info = _host(layout, policy)
         graph, info = _edgeless(layout, policy)
-        joined, joined_info = join_device_edges(
+        joined, joined_info = _join(
             graph,
             info,
             layout,
             _provider("test_torch_pairs"),
-            [search_geometry(c.positions, 2.6, c.pbc, c.cell) for c in _structures()],
         )
     finally:
         torch.set_default_dtype(previous)
@@ -446,7 +479,7 @@ def test_a_malformed_device_list_is_refused_by_the_join_naming_the_structure(
         _provider("test_torch_pairs"), backend=_Malformed(broken)
     )
     with pytest.raises(StructureSearchError, match=message) as raised:
-        join_device_edges(graph, info, LAYOUT, provider, _geometries())
+        _join(graph, info, LAYOUT, provider)
     assert raised.value.index == (1 if broken == "refused" else 0)
     assert raised.value.__cause__ is not None
 
@@ -456,23 +489,21 @@ def test_the_join_refuses_what_it_cannot_join():
     torch_pairs = _provider("test_torch_pairs")
     host, host_info = _host(LAYOUT, FIXED)
     with pytest.raises(ValueError, match="already has edges"):
-        join_device_edges(host, host_info, LAYOUT, torch_pairs, _geometries())
+        _join(host, host_info, LAYOUT, torch_pairs)
     unpadded = dataclasses.replace(info, padding=None)
     with pytest.raises(ValueError, match="is not padded"):
-        join_device_edges(graph, unpadded, LAYOUT, torch_pairs, _geometries())
-    with pytest.raises(ValueError, match="host provider"):
-        join_device_edges(graph, info, LAYOUT, _provider("all_pairs"), _geometries())
-    with pytest.raises(ValueError, match="search geometries for 4 real"):
-        join_device_edges(graph, info, LAYOUT, torch_pairs, _geometries()[:3])
+        _join(graph, unpadded, LAYOUT, torch_pairs)
+    with pytest.raises(StructureSearchError, match="a torch provider returns"):
+        _join(graph, info, LAYOUT, _provider("all_pairs"))
+    with pytest.raises(ValueError, match="no search inputs"):
+        _join(graph, dataclasses.replace(info, search=None), LAYOUT, torch_pairs)
 
 
 def test_the_join_pads_the_edges_under_the_policy_the_batch_was_padded_under():
     torch_pairs = _provider("test_torch_pairs")
     for policy in (NoPadding(), FIXED):
         graph, info = _edgeless(LAYOUT, policy)
-        _, joined_info = join_device_edges(
-            graph, info, LAYOUT, torch_pairs, _geometries()
-        )
+        _, joined_info = _join(graph, info, LAYOUT, torch_pairs)
         assert joined_info.padding is not None
         assert joined_info.padding.policy == policy
         expected = (
@@ -490,9 +521,7 @@ def test_the_join_builds_its_host_tensors_on_the_host_whatever_the_default_devic
     previous = torch.get_default_device()
     torch.set_default_device("meta")
     try:
-        joined, joined_info = join_device_edges(
-            graph, info, LAYOUT, provider, _geometries()
-        )
+        joined, joined_info = _join(graph, info, LAYOUT, provider)
     finally:
         torch.set_default_device(previous)
     assert joined_info == host_info
@@ -502,9 +531,7 @@ def test_the_join_builds_its_host_tensors_on_the_host_whatever_the_default_devic
 def test_the_join_reads_no_value_from_the_device(no_host_reads_in_the_join):
     del no_host_reads_in_the_join
     graph, info = _edgeless(LAYOUT, FIXED)
-    joined, _ = join_device_edges(
-        graph, info, LAYOUT, _provider("test_torch_pairs"), _geometries()
-    )
+    joined, _ = _join(graph, info, LAYOUT, _provider("test_torch_pairs"))
     assert joined["edge_index"].shape == (2, FIXED.edges_budget)
 
 
@@ -517,7 +544,7 @@ def test_a_provider_returning_the_wrong_number_of_lists_is_refused():
     graph, info = _edgeless(LAYOUT, FIXED)
     short = dataclasses.replace(_provider("test_torch_pairs"), backend=_Short())
     with pytest.raises(ValueError, match="returned 3 results for 4 structures"):
-        join_device_edges(graph, info, LAYOUT, short, _geometries())
+        _join(graph, info, LAYOUT, short)
 
 
 def test_a_torch_entry_point_that_cannot_search_is_refused(install_distribution):
@@ -543,9 +570,7 @@ def test_a_batch_whose_real_nodes_fill_the_budget_keeps_an_atom_to_pad_edges_on(
     )
     graph, info = _edgeless(LAYOUT, policy)
     assert info.padding is not None and info.padding.n_real_nodes < info.num_nodes
-    joined, joined_info = join_device_edges(
-        graph, info, LAYOUT, _provider("test_torch_pairs"), _geometries()
-    )
+    joined, joined_info = _join(graph, info, LAYOUT, _provider("test_torch_pairs"))
     padding = joined_info.padding
     assert padding is not None and padding.n_real_edges == real.num_edges
     assert joined["edge_index"].shape == (2, real.num_edges + 4)
@@ -579,9 +604,52 @@ def test_joined_shifts_equal_the_host_shifts_in_a_float32_triclinic_batch(
     layout = graph_layout([1], cutoff=CUTOFF, float_dtype="float32")
     host, host_info = _host(layout, FIXED)
     graph, info = _edgeless(layout, FIXED)
-    joined, joined_info = join_device_edges(
-        graph, info, layout, _provider("test_torch_pairs"), _geometries()
-    )
+    joined, joined_info = _join(graph, info, layout, _provider("test_torch_pairs"))
     assert joined_info == host_info
     assert torch.equal(joined["edge_index"], host["edge_index"])
     assert torch.equal(joined["shifts"], host["shifts"])
+
+
+def test_a_float32_join_finds_a_pair_just_inside_the_cutoff_as_the_host_does(
+    monkeypatch,
+):
+    """The provider searches the float64 positions the host searches, not the
+    batch's float32 ones, which round this pair onto the cutoff."""
+    separation = float(np.sqrt(CUTOFF**2 - 1.5e-7))
+    assert np.float32(separation) ** 2 >= np.float32(CUTOFF) ** 2
+    pair = Configuration(
+        atomic_numbers=np.ones(2, dtype=np.int64),
+        positions=np.array([[0.1, 0.2, 0.3], [0.1 + separation, 0.2, 0.3]]),
+    )
+    monkeypatch.setattr(sys.modules[__name__], "_structures", lambda: [pair])
+    layout = graph_layout([1], cutoff=CUTOFF, float_dtype="float32")
+    host, host_info = _host(layout, FIXED)
+    graph, info = _edgeless(layout, FIXED)
+    joined, joined_info = _join(graph, info, layout, _provider("test_torch_pairs"))
+    assert host_info.padding is not None and host_info.padding.n_real_edges == 2
+    assert joined_info == host_info
+    assert torch.equal(joined["edge_index"], host["edge_index"])
+
+
+class _InPlace(TorchPairs):
+    """Moves the positions it is handed, in place, before searching."""
+
+    def search(self, positions, cutoff, geometry):
+        found = super().search(positions, cutoff, geometry)
+        positions.sub_(1.0)
+        return found
+
+
+@pytest.mark.parametrize("float_dtype", ["float64", "float32"])
+def test_a_provider_editing_its_positions_leaves_the_batch_as_it_was(float_dtype):
+    layout = graph_layout([1], cutoff=CUTOFF, float_dtype=float_dtype)
+    graph, info = _edgeless(layout, FIXED)
+    before = graph["positions"].clone()
+    provider = dataclasses.replace(_provider("test_torch_pairs"), backend=_InPlace())
+    joined, _ = _join(graph, info, layout, provider)
+    assert torch.equal(graph["positions"], before)
+    assert torch.equal(joined["positions"], before)
+    assert info.search is not None
+    assert np.array_equal(
+        info.search.positions, np.concatenate([c.positions for c in _structures()])
+    )

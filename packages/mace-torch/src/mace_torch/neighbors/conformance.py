@@ -20,6 +20,7 @@ from mace_core.data.configuration import Configuration
 from mace_core.edges import EdgeOrder
 from mace_core.graph import (
     FixedPadding,
+    FloatDtype,
     check_batch_invariants,
     check_layout,
     graph_layout,
@@ -30,7 +31,6 @@ from mace_core.neighbors import (
     BatchedNeighborListBackend,
     get_neighbor_backend,
     neighbor_capabilities,
-    search_geometry,
 )
 from mace_core.neighbors.conformance import (
     CONFORMANCE_CASES,
@@ -42,7 +42,6 @@ from mace_torch.graph.collate import build_batch, collate
 from mace_torch.graph.device_edges import check_edge_tensors, join_device_edges
 from mace_torch.graph.padding import pad_batch
 from mace_torch.graph.requirements import apply_batch_requirements
-from mace_torch.neighbors.providers import NeighborProvider
 
 __all__ = ["check_torch_neighbor_backend"]
 
@@ -112,7 +111,20 @@ class _OnHostBatched(_OnHost):
         ]
 
 
+#: The floating dtypes the joined batch is checked in.
+_JOIN_DTYPES: tuple[FloatDtype, ...] = ("float64", "float32")
+
+#: Two atoms whose float64 squared distance is 1.5e-7 inside the squared join
+#: cutoff: one edge each way in float64, none once rounded to float32.
+_JUST_INSIDE = np.array(
+    [[0.1, 0.2, 0.3], [0.1 + float(np.sqrt(_JOIN_CUTOFF**2 - 1.5e-7)), 0.2, 0.3]]
+)
+
+
 def _configurations() -> list[Configuration]:
+    cases = [
+        (positions, pbc, cell) for positions, _, pbc, cell in CONFORMANCE_CASES.values()
+    ]
     return [
         Configuration(
             atomic_numbers=np.ones(len(positions), dtype=np.int64),
@@ -120,13 +132,24 @@ def _configurations() -> list[Configuration]:
             cell=cell,
             pbc=pbc,
         )
-        for positions, _, pbc, cell in CONFORMANCE_CASES.values()
+        for positions, pbc, cell in [*cases, (_JUST_INSIDE, None, None)]
     ]
 
 
 def _check_joined_batch(name: str, backend: Any, device: torch.device) -> None:
+    """Join a device search into a batch of every conformance case and compare
+    it with the host batch, in each floating dtype a layout takes: the device
+    search reads the float64 positions the host reads, so a pair just inside
+    the cutoff is an edge in a float32 batch too."""
+    for float_dtype in _JOIN_DTYPES:
+        _check_joined_batch_in(name, backend, device, float_dtype)
+
+
+def _check_joined_batch_in(
+    name: str, backend: Any, device: torch.device, float_dtype: FloatDtype
+) -> None:
     configurations = _configurations()
-    layout = graph_layout([1], cutoff=_JOIN_CUTOFF)
+    layout = graph_layout([1], cutoff=_JOIN_CUTOFF, float_dtype=float_dtype)
     host, _, host_info = build_batch(
         configurations, layout, neighbor_backend=AllPairsBackend(), check=False
     )
@@ -138,14 +161,7 @@ def _check_joined_batch(name: str, backend: Any, device: torch.device) -> None:
     samples = [graph_sample(c, None, layout)[0] for c in configurations]
     edgeless, info = pad_batch(*collate(samples, layout, check=False), policy, layout)
     edgeless = {key: value.to(device) for key, value in edgeless.items()}
-    geometries = [
-        search_geometry(c.positions, _JOIN_CUTOFF, c.pbc, c.cell)
-        for c in configurations
-    ]
-    provider = NeighborProvider(name, backend, True, None)
-    joined, joined_info = join_device_edges(
-        edgeless, info, layout, provider, geometries
-    )
+    joined, joined_info = join_device_edges(edgeless, info, layout, backend, name=name)
     check_layout(joined, layout, joined_info)
     check_batch_invariants(joined, joined_info)
     every_order = EdgeOrder(

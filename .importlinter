@@ -67,6 +67,17 @@ forbidden_modules =
 ; type and its registry live in mace_core.graph; mace_core.batch builds them on
 ; a batch and re-exports them. A deferred import counts too.
 
+[importlinter:contract:torch-graph-below-neighbors]
+name = The torch graph sits below the torch neighbour-list providers
+type = forbidden
+source_modules =
+    mace_torch.graph
+forbidden_modules =
+    mace_torch.neighbors
+; Resolving a provider checks the batch requirements it can serve, and the
+; conformance harness builds joined batches, so the providers read the graph;
+; the join takes a resolved provider's backend and name, never the provider.
+
 [importlinter:contract:siblings-do-not-mix]
 name = The torch and jax implementations never import each other
 type = forbidden

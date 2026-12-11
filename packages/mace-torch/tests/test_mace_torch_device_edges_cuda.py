@@ -27,7 +27,6 @@ from mace_core.neighbors import (
 )
 from mace_core.neighbors.conformance import canonical_edges
 from mace_torch.graph import edge_order as torch_edge_order
-from mace_torch.graph import join_device_edges
 from mace_torch.neighbors import resolve_neighbor_provider
 from mace_torch.neighbors.conformance import check_torch_neighbor_backend
 
@@ -139,7 +138,6 @@ def _prepared(device, provider=None):
         info,
         LAYOUT,
         provider or _provider(device),
-        base._geometries(),
     )
     torch.cuda.synchronize(device)
     return prepared
@@ -147,18 +145,19 @@ def _prepared(device, provider=None):
 
 def _replayed(device):
     """The join's inputs with a provider replaying this batch's search."""
-    graph, info, layout, provider, geometries = _prepared(device)
-    sizes = info.structure_sizes[: len(geometries)]
+    graph, info, layout, provider = _prepared(device)
+    search = info.search
+    assert search is not None
+    positions = torch.from_numpy(np.array(search.positions)).to(device)
+    sizes = info.structure_sizes[: len(search.geometries)]
     offsets = itertools.pairwise(itertools.accumulate(sizes, initial=0))
     found = [
-        provider.backend.search(
-            graph["positions"][start:stop].to(torch.float64), CUTOFF, geometry
-        )
-        for (start, stop), geometry in zip(offsets, geometries, strict=True)
+        provider.backend.search(positions[start:stop], CUTOFF, geometry)
+        for (start, stop), geometry in zip(offsets, search.geometries, strict=True)
     ]
     replay = dataclasses.replace(provider, backend=_Replay(found))
     torch.cuda.synchronize(device)
-    return graph, info, layout, replay, geometries
+    return graph, info, layout, replay
 
 
 def _by_edge(graph, n_real):
@@ -192,7 +191,7 @@ def test_conformance_on_cuda():
 
 def test_the_device_search_gives_the_host_edges_and_the_same_batch_otherwise():
     host, host_info = base._host(LAYOUT, FIXED)
-    joined, info = join_device_edges(*_prepared("cuda"))
+    joined, info = base._join(*_prepared("cuda"))
     assert info == host_info and info.padding is not None
     n_real = info.padding.n_real_edges
     assert canonical_edges(
@@ -221,20 +220,20 @@ def test_the_join_builds_its_host_tensors_on_the_host_under_a_cuda_default():
     previous = torch.get_default_device()
     torch.set_default_device("cuda")
     try:
-        _, info = join_device_edges(*prepared)
+        _, info = base._join(*prepared)
     finally:
         torch.set_default_device(previous)
     assert info == host_info
 
 
 def test_the_join_does_not_wait_for_the_device():
-    join_device_edges(*_replayed("cuda"))  # warm up
+    base._join(*_replayed("cuda"))  # warm up
     rate = _cycles_per_second()
     busy_seconds = 1.0
     prepared = _replayed("cuda")
     torch.cuda._sleep(int(rate * busy_seconds))
     start = time.perf_counter()
-    join_device_edges(*prepared)
+    base._join(*prepared)
     joined_after = time.perf_counter() - start
     print(
         f"\njoin returned after {joined_after * 1e3:.1f} ms, the device busy "
@@ -246,11 +245,11 @@ def test_the_join_does_not_wait_for_the_device():
 
 def test_the_join_makes_no_synchronizing_call():
     """torch's sync debug mode names any call that waits for the device."""
-    join_device_edges(*_replayed("cuda"))  # warm up
+    base._join(*_replayed("cuda"))  # warm up
     prepared = _replayed("cuda")
     torch.cuda.set_sync_debug_mode("error")
     try:
-        join_device_edges(*prepared)
+        base._join(*prepared)
     finally:
         torch.cuda.set_sync_debug_mode("default")
 
@@ -273,6 +272,6 @@ def test_the_join_follows_the_edges_device_not_the_current_one():
     _, host_info = base._host(LAYOUT, FIXED)
     other = torch.device("cuda", 1)
     with torch.cuda.device(0):
-        joined, info = join_device_edges(*_prepared(other, _provider(other)))
+        joined, info = base._join(*_prepared(other, _provider(other)))
     assert info == host_info
     assert all(value.device == other for value in joined.values())

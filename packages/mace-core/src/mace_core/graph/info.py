@@ -14,11 +14,35 @@ padding flags.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+import numpy as np
 
 from mace_core.graph.policy import AutoPadding, FixedPadding, NoPadding
+from mace_core.neighbors.geometry import SearchGeometry
 
-__all__ = ["GraphInfo", "PaddingInfo"]
+__all__ = ["GraphInfo", "PaddingInfo", "SearchInputs"]
+
+
+@dataclass(frozen=True, eq=False)
+class SearchInputs:
+    """What a device search of a batch built without edges reads, kept on the
+    host in float64: the positions and cells a host search would read, so the
+    two find the same edges and measure the same shifts whatever the layout's
+    floating dtype.
+
+    Attributes:
+        positions: ``[n_real_nodes, 3]`` float64 positions of the real
+            structures, Angstrom. Read-only.
+        cells: ``[n_real_graphs, 3, 3]`` float64 cell each real structure's
+            graph carries, :func:`~mace_core.neighbors.graph_cell`; the shifts
+            are measured in it. Read-only.
+        geometries: One search geometry per real structure.
+    """
+
+    positions: np.ndarray
+    cells: np.ndarray
+    geometries: tuple[SearchGeometry, ...]
 
 
 @dataclass(frozen=True)
@@ -55,6 +79,9 @@ class GraphInfo:
             structure, padding included.
         padding: The real sizes, once :func:`~mace_torch.graph.pad_batch` has
             run, whether or not it padded anything; ``None`` before.
+        search: For a batch collated without edges, what its device search
+            reads; ``None`` otherwise. Derived from the batch's own arrays, so
+            it takes no part in comparing two infos.
     """
 
     num_graphs: int
@@ -62,6 +89,7 @@ class GraphInfo:
     num_edges: int
     structure_sizes: tuple[int, ...]
     padding: PaddingInfo | None = None
+    search: SearchInputs | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if len(self.structure_sizes) != self.num_graphs:

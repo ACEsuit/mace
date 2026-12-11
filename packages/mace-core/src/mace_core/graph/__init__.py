@@ -12,7 +12,7 @@ No framework is imported here.
 
 from mace_core.graph.build import SampleError, graph_sample
 from mace_core.graph.collate import COLLATED_KEYS, collate, collate_targets
-from mace_core.graph.info import GraphInfo, PaddingInfo
+from mace_core.graph.info import GraphInfo, PaddingInfo, SearchInputs
 from mace_core.graph.layout import FloatDtype, GraphLayout, graph_layout
 from mace_core.graph.padding import (
     AutoPadding,
@@ -65,6 +65,7 @@ __all__ = [
     "PaddingOverflowError",
     "PaddingPolicy",
     "SampleError",
+    "SearchInputs",
     "auto_padded_size",
     "check_batch_invariants",
     "check_layout",
