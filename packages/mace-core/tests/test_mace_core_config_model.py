@@ -12,7 +12,9 @@ from mace_core.config import (
     AgnesiTransformConfig,
     BaseConfig,
     BesselBasisConfig,
+    CategoricalFeatureConfig,
     ChebyshevBasisConfig,
+    ContinuousFeatureConfig,
     DistanceTransformConfig,
     GaussianBasisConfig,
     ModelConfig,
@@ -395,6 +397,7 @@ def test_the_last_layer_alone_is_refused_for_a_one_layer_model():
 # The last layer and the reporting of observables
 # ---------------------------------------------------------------------------
 
+_ENERGY = {"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"}
 _DIPOLE = {"name": "dipole", "irreps": "1o", "per_atom": False, "units": "e*A"}
 _CHARGES = {"name": "charges", "irreps": "0e", "per_atom": True, "units": "e"}
 _ALPHA = {"name": "polarizability", "irreps": "0e+2e", "per_atom": False, "units": "1"}
@@ -458,7 +461,7 @@ def test_a_last_layer_the_node_features_cannot_give_is_refused(kept):
         ),
         (
             _document(
-                [{"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"}],
+                [_ENERGY],
                 atomic_contributions={"energy": "site_energies"},
             ),
             "node_energies already",
@@ -568,7 +571,6 @@ def test_a_dipole_without_a_charge_part_may_be_in_any_unit():
     ],
 )
 def test_a_derivative_named_like_another_reported_value_is_refused(name, message):
-    energy = {"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"}
     charge = {
         "name": "q",
         "irreps": "0e",
@@ -578,7 +580,7 @@ def test_a_derivative_named_like_another_reported_value_is_refused(name, message
     }
     positions = {"name": "pos", "irreps": "1o", "per_atom": True, "units": "A"}
     with pytest.raises(ValidationError, match=re.escape(message)):
-        ModelConfig.model_validate(_document([energy, charge], [positions]))
+        ModelConfig.model_validate(_document([_ENERGY, charge], [positions]))
 
 
 @pytest.mark.parametrize(
@@ -647,7 +649,186 @@ def test_a_contribution_named_like_a_derivative_is_refused():
 def test_a_middle_irrep_no_observable_has_is_refused():
     """A gated readout keeps the middle's irreps its output has, so a vector
     in the middle of an energy model would be dropped without a word."""
-    energy = {"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"}
     with pytest.raises(ValidationError, match=re.escape("has ['8x1o']")):
-        ModelConfig.model_validate(_document([energy], mlp_irreps="8x0e+8x1o"))
+        ModelConfig.model_validate(_document([_ENERGY], mlp_irreps="8x0e+8x1o"))
     ModelConfig.model_validate(_document([_DIPOLE], mlp_irreps="8x0e+8x1o"))
+
+
+# ---------------------------------------------------------------------------
+# Embedding features
+# ---------------------------------------------------------------------------
+
+_TEMPERATURE_IN = {"name": "elec_temp", "irreps": "0e", "per_atom": False, "units": "1"}
+_SPIN_IN = {"name": "total_spin", "irreps": "0e", "per_atom": False, "units": "1"}
+_TEMPERATURE = {"kind": "continuous", "name": "elec_temp", "embedding_dim": 4}
+
+
+def _input(name, irreps="0e", per_atom=False):
+    return {"name": name, "irreps": irreps, "per_atom": per_atom, "units": "1"}
+
+
+def _featured(inputs, features, **settings):
+    """An energy model declaring ``inputs`` and embedding ``features``."""
+    return _document([_ENERGY], inputs, **settings) | {"embedding_features": features}
+
+
+def test_a_feature_kind_picks_its_section_with_its_defaults():
+    config = ModelConfig.model_validate(
+        _featured(
+            [_SPIN_IN, _input("quant", per_atom=True)],
+            [
+                {
+                    "kind": "categorical",
+                    "name": "total_spin",
+                    "num_classes": 100,
+                    "embedding_dim": 32,
+                },
+                {"kind": "continuous", "name": "quant", "embedding_dim": 32},
+            ],
+        )
+    )
+    spin, quant = config.embedding_features
+    assert spin == CategoricalFeatureConfig(
+        name="total_spin", num_classes=100, embedding_dim=32, offset=0
+    )
+    assert quant == ContinuousFeatureConfig(name="quant", embedding_dim=32, bias=True)
+    assert ModelConfig.model_validate(config.model_dump(mode="json")) == config
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [_input("fermi_level"), _input("charges", per_atom=True)],
+    ids=lambda declared: declared["name"],
+)
+def test_a_declared_scalar_input_can_be_embedded(declared):
+    """Its level is the input's."""
+    feature = {"kind": "continuous", "name": declared["name"], "embedding_dim": 4}
+    ModelConfig.model_validate(_featured([declared], [feature]))
+
+
+@pytest.mark.parametrize(
+    ("inputs", "features", "message"),
+    [
+        ([], [_TEMPERATURE], "'elec_temp' is not declared in observables.inputs"),
+        (
+            [_TEMPERATURE_IN],
+            [_TEMPERATURE | {"name": "forces"}],
+            "The declared inputs that can be embedded are ['elec_temp']",
+        ),
+        ([], [_TEMPERATURE | {"name": "pos"}], "created by the derivative engine"),
+        ([_TEMPERATURE_IN], [_TEMPERATURE] * 2, "declared more than once"),
+        ([], [{"kind": "ordinal", "name": "x", "embedding_dim": 4}], "ordinal"),
+        ([], [{"kind": "categorical", "name": "x", "embedding_dim": 4}], "num_classes"),
+        *(
+            (
+                [_input("field", irreps)],
+                [feature],
+                f"embeds one scalar, and the input is declared {irreps!r}",
+            )
+            for irreps in ("1o", "1e", "3x0e", "0e+2e", "0o")
+            for feature in (
+                {"kind": "continuous", "name": "field", "embedding_dim": 4},
+                {
+                    "kind": "categorical",
+                    "name": "field",
+                    "num_classes": 2,
+                    "embedding_dim": 4,
+                },
+            )
+        ),
+    ],
+)
+def test_a_feature_the_model_cannot_embed_is_refused(inputs, features, message):
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        ModelConfig.model_validate(_featured(inputs, features))
+
+
+@pytest.mark.parametrize(
+    ("declared", "message"),
+    [
+        (_input("batch"), "named like a key of the graph core"),
+        (
+            _input("positions", "1o", per_atom=True),
+            "named like a key of the graph core",
+        ),
+        (_input("head"), "named like a key of the graph core"),
+        (_input("energy_weight"), "ends like a presence flag or a loss weight"),
+        (_input("x_present"), "ends like a presence flag or a loss weight"),
+        (_input("weight"), "named like a field of a structure"),
+        (_input("config_type"), "named like a field of a structure"),
+        (_input("elec_temp", per_atom=True), "the data stores it as ('n_graphs',)"),
+        (_input("total_charge", per_atom=True), "the data stores it as ('n_graphs',)"),
+        (_input("elec_temp", "1o"), "which span 3 components"),
+    ],
+    ids=lambda case: case["name"] if isinstance(case, dict) else "",
+)
+def test_a_declared_input_no_batch_can_carry_is_refused(declared, message):
+    """Embedded or not, at configuration time."""
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        ModelConfig.model_validate(_document([_ENERGY], [declared]))
+    feature = {"kind": "continuous", "name": declared["name"], "embedding_dim": 4}
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        ModelConfig.model_validate(_featured([declared], [feature]))
+
+
+def test_a_label_no_derivative_passes_through_is_refused():
+    """A table row has no derivative against the label that picked it."""
+    charge_response = {
+        **_ENERGY,
+        "derivatives": [{"wrt": "total_charge", "name": "charge_response", "sign": 1}],
+    }
+    charge = {
+        "kind": "categorical",
+        "name": "total_charge",
+        "num_classes": 5,
+        "offset": 2,
+        "embedding_dim": 4,
+    }
+    document = _document([charge_response], [_input("total_charge")])
+    with pytest.raises(ValidationError, match="'total_charge' is a label"):
+        ModelConfig.model_validate(document | {"embedding_features": [charge]})
+    continuous = {"kind": "continuous", "name": "total_charge", "embedding_dim": 4}
+    ModelConfig.model_validate(document | {"embedding_features": [continuous]})
+
+
+def test_an_embedding_readout_reads_out_the_energy_of_embedding_features():
+    ModelConfig.model_validate(
+        _featured([_TEMPERATURE_IN], [_TEMPERATURE], from_embedding=True)
+    )
+    with pytest.raises(ValidationError, match="'energy' is not a declared observable"):
+        ModelConfig.model_validate(
+            _document([_DIPOLE], [_TEMPERATURE_IN], from_embedding=True)
+            | {"embedding_features": [_TEMPERATURE]}
+        )
+    with pytest.raises(
+        ValidationError, match="without an embedding feature is the element"
+    ):
+        ModelConfig.model_validate({"readout": {"from_embedding": True}})
+
+
+@pytest.mark.parametrize(
+    ("name", "num_classes", "offset", "row"),
+    [
+        ("site_label", 2, -1, "carries 0, which reads row -1"),
+        ("site_label", 2, 2, "carries 0, which reads row 2"),
+        ("total_charge", 5, -1, "carries 0, which reads row -1"),
+        ("total_spin", 2, -2, "carries 1, which reads row -1"),
+    ],
+)
+def test_a_table_without_a_row_for_the_absent_value_is_refused(
+    name, num_classes, offset, row
+):
+    """Padding, and a structure without the value, write the layout's absent
+    value, and a table without a row for it fails only on a padded batch."""
+    with pytest.raises(ValidationError, match=re.escape(row)):
+        CategoricalFeatureConfig(
+            name=name, num_classes=num_classes, offset=offset, embedding_dim=4
+        )
+
+
+def test_a_total_spin_table_may_start_at_the_closed_shell():
+    """A total spin is absent as 1, so its first row may be 1."""
+    spin = CategoricalFeatureConfig(
+        name="total_spin", num_classes=2, offset=-1, embedding_dim=4
+    )
+    assert spin.offset == -1

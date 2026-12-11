@@ -46,10 +46,11 @@ are a standard normal and a bias is zero. A symmetric-contraction weight is a
 standard normal divided by the number of paths in its ``(output irrep, body
 order)`` block, which is a scale on the draw and not on the forward.
 
-**The radial MLP** holds one dense ``[fan_in, fan_out]`` matrix per layer, the
-orientation ``x @ W`` reads and the one ``e3nn`` stores; ``torch.nn.Linear``
-holds the transpose. Its two variants keep their normalization where the frozen
-tree keeps it:
+**A dense map**, a layer of the radial MLP or a map of the feature embedding,
+is one ``[fan_in, fan_out]`` matrix, the orientation ``x @ W`` reads and the
+one ``e3nn`` stores; ``torch.nn.Linear`` holds the transpose, and a converter
+from one transposes once. The radial MLP's two variants keep their
+normalization where the frozen tree keeps it:
 
 * ``"normalized_silu"`` multiplies each layer's weight by ``1 / sqrt(fan_in)``
   in the forward, and each hidden activation by
@@ -59,6 +60,12 @@ tree keeps it:
   hidden layer a layer norm with epsilon :data:`LAYER_NORM_EPSILON`. A fresh
   weight and bias are uniform on ``[-1 / sqrt(fan_in), 1 / sqrt(fan_in)]``,
   ``torch.nn.Linear``'s draw, and a fresh layer norm is the identity.
+
+**The feature embedding** applies no factor. Its maps and its projection are
+dense maps drawn as a ``"layer_norm_silu"`` layer is, a bias included where
+the feature has one, and each categorical feature's table is
+``[num_classes, embedding_dim]``, a standard normal, ``torch.nn.Embedding``'s
+draw.
 """
 
 from __future__ import annotations

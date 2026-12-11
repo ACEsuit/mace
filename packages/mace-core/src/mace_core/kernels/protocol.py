@@ -129,7 +129,8 @@ class InternalWeights(CanonicalState, Protocol):
         for the linear and skip-connection weights, whose ``1 / sqrt(fan_in)``
         is applied in the forward and never folded into the draw, a zero bias,
         a standard normal over the block's path count for the symmetric
-        contraction, and for the radial MLP whichever draw its kind states.
+        contraction, and for the radial MLP and the feature embedding the
+        draws stated there.
         Two backends initialised from the same seed then differ in
         their draw and not in the size of what they drew, and a weight trains
         at the effective learning rate the frozen tree's does.

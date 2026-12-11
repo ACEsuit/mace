@@ -317,3 +317,39 @@ def carry_readout(legacy, readout) -> None:
                     ),
                     readout_map,
                 )
+
+
+def carry_embedding_readout(legacy, readout) -> None:
+    """A legacy embedding readout, one scalar per head, into a v1 readout of
+    the node embedding, head by head."""
+    num_heads = len(readout.heads)
+    for head, head_readout in enumerate(readout.heads):
+        carry_linear(
+            _one_head(legacy, head, num_heads, split_input=False),
+            head_readout.maps[0],
+        )
+
+
+def carry_joint_embedding(legacy, embedding) -> None:
+    """The frozen tree's ``GenericJointEmbedding`` into a v1
+    ``FeatureEmbedding`` of the same features: each feature's table or
+    two maps, and the projection. A ``torch.nn.Linear`` holds the transpose of
+    a canonical dense map."""
+    ours = {
+        name: module
+        for (name, _), module in zip(embedding.reads, embedding.embeddings, strict=True)
+    }
+    for name, embedder in legacy.embedders.items():
+        target = ours[name]
+        if isinstance(embedder, torch.nn.Embedding):
+            target.load_canonical({"table": embedder.weight.detach()})
+            continue
+        first, _, second = embedder
+        state = {
+            "weight_in": first.weight.detach().T,
+            "weight_out": second.weight.detach().T,
+        }
+        if first.bias is not None:
+            state |= {"bias_in": first.bias.detach(), "bias_out": second.bias.detach()}
+        target.load_canonical(state)
+    embedding.load_canonical({"projection": legacy.project[0].weight.detach().T})

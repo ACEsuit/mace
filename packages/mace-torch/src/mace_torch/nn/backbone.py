@@ -25,6 +25,7 @@ is rebuilt from it.
 
 **The graph.** A flat dict, read and never written. The backbone reads
 ``positions``, ``node_atomic_numbers``, ``edge_index`` and ``shifts``, and
+with declared embedding features ``batch`` and each embedded input by name,
 nothing else. The element one-hot is formed here from the atomic numbers, and
 the edge vectors from the positions and the shifts, so a strain applied to
 both upstream reaches every edge quantity.
@@ -44,6 +45,7 @@ from mace_core.config.model import (
     ModelConfig,
     NoDistanceTransformConfig,
 )
+from mace_core.graph.layout import input_field
 from mace_core.kernels.precision import Precision
 from mace_core.kernels.specs import (
     DistanceTransformSpec,
@@ -62,6 +64,7 @@ from mace_torch.nn.embedding import (
     build_distance_transform,
     radial_basis_spec,
 )
+from mace_torch.nn.feature_embedding import FeatureEmbedding
 from mace_torch.nn.interaction import (
     InteractionBlock,
     NonLinearInteractionBlock,
@@ -103,7 +106,7 @@ class LocalityInfo:
 GhostExchange = Callable[[Tensor, LocalityInfo], Tensor]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class NodeFeatures:
     """Every layer's node features, the backbone's whole output.
 
@@ -116,15 +119,19 @@ class NodeFeatures:
             backbone formed, in the model's precision.
         element_index: ``[n_nodes]``, int64, each node's column of the
             element table, the index the one-hot was formed from.
+        embedding: ``[n_nodes, num_channels]``, what the first layer reads:
+            the element embedding, with the feature embedding added.
 
-    What reads the elements after the backbone reads these two and forms no
-    lookup of its own. Under a :class:`LocalityInfo`, both hold the local
-    nodes only.
+    What reads the elements after the backbone reads ``node_attrs`` and
+    ``element_index`` and forms no lookup of its own. Under a
+    :class:`LocalityInfo`, every field holds the local nodes only. Fields are
+    tensors, so two instances compare by identity.
     """
 
     layers: tuple[Tensor, ...]
     node_attrs: Tensor
     element_index: Tensor
+    embedding: Tensor
 
 
 @contextlib.contextmanager
@@ -272,6 +279,18 @@ class MACEBackbone(nn.Module):
         self.element_embedding = ElementEmbedding(
             atomic_numbers, self.num_features, precision
         )
+        self.feature_embedding = (
+            FeatureEmbedding(
+                [
+                    (feature, input_field(config.observables.input(feature.name)))
+                    for feature in config.embedding_features
+                ],
+                self.num_features,
+                TORCH_DTYPES[precision],
+            )
+            if config.embedding_features
+            else None
+        )
 
         # Layers. The first reads the element embedding's scalars, every later
         # one the hidden irreps, and the last returns `last_layer_irreps`.
@@ -413,6 +432,9 @@ class MACEBackbone(nn.Module):
         # Nodes.
         element = self.element_embedding(graph["node_atomic_numbers"])
         features = element.features
+        if self.feature_embedding is not None:
+            features = features + self.feature_embedding(graph)
+        embedding = features
 
         # Layers.
         product_element = (
@@ -441,6 +463,7 @@ class MACEBackbone(nn.Module):
             layers=tuple(layers),
             node_attrs=element.one_hot[local],
             element_index=element.index[local],
+            embedding=embedding[local],
         )
 
     def _check_locality(self, locality: LocalityInfo | None) -> None:

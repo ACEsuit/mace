@@ -5,6 +5,7 @@ Every test builds through the reference backend and runs once per dtype, the
 model built in the dtype the suite is running in.
 """
 
+import dataclasses
 import inspect
 import re
 from collections.abc import Mapping
@@ -875,7 +876,8 @@ def _exchange(full_layers: tuple[torch.Tensor, ...]):
 def test_a_domain_with_ghosts_reproduces_its_local_atoms(variant):
     graph = cluster(5)
     whole = _backbone(seed=2, **VARIANTS[variant])
-    full_layers = whole(graph).layers
+    full = whole(graph)
+    full_layers = full.layers
     hook, calls = _exchange(full_layers)
     domain = MACEBackbone(
         ReferenceBackend(),
@@ -895,10 +897,14 @@ def test_a_domain_with_ghosts_reproduces_its_local_atoms(variant):
     features = domain(local, LocalityInfo(n_local=3, n_ghost=3))
     layers = features.layers
     assert calls == [0]
-    assert features.node_attrs.shape[0] == 3
     for ours, theirs in zip(layers, full_layers, strict=True):
         assert ours.shape[0] == 3
         assert_close(ours, theirs[:3], f"{variant} local atoms")
+    for field in dataclasses.fields(NodeFeatures):
+        ours, theirs = getattr(features, field.name), getattr(full, field.name)
+        if isinstance(ours, torch.Tensor):
+            assert ours.shape[0] == 3, field.name
+            assert torch.equal(ours, theirs[:3]), field.name
 
 
 def test_the_hook_is_inert_without_a_locality():

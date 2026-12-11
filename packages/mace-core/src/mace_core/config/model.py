@@ -33,14 +33,22 @@ from pydantic import Field, field_validator, model_validator
 
 from mace_core.clebsch_gordan.irreps import Irrep, Irreps, IrrepsError
 from mace_core.config.base import ConfigSection
+from mace_core.graph.layout import (
+    ENGINE_INPUTS,
+    absent_value,
+    engine_input_message,
+    input_field,
+)
 from mace_core.heads import DEFAULT_HEAD, HeadName
 from mace_core.kernels.canonical import gate_irreps_problem
 from mace_core.observables import (
     DEFAULT_CATALOGUE,
+    InputSpec,
     ObservableCatalogue,
     check_observable_name,
     declared_as,
 )
+from mace_core.observables.grammar import parse_irreps
 from mace_core.outputs import (
     CORE_FIELD_NAMES,
     ENERGY,
@@ -52,8 +60,11 @@ from mace_core.units import dipole_unit
 __all__ = [
     "AgnesiTransformConfig",
     "BesselBasisConfig",
+    "CategoricalFeatureConfig",
     "ChebyshevBasisConfig",
+    "ContinuousFeatureConfig",
     "DistanceTransformConfig",
+    "EmbeddingFeatureConfig",
     "GaussianBasisConfig",
     "InteractionKind",
     "ModelConfig",
@@ -198,6 +209,61 @@ class ScaleShiftConfig(ConfigSection):
 
 
 # ---------------------------------------------------------------------------
+# Embedding features
+# ---------------------------------------------------------------------------
+
+
+class _EmbeddingFeature(ConfigSection):
+    #: The declared input it embeds, in `observables.inputs`: one '0e' number,
+    #: per structure or per atom as the input is declared. Several numbers are
+    #: several inputs and several features, so a feature is never a vector
+    #: whose components the model would read as unrelated scalars.
+    name: str
+    #: The width it is embedded to.
+    embedding_dim: int = Field(ge=1)
+
+
+class CategoricalFeatureConfig(_EmbeddingFeature):
+    """An integer label embedded by a table of one row per class."""
+
+    kind: Literal["categorical"] = "categorical"
+    num_classes: int = Field(ge=1)
+    #: Added to the value before it is used as a row, so a label that can be
+    #: negative, such as a charge, finds a row.
+    offset: int = 0
+
+    @model_validator(mode="after")
+    def _an_absent_value_finds_a_row(self) -> "CategoricalFeatureConfig":
+        """A structure without a value, a padding structure included, carries
+        the layout's absent value, and the table holds a row for it."""
+        absent = absent_value(self.name)
+        row = absent + self.offset
+        if not 0 <= row < self.num_classes:
+            raise ValueError(
+                f"embedding feature {self.name!r} reads row value + offset of a "
+                f"table of {self.num_classes} row(s), and a structure without "
+                f"a value, a padding structure included, carries {absent:g}, "
+                f"which reads row {row:g}. Choose an offset that puts {absent:g} "
+                f"in the table, adding a class if the labels need one."
+            )
+        return self
+
+
+class ContinuousFeatureConfig(_EmbeddingFeature):
+    """A real value embedded by a linear map, a SiLU and a linear map."""
+
+    kind: Literal["continuous"] = "continuous"
+    #: Whether the two maps carry biases.
+    bias: bool = True
+
+
+EmbeddingFeatureConfig = Annotated[
+    CategoricalFeatureConfig | ContinuousFeatureConfig,
+    Field(discriminator="kind"),
+]
+
+
+# ---------------------------------------------------------------------------
 # Readouts
 # ---------------------------------------------------------------------------
 
@@ -239,6 +305,11 @@ class ReadoutConfig(ConfigSection):
     #: the polarizability's traceless part. An observable is in one group at
     #: most.
     groups: tuple[tuple[str, ...], ...] = ()
+    #: Read an energy out of the node embedding as well, the element
+    #: embedding with the feature embedding added, before any interaction; the
+    #: legacy `--use_embedding_readout`, with embedding features declared. It is
+    #: added unscaled, beside the isolated-atom energies.
+    from_embedding: bool = False
 
     @model_validator(mode="after")
     def _the_middle_is_sorted_with_even_scalars(self) -> "ReadoutConfig":
@@ -467,6 +538,10 @@ class ModelConfig(ConfigSection):
     #: vectors, and a dielectric one every degree, the legacy
     #: `keep_last_layer_irreps`.
     last_layer_irreps: str = "0e"
+    #: Inputs embedded beside the elements, such as the total charge: each
+    #: is embedded, the embeddings are joined and projected, and the result
+    #: is added to the element embedding before the first layer.
+    embedding_features: tuple[EmbeddingFeatureConfig, ...] = ()
     #: What the model computes: the observables it reads out and the inputs
     #: they are differentiated against.
     observables: ObservableCatalogue = DEFAULT_CATALOGUE
@@ -574,6 +649,90 @@ class ModelConfig(ConfigSection):
     @model_validator(mode="after")
     def _every_value_is_reported_under_its_own_name(self) -> "ModelConfig":
         _check_reported_names(self.observables, self.outputs)
+        return self
+
+    @model_validator(mode="after")
+    def _declared_inputs_are_batched(self) -> "ModelConfig":
+        """Each declared input other than the engine's is one a batch can
+        carry: a name of its own, and a default name at the level and shape
+        the data stores it with."""
+        for spec in self.observables.inputs:
+            if spec.name not in ENGINE_INPUTS:
+                _batched_field(spec)
+        return self
+
+    @model_validator(mode="after")
+    def _features_are_named_once(self) -> "ModelConfig":
+        repeated = _repeated([feature.name for feature in self.embedding_features])
+        if repeated:
+            raise ValueError(
+                f"embedding features {repeated} are declared more than once."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _a_feature_is_a_declared_input(self) -> "ModelConfig":
+        """A feature embeds a declared input, which a batch carries, of one
+        '0e' number."""
+        declared = {spec.name: spec for spec in self.observables.inputs}
+        for feature in self.embedding_features:
+            if feature.name in ENGINE_INPUTS:
+                raise ValueError(
+                    engine_input_message(feature.name, "embedding feature")
+                )
+            spec = declared.get(feature.name)
+            if spec is None:
+                embeddable = sorted(set(declared) - ENGINE_INPUTS)
+                raise ValueError(
+                    f"embedding feature {feature.name!r} embeds an input, and "
+                    f"{feature.name!r} is not declared in observables.inputs; "
+                    f"declare it there with its irreps and per_atom. The "
+                    f"declared inputs that can be embedded are {embeddable}."
+                )
+            if parse_irreps(spec.irreps) != parse_irreps("0e"):
+                raise ValueError(
+                    f"embedding feature {feature.name!r} embeds one scalar, and "
+                    f"the input is declared {spec.irreps!r}; declare one '0e' "
+                    f"input, and one feature, for each number. Embedding a "
+                    f"vector or another object that transforms is not "
+                    f"supported."
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _a_label_is_not_differentiated(self) -> "ModelConfig":
+        """A label is read as the row of a table, which no derivative passes
+        through."""
+        labels = {
+            feature.name
+            for feature in self.embedding_features
+            if isinstance(feature, CategoricalFeatureConfig)
+        }
+        for derivative in self.observables.requested_derivatives():
+            if derivative.wrt in labels:
+                raise ValueError(
+                    f"embedding feature {derivative.wrt!r} is a label, read as "
+                    f"the row of a table, and the derivative {derivative.name!r} "
+                    f"is taken against it, which no derivative passes through; "
+                    f"embed it as continuous, or drop the derivative."
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _the_embedding_readout_reads_embedding_features(self) -> "ModelConfig":
+        """An energy read out of the node embedding varies with the structure
+        only through the embedding features."""
+        if not self.readout.from_embedding:
+            return self
+        _require(self.observables, "readout.from_embedding", "observable", ENERGY)
+        if not self.embedding_features:
+            raise ValueError(
+                "readout.from_embedding reads an energy out of the node "
+                "embedding, which without an embedding feature is the element "
+                "embedding alone: a per-element energy, which the isolated-atom "
+                "energies already give. Declare an embedding feature, or drop "
+                "from_embedding."
+            )
         return self
 
     @model_validator(mode="after")
@@ -714,6 +873,14 @@ _DIPOLE_CHARGES_READ: dict[DipoleCharges, tuple[_Read, ...]] = {
         _Read("input", "total_charge", "0e", per_atom=False),
     ),
 }
+
+
+def _batched_field(spec: InputSpec) -> None:
+    """Refuse a declared input no batch can carry, naming the setting."""
+    try:
+        input_field(spec)
+    except ValueError as error:
+        raise ValueError(f"observables.inputs: {error}") from None
 
 
 def _require(
