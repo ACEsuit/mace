@@ -701,6 +701,25 @@ class ModelConfig(ConfigSection):
         return self
 
     @model_validator(mode="after")
+    def _a_label_is_not_differentiated(self) -> "ModelConfig":
+        """A label is read as the row of a table, which no derivative passes
+        through."""
+        labels = {
+            feature.name
+            for feature in self.embedding_features
+            if isinstance(feature, CategoricalFeatureConfig)
+        }
+        for derivative in self.observables.requested_derivatives():
+            if derivative.wrt in labels:
+                raise ValueError(
+                    f"embedding feature {derivative.wrt!r} is a label, read as "
+                    f"the row of a table, and the derivative {derivative.name!r} "
+                    f"is taken against it, which no derivative passes through; "
+                    f"embed it as continuous, or drop the derivative."
+                )
+        return self
+
+    @model_validator(mode="after")
     def _the_embedding_readout_reads_embedding_features(self) -> "ModelConfig":
         """An energy read out of the node embedding varies with the structure
         only through the embedding features."""

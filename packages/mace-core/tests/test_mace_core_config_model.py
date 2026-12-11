@@ -777,6 +777,26 @@ def test_a_declared_input_no_batch_can_carry_is_refused(declared, message):
         ModelConfig.model_validate(_featured([declared], [feature]))
 
 
+def test_a_label_no_derivative_passes_through_is_refused():
+    """A table row has no derivative against the label that picked it."""
+    charge_response = {
+        **_ENERGY,
+        "derivatives": [{"wrt": "total_charge", "name": "charge_response", "sign": 1}],
+    }
+    charge = {
+        "kind": "categorical",
+        "name": "total_charge",
+        "num_classes": 5,
+        "offset": 2,
+        "embedding_dim": 4,
+    }
+    document = _document([charge_response], [_input("total_charge")])
+    with pytest.raises(ValidationError, match="'total_charge' is a label"):
+        ModelConfig.model_validate(document | {"embedding_features": [charge]})
+    continuous = {"kind": "continuous", "name": "total_charge", "embedding_dim": 4}
+    ModelConfig.model_validate(document | {"embedding_features": [continuous]})
+
+
 def test_an_embedding_readout_reads_out_the_energy_of_embedding_features():
     ModelConfig.model_validate(
         _featured([_TEMPERATURE_IN], [_TEMPERATURE], from_embedding=True)
