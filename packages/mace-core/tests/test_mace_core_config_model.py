@@ -397,6 +397,7 @@ def test_the_last_layer_alone_is_refused_for_a_one_layer_model():
 # The last layer and the reporting of observables
 # ---------------------------------------------------------------------------
 
+_ENERGY = {"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"}
 _DIPOLE = {"name": "dipole", "irreps": "1o", "per_atom": False, "units": "e*A"}
 _CHARGES = {"name": "charges", "irreps": "0e", "per_atom": True, "units": "e"}
 _ALPHA = {"name": "polarizability", "irreps": "0e+2e", "per_atom": False, "units": "1"}
@@ -460,7 +461,7 @@ def test_a_last_layer_the_node_features_cannot_give_is_refused(kept):
         ),
         (
             _document(
-                [{"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"}],
+                [_ENERGY],
                 atomic_contributions={"energy": "site_energies"},
             ),
             "node_energies already",
@@ -570,7 +571,6 @@ def test_a_dipole_without_a_charge_part_may_be_in_any_unit():
     ],
 )
 def test_a_derivative_named_like_another_reported_value_is_refused(name, message):
-    energy = {"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"}
     charge = {
         "name": "q",
         "irreps": "0e",
@@ -580,7 +580,7 @@ def test_a_derivative_named_like_another_reported_value_is_refused(name, message
     }
     positions = {"name": "pos", "irreps": "1o", "per_atom": True, "units": "A"}
     with pytest.raises(ValidationError, match=re.escape(message)):
-        ModelConfig.model_validate(_document([energy, charge], [positions]))
+        ModelConfig.model_validate(_document([_ENERGY, charge], [positions]))
 
 
 @pytest.mark.parametrize(
@@ -649,9 +649,8 @@ def test_a_contribution_named_like_a_derivative_is_refused():
 def test_a_middle_irrep_no_observable_has_is_refused():
     """A gated readout keeps the middle's irreps its output has, so a vector
     in the middle of an energy model would be dropped without a word."""
-    energy = {"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"}
     with pytest.raises(ValidationError, match=re.escape("has ['8x1o']")):
-        ModelConfig.model_validate(_document([energy], mlp_irreps="8x0e+8x1o"))
+        ModelConfig.model_validate(_document([_ENERGY], mlp_irreps="8x0e+8x1o"))
     ModelConfig.model_validate(_document([_DIPOLE], mlp_irreps="8x0e+8x1o"))
 
 
@@ -659,7 +658,6 @@ def test_a_middle_irrep_no_observable_has_is_refused():
 # Embedding features
 # ---------------------------------------------------------------------------
 
-_ENERGY = {"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"}
 _TEMPERATURE_IN = {"name": "elec_temp", "irreps": "0e", "per_atom": False, "units": "1"}
 _SPIN_IN = {"name": "total_spin", "irreps": "0e", "per_atom": False, "units": "1"}
 _TEMPERATURE = {"kind": "continuous", "name": "elec_temp", "embedding_dim": 4}
