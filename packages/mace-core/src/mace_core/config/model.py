@@ -271,6 +271,24 @@ class CategoricalFeatureConfig(_GraphFeature):
     #: negative, such as a charge, finds a row.
     offset: int = 0
 
+    @model_validator(mode="after")
+    def _an_absent_value_finds_a_row(self) -> "CategoricalFeatureConfig":
+        """A structure without a value, a padding structure included, carries
+        the layout's absent value, and the table holds a row for it."""
+        from mace_core.graph.layout import absent_value
+
+        absent = absent_value(self.name)
+        row = absent + self.offset
+        if not 0 <= row < self.num_classes:
+            raise ValueError(
+                f"graph feature {self.name!r} reads row value + offset of a "
+                f"table of {self.num_classes} row(s), and a structure without "
+                f"a value, a padding structure included, carries {absent:g}, "
+                f"which reads row {row:g}. Choose an offset that puts {absent:g} "
+                f"in the table, adding a class if the labels need one."
+            )
+        return self
+
 
 class ContinuousFeatureConfig(_GraphFeature):
     """A real value, embedded by a linear map, a SiLU and a linear map."""

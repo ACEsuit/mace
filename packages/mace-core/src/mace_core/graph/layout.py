@@ -52,6 +52,7 @@ __all__ = [
     "ENGINE_INPUTS",
     "FloatDtype",
     "GraphLayout",
+    "absent_value",
     "check_graph_key",
     "feature_field",
     "graph_layout",
@@ -73,6 +74,14 @@ STRUCTURE_WEIGHT = "weight"
 #: What a structure without a value for an input carries, where it is not 0.
 #: A total spin is a multiplicity, and 1 is the closed shell.
 _ABSENT_VALUES: dict[str, float] = {DefaultKeys.TOTAL_SPIN.convention_name: 1.0}
+
+
+def absent_value(name: str) -> float:
+    """What the batch holds under ``name`` for a structure without a value
+    for it, a padding structure included: 1 for a total spin, the closed
+    shell, and 0 for every other input and every embedding feature."""
+    return _ABSENT_VALUES.get(name, 0.0)
+
 
 #: Weights with one entry per component of their label, as develop stores them.
 _WEIGHT_SHAPES: dict[str, tuple[int, ...]] = {
@@ -141,7 +150,7 @@ def input_field(spec: InputSpec) -> FieldSpec:
             f"batched. Leave it out of the layout."
         )
     shape = _value_shape(spec.name, spec.irreps)
-    return _declared(spec.per_atom, shape, _ABSENT_VALUES.get(spec.name, 0.0))
+    return _declared(spec.per_atom, shape, absent_value(spec.name))
 
 
 def target_field(spec: ObservableSpec) -> FieldSpec:

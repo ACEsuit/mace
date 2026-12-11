@@ -4,6 +4,7 @@ tests/parity/test_graph_features_parity.py."""
 
 import re
 
+import numpy as np
 import pytest
 import torch
 from conftest import assert_close, cluster, precision, rotation_matrix
@@ -13,6 +14,7 @@ from mace_core.config import (
     ReadoutConfig,
 )
 from mace_core.observables import DEFAULT_CATALOGUE, InputSpec, ObservableCatalogue
+from mace_torch.graph import build_batch, pad_batch
 from mace_torch.kernels import (
     canonical_state,
     initialize_model_weights,
@@ -20,6 +22,8 @@ from mace_torch.kernels import (
 )
 from mace_torch.nn.graph_features import GraphFeatureEmbedding
 from test_mace_torch_output_layer import _model, _run, _two_structures
+from test_mace_torch_padding import BUDGET, MATSCIPY, _water
+from test_mace_torch_padding import _layout as _padding_layout
 
 CHARGE = CategoricalFeatureConfig(
     name="total_charge", num_classes=5, offset=2, embedding_dim=3
@@ -126,6 +130,24 @@ def test_a_feature_of_the_wrong_shape_names_itself(feature, value, found):
         graph["field"] = value
     with pytest.raises(ValueError, match=re.escape(f"holds it {found}")):
         _embedding([feature])(graph)
+
+
+def test_a_padded_batch_finds_a_row_for_every_label():
+    """Padding writes 0 for the charge and the label and 1 for the spin, and
+    the tables the configuration accepts hold a row for each."""
+    spin = CategoricalFeatureConfig(
+        name="total_spin", num_classes=2, offset=-1, embedding_dim=3
+    )
+    layout = _padding_layout(features={"label": ("atom", ())})
+    structures = [
+        _water(periodic=True, label=np.array([1.0, 0.0, 0.0]), total_charge=-2.0),
+        _water(0.1, label=np.ones(3), total_charge=1.0, total_spin=2.0),
+    ]
+    graph, _, info = build_batch(structures, layout, neighbor_backend=MATSCIPY)
+    padded, _ = pad_batch(graph, info, BUDGET, layout)
+    assert padded["total_spin"].tolist() == [1.0, 2.0, 1.0, 1.0]
+    embedding = _embedding([CHARGE, spin, LABEL])
+    assert_close(embedding(padded)[: info.num_nodes], embedding(graph), "padded")
 
 
 def test_an_embedding_of_no_feature_is_refused():

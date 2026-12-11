@@ -721,6 +721,34 @@ def test_a_feature_the_model_cannot_embed_is_refused(features, message):
         ModelConfig.model_validate({"graph_features": features})
 
 
+@pytest.mark.parametrize(
+    ("name", "num_classes", "offset", "row"),
+    [
+        ("site_label", 2, -1, "carries 0, which reads row -1"),
+        ("site_label", 2, 2, "carries 0, which reads row 2"),
+        ("total_charge", 5, -1, "carries 0, which reads row -1"),
+        ("total_spin", 2, -2, "carries 1, which reads row -1"),
+    ],
+)
+def test_a_table_without_a_row_for_the_absent_value_is_refused(
+    name, num_classes, offset, row
+):
+    """Padding, and a structure without the value, write the layout's absent
+    value, and a table without a row for it fails only on a padded batch."""
+    with pytest.raises(ValidationError, match=re.escape(row)):
+        CategoricalFeatureConfig(
+            name=name, num_classes=num_classes, offset=offset, embedding_dim=4
+        )
+
+
+def test_a_total_spin_table_may_start_at_the_closed_shell():
+    """A total spin is absent as 1, so its first row may be 1."""
+    spin = CategoricalFeatureConfig(
+        name="total_spin", num_classes=2, offset=-1, embedding_dim=4
+    )
+    assert spin.offset == -1
+
+
 _TEMPERATURE = {"kind": "continuous", "name": "elec_temp", "embedding_dim": 4}
 _ENERGY = {"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"}
 _TEMPERATURE_IN = {"name": "elec_temp", "irreps": "0e", "per_atom": False, "units": "1"}
