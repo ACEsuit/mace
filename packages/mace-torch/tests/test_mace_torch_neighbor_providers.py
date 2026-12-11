@@ -223,6 +223,21 @@ def test_a_name_registered_in_both_groups_is_refused(install_distribution):
         get_neighbor_backend("all_pairs", framework="torch")
 
 
+def test_one_object_in_both_groups_is_refused_as_one_name_in_two_groups(
+    install_distribution,
+):
+    """One distribution, one object: nothing follows install order, so the
+    refusal names the two groups and not two distributions."""
+    target = "twin_pairs = mace_core.neighbors.all_pairs:AllPairsBackend"
+    install_distribution(
+        "twin",
+        {"mace.neighbor_backends": [target], TORCH_GROUP: [target]},
+    )
+    get_neighbor_backend("twin_pairs")
+    with pytest.raises(DuplicateNeighborBackendError, match="a name lives in one"):
+        get_neighbor_backend("twin_pairs", framework="torch")
+
+
 def test_a_device_provider_refuses_a_kind_reading_edges_without_a_torch_builder():
     """Only where the edges leave the host: on the CPU the host builder reads a
     torch provider's edges as well as any other."""

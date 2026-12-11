@@ -50,8 +50,10 @@ class AutoPadding(ConfigSection):
     budget is ``int(n_edges * headroom)`` rounded up to a multiple of
     ``edge_multiple``, and when that leaves padding edges they go on one
     padding structure with one atom. A batch requirement's own dimension is
-    sized by the same rule. A batch with no edge and no own dimension is not
-    padded.
+    sized by the same rule. A batch whose edges were searched and that has no
+    edge and no own dimension is not padded. A batch built without edges, for
+    a device search, keeps one padding atom and structure for the padding
+    edges the join adds (:func:`~mace_core.graph.reserves_padding_atom`).
 
     Attributes:
         edge_multiple: The edge budget is a multiple of this.

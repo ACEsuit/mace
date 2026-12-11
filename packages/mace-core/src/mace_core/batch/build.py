@@ -7,7 +7,7 @@ one it builds the numpy reference.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from numbers import Integral
 from typing import Any
@@ -52,7 +52,7 @@ __all__ = [
 ]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class BatchHostView:
     """The host arrays of a collated, padded batch that a builder reads, and
     the batch's :class:`~mace_core.graph.GraphInfo`.
@@ -60,7 +60,7 @@ class BatchHostView:
     Sizes and padding come from ``info``, never from keys of the dict.
 
     Attributes:
-        arrays: The keys the requirement reads, as host numpy arrays.
+        arrays: The keys the requirement reads, as host numpy copies.
         info: The batch's info, with its padding set.
     """
 
@@ -74,6 +74,12 @@ class BatchHostView:
                 "sizes and padding from it, never from the dict."
             )
         _padding_of(self.info)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self.arrays
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.arrays)
 
     def __getitem__(self, key: str) -> np.ndarray:
         if key not in self.arrays:
@@ -101,30 +107,30 @@ def _padding_of(info: GraphInfo) -> PaddingInfo:
 
 
 def batch_host_view(
-    graph: Mapping[str, Any], info: GraphInfo, reads: Iterable[str]
+    graph: Mapping[str, Any], info: GraphInfo, requirement: BatchRequirement
 ) -> BatchHostView:
-    """The host view of ``graph`` holding ``reads``, copied from any device.
+    """The host view of ``graph`` holding what ``requirement`` reads, as numpy
+    copies the builder owns: writing into one leaves the batch as it was.
 
     Raises:
-        BatchRequirementError: for a missing ``info``, an unpadded batch, or a
-            read key the batch does not carry.
+        BatchRequirementError: naming the requirement, for a read key the
+            batch does not carry; for a missing ``info`` or an unpadded batch.
     """
-    reads = frozenset(reads)
-    _check_missing(reads, graph)
-    return _host_view(graph, info, reads)
+    _check_missing(requirement, graph)
+    return _host_view(graph, info, requirement.reads())
 
 
 def _host_view(
     graph: Mapping[str, Any], info: GraphInfo, reads: frozenset[str]
 ) -> BatchHostView:
-    return BatchHostView({key: host_array(graph[key]) for key in reads}, info)
+    return BatchHostView({key: np.array(host_array(graph[key])) for key in reads}, info)
 
 
-def _check_missing(reads: frozenset[str], graph: Mapping[str, Any]) -> None:
-    missing = sorted(reads - set(graph))
+def _check_missing(requirement: BatchRequirement, graph: Mapping[str, Any]) -> None:
+    missing = sorted(requirement.reads() - set(graph))
     if missing:
         raise BatchRequirementError(
-            f"a requirement reads {missing}, which the batch does not carry yet. "
+            f"{requirement!r} reads {missing}, which the batch does not carry yet. "
             f"Build it once the batch has them: edges, for instance, after a "
             f"device search joined them."
         )
@@ -342,7 +348,7 @@ def _build(
     info: GraphInfo,
     framework: BatchFramework,
 ) -> tuple[dict[str, Any], Any]:
-    _check_missing(requirement.reads(), graph)
+    _check_missing(requirement, graph)
     builder = get_requirement_builder(requirement.kind)
     device_builder = None
     if (

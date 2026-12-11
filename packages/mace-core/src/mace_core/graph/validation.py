@@ -231,8 +231,12 @@ def _explain_signature(
 
 
 def host_array(value: Any) -> np.ndarray:
-    """A host numpy copy of an array of any framework: the batch checks read
-    their values through it, and so do batch-requirement builders."""
+    """A host numpy array of an array of any framework, for reading only.
+
+    It shares memory with a numpy or CPU torch input and is copied only from
+    a device, so never write into it. The batch checks read their values
+    through it; a builder is handed a copy instead
+    (:func:`~mace_core.batch.batch_host_view`)."""
     if hasattr(value, "detach"):
         value = value.detach().cpu()
     return np.asarray(value)

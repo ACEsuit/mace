@@ -25,9 +25,9 @@ between calls on one system offers none.
 is listed with the reason. Asking for it by name raises with that reason,
 because substituting another one would hide that the request was not met.
 
-**A name is registered once.** Two entry points under one name would resolve by
-install order. Two that name the same object are one registration; two that
-name different objects raise wherever discovery runs.
+**A name is registered once**, as :mod:`mace_core.entry_points` states: it
+lives in one group, the framework-free one or a framework's, and two entry
+points of one group that name the same object are one registration.
 
 **Resolving a name imports one backend.** Listing imports every registered
 backend, because that is how it learns which ones fail; a backend that sets up
@@ -210,7 +210,8 @@ class NeighborBackendNotAvailableError(RuntimeError):
 
 
 class DuplicateNeighborBackendError(RuntimeError):
-    """Two entry points registered different backends under one name."""
+    """Two entry points registered different backends under one name, or one
+    name in two groups."""
 
 
 @dataclass(frozen=True)
@@ -235,7 +236,7 @@ def _registered(framework: str | None = None) -> dict[str, Any]:
 
     Raises:
         DuplicateNeighborBackendError: if two entry points register different
-            objects under one name, in one group or across the two.
+            objects under one name in a group, or one name in two groups.
     """
     groups = [NEIGHBOR_BACKEND_GROUP]
     if framework is not None:
@@ -264,7 +265,7 @@ def available_neighbor_backends(
 
     Raises:
         DuplicateNeighborBackendError: if two entry points register different
-            objects under one name.
+            objects under one name in a group, or one name in two groups.
     """
     return [
         _load(name, entry) for name, entry in sorted(_registered(framework).items())
@@ -313,7 +314,7 @@ def find_neighbor_backend(
             for it, or if what it built does not implement
             :class:`NeighborListBackend`. The message says which.
         DuplicateNeighborBackendError: if two entry points register different
-            objects under one name.
+            objects under one name in a group, or one name in two groups.
     """
     registered = _registered(framework)
     if name not in registered:
@@ -378,7 +379,7 @@ def resolve_neighbor_backend(
             did not import or refused its settings, as
             :func:`get_neighbor_backend` does. No other backend is tried.
         DuplicateNeighborBackendError: if two entry points register different
-            objects under one name.
+            objects under one name in a group, or one name in two groups.
     """
     config = config or NeighborListConfig()
     if config.kind is None:

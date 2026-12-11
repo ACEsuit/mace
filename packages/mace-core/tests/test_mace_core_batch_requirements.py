@@ -694,14 +694,29 @@ def test_a_structure_the_requirement_refuses_raises_from_graph_sample(registered
 def test_a_host_view_without_info_or_padding_is_refused():
     graph = {"ptr": np.array([0, 2])}
     with pytest.raises(BatchRequirementError, match="GraphInfo"):
-        batch_host_view(graph, None, {"ptr"})  # ty: ignore[invalid-argument-type]
+        batch_host_view(graph, None, Pairs())  # ty: ignore[invalid-argument-type]
     with pytest.raises(BatchRequirementError, match="pad_batch"):
-        batch_host_view(graph, GraphInfo(1, 2, 0, (2,)), {"ptr"})
+        batch_host_view(graph, GraphInfo(1, 2, 0, (2,)), Pairs())
     view = batch_host_view(
-        graph, GraphInfo(1, 2, 0, (2,), PaddingInfo(2, 0, 1, NoPadding())), {"ptr"}
+        graph, GraphInfo(1, 2, 0, (2,), PaddingInfo(2, 0, 1, NoPadding())), Pairs()
     )
+    assert "ptr" in view and "cell" not in view
+    assert list(view) == ["ptr"]
     with pytest.raises(BatchRequirementError, match="reads 'cell'"):
         view["cell"]
+
+
+def test_a_host_view_names_the_requirement_reading_a_missing_key():
+    info = GraphInfo(1, 2, 0, (2,), PaddingInfo(2, 0, 1, NoPadding()))
+    with pytest.raises(BatchRequirementError, match=r"Pairs\(.*\) reads \['ptr'\]"):
+        batch_host_view({}, info, Pairs())
+
+
+def test_a_builder_writing_into_its_view_leaves_the_batch_as_it_was():
+    graph = {"ptr": np.array([0, 2])}
+    info = GraphInfo(1, 2, 0, (2,), PaddingInfo(2, 0, 1, NoPadding()))
+    batch_host_view(graph, info, Pairs())["ptr"][0] = 7
+    assert graph["ptr"].tolist() == [0, 2]
 
 
 # --- building on a padded batch -------------------------------------------------------
@@ -796,7 +811,7 @@ def test_measure_agrees_with_the_built_sizes(registered):
     del registered
     layout = _layout()
     graph, info = _padded(STRUCTURES, layout, NoPadding())
-    view = batch_host_view(graph, info, Pairs().reads())
+    view = batch_host_view(graph, info, Pairs())
     built = build_requirements(
         graph,
         info,

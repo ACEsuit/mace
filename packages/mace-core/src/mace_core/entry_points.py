@@ -3,10 +3,12 @@
 Kernel backends, dataset backends, neighbour-list providers and batch
 requirement kinds are all found through entry points, so a plugin can live in
 its own distribution with no edit here. They share one rule: **a name is
-registered once.** Two entry points that name the same object are one
-registration; two that name different objects would resolve by install
-order, so they raise wherever discovery runs, naming both. Each registry keeps
-its own error type and decides how to load and check what it finds.
+registered once.** It lives in one group, and within that group two entry
+points that name the same object are one registration. Two that name
+different objects in one group would resolve by install order, and one name
+in two groups would resolve by group order, so both raise, naming the two
+entry points. Each registry keeps its own error type and decides how to load
+and check what it finds.
 """
 
 from __future__ import annotations
@@ -59,7 +61,8 @@ def registered(
         what: What a name names, for the message ("backend name", "kind").
 
     Raises:
-        error: if two entry points register different objects under one name.
+        error: if two entry points register different objects under one name
+            in a group, or one name in two groups.
     """
     by_name: dict[str, EntryPoint] = {}
     groups_of: dict[str, str] = {}
@@ -67,15 +70,18 @@ def registered(
         for entry in entry_points(group=group):
             seen = by_name.setdefault(entry.name, entry)
             first = groups_of.setdefault(entry.name, group)
-            if (first, getattr(seen, "value", None)) != (
-                group,
-                getattr(entry, "value", None),
-            ):
+            if first != group:
                 raise error(
-                    f"two entry points register the {what} {entry.name!r}: "
-                    f"{describe(seen)} in {first!r} and {describe(entry)} in "
-                    f"{group!r}. Neither is chosen, because the choice would "
-                    f"follow install order. Uninstall one of the two "
-                    f"distributions, or register one under another name."
+                    f"the {what} {entry.name!r} is registered in both {first!r} "
+                    f"({describe(seen)}) and {group!r} ({describe(entry)}); a "
+                    f"name lives in one group. Remove it from one of them."
+                )
+            if getattr(seen, "value", None) != getattr(entry, "value", None):
+                raise error(
+                    f"two entry points register the {what} {entry.name!r} in "
+                    f"{group!r}: {describe(seen)} and {describe(entry)}. Neither "
+                    f"is chosen, because the choice would follow install order. "
+                    f"Uninstall one of the two distributions, or register one "
+                    f"under another name."
                 )
     return by_name

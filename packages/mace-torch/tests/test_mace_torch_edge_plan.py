@@ -120,7 +120,7 @@ def test_the_torch_builder_gives_what_the_numpy_builder_gives(order):
     )
     device = torch_builder.build(order, graph, info, {})
     numpy_built = EDGE_ORDER.build(
-        order, batch_module.batch_host_view(graph, info, order.reads()), {}
+        order, batch_module.batch_host_view(graph, info, order), {}
     )
     assert set(device) == set(numpy_built)
     for key in device:

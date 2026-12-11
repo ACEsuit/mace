@@ -128,8 +128,9 @@ class StructureSearchError(ValueError):
         index: Its position in the sequence, or ``None`` when built from a
             message alone, as a loader re-raises a worker's exception.
 
-    The message names the structure. It pickles with both fields, so it
-    reaches another process whole.
+    The message names the structure. The data pipeline converts it into its
+    own error in the worker that raised it; it pickles with both fields for a
+    caller that lets it cross to another process.
     """
 
     def __init__(self, reason: str, index: int | None = None) -> None:

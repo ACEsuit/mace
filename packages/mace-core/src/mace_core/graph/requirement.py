@@ -262,8 +262,8 @@ def collect_requirements(
 
     Raises:
         BatchRequirementError: for a value that is not a requirement, a field
-            or own dimension named outside its prefix, a field named like a
-            core key or the edge permutation, a field naming an undeclared
+            or own dimension named outside its prefix, a field named as a key
+            of the graph core or as the edge permutation, a field naming an undeclared
             dimension, two kinds sharing a prefix, two kinds that permute
             edges, or two requirements declaring the same field or the same
             own dimension; the message names both.
