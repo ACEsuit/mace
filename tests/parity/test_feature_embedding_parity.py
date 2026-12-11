@@ -13,18 +13,26 @@ and not to the per-atom energies, so its per-atom energies do not sum to the
 total. Here they do, and the comparison adds it to the frozen tree's.
 """
 
+import ase
 import pytest
 import torch
+from mace import data as legacy_data
 from mace import modules
 from mace.modules.embeddings import GenericJointEmbedding
+from mace.tools import AtomicNumberTable as LegacyAtomicNumberTable
 from mace_core.config import (
     CategoricalFeatureConfig,
     ContinuousFeatureConfig,
     ModelConfig,
     ReadoutConfig,
 )
+from mace_core.data import KeySpecification
+from mace_core.data.xyz import configuration_from_atoms
+from mace_core.graph import graph_layout
 from mace_core.graph.layout import input_field
+from mace_core.neighbors import get_neighbor_backend
 from mace_core.observables import DEFAULT_CATALOGUE, InputSpec, ObservableCatalogue
+from mace_torch.graph import build_batch
 from mace_torch.nn.feature_embedding import FeatureEmbedding
 
 from tests.golden import anchors, harness
@@ -232,3 +240,53 @@ def test_a_model_with_embedding_features_is_reproduced(
             msg=lambda message, name=name: f"{name}: {message}",
         )
     assert embedding_energy.abs().max() > 1e-3
+
+
+def test_a_structure_without_a_field_carries_what_the_frozen_tree_gives_it():
+    """A Fermi level and an external field are declared inputs here, and the
+    frozen tree's 0 and zero vector for a structure without them are their
+    absent value."""
+    labelled = ase.Atoms(
+        "OH2", positions=[[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]]
+    )
+    labelled.info |= {"fermi_level": 0.3, "external_field": [0.1, -0.2, 0.4]}
+    lacking = labelled.copy()
+    lacking.info = {}
+    structures = [labelled, lacking]
+
+    keys = {"fermi_level": "fermi_level", "external_field": "external_field"}
+    legacy_keys = legacy_data.KeySpecification(info_keys=keys, arrays_keys={})
+    legacy = [
+        legacy_data.AtomicData.from_config(
+            legacy_data.config_from_atoms(atoms, key_specification=legacy_keys),
+            z_table=LegacyAtomicNumberTable([1, 8]),
+            cutoff=3.0,
+        )
+        for atoms in structures
+    ]
+
+    key_spec = KeySpecification().add_embedding_features(
+        {"fermi_level": {"per": "graph"}, "external_field": {"per": "graph"}}
+    )
+    layout = graph_layout(
+        [1, 8],
+        cutoff=3.0,
+        inputs=[
+            InputSpec(name="fermi_level", irreps="0e", per_atom=False, units="1"),
+            InputSpec(name="external_field", irreps="1o", per_atom=False, units="1"),
+        ],
+        float_dtype=str(torch.get_default_dtype()).removeprefix("torch."),
+    )
+    batch, _, _ = build_batch(
+        [configuration_from_atoms(atoms, key_spec) for atoms in structures],
+        layout,
+        neighbor_backend=get_neighbor_backend("matscipy"),
+    )
+    assert torch.equal(
+        batch["fermi_level"], torch.stack([graph.fermi_level for graph in legacy])
+    )
+    assert torch.equal(
+        batch["external_field"],
+        torch.cat([graph.external_field for graph in legacy]),
+    )
+    assert not batch["external_field"][1].any()
