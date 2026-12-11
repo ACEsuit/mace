@@ -121,14 +121,14 @@ def available_data_backends() -> list[DiscoveredDataBackend]:
 
 
 def _named(name: str) -> type[DataBackend]:
-    registered = _registered()
-    if name not in registered:
+    entries_by_name = _registered()
+    if name not in entries_by_name:
         raise DataBackendNotAvailableError(
             f"no dataset backend is registered as {name!r}. The registered names "
-            f"are {sorted(registered)}, from the entry point group "
+            f"are {sorted(entries_by_name)}, from the entry point group "
             f"{DATA_BACKEND_GROUP!r}."
         )
-    discovered = _load(name, registered[name])
+    discovered = _load(name, entries_by_name[name])
     if not discovered.loaded:
         raise DataBackendNotAvailableError(
             f"the dataset backend {name!r} is registered but is not usable: "

@@ -45,7 +45,11 @@ from mace_core.graph import (
     SearchInputs,
     padded_edge_count,
 )
-from mace_core.graph.padding import PADDING_UNIT_SHIFT, padding_atom, padding_length
+from mace_core.graph.padding import (
+    PADDING_UNIT_SHIFT,
+    padding_atom,
+    padding_cell,
+)
 from mace_core.neighbors import NeighborListBackend, search_all
 
 __all__ = ["check_edge_tensors", "device_matches", "join_device_edges"]
@@ -220,8 +224,7 @@ def _structure_cells(
     from the host record; a padding structure has the padding cell. Not the
     batch's ``cell``, which a float32 layout has already rounded: the host
     measures shifts in the float64 cell."""
-    padding = padding_length(layout.cutoff)
-    cells = np.tile(np.eye(3) * padding, (info.num_graphs, 1, 1))
+    cells = np.tile(padding_cell(layout.cutoff), (info.num_graphs, 1, 1))
     cells[: len(search.cells)] = search.cells
     host = torch.as_tensor(cells, dtype=torch.float64, device=_HOST)
     return _to_device(host, device)

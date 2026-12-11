@@ -350,7 +350,7 @@ def test_an_edge_budget_with_no_room_for_a_padding_atom_grows_the_nodes(
         data, padded_info = pad_batch(graph, info, policy, LAYOUT)
     assert data["positions"].shape[0] == info.num_nodes + 1
     assert data["ptr"].shape[0] == info.num_graphs + 2
-    assert "exceeds the padding budget" in caplog.text
+    assert "over its fixed budget" in caplog.text
     check_layout(data, LAYOUT, padded_info)
     check_batch_invariants(data, padded_info)
 
@@ -369,7 +369,7 @@ def test_a_batch_over_every_fixed_budget_warns_though_nothing_is_padded(
     assert data["positions"].shape[0] == info.num_nodes
     assert data["edge_index"].shape[1] == info.num_edges
     assert padded_info.num_graphs == info.num_graphs
-    assert "exceeds the padding budget" in caplog.text
+    assert "over its fixed budget" in caplog.text
     check_layout(data, LAYOUT, padded_info)
 
 

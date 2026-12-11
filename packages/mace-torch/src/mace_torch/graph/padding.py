@@ -100,23 +100,6 @@ def pad_batch(
         n_graphs=info.num_graphs,
         reserve_padding_atom=reserve,
     )
-    if (
-        isinstance(policy, FixedPadding)
-        and budget is not None
-        and budget
-        != PaddingBudget(policy.nodes_budget, policy.edges_budget, policy.graphs_budget)
-    ):
-        logger.warning(
-            "the batch of %d nodes, %d edges and %d structures exceeds the "
-            "padding budget; batching it at %d, %d and %d instead, which "
-            "recompiles a compiled model once",
-            info.num_nodes,
-            info.num_edges,
-            info.num_graphs,
-            budget.nodes,
-            budget.edges,
-            budget.graphs,
-        )
     unpadded = PaddingBudget(info.num_nodes, info.num_edges, info.num_graphs)
     if budget is None or budget == unpadded:
         result, result_info = dict(graph), dataclasses.replace(info, padding=real)

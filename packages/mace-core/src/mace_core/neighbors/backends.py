@@ -316,15 +316,15 @@ def find_neighbor_backend(
         DuplicateNeighborBackendError: if two entry points register different
             objects under one name in a group, or one name in two groups.
     """
-    registered = _registered(framework)
-    if name not in registered:
-        groups = sorted({entry.group for entry in registered.values()})
+    entries_by_name = _registered(framework)
+    if name not in entries_by_name:
+        groups = sorted({entry.group for entry in entries_by_name.values()})
         raise NeighborBackendNotAvailableError(
             f"no neighbour-list backend is registered as {name!r}. The "
-            f"registered names are {sorted(registered)}, from the entry point "
+            f"registered names are {sorted(entries_by_name)}, from the entry point "
             f"groups {groups or [plugin_group(NEIGHBOR_BACKEND_GROUP, framework)]}."
         )
-    discovered = _load(name, registered[name])
+    discovered = _load(name, entries_by_name[name])
     if not discovered.loaded:
         raise NeighborBackendNotAvailableError(
             f"the neighbour-list backend {name!r} is registered but did not "
@@ -337,7 +337,7 @@ def find_neighbor_backend(
             f"the entry point {name!r} built a {type(backend).__name__}, which "
             f"has no search(positions, cutoff, geometry) method."
         )
-    return backend, registered[name].group
+    return backend, entries_by_name[name].group
 
 
 def _build(name: str, factory: Any, settings: dict[str, Any]) -> Any:

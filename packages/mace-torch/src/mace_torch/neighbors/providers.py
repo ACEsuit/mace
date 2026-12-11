@@ -57,11 +57,13 @@ DEFAULT_NEIGHBOR_BACKEND = "vesin"
 
 @dataclass(frozen=True)
 class NeighborProvider:
-    """A resolved provider, and what it costs the batch.
+    """The resolution of a ``neighbor_list`` section, and what it costs the
+    batch.
 
     Attributes:
         name: The registered name.
-        backend: The provider; one instance per system for a stateful one.
+        backend: The neighbour-list backend that searches; one instance per
+            system for a stateful one.
         on_device: Whether it is a torch provider, whose edges stay on its
             device and are joined into a batch built without edges.
         edge_order: The requirement completing its edges to what the kernel
@@ -94,12 +96,12 @@ def resolve_neighbor_provider(
         requirements: The model's batch requirements; with a torch provider
             and a batch that is not on the CPU, each one reading the edges
             needs a torch builder.
-        device: Where the batch goes. A torch provider must declare its kind.
+        device: Where the batch goes. A torch provider must declare its type.
 
     Raises:
         NeighborBackendNotAvailableError: as
             :func:`~mace_core.neighbors.get_neighbor_backend`, or for a torch
-            provider that does not declare ``device``'s kind.
+            provider that does not declare ``device``'s type.
         EdgeRequirementError: naming the provider and the feature, when no
             plan exists.
         BatchRequirementError: for a requirement reading device edges whose
@@ -107,22 +109,24 @@ def resolve_neighbor_provider(
     """
     config = config or NeighborListConfig()
     name = config.kind or DEFAULT_NEIGHBOR_BACKEND
-    backend, group = find_neighbor_backend(name, config.settings, framework="torch")
+    neighbor_backend, group = find_neighbor_backend(
+        name, config.settings, framework="torch"
+    )
     on_device = group != NEIGHBOR_BACKEND_GROUP
-    capabilities = neighbor_capabilities(backend, name)
-    kind = torch.device(device).type
-    if on_device and not holds_float64(kind):
+    capabilities = neighbor_capabilities(neighbor_backend, name)
+    device_type = torch.device(device).type
+    if on_device and not holds_float64(device_type):
         raise NeighborBackendNotAvailableError(
             f"the neighbour-list provider {name!r} keeps its edges on the "
-            f"device, and {kind!r} holds no float64: a provider searches float64 "
-            f"positions, as the host does. Search on the host instead, with a "
-            f"provider of 'mace.neighbor_backends'."
+            f"device, and {device_type!r} holds no float64: a provider searches "
+            f"float64 positions, as the host does. Search on the host instead, "
+            f"with a provider of 'mace.neighbor_backends'."
         )
-    if on_device and kind not in capabilities.devices:
+    if on_device and device_type not in capabilities.devices:
         raise NeighborBackendNotAvailableError(
             f"the neighbour-list provider {name!r} keeps its edges on "
-            f"{sorted(capabilities.devices)}, and the batch goes to {kind!r}. A "
-            f"provider that searches there lists {kind!r} in its "
+            f"{sorted(capabilities.devices)}, and the batch goes to {device_type!r}. A "
+            f"provider that searches there lists {device_type!r} in its "
             f"capabilities.devices; otherwise choose one that does."
         )
     edge_order = edge_order_for(
@@ -131,11 +135,11 @@ def resolve_neighbor_provider(
         capabilities,
         named=config.kind is not None,
     )
-    if on_device and kind != "cpu":
+    if on_device and device_type != "cpu":
         _check_device_edge_requirements(
             [*requirements, *([edge_order] if edge_order else [])]
         )
-    return NeighborProvider(name, backend, on_device, edge_order)
+    return NeighborProvider(name, neighbor_backend, on_device, edge_order)
 
 
 def _check_device_edge_requirements(requirements: Iterable[BatchRequirement]) -> None:

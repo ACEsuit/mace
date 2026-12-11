@@ -67,6 +67,7 @@ __all__ = [
     "padded_edge_count",
     "padding_atom",
     "padding_budget",
+    "padding_cell",
     "padding_length",
     "padding_sample",
     "padding_samples",
@@ -169,6 +170,12 @@ def padding_length(r_max: float) -> float:
     return max(2.0 * float(r_max), 1.0)
 
 
+def padding_cell(r_max: float) -> np.ndarray:
+    """``[3, 3]`` float64: the cell of a padding structure, a cube of side
+    :func:`padding_length`."""
+    return np.eye(3) * padding_length(r_max)
+
+
 def padding_budget(
     policy: NoPadding | FixedPadding | AutoPadding,
     *,
@@ -220,23 +227,19 @@ def padding_budget(
         edges=policy.edges_budget,
         graphs=policy.graphs_budget,
     )
-    if grown != asked and policy.on_overflow == "error":
-        over = [
-            f"{name} ({needed} needed, budget {budget})"
-            for name, needed, budget in (
-                ("nodes", grown.nodes, asked.nodes),
-                ("edges", grown.edges, asked.edges),
-                ("structures", grown.graphs, asked.graphs),
-            )
-            if needed > budget
-        ]
-        raise PaddingOverflowError(
-            f"a batch of {n_nodes} nodes, {n_edges} edges and {n_graphs} "
-            f"structures is over its fixed budget in {', '.join(over)}, counting "
-            f"one padding structure and one padding atom whenever anything is "
-            f"padded or the layout reserves one. Raise the budget, or set "
-            f"on_overflow to 'grow'."
-        )
+    _check_budget(
+        [
+            ("nodes", grown.nodes, asked.nodes),
+            ("edges", grown.edges, asked.edges),
+            ("structures", grown.graphs, asked.graphs),
+        ],
+        policy.on_overflow,
+        counted=(
+            f"A batch of {n_nodes} nodes, {n_edges} edges and {n_graphs} "
+            f"structures counts one padding structure and one padding atom "
+            f"whenever anything is padded or the layout reserves one."
+        ),
+    )
     return grown
 
 
@@ -257,22 +260,35 @@ def fixed_padded_size(
         PaddingOverflowError: naming ``what``, for a batch over the budget
             under ``error``.
     """
-    if size <= budget:
-        return budget
+    _check_budget([(what, size, budget)], on_overflow)
+    return max(size, budget)
+
+
+def _check_budget(
+    sizes: list[tuple[str, int, int]],
+    on_overflow: Literal["grow", "error"],
+    counted: str = "",
+) -> None:
+    """Refuse, or warn of the recompile, for each ``(what, needed, budget)``
+    over its fixed budget: the one overflow rule every padded dimension
+    follows."""
+    over = ", ".join(
+        f"{what} ({needed} needed, budget {budget})"
+        for what, needed, budget in sizes
+        if needed > budget
+    )
+    if not over:
+        return
     if on_overflow == "error":
         raise PaddingOverflowError(
-            f"the batch needs {size} {what}, over its fixed budget of {budget}. "
-            f"Raise the budget, or set on_overflow to 'grow'."
+            f"the batch is over its fixed budget in {over}. {counted} Raise "
+            f"the budget, or set on_overflow to 'grow'.".replace("  ", " ")
         )
     logger.warning(
-        "the batch needs %d %s, over its budget of %d; batching it at %d instead, "
-        "which recompiles a compiled model once",
-        size,
-        what,
-        budget,
-        size,
+        "the batch is over its fixed budget in %s; batching it at the sizes it "
+        "needs instead, which recompiles a compiled model once",
+        over,
     )
-    return size
 
 
 def padded_edge_count(padding: PaddingInfo, n_edges: int) -> int:
@@ -323,7 +339,7 @@ def padding_sample(
     sample: dict[str, Any] = {
         "positions": np.zeros((n_atoms, 3)),
         "node_atomic_numbers": np.zeros(n_atoms, dtype=np.int64),
-        "cell": np.eye(3) * length,
+        "cell": padding_cell(layout.cutoff),
         "pbc": np.zeros(3, dtype=bool),
         "head": np.int64(0),
     }
