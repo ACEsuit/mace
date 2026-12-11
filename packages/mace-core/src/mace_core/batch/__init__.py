@@ -5,7 +5,7 @@ the graph core as a frozen :class:`BatchRequirement`. A builder registered for
 the requirement's ``kind`` produces them on the collated, padded batch,
 wherever batches are built (a loader worker, the calculator, a runtime
 adapter) and never inside a forward. The model never learns where a field
-came from.
+came from. Edge order, :class:`mace_core.edges.EdgeOrder`, is the first kind.
 
 **A requirement is data.** Its parameters hold plain values only: ``str``,
 ``int``, ``float``, ``bool``, a ``Literal`` of ``str``, ``int`` or ``bool``
@@ -28,7 +28,8 @@ structure against every requirement.
 
 **A requirement changes no number.** A builder reads the host view of the
 batch (:class:`BatchHostView`), never positions or parameters, and returns
-fields that are a pure function of it.
+fields that are a pure function of it; the one kind that reorders anything
+(edge order) only permutes the edge axis.
 
 **Padding.** Requirements are built on the padded batch. A builder takes
 sizes and padding from the batch's :class:`~mace_core.graph.GraphInfo`, skips
@@ -56,10 +57,12 @@ from mace_core.batch.build import (
     build_requirements,
 )
 from mace_core.graph.requirement import (
+    EDGE_PERMUTATION,
     HOST_VIEW_KEYS,
     BatchRequirement,
     BatchRequirementError,
     StructureHostView,
+    build_order,
     collect_requirements,
     requirement_record,
 )
@@ -76,6 +79,7 @@ from mace_core.graph.requirement_registry import (
 )
 
 __all__ = [
+    "EDGE_PERMUTATION",
     "HOST_VIEW_KEYS",
     "NUMPY_BATCH",
     "REQUIREMENT_GROUP",
@@ -90,6 +94,7 @@ __all__ = [
     "StructureHostView",
     "available_requirement_builders",
     "batch_host_view",
+    "build_order",
     "build_requirements",
     "collect_requirements",
     "get_framework_builder",

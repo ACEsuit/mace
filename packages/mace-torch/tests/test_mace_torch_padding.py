@@ -13,16 +13,14 @@ key with the numpy reference ``collate([*real, *padding])``.
 
 from __future__ import annotations
 
-import dataclasses
 import logging
 import sys
-from typing import ClassVar
 
 import numpy as np
 import pytest
 import torch
-from mace_core.batch import BatchRequirement, RequirementBuilder
 from mace_core.data import Configuration
+from mace_core.edges import EdgeOrder
 from mace_core.graph import (
     EDGE_KEYS,
     AutoPadding,
@@ -42,7 +40,6 @@ from mace_core.graph import (
     unpad_outputs,
 )
 from mace_core.graph import collate as reference_collate
-from mace_core.graph.schema import FieldSpec
 from mace_core.neighbors import get_neighbor_backend, get_neighborhood
 from mace_core.observables import (
     DEFAULT_CATALOGUE,
@@ -470,65 +467,17 @@ def test_padding_a_batch_twice_is_refused(padded):
         pad_batch(data, info, BUDGET, LAYOUT)
 
 
-@dataclasses.dataclass(frozen=True)
-class ReceiverCounts(BatchRequirement):
-    """A batch requirement: the edges each node receives."""
-
-    kind: ClassVar[str] = "test_receiver_counts"
-    field_prefix: ClassVar[str] = "receiver"
-
-    def batch_fields(self):
-        return {"receiver_counts": FieldSpec(shape=("n_nodes",), dtype="int64")}
-
-    def reads(self):
-        return frozenset({"edge_index"})
+#: A batch requirement: the edges of each node, grouped by receiver.
+RECEIVER_RUNS = [EdgeOrder(frozenset({"receiver_runs"}))]
 
 
-def _count_receivers(requirement, view, budgets):
-    del requirement, budgets
-    counts = np.bincount(view["edge_index"][1], minlength=view.info.num_nodes)
-    return {"receiver_counts": counts.astype(np.int64)}
-
-
-def _nothing_to_measure(requirement, view):
-    del requirement, view
-    return {}
-
-
-def _any_structure(requirement, structure):
-    del requirement, structure
-
-
-def _unchecked(requirement, graph, info):
-    del requirement, graph, info
-
-
-#: The entry point ``test_receiver_counts`` names.
-RECEIVER_COUNTS = RequirementBuilder(
-    ReceiverCounts, _count_receivers, _nothing_to_measure, _any_structure, _unchecked
-)
-
-
-@pytest.fixture(name="receiver_counts")
-def fixture_receiver_counts(fresh_requirement_registry, install_distribution):
-    install_distribution(
-        "receiver_counts",
-        {
-            "mace.batch_requirements": [
-                f"test_receiver_counts = {__name__}:RECEIVER_COUNTS"
-            ]
-        },
-    )
-
-
-def test_a_batch_carrying_a_requirement_field_is_refused(receiver_counts):
-    del receiver_counts
-    layout = _layout(requirements=[ReceiverCounts()])
+def test_a_batch_carrying_a_requirement_field_is_refused():
+    layout = _layout(requirements=RECEIVER_RUNS)
     graph, _, info = _collated(_structures(), layout)
-    graph["receiver_counts"] = torch.bincount(
+    graph["edge_runs_receiver_counts"] = torch.bincount(
         graph["edge_index"][1], minlength=info.num_nodes
     )
-    with pytest.raises(ValueError, match="receiver_counts"):
+    with pytest.raises(ValueError, match="edge_runs_receiver_counts"):
         pad_batch(graph, info, BUDGET, layout)
 
 
@@ -796,19 +745,20 @@ def test_a_key_the_layout_does_not_declare_is_refused_by_name(dtype):
         pad_batch(graph, info, BUDGET, LAYOUT)
 
 
-def test_requirement_fields_are_built_after_padding_and_checked_once_built(
-    dtype, receiver_counts
-):
+def test_requirement_fields_are_built_after_padding_and_checked_once_built(dtype):
     """Collation and padding run before the requirements exist; once they are
     built, the layout check holds every field to its declaration."""
-    del receiver_counts
-    layout = _layout(requirements=[ReceiverCounts()])
+    layout = _layout(requirements=RECEIVER_RUNS)
     graph, _, info = _collated(_structures(), layout)
     padded, padded_info = pad_batch(graph, info, BUDGET, layout)
-    built = apply_batch_requirements(padded, padded_info, layout.requirements)
+    built = apply_batch_requirements(
+        padded,
+        padded_info,
+        RECEIVER_RUNS,
+    )
     check_layout(built, layout, padded_info)
-    built["receiver_counts"] = built["receiver_counts"][:-1]
-    with pytest.raises(GraphValidationError, match="receiver_counts"):
+    built["edge_runs_receiver_counts"] = built["edge_runs_receiver_counts"][:-1]
+    with pytest.raises(GraphValidationError, match="edge_runs_receiver_counts"):
         check_layout(built, layout, padded_info)
 
 

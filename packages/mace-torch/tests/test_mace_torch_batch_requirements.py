@@ -27,6 +27,7 @@ from mace_core.batch import (
     build_requirements,
 )
 from mace_core.data import Configuration
+from mace_core.edges import EdgeOrder
 from mace_core.graph import (
     AutoPadding,
     FixedPadding,
@@ -345,12 +346,18 @@ def test_equal_requirements_of_the_model_and_the_backend_are_built_once(monkeypa
         ("mace.batch_requirements", "test_structure_pairs"),
         dataclasses.replace(STRUCTURE_PAIRS, build=counting),
     )
+    order = EdgeOrder(frozenset({"receiver_runs"}))
     layout = graph_layout(
         [1],
         cutoff=CUTOFF,
-        requirements=[*DummyModelConfig().batch_requirements(), StructurePairs(6)],
+        requirements=[
+            *DummyModelConfig().batch_requirements(),
+            order,
+            StructurePairs(6),
+            order,
+        ],
     )
-    assert layout.requirements == (StructurePairs(6),)
+    assert layout.requirements == (order, StructurePairs(6))
     BatchBuilder(layout, NoPadding())(STRUCTURES[:2])
     assert calls == [StructurePairs(6)]
 
@@ -362,21 +369,17 @@ def test_a_batch_without_requirements_carries_no_requirement_field():
     check_layout(graph, plain, info)
 
 
-@dataclasses.dataclass(frozen=True)
-class EdgePairs(StructurePairs):
-    """Structure pairs that also read the edges."""
-
-    def reads(self):
-        return frozenset({"ptr", "edge_index"})
-
-
 def test_a_requirement_reading_edges_that_are_not_there_yet_waits_for_them():
-    pairs = EdgePairs(6)
-    layout = graph_layout([1], cutoff=CUTOFF, requirements=[pairs])
+    order = EdgeOrder(frozenset({"receiver_runs"}))
+    layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
     samples = [graph_sample(c, None, layout)[0] for c in STRUCTURES[:2]]
     graph, info = pad_batch(*collate(samples, layout, check=False), NoPadding(), layout)
     with pytest.raises(BatchRequirementError, match=r"reads \['edge_index'\]"):
-        apply_batch_requirements(graph, info, [pairs])
+        apply_batch_requirements(
+            graph,
+            info,
+            [order],
+        )
 
 
 @pytest.mark.parametrize(

@@ -12,6 +12,8 @@ from __future__ import annotations
 import dataclasses
 import enum
 import pickle
+import subprocess
+import sys
 import textwrap
 from typing import ClassVar, Literal, get_args
 
@@ -36,6 +38,7 @@ from mace_core.batch import (
 from mace_core.batch.build import NUMPY_BATCH, _checked_build, _requirement_budgets
 from mace_core.config import BaseConfig
 from mace_core.data import Configuration
+from mace_core.edges import EdgeOrder
 from mace_core.graph import (
     AutoPadding,
     FixedPadding,
@@ -132,6 +135,11 @@ def _check_pairs(requirement, graph, info):
     del requirement, graph, info
 
 
+#: A registration whose requirement type is registered under another kind.
+MISNAMED = RequirementBuilder(
+    EdgeOrder, _build_pairs, _measure_pairs, _validate_pairs, _check_pairs
+)
+
 #: Neither a RequirementBuilder nor a function.
 NOT_A_BUILDER = 42
 
@@ -166,23 +174,6 @@ TABLED = RequirementBuilder(
 #: The entry point ``test_pairs`` names.
 PAIRS = RequirementBuilder(
     Pairs, _build_pairs, _measure_pairs, _validate_pairs, _check_pairs
-)
-
-
-@dataclasses.dataclass(frozen=True)
-class Elsewhere(BatchRequirement):
-    """A kind whose builder is registered under another name."""
-
-    kind: ClassVar[str] = "test_elsewhere"
-    field_prefix: ClassVar[str] = "elsewhere"
-
-    def batch_fields(self):
-        return {}
-
-
-#: A registration whose requirement type is registered under another kind.
-MISNAMED = RequirementBuilder(
-    Elsewhere, _build_pairs, _measure_pairs, _validate_pairs, _check_pairs
 )
 
 
@@ -494,6 +485,7 @@ class Misnamed(BatchRequirement):
     ("requirement", "message"),
     [
         (Misnamed(name="edge_index"), "'edge_index', which is a key of the graph"),
+        (Misnamed(name="edge_permutation"), "reserved for the permutation"),
         (Misnamed(name="spin"), "named 'edge_<name>'"),
         (Misnamed(shape=("n_pairs",)), "neither n_nodes"),
         (Misnamed(shape=("edge:pairs",)), "neither n_nodes"),
@@ -592,6 +584,16 @@ def test_a_requirement_reading_positions_is_refused_by_the_layout():
         graph_layout(ELEMENTS, cutoff=CUTOFF, requirements=[Peeking()])
 
 
+def test_two_requirements_that_both_sort_the_edges_are_refused():
+    with pytest.raises(BatchRequirementError, match="both permute the edges"):
+        collect_requirements(
+            [
+                EdgeOrder(frozenset({"sort_by_sender"})),
+                EdgeOrder(frozenset({"sort_by_sender", "sender_runs"})),
+            ]
+        )
+
+
 def test_collecting_something_that_is_not_a_requirement_is_refused():
     with pytest.raises(BatchRequirementError, match="is not a BatchRequirement"):
         collect_requirements([Pairs(), "pairs"])  # ty: ignore[invalid-argument-type]
@@ -633,12 +635,12 @@ def test_a_kind_registered_through_an_entry_point_is_found(registered):
     del registered
     kinds = {found.kind: found for found in available_requirement_builders()}
     assert kinds["test_pairs"].loaded
+    assert kinds["edge_order"].loaded
     assert get_requirement_builder("test_pairs") is PAIRS
 
 
-def test_an_unregistered_kind_is_refused_naming_the_registered_ones(registered):
-    del registered
-    with pytest.raises(RequirementBuilderNotAvailableError, match="test_pairs"):
+def test_an_unregistered_kind_is_refused_naming_the_registered_ones():
+    with pytest.raises(RequirementBuilderNotAvailableError, match="edge_order"):
         get_requirement_builder("test_unknown")
 
 
@@ -674,11 +676,32 @@ def test_a_kind_registered_twice_is_refused(install_distribution):
         get_requirement_builder("test_pairs")
 
 
+def test_a_layout_without_requirements_imports_no_builder():
+    code = textwrap.dedent(
+        """
+        import sys
+        import numpy as np
+        from mace_core.batch import build_requirements
+        from mace_core.data import Configuration
+        from mace_core.graph import collate, graph_layout, graph_sample
+        layout = graph_layout([1], cutoff=2.0)
+        config = Configuration(atomic_numbers=np.array([1]), positions=np.zeros((1, 3)))
+        graph, info = collate([graph_sample(config, None, layout)[0]], layout)
+        assert build_requirements(graph, info, layout.requirements) == graph
+        print(sorted(m for m in sys.modules if m.startswith("mace_core.edges")))
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert "mace_core.edges.builder" not in result.stdout
+
+
 @pytest.mark.parametrize(
     ("kind", "target", "reason"),
     [
         ("test_pairs", "NOT_A_BUILDER", "not a RequirementBuilder"),
-        ("test_pairs", "MISNAMED", "kind 'test_elsewhere'"),
+        ("test_pairs", "MISNAMED", "kind 'edge_order'"),
         ("test_pairs", "NOT_A_REQUIREMENT", "is not a BatchRequirement subclass"),
         ("test_tabled", "TABLED", "Tabled.table"),
     ],
@@ -919,7 +942,7 @@ def test_a_builder_returning_other_fields_than_declared_is_refused(
         )
 
 
-def test_a_builder_writing_the_wrong_shape_or_dtype_is_refused():
+def test_a_builder_writing_the_wrong_shape_or_a_stray_permutation_is_refused():
     info = GraphInfo(1, 3, 0, (3,), PaddingInfo(3, 0, 1, NoPadding()))
     good = {
         "pairs_index": np.zeros((2, 6), dtype=np.int64),
@@ -931,6 +954,10 @@ def test_a_builder_writing_the_wrong_shape_or_dtype_is_refused():
     flat = {**good, "pairs_index": np.zeros(12, dtype=np.int64)}
     with pytest.raises(BatchRequirementError, match="'pairs_index' with shape"):
         _checked_build(Pairs(), flat, info, {"pairs:count": 6}, NUMPY_BATCH)
+    with pytest.raises(BatchRequirementError, match="does not permute"):
+        _checked_build(
+            Pairs(), {**good, "edge_permutation": np.arange(2)}, info, {}, NUMPY_BATCH
+        )
     fractional = {**good, "pairs_structure": np.full(6, 0.7)}
     with pytest.raises(BatchRequirementError, match="declared int64"):
         _checked_build(Pairs(), fractional, info, {"pairs:count": 6}, NUMPY_BATCH)

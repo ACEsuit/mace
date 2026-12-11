@@ -16,7 +16,11 @@ declares is an error with both sides named.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import field
+from typing import Literal, get_args
+
+from pydantic.dataclasses import dataclass
 
 from mace_core.kernels.specs import (
     KernelSpec,
@@ -24,7 +28,46 @@ from mace_core.kernels.specs import (
     SymmetricContractionSpec,
 )
 
-__all__ = ["BackendCapabilities", "UnsupportedKernelSpecError"]
+__all__ = [
+    "EDGE_FEATURES",
+    "BackendCapabilities",
+    "EdgeFeature",
+    "EdgeRequirementError",
+    "UnsupportedKernelSpecError",
+    "checked_edge_features",
+]
+
+#: What a batch's edges can offer a kernel:
+#:
+#: * ``sorted_by_sender``: ``edge_index[0]`` is non-decreasing;
+#: * ``receiver_runs``: ``edge_runs_receiver_order`` (``[n_edges]`` int64, a
+#:   stable permutation grouping the edges by receiver) and
+#:   ``edge_runs_receiver_counts`` (``[n_nodes]`` int64) are present;
+#: * ``sender_runs``: ``edge_runs_sender_order`` and
+#:   ``edge_runs_sender_counts``, the same for senders.
+EdgeFeature = Literal["sorted_by_sender", "receiver_runs", "sender_runs"]
+
+EDGE_FEATURES: frozenset[str] = frozenset(get_args(EdgeFeature))
+
+
+class EdgeRequirementError(ValueError):
+    """An edge feature that is not in the vocabulary."""
+
+
+def checked_edge_features(features: Iterable[str]) -> frozenset[str]:
+    """``features`` as a frozenset, each one of the vocabulary.
+
+    Raises:
+        EdgeRequirementError: naming every unknown feature.
+    """
+    result = frozenset(features)
+    unknown = sorted(result - EDGE_FEATURES)
+    if unknown:
+        raise EdgeRequirementError(
+            f"the edge features {unknown} are not in the vocabulary "
+            f"{sorted(EDGE_FEATURES)}."
+        )
+    return result
 
 
 class UnsupportedKernelSpecError(RuntimeError):
@@ -34,6 +77,9 @@ class UnsupportedKernelSpecError(RuntimeError):
 @dataclass(frozen=True)
 class BackendCapabilities:
     """The coarse filter, plus the hook for the exact answer.
+
+    A frozen pydantic dataclass: each field is validated against its type on
+    construction, and a set or list given for a frozenset is kept as one.
 
     Attributes:
         ops: Which factory names the backend implements, for example
@@ -53,6 +99,10 @@ class BackendCapabilities:
             Training on forces or stress needs the second derivative, so a
             backend without it is usable for inference and rejected at build
             time for that training, loudly.
+        edge_features: The edge-order features its ops read, from
+            :data:`EdgeFeature`. The batch is completed to
+            them when it is built, never in a forward. Empty by default: a
+            backend that reads none takes edges in any order.
     """
 
     ops: frozenset[str] = field(default_factory=frozenset)
@@ -62,6 +112,7 @@ class BackendCapabilities:
     layouts: frozenset[str] = field(default_factory=lambda: frozenset({"mul_ir"}))
     bases: frozenset[str] = field(default_factory=lambda: frozenset({"reduced"}))
     supports_double_backward: bool = False
+    edge_features: frozenset[EdgeFeature] = field(default_factory=frozenset)
 
     def supports(self, kernel_spec: KernelSpec) -> bool:
         """Whether this backend can build exactly this op.

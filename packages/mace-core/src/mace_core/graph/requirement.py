@@ -3,7 +3,7 @@
 A requirement is a frozen dataclass of plain values, checked against its
 declared types on construction. :func:`collect_requirements` deduplicates a
 run's requirements into a canonical order and refuses those that would write
-the same field or own dimension. Also here: the
+the same field or own dimension, or both reorder the edges. Also here: the
 keys a builder may read (:data:`HOST_VIEW_KEYS`) and the structure a
 requirement validates (:class:`StructureHostView`).
 
@@ -33,13 +33,19 @@ from mace_core.graph.schema import (
 )
 
 __all__ = [
+    "EDGE_PERMUTATION",
     "HOST_VIEW_KEYS",
     "BatchRequirement",
     "BatchRequirementError",
     "StructureHostView",
+    "build_order",
     "collect_requirements",
     "requirement_record",
 ]
+
+#: What a builder of a kind that permutes edges returns beside its fields: the
+#: permutation of the edge axis, applied to every edge key of the core.
+EDGE_PERMUTATION = "edge_permutation"
 
 #: The keys of a collated batch a builder may read, beside the declared
 #: per-structure inputs. Nothing that depends on positions or parameters.
@@ -81,7 +87,7 @@ class BatchRequirement:
         field_prefix: Unique across kinds. The requirement's batch fields are
             named ``<prefix>_<name>`` and its own dimensions
             ``<prefix>:<name>``. It names what the fields hold, which need
-            not be the kind.
+            not be the kind: edge order builds edge runs.
     """
 
     __pydantic_config__ = _VALIDATION
@@ -132,6 +138,11 @@ class BatchRequirement:
     def reads(self) -> frozenset[str]:
         """The keys of :class:`BatchHostView` its builder reads."""
         return frozenset()
+
+    def permutes_edges(self) -> bool:
+        """Whether its builder returns :data:`EDGE_PERMUTATION`. Such a
+        requirement is built first, and a run has at most one."""
+        return False
 
 
 def _parameter_hints(cls: type[BatchRequirement]) -> dict[str, Any]:
@@ -256,9 +267,10 @@ def collect_requirements(
     Raises:
         BatchRequirementError: for a value that is not a requirement, a field
             or own dimension named outside its prefix, a field named as a key
-            of the graph core, a field naming an undeclared dimension, two
-            kinds sharing a prefix, or two requirements declaring the same
-            field or the same own dimension; the message names both.
+            of the graph core or as the edge permutation, a field naming an undeclared
+            dimension, two kinds sharing a prefix, two kinds that permute
+            edges, or two requirements declaring the same field or the same
+            own dimension; the message names both.
     """
     unique = set()
     for requirement in requirements:
@@ -269,6 +281,12 @@ def collect_requirements(
     owners: dict[str, BatchRequirement] = {}
     dimension_owners: dict[str, BatchRequirement] = {}
     prefixes: dict[str, str] = {}
+    permuting = [r for r in ordered if r.permutes_edges()]
+    if len(permuting) > 1:
+        raise BatchRequirementError(
+            f"{permuting[0]!r} and {permuting[1]!r} both permute the edges; a "
+            f"batch has one edge order."
+        )
     for requirement in ordered:
         seen = prefixes.setdefault(requirement.field_prefix, requirement.kind)
         if seen != requirement.kind:
@@ -325,6 +343,12 @@ def _check_field(
     spec: FieldSpec,
     own: Mapping[str, int],
 ) -> None:
+    if name == EDGE_PERMUTATION:
+        raise BatchRequirementError(
+            f"{requirement!r} declares the field {name!r}, the name reserved for "
+            f"the permutation a builder returns beside its fields. Choose another "
+            f"name."
+        )
     if name in GRAPH_CORE:
         raise BatchRequirementError(
             f"{requirement!r} declares the field {name!r}, which is a key of the "
@@ -349,6 +373,14 @@ def _check_field(
                 f"{dimension!r}, which is neither n_nodes, n_edges, n_graphs nor "
                 f"one of its own dimensions {sorted(own)}."
             )
+
+
+def build_order(
+    requirements: Iterable[BatchRequirement],
+) -> list[BatchRequirement]:
+    """The requirements in the order they are built: a kind that permutes the
+    edges first, since every other kind's edge-level reads follow it."""
+    return sorted(requirements, key=lambda r: not r.permutes_edges())
 
 
 @dataclass(frozen=True, eq=False)

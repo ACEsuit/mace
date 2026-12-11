@@ -10,8 +10,9 @@ Three rules of the flat graph contract that only a whole-tree scan can hold:
   regions only, so no module that defines a ``forward`` names ``GraphInfo``,
   ``PaddingInfo`` or ``structure_sizes``. A compiled frame would guard on
   their values and recompile per batch;
-* batch requirements are built where batches are built, so no module that
-  defines a ``forward`` names the functions that build them.
+* batch requirements, edge order included, are resolved and built where
+  batches are built, so no module that defines a ``forward`` names the
+  functions that plan, build or join them, or sorts.
 
 The scan is over syntax trees, so docstrings do not count.
 """
@@ -30,10 +31,19 @@ BOUNDARY_ONLY = frozenset({"check_layout", "check_batch_invariants"})
 HOST_VALUES = frozenset({"GraphInfo", "PaddingInfo", "structure_sizes"})
 BATCH_BUILDING = frozenset(
     {
+        "EDGE_ORDER",
         "apply_batch_requirements",
+        "argsort",
         "build_requirements",
+        "edge_order_for",
         "get_framework_builder",
         "get_requirement_builder",
+        "lexsort",
+        "msort",
+        "plan_edges",
+        "resolve_neighbor_provider",
+        "sort",
+        "stable_node_order",
     }
 )
 
@@ -130,7 +140,7 @@ def test_no_forward_reads_a_host_value():
     )
 
 
-def test_no_forward_builds_a_batch_requirement():
+def test_no_forward_builds_a_batch_requirement_or_sorts():
     offenders = []
     for path in _sources():
         source = path.read_text(encoding="utf-8")
@@ -138,8 +148,9 @@ def test_no_forward_builds_a_batch_requirement():
         if hits:
             offenders.append(f"{path.relative_to(REPO_ROOT)}: {sorted(hits)}")
     assert not offenders, (
-        f"{offenders}: a forward builds a batch requirement. Declare it and let "
-        f"the batch builders build it where batches are built."
+        f"{offenders}: a forward plans, builds or joins a batch requirement, or "
+        f"sorts. Declare the edge order the backend reads and let the batch "
+        f"builders complete it."
     )
 
 
@@ -156,10 +167,16 @@ _FORWARD = "class M:\n    def forward(self, batch):\n        {}\n"
 @pytest.mark.parametrize(
     "statement",
     [
-        "return get_requirement_builder('pairs').build",
-        "return get_framework_builder('pairs', 'torch')",
-        "from mace_torch.graph import apply_batch_requirements as build",
-        "return batch_module.build_requirements(batch, None, ())",
+        "return torch.sort(batch['edge_index'][0])",
+        "return batch['edge_index'][0].argsort()",
+        "from torch import argsort as order",
+        "return torch.msort(batch['edge_index'][0])",
+        "return np.lexsort(batch['edge_index'])",
+        "return get_requirement_builder('edge_order').build",
+        "return get_framework_builder('edge_order', 'torch')",
+        "return EDGE_ORDER.build",
+        "return edge_order.build_requirements(batch, None, ())",
+        "return stable_node_order(batch['edge_index'][0], 4)",
     ],
 )
 def test_the_scan_flags_each_form_of_building_in_a_forward(statement):

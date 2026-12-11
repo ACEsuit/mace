@@ -87,6 +87,10 @@ class NeighborListBackend(Protocol):
     the validated section. A factory without one is called with no arguments
     and accepts no settings.
 
+    A provider may declare ``capabilities``, a
+    :class:`~mace_core.neighbors.NeighborListCapabilities`. Its ``features``
+    are the edge features its order guarantees, from
+    :data:`~mace_core.neighbors.LIST_FEATURES`; the batch builds the rest.
     """
 
     def search(
