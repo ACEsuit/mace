@@ -3,7 +3,8 @@
 :func:`apply_batch_requirements` is :func:`mace_core.batch.build_requirements`
 for tensors, with the hooks of :data:`TORCH_BATCH`. It runs each builder once
 per batch, after collation and padding and never inside a forward, and puts
-the fields on the batch's device.
+the fields on the batch's device. Edge order is built first, since it is the
+one kind that permutes the edge axis of the core keys.
 
 A kind runs where its inputs are. One that reads the edges and has no own
 dimension runs through its torch builder when the edges are on a device; every
@@ -90,4 +91,7 @@ TORCH_BATCH = BatchFramework(
     on_host=lambda edge_index: edge_index.device.type == "cpu",
     dtype_kind=_dtype_kind,
     place=_place,
+    edge_index=lambda permutation, edge_index: torch.as_tensor(
+        permutation, device=edge_index.device
+    ),
 )
