@@ -97,8 +97,10 @@ class NeighborListBackend(Protocol):
     A provider of ``mace.neighbor_backends`` takes and returns numpy arrays.
     One of a framework's group, ``mace.neighbor_backends.<framework>``, takes
     that framework's arrays and returns its edges as int64 arrays of that
-    framework on the device of ``positions``; the annotations name numpy for
-    both.
+    framework on the device of ``positions``, never with the zero-shift self
+    pair: the batch keeps every edge such a provider returns, since dropping
+    one would size it by a value on the device. The annotations name numpy
+    for both.
 
     An entry point names a class or a factory. One that takes settings
     declares them as ``settings_section``, a
@@ -141,9 +143,11 @@ class NeighborListBackend(Protocol):
             and row 1 the receiver ``j``; and ``unit_shifts``, ``[n_edges, 3]``
             integers ``n`` such that ``positions[j] - positions[i] +
             n @ cell`` is the edge vector. Every pair appears once per
-            direction. The zero-shift self pair may be included or not;
+            direction. A host provider may include the zero-shift self pair
+            or not, and
             :func:`~mace_core.neighbors.neighborhood.get_neighborhood` drops
-            it either way. Edge order is unspecified.
+            it either way; a framework's provider never includes it. Edge
+            order is unspecified.
         """
         ...
 

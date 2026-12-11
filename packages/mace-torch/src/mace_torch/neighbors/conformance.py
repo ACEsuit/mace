@@ -93,7 +93,16 @@ class _OnHost:
             )
         except (TypeError, ValueError) as error:
             raise AssertionError(str(error)) from error
-        return edge_index.cpu().numpy(), unit_shifts.cpu().numpy()
+        edge_index, unit_shifts = edge_index.cpu().numpy(), unit_shifts.cpu().numpy()
+        self_pairs = (edge_index[0] == edge_index[1]) & ~unit_shifts.any(axis=1)
+        if self_pairs.any():
+            atom = int(edge_index[0, np.argmax(self_pairs)])
+            raise AssertionError(
+                f"{self.name!r} returned the zero-shift self pair of atom {atom}. "
+                "A provider of mace.neighbor_backends.torch never returns it: "
+                "the join keeps every edge it is given."
+            )
+        return edge_index, unit_shifts
 
     def search(self, positions: np.ndarray, cutoff: float, geometry: Any) -> tuple:
         tensor = torch.tensor(positions, dtype=torch.float64, device=self.device)

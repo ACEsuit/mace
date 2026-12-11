@@ -6,16 +6,18 @@ without edges (``pad_batch`` reserves the padding atom the padding edges loop
 on), builds the requirements that do not read edges in the worker, transfers
 the batch, and then calls :func:`join_device_edges`. Every host fact the
 search needs comes from the batch's :class:`~mace_core.graph.SearchInputs`,
-which :func:`~mace_torch.graph.collate` records for samples without edges:
-the provider searches the float64 positions a host search would, copied to the
-device once, with the same search geometries. The provider returns its
-edges at their real size, so their count is a shape and the join reads no
-value to learn it. The padding edges are sized from it under the padding
-policy and follow the real ones, as the rows ``padding_sample`` would write:
-self loops on the last padding atom, ``unit_shifts = (1, 0, 0)``. The join
-computes ``shifts`` from the unit shifts and the float64 cell each edge's
-structure carries, as the host path computes them. The cell is
-not touched, so the graph keeps the parsed cell whatever provider searched.
+which :func:`~mace_torch.graph.collate` records for samples without edges: the
+provider searches the float64 positions a host search would, copied to the
+device once, with the same search geometries. The provider returns its edges
+at their real size and without the zero-shift self pair, which the host search
+drops and the join could only drop by reading the edges. Their count is a
+shape, so the join reads no value to learn it. The padding edges are sized
+from it under the padding policy and follow the real ones, as the rows
+``padding_sample`` would write: self loops on the last padding atom,
+``unit_shifts = (1, 0, 0)``. The join computes ``shifts`` from the unit shifts
+and the float64 cell each edge's structure carries, as the host path computes
+them. The cell is not touched, so the graph keeps the parsed cell whatever
+provider searched.
 
 The joined batch is the one host edges give under the same budgets, provided
 the host batch has a padding atom too: the same edge set, padding rows, budgets

@@ -215,10 +215,22 @@ class _DropsAnEdgeOfAView(TorchPairsOneByOne):
         return edge_index[:, 1:], unit_shifts[1:]
 
 
+class _KeepsSelfPairs(TorchPairsOneByOne):
+    """The all-pairs edges with the zero-shift self pairs, which only a host
+    provider may return."""
+
+    def search(self, positions, cutoff, geometry):
+        edge_index, unit_shifts = AllPairsBackend().search(
+            positions.cpu().numpy(), cutoff, geometry
+        )
+        return torch.as_tensor(edge_index), torch.as_tensor(unit_shifts)
+
+
 @pytest.mark.parametrize(
     ("broken", "message"),
     [
         ("_ShortIndices", "int64"),
+        ("_KeepsSelfPairs", "zero-shift self pair of atom"),
         ("_OnAnotherDevice", "meta"),
         ("_DropsAnEdgeOfAView", "real edges, the host search finds"),
     ],
