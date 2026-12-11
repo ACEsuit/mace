@@ -23,7 +23,6 @@ from mace_core.neighbors.backends import (
     available_neighbor_backends,
     find_neighbor_backend,
     get_neighbor_backend,
-    neighbor_backend_group,
     resolve_neighbor_backend,
 )
 from mace_core.neighbors.capabilities import (
@@ -61,7 +60,6 @@ __all__ = [
     "get_neighborhood",
     "get_neighborhoods",
     "graph_cell",
-    "neighbor_backend_group",
     "neighbor_capabilities",
     "resolve_neighbor_backend",
     "search_all",

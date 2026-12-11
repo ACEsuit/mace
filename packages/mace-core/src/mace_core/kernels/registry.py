@@ -34,10 +34,12 @@ __all__ = [
     "get_backend",
 ]
 
+_KERNEL_BACKEND_GROUP = "mace.kernel_backends"
+
 #: One group per framework. A torch backend is not a jax backend, and the
 #: separation is in the group name rather than in a field nobody checks.
 ENTRY_POINT_GROUPS: dict[str, str] = {
-    framework: plugin_group("mace.kernel_backends", framework)
+    framework: plugin_group(_KERNEL_BACKEND_GROUP, framework)
     for framework in sorted(FRAMEWORKS)
 }
 
@@ -70,12 +72,7 @@ class DiscoveredBackend:
 
 
 def _discover(framework: str) -> list[DiscoveredBackend]:
-    group = ENTRY_POINT_GROUPS.get(framework)
-    if group is None:
-        raise ValueError(
-            f"{framework!r} is not a framework this registry knows. The "
-            f"frameworks are {sorted(ENTRY_POINT_GROUPS)}."
-        )
+    group = plugin_group(_KERNEL_BACKEND_GROUP, framework)
     found = []
     entries = registered([group], error=DuplicateBackendError, what="backend name")
     for entry in entries.values():

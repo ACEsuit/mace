@@ -1,11 +1,13 @@
-"""Building requirements on a padded batch: the host views a builder reads,
-the sizes of its own dimensions under each padding policy, and the numpy
-reference :func:`build_requirements`.
+"""Building requirements on a padded batch: the one loop every framework runs,
+:func:`build_requirements`, with the host views a builder reads and the sizes
+of its own dimensions under each padding policy. A framework hands the loop a
+:class:`BatchFramework`, the hooks that place the fields on its batch; without
+one it builds the numpy reference.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from numbers import Integral
 from typing import Any
@@ -27,22 +29,25 @@ from mace_core.graph.requirement import (
 )
 from mace_core.graph.requirement_registry import (
     RequirementBuilder,
+    get_framework_builder,
     get_requirement_builder,
 )
-from mace_core.graph.schema import EDGE_KEYS, EDGE_LEVEL, GRAPH_LEVEL, NODE_LEVEL
+from mace_core.graph.schema import (
+    EDGE_KEYS,
+    EDGE_LEVEL,
+    FLOAT,
+    GRAPH_LEVEL,
+    NODE_LEVEL,
+    FieldSpec,
+)
 from mace_core.graph.validation import host_array
 
 __all__ = [
+    "NUMPY_BATCH",
+    "BatchFramework",
     "BatchHostView",
     "batch_host_view",
     "build_requirements",
-    "check_reads",
-    "check_requirement_fields",
-    "checked_build",
-    "measure_own_dimensions",
-    "padding_of",
-    "permute_edges",
-    "requirement_budgets",
 ]
 
 
@@ -67,7 +72,7 @@ class BatchHostView:
                 "a BatchHostView needs the batch's GraphInfo: builders take "
                 "sizes and padding from it, never from the dict."
             )
-        padding_of(self.info)
+        _padding_of(self.info)
 
     def __getitem__(self, key: str) -> np.ndarray:
         if key not in self.arrays:
@@ -78,7 +83,7 @@ class BatchHostView:
         return self.arrays[key]
 
 
-def padding_of(info: GraphInfo) -> PaddingInfo:
+def _padding_of(info: GraphInfo) -> PaddingInfo:
     """The padding record of a batch requirements are built on.
 
     Raises:
@@ -118,16 +123,7 @@ def _check_missing(reads: frozenset[str], graph: Mapping[str, Any]) -> None:
         )
 
 
-def check_reads(requirement: BatchRequirement, graph: Mapping[str, Any]) -> None:
-    """Refuse to build ``requirement`` on a batch missing a key it reads.
-
-    Raises:
-        BatchRequirementError: naming the keys.
-    """
-    _check_missing(requirement.reads(), graph)
-
-
-def permute_edges(graph: Mapping[str, Any], permutation: Any) -> dict[str, Any]:
+def _permute_edges(graph: Mapping[str, Any], permutation: Any) -> dict[str, Any]:
     """``graph`` with its edge keys reordered by ``permutation``, numpy or
     torch alike: ``edge_index`` along its columns, the others along rows."""
     result = dict(graph)
@@ -140,7 +136,7 @@ def permute_edges(graph: Mapping[str, Any], permutation: Any) -> dict[str, Any]:
     return result
 
 
-def measure_own_dimensions(
+def _measure_own_dimensions(
     builder: RequirementBuilder, requirement: BatchRequirement, view: BatchHostView
 ) -> dict[str, int]:
     """The real size of each own dimension of ``requirement``, as its
@@ -172,7 +168,7 @@ def measure_own_dimensions(
     return sizes
 
 
-def requirement_budgets(
+def _requirement_budgets(
     requirement: BatchRequirement,
     measured: Mapping[str, int],
     padding: PaddingInfo,
@@ -208,14 +204,17 @@ def requirement_budgets(
     return budgets
 
 
-def checked_build(
+def _checked_build(
     requirement: BatchRequirement,
     built: Mapping[str, Any],
     info: GraphInfo,
     own_sizes: Mapping[str, int],
+    framework: BatchFramework,
 ) -> tuple[dict[str, Any], Any]:
     """The fields a builder returned, checked against what ``requirement``
-    declares, and the edge permutation it returned or ``None``.
+    declares, and the edge permutation it returned or ``None``. Nothing is
+    cast: a value of another dtype class is refused, as numpy and torch would
+    otherwise cast it differently.
 
     Args:
         requirement: The requirement built.
@@ -223,11 +222,13 @@ def checked_build(
         info: The batch's info, for ``n_nodes``, ``n_edges`` and ``n_graphs``.
         own_sizes: The size each own dimension must have: its budget, or its
             measured size when the batch is not padded.
+        framework: Whose arrays they may be.
 
     Raises:
         BatchRequirementError: for a missing or extra key, a permutation from
-            a requirement that does not permute edges, or a field whose shape
-            is not the declared one.
+            a requirement that does not permute edges or one that is not
+            ``n_edges`` integers, or a field whose shape or dtype class is not
+            the declared one.
     """
     fields = dict(built)
     permutation = fields.pop(EDGE_PERMUTATION, None)
@@ -235,6 +236,15 @@ def checked_build(
         raise BatchRequirementError(
             f"the builder of {requirement!r} returned an edge permutation, and "
             f"the requirement does not permute the edges."
+        )
+    if permutation is not None and (
+        tuple(int(n) for n in permutation.shape) != (info.num_edges,)
+        or framework.dtype_kind(permutation) != "i"
+    ):
+        raise BatchRequirementError(
+            f"the builder of {requirement!r} returned an edge permutation of "
+            f"shape {list(permutation.shape)} and dtype {permutation.dtype}; a "
+            f"permutation is {info.num_edges} integers, one per edge."
         )
     declared = requirement.batch_fields()
     if set(fields) != set(declared):
@@ -258,6 +268,13 @@ def checked_build(
                 f"{list(shape)}; it is declared {list(spec.shape)}, which is "
                 f"{list(expected)} in this batch."
             )
+        kind = framework.dtype_kind(fields[name])
+        if kind not in _DTYPE_KINDS[spec.dtype]:
+            raise BatchRequirementError(
+                f"the builder of {requirement!r} wrote {name!r} as "
+                f"{fields[name].dtype}; it is declared {spec.dtype}, which a batch "
+                f"does not cast to."
+            )
     return fields, permutation
 
 
@@ -266,57 +283,154 @@ def build_requirements(
     info: GraphInfo,
     requirements: Iterable[BatchRequirement],
     *,
+    framework: BatchFramework | None = None,
     validate: bool = False,
 ) -> dict[str, Any]:
-    """``graph`` with every requirement's fields built: the numpy reference.
+    """``graph`` with every requirement's fields built, as a new dict.
 
     Runs each builder once, on the collated, padded batch, the kind that
-    permutes edges first. ``graph`` is not modified. A batch without
-    requirements comes back as a copy and no builder is imported.
+    permutes edges first. A kind that reads edges a framework keeps off the
+    host runs through that framework's builder when it registers one; every
+    other kind runs its host builder on a :class:`BatchHostView`. ``graph``
+    is not modified. A batch without requirements comes back as a copy and no
+    builder is imported.
 
     Args:
-        graph: A padded batch of numpy arrays.
+        graph: A padded batch.
         info: Its ``GraphInfo``, as ``pad_batch`` returned it.
-        requirements: The layout's requirements. Their own dimensions are
+        requirements: The requirements to build now. Their own dimensions are
             padded under the policy ``info`` records.
-        validate: Also run each kind's ``check_fields`` on the result, which
-            reads its values: for tests, conformance and a hand-built batch.
+        framework: Whose batch it is; ``None`` for numpy, the reference.
+        validate: Also check that each edge permutation reorders the real
+            edges among themselves, and run each kind's ``check_fields`` on
+            the result. Both read values: for tests, conformance and a
+            hand-built batch.
 
     Raises:
-        BatchRequirementError: as :func:`batch_host_view` and
-            :func:`checked_build` do, for a kind without a builder, or, with
-            ``validate``, as a kind's ``check_fields`` does.
-        PaddingOverflowError: as :func:`requirement_budgets` does.
+        BatchRequirementError: for a kind without a builder, a requirement
+            reading a key the batch does not carry yet, an unpadded batch, a
+            builder breaking its declaration, or, with ``validate``, a
+            permutation or values the checks refuse.
+        PaddingOverflowError: for an own dimension over its fixed budget under
+            ``on_overflow="error"``.
     """
+    framework = framework or NUMPY_BATCH
+    ordered = build_order(requirements)
     result = dict(graph)
-    for requirement in build_order(requirements):
-        builder = get_requirement_builder(requirement.kind)
-        view = batch_host_view(result, info, requirement.reads())
-        measured = measure_own_dimensions(builder, requirement, view)
-        budgets = requirement_budgets(requirement, measured, padding_of(info))
-        sizes = measured if budgets is None else budgets
-        fields, permutation = checked_build(
-            requirement, builder.build(requirement, view, budgets), info, sizes
-        )
+    for requirement in ordered:
+        fields, permutation = _build(requirement, result, info, framework)
         if permutation is not None:
-            result = permute_edges(result, np.asarray(permutation))
-        result.update(fields)
+            if validate:
+                _check_permutation(requirement, permutation, info)
+            index = framework.edge_index(permutation, result["edge_index"])
+            result = _permute_edges(result, index)
+        result.update(framework.place(fields, requirement.batch_fields(), result))
     if validate:
-        check_requirement_fields(result, info, requirements)
+        for requirement in ordered:
+            builder = get_requirement_builder(requirement.kind)
+            builder.check_fields(requirement, result, info)
     return result
 
 
-def check_requirement_fields(
+def _build(
+    requirement: BatchRequirement,
     graph: Mapping[str, Any],
     info: GraphInfo,
-    requirements: Iterable[BatchRequirement],
-) -> None:
-    """Run each requirement kind's ``check_fields`` on a built batch. Reads
-    values, so it is a batch-level check: tests, conformance and
-    ``validate=True``, never per training batch.
+    framework: BatchFramework,
+) -> tuple[dict[str, Any], Any]:
+    _check_missing(requirement.reads(), graph)
+    builder = get_requirement_builder(requirement.kind)
+    device_builder = None
+    if (
+        framework.name is not None
+        and requirement.reads() & EDGE_KEYS
+        and not framework.on_host(graph["edge_index"])
+    ):
+        device_builder = get_framework_builder(requirement.kind, framework.name)
+    view = None
+    measured: Mapping[str, int] = {}
+    if requirement.own_dims() or device_builder is None:
+        view = batch_host_view(graph, info, requirement.reads())
+        measured = _measure_own_dimensions(builder, requirement, view)
+    budgets = _requirement_budgets(requirement, measured, _padding_of(info))
+    if device_builder is not None:
+        built = device_builder(requirement, graph, info, budgets)
+    else:
+        assert view is not None
+        built = builder.build(requirement, view, budgets)
+    return _checked_build(
+        requirement,
+        built,
+        info,
+        measured if budgets is None else budgets,
+        framework,
+    )
 
-    Raises:
-        BatchRequirementError: as a kind's ``check_fields`` does.
+
+def _check_permutation(
+    requirement: BatchRequirement, permutation: Any, info: GraphInfo
+) -> None:
+    """Refuse a permutation that is not a bijection keeping the padding edges
+    after the real ones."""
+    values = host_array(permutation)
+    n_real = _padding_of(info).n_real_edges
+    if not (
+        np.array_equal(np.sort(values), np.arange(info.num_edges))
+        and np.array_equal(np.sort(values[:n_real]), np.arange(n_real))
+    ):
+        raise BatchRequirementError(
+            f"the builder of {requirement!r} returned an edge permutation that "
+            f"does not reorder the {n_real} real edges among themselves and "
+            f"keep the padding edges after them."
+        )
+
+
+#: The numpy dtype kinds a field of each declared dtype may be written in.
+_DTYPE_KINDS = {FLOAT: frozenset("f"), "int64": frozenset("iu"), "bool": frozenset("b")}
+
+
+@dataclass(frozen=True)
+class BatchFramework:
+    """How :func:`build_requirements` builds on one framework's batch.
+
+    Attributes:
+        name: The framework whose builders register in
+            ``mace.batch_requirements.<name>``; ``None`` for numpy, which
+            has only host builders.
+        on_host: Whether an ``edge_index`` of the batch is on the host, where
+            the host builder reads it.
+        dtype_kind: The numpy dtype kind of an array a builder returned:
+            ``"f"``, ``"i"``, ``"u"`` or ``"b"``.
+        place: ``(fields, specs, batch)`` to the fields as the batch holds
+            them, on its device and in its dtypes.
+        edge_index: ``(permutation, edge_index)`` to the permutation as an
+            index of the batch's edges, on their device.
     """
-    for requirement in requirements:
-        get_requirement_builder(requirement.kind).check_fields(requirement, graph, info)
+
+    name: str | None
+    on_host: Callable[[Any], bool]
+    dtype_kind: Callable[[Any], str]
+    place: Callable[
+        [Mapping[str, Any], Mapping[str, FieldSpec], Mapping[str, Any]],
+        dict[str, Any],
+    ]
+    edge_index: Callable[[Any, Any], Any]
+
+
+def _numpy_place(
+    fields: Mapping[str, Any],
+    specs: Mapping[str, FieldSpec],
+    batch: Mapping[str, Any],
+) -> dict[str, Any]:
+    del specs, batch
+    return {name: np.asarray(value) for name, value in fields.items()}
+
+
+#: The numpy reference: host arrays, as builders return them.
+NUMPY_BATCH = BatchFramework(
+    name=None,
+    on_host=lambda edge_index: True,
+    dtype_kind=lambda value: np.asarray(value).dtype.kind,
+    place=_numpy_place,
+    edge_index=lambda permutation, edge_index: np.asarray(permutation),
+)

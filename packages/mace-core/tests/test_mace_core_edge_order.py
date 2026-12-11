@@ -297,6 +297,63 @@ def test_building_never_runs_the_value_checks(monkeypatch):
     )
 
 
+@pytest.mark.parametrize(
+    ("permutation", "message"),
+    [
+        (lambda n, real: np.arange(n)[:-1], "permutation of shape"),
+        (lambda n, real: np.arange(n).astype(np.float64), "permutation of shape"),
+        (lambda n, real: np.zeros(n, dtype=np.int64), "among themselves"),
+        (lambda n, real: np.arange(n)[::-1].copy(), "among themselves"),
+    ],
+    ids=["short", "float", "repeated", "padding_first"],
+)
+def test_a_permutation_that_is_not_one_of_the_real_edges_is_refused(
+    monkeypatch, permutation, message
+):
+    """A permutation is ``n_edges`` integers; with ``validate`` it is also a
+    bijection that keeps the padding edges after the real ones."""
+    order = EdgeOrder(frozenset({"sort_by_sender"}))
+    layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
+    graph, info = _padded(
+        layout, FixedPadding(nodes_budget=40, edges_budget=400, graphs_budget=8)
+    )
+    assert info.padding is not None and info.padding.n_real_edges < info.num_edges
+
+    def build(requirement, view, budgets):
+        built = EDGE_ORDER.build(requirement, view, budgets)
+        n, real = view.info.num_edges, view.info.padding.n_real_edges
+        return {**built, "edge_permutation": permutation(n, real)}
+
+    monkeypatch.setitem(
+        requirement_registry._RESOLVED,
+        ("mace.batch_requirements", "edge_order"),
+        dataclasses.replace(EDGE_ORDER, build=build),
+    )
+    with pytest.raises(BatchRequirementError, match=message):
+        build_requirements(graph, info, layout.requirements, validate=True)
+
+
+def test_validation_runs_once_per_requirement_given_as_a_generator(monkeypatch):
+    """The requirements are read once, so a generator is built and checked."""
+    order = ORDERS[0]
+    layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
+    graph, info = _padded(layout, NoPadding())
+    checked = []
+    counting = dataclasses.replace(
+        EDGE_ORDER, check_fields=lambda *args: checked.append(args[0])
+    )
+    monkeypatch.setitem(
+        requirement_registry._RESOLVED,
+        ("mace.batch_requirements", "edge_order"),
+        counting,
+    )
+    built = build_requirements(
+        graph, info, (r for r in layout.requirements), validate=True
+    )
+    assert checked == [order]
+    assert order.batch_fields().keys() <= built.keys()
+
+
 def test_two_plans_of_the_same_adapters_are_one_requirement():
     assert EdgeOrder(frozenset({"sender_runs", "sort_by_sender"})) == EdgeOrder(
         frozenset({"sort_by_sender", "sender_runs"})

@@ -28,14 +28,13 @@ from mace_core.batch import (
     available_requirement_builders,
     batch_host_view,
     build_requirements,
-    checked_build,
     collect_requirements,
     get_framework_builder,
     get_requirement_builder,
-    requirement_budgets,
     requirement_from_record,
     requirement_record,
 )
+from mace_core.batch.build import NUMPY_BATCH, _checked_build, _requirement_budgets
 from mace_core.config import BaseConfig
 from mace_core.data import Configuration
 from mace_core.edges import EdgeOrder
@@ -817,9 +816,9 @@ def test_an_own_dimension_over_its_fixed_budget_raises_naming_it():
         on_overflow="error",
     )
     with pytest.raises(PaddingOverflowError, match="'pairs:count'"):
-        requirement_budgets(Pairs(), {"pairs:count": 5}, _padded_under(policy))
+        _requirement_budgets(Pairs(), {"pairs:count": 5}, _padded_under(policy))
     grow = policy.model_copy(update={"on_overflow": "grow"})
-    assert requirement_budgets(Pairs(), {"pairs:count": 5}, _padded_under(grow)) == {
+    assert _requirement_budgets(Pairs(), {"pairs:count": 5}, _padded_under(grow)) == {
         "pairs:count": 5
     }
 
@@ -831,14 +830,14 @@ def _padded_under(policy):
 def test_an_automatic_own_dimension_follows_the_edge_rule():
     policy = AutoPadding(edge_multiple=8, headroom=1.5)
     padding = _padded_under(policy)
-    assert requirement_budgets(Pairs(), {"pairs:count": 5}, padding) == {
+    assert _requirement_budgets(Pairs(), {"pairs:count": 5}, padding) == {
         "pairs:count": 8
     }
-    assert requirement_budgets(Pairs(), {"pairs:count": 0}, padding) == {
+    assert _requirement_budgets(Pairs(), {"pairs:count": 0}, padding) == {
         "pairs:count": 2
     }
     unpadded = _padded_under(NoPadding())
-    assert requirement_budgets(Pairs(), {"pairs:count": 5}, unpadded) is None
+    assert _requirement_budgets(Pairs(), {"pairs:count": 5}, unpadded) is None
 
 
 def test_with_own_dimensions_real_nodes_at_the_node_budget_are_over_budget():
@@ -887,14 +886,19 @@ def test_a_builder_writing_the_wrong_shape_or_a_stray_permutation_is_refused():
         "pairs_index": np.zeros((2, 6), dtype=np.int64),
         "pairs_structure": np.zeros(6, dtype=np.int64),
     }
-    checked_build(Pairs(), good, info, {"pairs:count": 6})
+    _checked_build(Pairs(), good, info, {"pairs:count": 6}, NUMPY_BATCH)
     with pytest.raises(BatchRequirementError, match=r"which is \[2, 5\]"):
-        checked_build(Pairs(), good, info, {"pairs:count": 5})
+        _checked_build(Pairs(), good, info, {"pairs:count": 5}, NUMPY_BATCH)
     flat = {**good, "pairs_index": np.zeros(12, dtype=np.int64)}
     with pytest.raises(BatchRequirementError, match="'pairs_index' with shape"):
-        checked_build(Pairs(), flat, info, {"pairs:count": 6})
+        _checked_build(Pairs(), flat, info, {"pairs:count": 6}, NUMPY_BATCH)
     with pytest.raises(BatchRequirementError, match="does not permute"):
-        checked_build(Pairs(), {**good, "edge_permutation": np.arange(2)}, info, {})
+        _checked_build(
+            Pairs(), {**good, "edge_permutation": np.arange(2)}, info, {}, NUMPY_BATCH
+        )
+    fractional = {**good, "pairs_structure": np.full(6, 0.7)}
+    with pytest.raises(BatchRequirementError, match="declared int64"):
+        _checked_build(Pairs(), fractional, info, {"pairs:count": 6}, NUMPY_BATCH)
 
 
 #: What ``_measure_as_reported`` returns, set per test.

@@ -19,6 +19,7 @@ import torch
 from mace_core.batch import BatchRequirement, BatchRequirementError, RequirementBuilder
 from mace_core.data import Configuration
 from mace_core.edges import EdgeOrder
+from mace_core.entry_points import plugin_group
 from mace_core.graph import (
     AutoPadding,
     FixedPadding,
@@ -31,6 +32,7 @@ from mace_core.graph import (
 from mace_core.graph.schema import FieldSpec
 from mace_core.kernels import BackendCapabilities
 from mace_core.neighbors import (
+    NEIGHBOR_BACKEND_GROUP,
     AllPairsBackend,
     DuplicateNeighborBackendError,
     NeighborBackendNotAvailableError,
@@ -40,7 +42,6 @@ from mace_core.neighbors import (
     available_neighbor_backends,
     find_neighbor_backend,
     get_neighbor_backend,
-    neighbor_backend_group,
 )
 from mace_core.neighbors.conformance import check_neighbor_backend
 from mace_torch.graph import (
@@ -167,7 +168,7 @@ def _registered(monkeypatch, install_distribution):
     install_distribution("test_providers", ENTRY_POINTS)
 
 
-TORCH_GROUP = neighbor_backend_group("torch")
+TORCH_GROUP = plugin_group(NEIGHBOR_BACKEND_GROUP, "torch")
 READS_RUNS = BackendCapabilities(edge_features=frozenset({"receiver_runs"}))
 
 

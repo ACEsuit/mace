@@ -34,9 +34,12 @@ fields that are a pure function of it; the one kind that reorders anything
 sizes and padding from the batch's :class:`~mace_core.graph.GraphInfo`, skips
 padding structures, and writes the rows it must write for them as self-pairs
 on one padding atom (:func:`~mace_core.graph.padding_atom`). A requirement's own
-dimensions are padded beside nodes, edges and structures:
-:func:`requirement_budgets` sizes them under each policy and never below their
-floor.
+dimensions are padded beside nodes, edges and structures, under the policy
+the batch records and never below their floor.
+
+**One loop.** :func:`build_requirements` builds every requirement, numpy as
+the reference and any framework through its :class:`BatchFramework` hooks, so
+each kind is built, sized and checked the same way wherever it runs.
 
 The requirement type and its builder registry live below the layout, in
 :mod:`mace_core.graph.requirement` and
@@ -46,16 +49,11 @@ batch and re-exports both. Nothing here imports a framework.
 """
 
 from mace_core.batch.build import (
+    NUMPY_BATCH,
+    BatchFramework,
     BatchHostView,
     batch_host_view,
     build_requirements,
-    check_reads,
-    check_requirement_fields,
-    checked_build,
-    measure_own_dimensions,
-    padding_of,
-    permute_edges,
-    requirement_budgets,
 )
 from mace_core.graph.requirement import (
     EDGE_PERMUTATION,
@@ -82,7 +80,9 @@ from mace_core.graph.requirement_registry import (
 __all__ = [
     "EDGE_PERMUTATION",
     "HOST_VIEW_KEYS",
+    "NUMPY_BATCH",
     "REQUIREMENT_GROUP",
+    "BatchFramework",
     "BatchHostView",
     "BatchRequirement",
     "BatchRequirementError",
@@ -95,16 +95,9 @@ __all__ = [
     "batch_host_view",
     "build_order",
     "build_requirements",
-    "check_reads",
-    "check_requirement_fields",
-    "checked_build",
     "collect_requirements",
     "get_framework_builder",
     "get_requirement_builder",
-    "measure_own_dimensions",
-    "padding_of",
-    "permute_edges",
-    "requirement_budgets",
     "requirement_from_record",
     "requirement_record",
 ]

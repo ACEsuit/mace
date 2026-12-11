@@ -75,17 +75,11 @@ __all__ = [
     "available_neighbor_backends",
     "find_neighbor_backend",
     "get_neighbor_backend",
-    "neighbor_backend_group",
     "resolve_neighbor_backend",
 ]
 
 #: The entry point group framework-free neighbour-list providers register in.
 NEIGHBOR_BACKEND_GROUP = "mace.neighbor_backends"
-
-
-def neighbor_backend_group(framework: str | None = None) -> str:
-    """``mace.neighbor_backends``, or the group of ``framework``'s providers."""
-    return plugin_group(NEIGHBOR_BACKEND_GROUP, framework)
 
 
 #: The backend used when the config names none and no framework passes its
@@ -245,7 +239,7 @@ def _registered(framework: str | None = None) -> dict[str, Any]:
     """
     groups = [NEIGHBOR_BACKEND_GROUP]
     if framework is not None:
-        groups.append(neighbor_backend_group(framework))
+        groups.append(plugin_group(NEIGHBOR_BACKEND_GROUP, framework))
     return registered(
         groups, error=DuplicateNeighborBackendError, what="neighbour-list backend name"
     )
@@ -327,7 +321,7 @@ def find_neighbor_backend(
         raise NeighborBackendNotAvailableError(
             f"no neighbour-list backend is registered as {name!r}. The "
             f"registered names are {sorted(registered)}, from the entry point "
-            f"groups {groups or [neighbor_backend_group(framework)]}."
+            f"groups {groups or [plugin_group(NEIGHBOR_BACKEND_GROUP, framework)]}."
         )
     discovered = _load(name, registered[name])
     if not discovered.loaded:

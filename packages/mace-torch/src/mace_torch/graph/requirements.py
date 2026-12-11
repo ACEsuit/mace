@@ -1,10 +1,10 @@
 """Building a layout's batch requirements on a torch batch.
 
 :func:`apply_batch_requirements` is :func:`mace_core.batch.build_requirements`
-for tensors. It runs each builder once per batch, after collation and padding
-and never inside a forward, and puts the fields on the batch's device. Edge
-order is built first, since it is the one kind that permutes the edge axis of
-the core keys.
+for tensors, with the hooks of :data:`TORCH_BATCH`. It runs each builder once
+per batch, after collation and padding and never inside a forward, and puts
+the fields on the batch's device. Edge order is built first, since it is the
+one kind that permutes the edge axis of the core keys.
 
 A kind runs where its inputs are. One that reads the edges and has no own
 dimension runs through its torch builder when the edges are on a device, as a
@@ -20,28 +20,17 @@ edge kinds after the device edges are joined.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from typing import Any
 
+import numpy as np
 import torch
-from mace_core.batch import (
-    BatchRequirement,
-    batch_host_view,
-    build_order,
-    check_reads,
-    check_requirement_fields,
-    checked_build,
-    get_framework_builder,
-    get_requirement_builder,
-    measure_own_dimensions,
-    padding_of,
-    permute_edges,
-    requirement_budgets,
-)
+from mace_core.batch import BatchFramework, BatchRequirement, build_requirements
 from mace_core.graph import GraphInfo
-from mace_core.graph.schema import EDGE_KEYS
+from mace_core.graph.schema import FieldSpec
 
 from mace_torch.graph.collate import as_tensor
 
-__all__ = ["apply_batch_requirements"]
+__all__ = ["TORCH_BATCH", "apply_batch_requirements"]
 
 
 def apply_batch_requirements(
@@ -59,8 +48,8 @@ def apply_batch_requirements(
         requirements: The requirements to build now: all of the layout's, or
             the subset whose reads the batch already carries. Their own
             dimensions are padded under the policy ``info`` records.
-        validate: Also run each kind's ``check_fields`` on the result, which
-            copies its values to the host: for tests and conformance.
+        validate: As :func:`~mace_core.batch.build_requirements`; copies
+            values to the host, for tests and conformance.
 
     Returns:
         The batch with the fields on its device: floating fields in the dtype
@@ -68,52 +57,45 @@ def apply_batch_requirements(
         requirements comes back as a copy, and no builder is imported.
 
     Raises:
-        BatchRequirementError: for a requirement reading a key the batch does
-            not carry yet, a builder breaking its declaration, or, with
-            ``validate``, values a kind's ``check_fields`` refuses.
-        PaddingOverflowError: for an own dimension over its fixed budget under
-            ``on_overflow="error"``.
+        BatchRequirementError: as :func:`~mace_core.batch.build_requirements`.
+        PaddingOverflowError: as :func:`~mace_core.batch.build_requirements`.
     """
-    result = dict(graph)
-    for requirement in build_order(requirements):
-        fields, permutation = _build(requirement, result, info)
-        if permutation is not None:
-            device = result["edge_index"].device
-            result = permute_edges(result, torch.as_tensor(permutation, device=device))
-        result.update(fields)
-    if validate:
-        check_requirement_fields(result, info, requirements)
-    return result
-
-
-def _build(
-    requirement: BatchRequirement,
-    graph: dict[str, torch.Tensor],
-    info: GraphInfo,
-) -> tuple[dict[str, torch.Tensor], object]:
-    check_reads(requirement, graph)
-    builder = get_requirement_builder(requirement.kind)
-    device_builder = None
-    if requirement.reads() & EDGE_KEYS and graph["edge_index"].device.type != "cpu":
-        device_builder = get_framework_builder(requirement.kind, "torch")
-    view = None
-    measured: Mapping[str, int] = {}
-    if requirement.own_dims() or device_builder is None:
-        view = batch_host_view(graph, info, requirement.reads())
-        measured = measure_own_dimensions(builder, requirement, view)
-    budgets = requirement_budgets(requirement, measured, padding_of(info))
-    if device_builder is not None:
-        built = device_builder(requirement, graph, info, budgets)
-    else:
-        assert view is not None
-        built = builder.build(requirement, view, budgets)
-    fields, permutation = checked_build(
-        requirement, built, info, measured if budgets is None else budgets
+    return build_requirements(
+        graph, info, requirements, framework=TORCH_BATCH, validate=validate
     )
-    device, float_dtype = graph["positions"].device, graph["positions"].dtype
-    specs = requirement.batch_fields()
-    tensors = {
+
+
+def _place(
+    fields: Mapping[str, Any],
+    specs: Mapping[str, FieldSpec],
+    batch: Mapping[str, torch.Tensor],
+) -> dict[str, torch.Tensor]:
+    device, float_dtype = batch["positions"].device, batch["positions"].dtype
+    return {
         name: as_tensor(value, specs[name], float_dtype, device)
         for name, value in fields.items()
     }
-    return tensors, permutation
+
+
+def _dtype_kind(value: Any) -> str:
+    if not isinstance(value, torch.Tensor):
+        return np.asarray(value).dtype.kind
+    if value.dtype == torch.bool:
+        return "b"
+    if value.dtype.is_floating_point:
+        return "f"
+    return "u" if value.dtype == torch.uint8 else "i"
+
+
+#: The hooks that build requirements on a torch batch: fields go to the
+#: batch's device in its floating dtype, and a kind reading edges off the host
+#: runs through its torch builder.
+TORCH_BATCH = BatchFramework(
+    name="torch",
+    on_host=lambda edge_index: edge_index.device.type == "cpu",
+    dtype_kind=_dtype_kind,
+    place=_place,
+    edge_index=lambda permutation, edge_index: torch.as_tensor(
+        permutation, device=edge_index.device
+    ),
+)
