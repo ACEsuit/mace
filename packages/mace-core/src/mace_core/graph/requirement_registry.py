@@ -61,7 +61,8 @@ class RequirementBuilder:
             the batch is not padded and each takes its real size.
         measure: ``(requirement, view) -> {own dimension: real size}``, with
             nothing built.
-        validate: ``(requirement, structure)``; raises
+        validate: Per structure, in ``graph_sample`` (a loader worker, a
+            calculator call): ``(requirement, structure)``; raises
             :class:`BatchRequirementError` for a structure the requirement
             cannot serve, naming the reason and the fix.
         check_fields: ``(requirement, graph, info)``; raises for fields whose

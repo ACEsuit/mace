@@ -52,11 +52,12 @@ from mace_core.graph.padding import (
 )
 from mace_core.neighbors import NeighborListBackend, search_all
 
+from mace_torch.graph.collate import HOST_DEVICE
+
 __all__ = ["check_edge_tensors", "device_matches", "join_device_edges"]
 
 #: Where the join builds what it copies to the device: the host, whatever
 #: device a process sets as its default.
-_HOST = torch.device("cpu")
 
 
 def join_device_edges(
@@ -226,7 +227,7 @@ def _structure_cells(
     measures shifts in the float64 cell."""
     cells = np.tile(padding_cell(layout.cutoff), (info.num_graphs, 1, 1))
     cells[: len(search.cells)] = search.cells
-    host = torch.as_tensor(cells, dtype=torch.float64, device=_HOST)
+    host = torch.as_tensor(cells, dtype=torch.float64, device=HOST_DEVICE)
     return _to_device(host, device)
 
 
@@ -256,7 +257,7 @@ def _with_edges(
     device = edge_index.device
     node = _padding_node(info, n_padding_edges)
     padding_shift = _to_device(
-        torch.tensor(PADDING_UNIT_SHIFT, dtype=torch.int64, device=_HOST), device
+        torch.tensor(PADDING_UNIT_SHIFT, dtype=torch.int64, device=HOST_DEVICE), device
     )
     edge_index = torch.cat(
         (edge_index, edge_index.new_full((2, n_padding_edges), node)), dim=1

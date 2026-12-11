@@ -146,7 +146,7 @@ def _permute_edges(graph: Mapping[str, Any], permutation: Any) -> dict[str, Any]
     return result
 
 
-def _measure_own_dimensions(
+def _measure_own_dims(
     builder: RequirementBuilder, requirement: BatchRequirement, view: BatchHostView
 ) -> dict[str, int]:
     """The real size of each own dimension of ``requirement``, as its
@@ -208,7 +208,7 @@ def _requirement_budgets(
             f"rows along {dimension!r}",
             size,
             policy.extra_budgets[dimension],
-            policy.on_overflow,
+            policy,
         )
         budgets[dimension] = max(budget, floor)
     return budgets
@@ -361,7 +361,7 @@ def _build(
     measured: Mapping[str, int] = {}
     if requirement.own_dims() or device_builder is None:
         view = _host_view(graph, info, requirement.reads())
-        measured = _measure_own_dimensions(builder, requirement, view)
+        measured = _measure_own_dims(builder, requirement, view)
     budgets = _requirement_budgets(requirement, measured, _padding_of(info))
     if device_builder is not None:
         built = device_builder(requirement, graph, info, budgets)

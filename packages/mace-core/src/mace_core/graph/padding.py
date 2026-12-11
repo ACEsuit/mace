@@ -42,7 +42,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, overload
+from typing import Any, overload
 
 import numpy as np
 
@@ -120,8 +120,9 @@ def reserves_padding_atom(
 def check_padding_policy(
     policy: NoPadding | FixedPadding | AutoPadding, layout: GraphLayout
 ) -> None:
-    """Check that a fixed policy budgets exactly the own dimensions of the
-    layout's requirements. ``mace_torch.graph.pad_batch`` calls it before it
+    """Before pad_batch pads the first batch: check that a fixed policy
+    budgets exactly the own dimensions of the layout's requirements.
+    ``mace_torch.graph.pad_batch`` calls it before it
     pads, so a misspelt or missing budget is refused on the first batch,
     before any requirement is built; a caller padding by other means calls
     it itself.
@@ -233,7 +234,7 @@ def padding_budget(
             ("edges", grown.edges, asked.edges),
             ("structures", grown.graphs, asked.graphs),
         ],
-        policy.on_overflow,
+        policy,
         counted=(
             f"A batch of {n_nodes} nodes, {n_edges} edges and {n_graphs} "
             f"structures counts one padding structure and one padding atom "
@@ -243,9 +244,7 @@ def padding_budget(
     return grown
 
 
-def fixed_padded_size(
-    what: str, size: int, budget: int, on_overflow: Literal["grow", "error"]
-) -> int:
+def fixed_padded_size(what: str, size: int, budget: int, policy: FixedPadding) -> int:
     """The padded size of one dimension under a fixed budget: the budget, or
     under ``grow`` the size of a batch it does not fit, at the cost of one
     recompile.
@@ -254,20 +253,19 @@ def fixed_padded_size(
         what: The dimension, as the messages name it ("edges").
         size: The batch's real size.
         budget: The fixed budget.
-        on_overflow: The policy's ``on_overflow``.
+        policy: The fixed policy the budget belongs to, whose
+            ``on_overflow`` decides.
 
     Raises:
         PaddingOverflowError: naming ``what``, for a batch over the budget
             under ``error``.
     """
-    _check_budget([(what, size, budget)], on_overflow)
+    _check_budget([(what, size, budget)], policy)
     return max(size, budget)
 
 
 def _check_budget(
-    sizes: list[tuple[str, int, int]],
-    on_overflow: Literal["grow", "error"],
-    counted: str = "",
+    sizes: list[tuple[str, int, int]], policy: FixedPadding, counted: str = ""
 ) -> None:
     """Refuse, or warn of the recompile, for each ``(what, needed, budget)``
     over its fixed budget: the one overflow rule every padded dimension
@@ -279,10 +277,18 @@ def _check_budget(
     )
     if not over:
         return
-    if on_overflow == "error":
+    if policy.on_overflow == "error":
         raise PaddingOverflowError(
-            f"the batch is over its fixed budget in {over}. {counted} Raise "
-            f"the budget, or set on_overflow to 'grow'.".replace("  ", " ")
+            " ".join(
+                filter(
+                    None,
+                    [
+                        f"the batch is over its fixed budget in {over}.",
+                        counted,
+                        "Raise the budget, or set on_overflow to 'grow'.",
+                    ],
+                )
+            )
         )
     logger.warning(
         "the batch is over its fixed budget in %s; batching it at the sizes it "
@@ -305,7 +311,7 @@ def padded_edge_count(padding: PaddingInfo, n_edges: int) -> int:
         return n_edges
     if isinstance(policy, AutoPadding):
         return auto_padded_size(n_edges, policy)
-    return fixed_padded_size("edges", n_edges, policy.edges_budget, policy.on_overflow)
+    return fixed_padded_size("edges", n_edges, policy.edges_budget, policy)
 
 
 def padding_sample(

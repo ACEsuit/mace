@@ -36,8 +36,10 @@ metadata of all of them and imports only the one it names.
 
 **One default per framework; anything else is asked for by name.** A config
 section that names no backend gets the default of the framework building the
-graphs, which it passes to :func:`resolve_neighbor_backend`; ``all_pairs``
-when no framework is involved. A named backend is used as named. Either is
+graphs: mace-torch resolves a section with
+:func:`mace_torch.neighbors.resolve_neighbor_provider`, and mace-jax passes
+its default to :func:`resolve_neighbor_backend`; ``all_pairs`` when no
+framework is involved. A named backend is used as named. Either is
 built or refused, never replaced by another. Only ``all_pairs`` is
 guaranteed by ``mace-core``. ``matscipy`` is its extra of the same name;
 ``vesin`` is registered by mace-torch, because importing vesin also imports
@@ -47,7 +49,8 @@ backend returns the same edge set, so it is not part of a model's state.
 
 **Resolve once.** A graph builder resolves its backend when it is set up and
 hands the object to every
-:func:`~mace_core.neighbors.neighborhood.get_neighborhood` call.
+:func:`~mace_core.neighbors.neighborhood.get_neighborhoods` or
+``build_batch`` call.
 """
 
 from __future__ import annotations
@@ -168,8 +171,9 @@ class NeighborListConfig(ConfigSection):
     Attributes:
         kind: A name registered in the ``mace.neighbor_backends`` entry point
             group or in a framework's group, or ``None`` for the default of the
-            framework building the graphs (see
-            :func:`resolve_neighbor_backend`). ``all_pairs`` ships with
+            framework building the graphs. A name of a framework's group is
+            resolved by that framework's resolver, never by
+            :func:`resolve_neighbor_backend`. ``all_pairs`` ships with
             ``mace-core``, ``matscipy`` with its extra of the same name, and
             ``vesin`` with mace-torch, where it takes ``n_threads``.
         settings: The backend's settings, validated against the section the

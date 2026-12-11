@@ -68,20 +68,21 @@ def registered(
     groups_of: dict[str, str] = {}
     for group in groups:
         for entry in entry_points(group=group):
-            seen = by_name.setdefault(entry.name, entry)
-            first = groups_of.setdefault(entry.name, group)
-            if first != group:
+            first_entry = by_name.setdefault(entry.name, entry)
+            first_group = groups_of.setdefault(entry.name, group)
+            if first_group != group:
                 raise error(
-                    f"the {what} {entry.name!r} is registered in both {first!r} "
-                    f"({describe(seen)}) and {group!r} ({describe(entry)}); a "
-                    f"name lives in one group. Remove it from one of them."
+                    f"the {what} {entry.name!r} is registered in both "
+                    f"{first_group!r} ({describe(first_entry)}) and {group!r} "
+                    f"({describe(entry)}); a name lives in one group. Remove it "
+                    f"from one of them."
                 )
-            if getattr(seen, "value", None) != getattr(entry, "value", None):
+            if getattr(first_entry, "value", None) != getattr(entry, "value", None):
                 raise error(
                     f"two entry points register the {what} {entry.name!r} in "
-                    f"{group!r}: {describe(seen)} and {describe(entry)}. Neither "
-                    f"is chosen, because the choice would follow install order. "
-                    f"Uninstall one of the two distributions, or register one "
-                    f"under another name."
+                    f"{group!r}: {describe(first_entry)} and {describe(entry)}. "
+                    f"Neither is chosen, because the choice would follow install "
+                    f"order. Uninstall one of the two distributions, or register "
+                    f"one under another name."
                 )
     return by_name

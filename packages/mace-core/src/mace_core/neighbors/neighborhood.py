@@ -212,22 +212,26 @@ def get_neighborhoods(
             :func:`get_neighborhood` refuses, as :func:`search_all` does.
         ValueError: as :func:`search_all` does.
     """
-    inputs = []
+    search_inputs = []
     for index, (positions, pbc, cell) in enumerate(structures):
         try:
-            inputs.append(_search_input(positions, cutoff, pbc, cell))
+            search_inputs.append(_search_input(positions, cutoff, pbc, cell))
         except ValueError as error:
             raise StructureSearchError(str(error), index) from error
 
     def check(edge_index: Any, unit_shifts: Any, index: int) -> NeighborList:
-        positions, geometry = inputs[index]
+        positions, geometry = search_inputs[index]
         cell = structures[index][2]
         return _searched_list(
             edge_index, unit_shifts, positions, geometry, cell, cutoff
         )
 
     return search_all(
-        backend, [p for p, _ in inputs], cutoff, [g for _, g in inputs], check
+        backend,
+        [p for p, _ in search_inputs],
+        cutoff,
+        [g for _, g in search_inputs],
+        check,
     )
 
 

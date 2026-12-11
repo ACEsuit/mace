@@ -50,7 +50,7 @@ def _float_dtype(layout: GraphLayout) -> torch.dtype:
 #: Where a batch is assembled and checked, named on every tensor created
 #: here so that a process default device set with ``torch.set_default_device``
 #: cannot move part of it.
-_HOST = torch.device("cpu")
+HOST_DEVICE = torch.device("cpu")
 
 
 #: The torch dtype of each fixed dtype name a field can declare.
@@ -61,7 +61,7 @@ def as_tensor(
     value: Any,
     spec: FieldSpec,
     float_dtype: torch.dtype,
-    device: torch.device = _HOST,
+    device: torch.device = HOST_DEVICE,
 ) -> torch.Tensor:
     """A tensor on ``device`` in the dtype ``spec`` declares, as the numpy
     reference casts it. A value that is not a tensor goes through numpy first,
@@ -131,11 +131,11 @@ def collate(
             batch[key] = torch.cat(shifted, dim=1)
         else:
             batch[key] = _join(tensors, fields[key])
-    counts = torch.tensor(node_counts, dtype=torch.int64, device=_HOST)
-    graph_ids = torch.arange(len(samples), device=_HOST)
+    counts = torch.tensor(node_counts, dtype=torch.int64, device=HOST_DEVICE)
+    graph_ids = torch.arange(len(samples), device=HOST_DEVICE)
     batch["batch"] = torch.repeat_interleave(graph_ids, counts)
     batch["ptr"] = torch.tensor(
-        [0, *np.cumsum(node_counts).tolist()], dtype=torch.int64, device=_HOST
+        [0, *np.cumsum(node_counts).tolist()], dtype=torch.int64, device=HOST_DEVICE
     )
     with_edges = "edge_index" in batch
     info = GraphInfo(

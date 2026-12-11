@@ -171,14 +171,15 @@ def _check_joined_batch_in(
     assert torch.equal(
         joined["cell"].cpu(), pad_batch(host, host_info, policy, layout)[0]["cell"]
     ), f"{name!r}: the joined batch does not carry the parsed cells"
-    real = joined_info.padding
-    assert real is not None and real.n_real_edges == host_info.num_edges, (
-        f"{name!r}: joined {real} real edges, the host search finds "
-        f"{host_info.num_edges}"
+    padding_info = joined_info.padding
+    assert padding_info is not None
+    assert padding_info.n_real_edges == host_info.num_edges, (
+        f"{name!r}: joined {padding_info.n_real_edges} real edges, the host "
+        f"search finds {host_info.num_edges}"
     )
     assert canonical_edges(
-        joined["edge_index"][:, : real.n_real_edges].cpu().numpy(),
-        joined["unit_shifts"][: real.n_real_edges].cpu().numpy(),
+        joined["edge_index"][:, : padding_info.n_real_edges].cpu().numpy(),
+        joined["unit_shifts"][: padding_info.n_real_edges].cpu().numpy(),
     ) == canonical_edges(host["edge_index"].numpy(), host["unit_shifts"].numpy()), (
         f"{name!r}: the joined batch does not carry the host batch's edges"
     )
