@@ -23,12 +23,13 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from importlib.metadata import EntryPoint, entry_points
+from importlib.metadata import EntryPoint
 from typing import Any
 
 from mace_core.data.backend import DataBackend
 from mace_core.data.configuration import DEFAULT_HEAD
 from mace_core.data.keys import KeySpecification
+from mace_core.entry_points import registered
 
 __all__ = [
     "DATA_BACKEND_GROUP",
@@ -71,25 +72,11 @@ class DiscoveredDataBackend:
     backend_class: Any = field(default=None, repr=False, compare=False)
 
 
-def _describe(entry: EntryPoint) -> str:
-    distribution = entry.dist.name if entry.dist is not None else "unknown"
-    return f"{entry.value} (from {distribution})"
-
-
 def _registered() -> dict[str, EntryPoint]:
     """Every entry point in the group by name, read from metadata only."""
-    by_name: dict[str, EntryPoint] = {}
-    for entry in entry_points(group=DATA_BACKEND_GROUP):
-        seen = by_name.setdefault(entry.name, entry)
-        if seen.value != entry.value:
-            raise DuplicateDataBackendError(
-                f"two entry points in {DATA_BACKEND_GROUP!r} register the backend "
-                f"name {entry.name!r}: {_describe(seen)} and {_describe(entry)}. "
-                f"Neither is "
-                f"chosen, since the choice would follow install order. Uninstall "
-                f"one of the two distributions."
-            )
-    return by_name
+    return registered(
+        [DATA_BACKEND_GROUP], error=DuplicateDataBackendError, what="backend name"
+    )
 
 
 def _load(name: str, entry: EntryPoint) -> DiscoveredDataBackend:
@@ -134,14 +121,14 @@ def available_data_backends() -> list[DiscoveredDataBackend]:
 
 
 def _named(name: str) -> type[DataBackend]:
-    registered = _registered()
-    if name not in registered:
+    entries_by_name = _registered()
+    if name not in entries_by_name:
         raise DataBackendNotAvailableError(
             f"no dataset backend is registered as {name!r}. The registered names "
-            f"are {sorted(registered)}, from the entry point group "
+            f"are {sorted(entries_by_name)}, from the entry point group "
             f"{DATA_BACKEND_GROUP!r}."
         )
-    discovered = _load(name, registered[name])
+    discovered = _load(name, entries_by_name[name])
     if not discovered.loaded:
         raise DataBackendNotAvailableError(
             f"the dataset backend {name!r} is registered but is not usable: "
