@@ -68,6 +68,28 @@ class NeighborList:
     shifts: np.ndarray
     cutoff: float
 
+    @classmethod
+    def _of_checked_edges(
+        cls,
+        edge_index: np.ndarray,
+        unit_shifts: np.ndarray,
+        *,
+        pbc: tuple[bool, bool, bool],
+        cell: Any,
+        cutoff: float,
+    ) -> NeighborList:
+        """The list of int64 arrays :func:`checked_edges` returned, which no
+        caller holds, made read-only as they are."""
+        shifts = np.dot(unit_shifts, graph_cell(pbc, cell))
+        for array in (edge_index, unit_shifts, shifts):
+            array.setflags(write=False)
+        return cls(
+            edge_index=edge_index,
+            unit_shifts=unit_shifts,
+            shifts=shifts,
+            cutoff=float(cutoff),
+        )
+
 
 def get_neighborhood(
     positions: Any,
@@ -95,7 +117,7 @@ def get_neighborhood(
     """
     positions, geometry = _search_input(positions, cutoff, pbc, cell)
     edge_index, unit_shifts = backend.search(positions, float(cutoff), geometry)
-    return _neighbor_list(edge_index, unit_shifts, positions, geometry, cell, cutoff)
+    return _searched_list(edge_index, unit_shifts, positions, geometry, cell, cutoff)
 
 
 class StructureSearchError(ValueError):
@@ -199,7 +221,7 @@ def get_neighborhoods(
     def check(edge_index: Any, unit_shifts: Any, index: int) -> NeighborList:
         positions, geometry = inputs[index]
         cell = structures[index][2]
-        return _neighbor_list(
+        return _searched_list(
             edge_index, unit_shifts, positions, geometry, cell, cutoff
         )
 
@@ -216,7 +238,7 @@ def _search_input(
     return positions, search_geometry(positions, cutoff, pbc, cell)
 
 
-def _neighbor_list(
+def _searched_list(
     edge_index: Any,
     unit_shifts: Any,
     positions: np.ndarray,
@@ -224,20 +246,18 @@ def _neighbor_list(
     cell: Any,
     cutoff: float,
 ) -> NeighborList:
+    """The list a search returned, checked, without its true self-edges."""
     edge_index, unit_shifts = checked_edges(
         edge_index, unit_shifts, len(positions), geometry.pbc
     )
     true_self_edge = (edge_index[0] == edge_index[1]) & np.all(unit_shifts == 0, axis=1)
-    edge_index = edge_index[:, ~true_self_edge]
-    unit_shifts = unit_shifts[~true_self_edge]
-    shifts = np.dot(unit_shifts, graph_cell(geometry.pbc, cell))
-    for array in (edge_index, unit_shifts, shifts):
-        array.setflags(write=False)
-    return NeighborList(
-        edge_index=edge_index,
-        unit_shifts=unit_shifts,
-        shifts=shifts,
-        cutoff=float(cutoff),
+    # Boolean indexing copies, so the arrays are this function's own.
+    return NeighborList._of_checked_edges(
+        edge_index[:, ~true_self_edge],
+        unit_shifts[~true_self_edge],
+        pbc=geometry.pbc,
+        cell=cell,
+        cutoff=cutoff,
     )
 
 
