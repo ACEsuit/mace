@@ -110,6 +110,12 @@ def batch_host_view(
     """
     reads = frozenset(reads)
     _check_missing(reads, graph)
+    return _host_view(graph, info, reads)
+
+
+def _host_view(
+    graph: Mapping[str, Any], info: GraphInfo, reads: frozenset[str]
+) -> BatchHostView:
     return BatchHostView({key: host_array(graph[key]) for key in reads}, info)
 
 
@@ -350,7 +356,7 @@ def _build(
     view = None
     measured: Mapping[str, int] = {}
     if requirement.own_dims() or device_builder is None:
-        view = batch_host_view(graph, info, requirement.reads())
+        view = _host_view(graph, info, requirement.reads())
         measured = _measure_own_dimensions(builder, requirement, view)
     budgets = _requirement_budgets(requirement, measured, _padding_of(info))
     if device_builder is not None:

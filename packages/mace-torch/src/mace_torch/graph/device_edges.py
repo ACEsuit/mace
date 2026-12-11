@@ -43,7 +43,6 @@ from mace_core.graph import (
     GraphInfo,
     GraphLayout,
     SearchInputs,
-    check_layout,
     padded_edge_count,
 )
 from mace_core.graph.padding import PADDING_UNIT_SHIFT, padding_atom, padding_length
@@ -79,8 +78,9 @@ def join_device_edges(
         name: Its registered name, for the messages.
 
     Returns:
-        The batch with its edges, checked against the layout, and its
-        ``GraphInfo`` with the edge count and the real edges set.
+        The batch with its edges and its ``GraphInfo`` with the edge count
+        and the real edges set. The rest of the batch was checked when it was
+        padded, and the edges are checked as the module says.
 
     Raises:
         ValueError: for a batch that has edges, is not padded or was not
@@ -132,7 +132,6 @@ def join_device_edges(
         num_edges=budget,
         padding=dataclasses.replace(padding, n_real_edges=n_real),
     )
-    check_layout(joined, layout, joined_info)
     return joined, joined_info
 
 

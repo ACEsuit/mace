@@ -48,7 +48,6 @@ CHECKING_MODULES = frozenset(
         "packages/mace-core/src/mace_core/graph/collate.py",
         "packages/mace-core/src/mace_core/graph/validation.py",
         "packages/mace-torch/src/mace_torch/graph/collate.py",
-        "packages/mace-torch/src/mace_torch/graph/device_edges.py",
         "packages/mace-torch/src/mace_torch/graph/padding.py",
         "packages/mace-torch/src/mace_torch/neighbors/conformance.py",
     }

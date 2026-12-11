@@ -84,9 +84,7 @@ def check_fields(
                 f"{EdgeOrder.order_field(side)!r} is not the stable permutation that "
                 f"groups the edges by {side}."
             )
-        if counts.shape != (info.num_nodes,) or not np.array_equal(
-            counts, np.bincount(nodes, minlength=info.num_nodes)
-        ):
+        if not np.array_equal(counts, np.bincount(nodes, minlength=info.num_nodes)):
             raise BatchRequirementError(
                 f"{EdgeOrder.counts_field(side)!r} is not the number of edges of each "
                 f"{side}; it sums to {int(counts.sum())} over {len(counts)} "
