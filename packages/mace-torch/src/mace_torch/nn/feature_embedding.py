@@ -28,14 +28,14 @@ import torch
 from mace_core.config import (
     CategoricalFeatureConfig,
     ContinuousFeatureConfig,
-    GraphFeatureConfig,
+    EmbeddingFeatureConfig,
 )
 from mace_core.graph.schema import NODE_LEVEL, FieldSpec
 from torch import Tensor, nn
 
 from mace_torch.kernels.initialization import standard_normal_like, uniform_like
 
-__all__ = ["GraphFeatureEmbedding"]
+__all__ = ["FeatureEmbedding"]
 
 
 def _zeros(*shape: int, dtype: torch.dtype) -> nn.Parameter:
@@ -121,27 +121,27 @@ class _ContinuousEmbedding(nn.Module):
                 tensor.copy_(state[name])
 
 
-class GraphFeatureEmbedding(nn.Module):
-    """The joint embedding of the declared graph features.
+class FeatureEmbedding(nn.Module):
+    """The joint embedding of a model's embedding features.
 
     Args:
-        features: Each feature with the batched field of the input it embeds,
-            in the order their embeddings are joined.
+        declarations: Each feature with the batched field of the input it
+            embeds, in the order their embeddings are joined.
         num_channels: The width of the element embedding it is added to.
         dtype: The dtype of the weights and of what it returns.
     """
 
     def __init__(
         self,
-        features: Sequence[tuple[GraphFeatureConfig, FieldSpec]],
+        declarations: Sequence[tuple[EmbeddingFeatureConfig, FieldSpec]],
         num_channels: int,
         dtype: torch.dtype,
     ) -> None:
         super().__init__()
-        if not features:
+        if not declarations:
             raise ValueError(
-                "a graph-feature embedding needs at least one feature; a model "
-                "without graph features builds none."
+                "a feature embedding needs at least one feature; a model "
+                "without embedding features builds none."
             )
         #: The input each feature reads, whether it is one value per atom, and
         #: how many components it has, in the order of ``embeddings``.
@@ -151,16 +151,18 @@ class GraphFeatureEmbedding(nn.Module):
                 field.shape[0] == NODE_LEVEL,
                 math.prod(int(size) for size in field.shape[1:]),
             )
-            for feature, field in features
+            for feature, field in declarations
         )
-        #: Each feature's embedding, in the order of ``features``.
+        #: Each feature's embedding, in the order of ``declarations``.
         self.embeddings = nn.ModuleList()
-        for (feature, _), (_, _, components) in zip(features, self.reads, strict=True):
+        for (feature, _), (_, _, components) in zip(
+            declarations, self.reads, strict=True
+        ):
             if isinstance(feature, CategoricalFeatureConfig):
                 self.embeddings.append(_CategoricalEmbedding(feature, dtype))
             else:
                 self.embeddings.append(_ContinuousEmbedding(feature, components, dtype))
-        total = sum(feature.embedding_dim for feature, _ in features)
+        total = sum(feature.embedding_dim for feature, _ in declarations)
         self.projection = _zeros(num_channels, total, dtype=dtype)
 
     def forward(self, graph: Mapping[str, Tensor]) -> Tensor:

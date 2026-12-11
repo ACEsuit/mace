@@ -191,7 +191,7 @@ def _energy_observable(outputs: MACEOutputs) -> EnergyObservable | None:
 
 class V1Model:
     """A v1 backbone and output layer holding a legacy model's weights, its
-    graph-feature embedding and embedding readout included.
+    feature embedding and embedding readout included.
 
     Args:
         legacy: The legacy model.
@@ -224,9 +224,9 @@ class V1Model:
         )
         for observable in self.outputs.observables.values():
             carry_readout(legacy, observable.readout)
-        if self.backbone.graph_feature_embedding is not None:
+        if self.backbone.feature_embedding is not None:
             carry_joint_embedding(
-                legacy.joint_embedding, self.backbone.graph_feature_embedding
+                legacy.joint_embedding, self.backbone.feature_embedding
             )
         energy = _energy_observable(self.outputs)
         if energy is not None and energy.embedding_readout is not None:

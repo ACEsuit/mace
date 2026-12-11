@@ -332,7 +332,7 @@ def carry_embedding_readout(legacy, readout) -> None:
 
 def carry_joint_embedding(legacy, embedding) -> None:
     """The frozen tree's ``GenericJointEmbedding`` into a v1
-    ``GraphFeatureEmbedding`` of the same features: each feature's table or
+    ``FeatureEmbedding`` of the same features: each feature's table or
     two maps, and the projection."""
     ours = {
         name: module

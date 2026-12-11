@@ -656,7 +656,7 @@ def test_a_middle_irrep_no_observable_has_is_refused():
 
 
 # ---------------------------------------------------------------------------
-# Graph features
+# Embedding features
 # ---------------------------------------------------------------------------
 
 _ENERGY = {"name": "energy", "irreps": "0e", "per_atom": False, "units": "eV"}
@@ -671,7 +671,7 @@ def _input(name, irreps="0e", per_atom=False):
 
 def _featured(inputs, features, **settings):
     """An energy model declaring ``inputs`` and embedding ``features``."""
-    return _document([_ENERGY], inputs, **settings) | {"graph_features": features}
+    return _document([_ENERGY], inputs, **settings) | {"embedding_features": features}
 
 
 def test_a_feature_kind_picks_its_section_with_its_defaults():
@@ -689,7 +689,7 @@ def test_a_feature_kind_picks_its_section_with_its_defaults():
             ],
         )
     )
-    spin, quant = config.graph_features
+    spin, quant = config.embedding_features
     assert spin == CategoricalFeatureConfig(
         name="total_spin", num_classes=100, embedding_dim=32, offset=0
     )
@@ -777,16 +777,16 @@ def test_a_declared_input_no_batch_can_carry_is_refused(declared, message):
         ModelConfig.model_validate(_featured([declared], [feature]))
 
 
-def test_an_embedding_readout_reads_out_the_energy_of_graph_features():
+def test_an_embedding_readout_reads_out_the_energy_of_embedding_features():
     ModelConfig.model_validate(
         _featured([_TEMPERATURE_IN], [_TEMPERATURE], from_embedding=True)
     )
     with pytest.raises(ValidationError, match="'energy' is not a declared observable"):
         ModelConfig.model_validate(
             _document([_DIPOLE], [_TEMPERATURE_IN], from_embedding=True)
-            | {"graph_features": [_TEMPERATURE]}
+            | {"embedding_features": [_TEMPERATURE]}
         )
-    with pytest.raises(ValidationError, match="no graph feature is declared"):
+    with pytest.raises(ValidationError, match="no embedding feature is declared"):
         ModelConfig.model_validate({"readout": {"from_embedding": True}})
 
 

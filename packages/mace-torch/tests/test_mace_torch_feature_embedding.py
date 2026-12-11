@@ -1,6 +1,6 @@
-"""The graph-feature embedding and the energy read out of the node embedding.
+"""The feature embedding and the energy read out of the node embedding.
 Their numbers against the frozen tree are in
-tests/parity/test_graph_features_parity.py."""
+tests/parity/test_feature_embedding_parity.py."""
 
 import ase
 import ase.io
@@ -34,7 +34,7 @@ from mace_torch.kernels import (
     load_canonical_state,
 )
 from mace_torch.nn.backbone import MACEBackbone
-from mace_torch.nn.graph_features import GraphFeatureEmbedding
+from mace_torch.nn.feature_embedding import FeatureEmbedding
 from test_mace_torch_output_layer import BACKEND, _model, _run, _two_structures
 from test_mace_torch_padding import BUDGET, MATSCIPY, R_MAX, _water
 from test_mace_torch_padding import INPUTS as PADDING_INPUTS
@@ -68,7 +68,7 @@ pytestmark = pytest.mark.usefixtures("no_gradients")
 
 def _embedding(features, seed=0, inputs=None):
     inputs = INPUTS if inputs is None else inputs
-    embedding = GraphFeatureEmbedding(
+    embedding = FeatureEmbedding(
         [(feature, input_field(inputs[feature.name])) for feature in features],
         4,
         torch.get_default_dtype(),
@@ -170,7 +170,7 @@ def test_a_padded_batch_finds_a_row_for_every_label():
 
 def test_an_embedding_of_no_feature_is_refused():
     with pytest.raises(ValueError, match="at least one feature"):
-        GraphFeatureEmbedding([], 4, torch.get_default_dtype())
+        FeatureEmbedding([], 4, torch.get_default_dtype())
 
 
 def test_a_feature_may_be_named_like_an_attribute_of_a_module():
@@ -221,7 +221,7 @@ def _featured_model(from_embedding=False, num_heads=1):
             observables=DEFAULT_CATALOGUE.observables,
         ),
         num_heads=num_heads,
-        graph_features=(CHARGE, TEMPERATURE),
+        embedding_features=(CHARGE, TEMPERATURE),
         readout=ReadoutConfig(mlp_irreps="8x0e", from_embedding=from_embedding),
     )
 
@@ -238,8 +238,8 @@ def test_the_features_are_added_to_what_the_first_layer_reads():
     graph = _with_features(_two_structures())
     features = backbone(graph)
     element = backbone.element_embedding(graph["node_atomic_numbers"]).features
-    assert backbone.graph_feature_embedding is not None
-    added = backbone.graph_feature_embedding(graph)
+    assert backbone.feature_embedding is not None
+    added = backbone.feature_embedding(graph)
     assert_close(features.embedding, element + added, "embedding")
     changed = backbone(_with_features(graph, charges=(0.0, 2.0)))
     assert not torch.allclose(changed.layers[-1], features.layers[-1])
@@ -330,7 +330,7 @@ def _read(tmp_path, structures, name):
 def test_an_embedded_input_reads_from_a_file_to_the_model(tmp_path):
     """A structure without a value carries the input's absent value, as
     one given 0 does."""
-    backbone, _ = _model(FIELD_CATALOGUE, graph_features=FIELD_FEATURES)
+    backbone, _ = _model(FIELD_CATALOGUE, embedding_features=FIELD_FEATURES)
     layout = graph_layout(
         backbone.element_embedding.atomic_numbers,
         cutoff=3.0,
@@ -405,7 +405,7 @@ def test_a_featured_backbone_rebuilds_from_its_saved_record():
         max_L=1,
         max_ell=2,
         observables=SAVED_CATALOGUE,
-        graph_features=SAVED_FEATURES,
+        embedding_features=SAVED_FEATURES,
     )
     first = _featured_backbone(config, seed=0)
     reloaded = ModelConfig.model_validate_json(config.model_dump_json())
@@ -430,7 +430,7 @@ def test_a_featured_backbone_compiles_whole():
         max_L=1,
         max_ell=2,
         observables=SAVED_CATALOGUE,
-        graph_features=SAVED_FEATURES,
+        embedding_features=SAVED_FEATURES,
     )
     backbone = _featured_backbone(config, seed=0)
     reset()

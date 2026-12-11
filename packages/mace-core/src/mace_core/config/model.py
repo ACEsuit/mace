@@ -64,8 +64,8 @@ __all__ = [
     "ChebyshevBasisConfig",
     "ContinuousFeatureConfig",
     "DistanceTransformConfig",
+    "EmbeddingFeatureConfig",
     "GaussianBasisConfig",
-    "GraphFeatureConfig",
     "InteractionKind",
     "ModelConfig",
     "NoDistanceTransformConfig",
@@ -209,11 +209,11 @@ class ScaleShiftConfig(ConfigSection):
 
 
 # ---------------------------------------------------------------------------
-# Graph features
+# Embedding features
 # ---------------------------------------------------------------------------
 
 
-class _GraphFeature(ConfigSection):
+class _EmbeddingFeature(ConfigSection):
     #: The declared input it embeds, in `observables.inputs`. Whether it is
     #: one value per structure or per atom, and how many components it has,
     #: are the input's.
@@ -222,7 +222,7 @@ class _GraphFeature(ConfigSection):
     embedding_dim: int = Field(ge=1)
 
 
-class CategoricalFeatureConfig(_GraphFeature):
+class CategoricalFeatureConfig(_EmbeddingFeature):
     """An integer label, one '0e' number, embedded by a table of one row
     per class."""
 
@@ -240,7 +240,7 @@ class CategoricalFeatureConfig(_GraphFeature):
         row = absent + self.offset
         if not 0 <= row < self.num_classes:
             raise ValueError(
-                f"graph feature {self.name!r} reads row value + offset of a "
+                f"embedding feature {self.name!r} reads row value + offset of a "
                 f"table of {self.num_classes} row(s), and a structure without "
                 f"a value, a padding structure included, carries {absent:g}, "
                 f"which reads row {row:g}. Choose an offset that puts {absent:g} "
@@ -249,7 +249,7 @@ class CategoricalFeatureConfig(_GraphFeature):
         return self
 
 
-class ContinuousFeatureConfig(_GraphFeature):
+class ContinuousFeatureConfig(_EmbeddingFeature):
     """A real value of any number of components, embedded by a linear map, a
     SiLU and a linear map."""
 
@@ -258,7 +258,7 @@ class ContinuousFeatureConfig(_GraphFeature):
     bias: bool = True
 
 
-GraphFeatureConfig = Annotated[
+EmbeddingFeatureConfig = Annotated[
     CategoricalFeatureConfig | ContinuousFeatureConfig,
     Field(discriminator="kind"),
 ]
@@ -307,8 +307,8 @@ class ReadoutConfig(ConfigSection):
     #: most.
     groups: tuple[tuple[str, ...], ...] = ()
     #: Read an energy out of the node embedding as well, the element
-    #: embedding with the graph features added, before any interaction; the
-    #: legacy `--use_embedding_readout`, with graph features declared. It is
+    #: embedding with the feature embedding added, before any interaction; the
+    #: legacy `--use_embedding_readout`, with embedding features declared. It is
     #: added unscaled, beside the isolated-atom energies.
     from_embedding: bool = False
 
@@ -542,7 +542,7 @@ class ModelConfig(ConfigSection):
     #: Inputs embedded beside the elements, such as the total charge: each
     #: is embedded, the embeddings are joined and projected, and the result
     #: is added to the element embedding before the first layer.
-    graph_features: tuple[GraphFeatureConfig, ...] = ()
+    embedding_features: tuple[EmbeddingFeatureConfig, ...] = ()
     #: What the model computes: the observables it reads out and the inputs
     #: they are differentiated against.
     observables: ObservableCatalogue = DEFAULT_CATALOGUE
@@ -664,9 +664,11 @@ class ModelConfig(ConfigSection):
 
     @model_validator(mode="after")
     def _features_are_named_once(self) -> "ModelConfig":
-        repeated = _repeated([feature.name for feature in self.graph_features])
+        repeated = _repeated([feature.name for feature in self.embedding_features])
         if repeated:
-            raise ValueError(f"graph features {repeated} are declared more than once.")
+            raise ValueError(
+                f"embedding features {repeated} are declared more than once."
+            )
         return self
 
     @model_validator(mode="after")
@@ -674,14 +676,16 @@ class ModelConfig(ConfigSection):
         """A feature embeds a declared input, which a batch carries, and a
         label is one '0e' number."""
         declared = {spec.name: spec for spec in self.observables.inputs}
-        for feature in self.graph_features:
+        for feature in self.embedding_features:
             if feature.name in ENGINE_INPUTS:
-                raise ValueError(engine_input_message(feature.name, "graph feature"))
+                raise ValueError(
+                    engine_input_message(feature.name, "embedding feature")
+                )
             spec = declared.get(feature.name)
             if spec is None:
                 embeddable = sorted(set(declared) - ENGINE_INPUTS)
                 raise ValueError(
-                    f"graph feature {feature.name!r} embeds an input, and "
+                    f"embedding feature {feature.name!r} embeds an input, and "
                     f"{feature.name!r} is not declared in observables.inputs; "
                     f"declare it there with its irreps and per_atom. The "
                     f"declared inputs that can be embedded are {embeddable}."
@@ -690,21 +694,21 @@ class ModelConfig(ConfigSection):
                 spec.irreps
             ) != parse_irreps("0e"):
                 raise ValueError(
-                    f"graph feature {feature.name!r} is a label, one number, "
+                    f"embedding feature {feature.name!r} is a label, one number, "
                     f"and the input is declared {spec.irreps!r}; declare the "
                     f"input '0e', or embed it as continuous."
                 )
         return self
 
     @model_validator(mode="after")
-    def _the_embedding_readout_reads_graph_features(self) -> "ModelConfig":
+    def _the_embedding_readout_reads_embedding_features(self) -> "ModelConfig":
         if not self.readout.from_embedding:
             return self
         _require(self.observables, "readout.from_embedding", "observable", ENERGY)
-        if not self.graph_features:
+        if not self.embedding_features:
             raise ValueError(
-                "readout.from_embedding reads the graph features' energy, and "
-                "no graph feature is declared; the frozen tree's flag does "
+                "readout.from_embedding reads the embedding features' energy, and "
+                "no embedding feature is declared; the frozen tree's flag does "
                 "nothing without them."
             )
         return self

@@ -74,7 +74,7 @@ class EnergyObservable(ObservableModule):
             see it with the rest of the energy, and is moved to ``compute``
             whatever dtype it was built in.
         embedding_readout: The energy read out of the node embedding, for a
-            model with graph features that asks for one: a readout of the one
+            model with embedding features that asks for one: a readout of the one
             layer ``[n_nodes, num_channels]``, one scalar per head. It is
             added unscaled beside the isolated-atom energies, summed with
             them, and counted in each atom's energy.

@@ -1,4 +1,4 @@
-"""The graph-feature embedding and the embedding readout against the frozen
+"""The feature embedding and the embedding readout against the frozen
 tree, in one process.
 
 The feature declarations are the two the frozen tree's embedding trainings
@@ -25,7 +25,7 @@ from mace_core.config import (
 )
 from mace_core.graph.layout import input_field
 from mace_core.observables import DEFAULT_CATALOGUE, InputSpec, ObservableCatalogue
-from mace_torch.nn.graph_features import GraphFeatureEmbedding
+from mace_torch.nn.feature_embedding import FeatureEmbedding
 
 from tests.golden import anchors, harness
 from tests.parity.legacy_models import (
@@ -108,7 +108,7 @@ def fixture_fixtures():
 def test_the_joint_embedding_is_reproduced(fp64, specs):
     torch.manual_seed(41)
     legacy = GenericJointEmbedding(base_dim=16, embedding_specs=specs).double()
-    ours = GraphFeatureEmbedding(
+    ours = FeatureEmbedding(
         [
             (feature, input_field(spec))
             for feature, spec in zip(
@@ -149,7 +149,7 @@ def _v1(legacy) -> V1Model:
             inputs=(*DEFAULT_CATALOGUE.inputs, *_v1_inputs(GRAPH_SPECS)),
             observables=DEFAULT_CATALOGUE.observables,
         ),
-        graph_features=_v1_features(GRAPH_SPECS),
+        embedding_features=_v1_features(GRAPH_SPECS),
         readout=ReadoutConfig(mlp_irreps="8x0e", from_embedding=True),
     )
     return V1Model(legacy, config)
@@ -177,7 +177,7 @@ def _v1(legacy) -> V1Model:
     ],
     ids=["MACE", "ScaleShiftMACE", "two heads"],
 )
-def test_a_model_embedding_graph_features_is_reproduced(
+def test_a_model_with_embedding_features_is_reproduced(
     fp64, fixtures, model_class, extra, heads
 ):
     legacy = perturb(
