@@ -19,7 +19,8 @@ import pytest
 import test_mace_torch_edge_plan as edge_plan
 import test_mace_torch_neighbor_providers as base
 import torch
-from mace_core.graph import requirement_registry
+from mace_core.data import Configuration
+from mace_core.graph import AutoPadding, graph_layout
 from mace_core.kernels import BackendCapabilities
 from mace_core.neighbors import (
     NeighborListCapabilities,
@@ -30,7 +31,10 @@ from mace_torch.graph import edge_order as torch_edge_order
 from mace_torch.neighbors import resolve_neighbor_provider
 from mace_torch.neighbors.conformance import check_torch_neighbor_backend
 
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+pytestmark = [
+    pytest.mark.gpu,
+    pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA"),
+]
 
 LAYOUT, CUTOFF = base.LAYOUT, base.CUTOFF
 FIXED = base.FIXED
@@ -113,8 +117,7 @@ ENTRY_POINTS = {
 
 
 @pytest.fixture(autouse=True)
-def _registered(monkeypatch, install_distribution):
-    monkeypatch.setattr(requirement_registry, "_RESOLVED", {})
+def _registered(fresh_requirement_registry, install_distribution):
     install_distribution("test_cuda_providers", ENTRY_POINTS)
 
 
@@ -158,6 +161,11 @@ def _replayed(device):
     replay = dataclasses.replace(provider, backend=_Replay(found))
     torch.cuda.synchronize(device)
     return graph, info, layout, replay
+
+
+#: The float64 row of the package tolerances: shifts the device computes
+#: agree with the host's to rounding, not bit for bit.
+SHIFT_ATOL = SHIFT_RTOL = 1e-12
 
 
 def _by_edge(graph, n_real):
@@ -206,12 +214,46 @@ def test_the_device_search_gives_the_host_edges_and_the_same_batch_otherwise():
     assert torch.equal(
         joined["unit_shifts"][n_real:].cpu(), host["unit_shifts"][n_real:]
     )
-    assert torch.equal(_by_edge(joined, n_real).cpu(), _by_edge(host, n_real)), (
-        "the shifts computed on the device are not the host's"
+    torch.testing.assert_close(
+        _by_edge(joined, n_real).cpu(),
+        _by_edge(host, n_real),
+        atol=SHIFT_ATOL,
+        rtol=SHIFT_RTOL,
     )
     for key in host.keys() - {"edge_index", "unit_shifts", "shifts"}:
         assert joined[key].device.type == "cuda", key
         assert torch.equal(joined[key].cpu(), host[key]), key
+
+
+def test_device_shifts_of_a_small_triclinic_cell_agree_with_the_host(monkeypatch):
+    """Unit shifts of 3 and more in a skewed cell: each shift component is a
+    sum of several products, which a fused multiply-add on the device rounds
+    differently from numpy, so the shifts agree to float64 rounding."""
+    cell = np.array([[1.1, 0.13, 0.07], [0.31, 0.97, -0.11], [0.17, -0.23, 1.21]])
+    rng = np.random.default_rng(5)
+    structures = [
+        Configuration(
+            atomic_numbers=np.ones(3, dtype=np.int64),
+            positions=rng.uniform(0.0, 1.0, size=(3, 3)),
+            cell=cell,
+            pbc=(True, True, True),
+        )
+    ]
+    monkeypatch.setattr(base, "_structures", lambda: structures)
+    layout = graph_layout([1], cutoff=3.3)
+    policy = AutoPadding(edge_multiple=16)
+    host, host_info = base._host(layout, policy)
+    assert int(host["unit_shifts"].abs().max()) >= 3
+    graph, info = base._edgeless(layout, policy)
+    joined, joined_info = base._join(_moved(graph, "cuda"), info, layout, _provider())
+    assert joined_info == host_info and joined_info.padding is not None
+    n_real = joined_info.padding.n_real_edges
+    torch.testing.assert_close(
+        _by_edge(joined, n_real).cpu(),
+        _by_edge(host, n_real),
+        atol=SHIFT_ATOL,
+        rtol=SHIFT_RTOL,
+    )
 
 
 def test_the_join_builds_its_host_tensors_on_the_host_under_a_cuda_default():

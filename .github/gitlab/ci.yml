@@ -112,12 +112,23 @@ stages:
     # It is in REQUIRE_CAPS too, so removing this line fails the job instead of
     # quietly dropping those tests again.
     #
-    # Only tests/golden: the GPU tests here are the accelerated-backend goldens.
-    # Everything else gpu-marked is develop's, and runs in develop's pipeline.
+    # tests/golden: the GPU tests of the tree are the accelerated-backend
+    # goldens. Everything else gpu-marked under tests/ is develop's, and runs in
+    # develop's pipeline.
     - >
       MACE_REQUIRE_CAPS="$REQUIRE_CAPS"
       MACE_CI_ALLOW_NETWORK=1
       python -m pytest tests/golden
+      -m "$MARKER_EXPR"
+      -n 2 --timeout 1200 -ra
+    # The v1 packages' device paths: the edge join and its no-wait and no-sync
+    # contracts. mace-core and mace-torch go in one install, because
+    # mace-torch-v1 requires mace-core, which is not on PyPI. packages/conftest.py
+    # turns a gpu test without a GPU into a failure under MACE_REQUIRE_CAPS.
+    - retry python -m pip install --retries 5 ./packages/mace-core ./packages/mace-torch
+    - >
+      MACE_REQUIRE_CAPS=gpu
+      python -m pytest packages/mace-torch/tests
       -m "$MARKER_EXPR"
       -n 2 --timeout 1200 -ra
 

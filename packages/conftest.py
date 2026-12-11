@@ -1,6 +1,33 @@
-"""Fixtures shared by the tests of every package under ``packages/``."""
+"""Fixtures shared by the tests of every package under ``packages/``, and the
+``gpu`` half of the capability contract ``tests/conftest.py`` keeps for the
+legacy tree."""
+
+import os
 
 import pytest
+
+
+def _requires_gpu() -> bool:
+    caps = os.environ.get("MACE_REQUIRE_CAPS", "").split(",")
+    return "gpu" in {cap.strip() for cap in caps}
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """Fail a ``gpu`` test that a job guaranteeing ``gpu`` cannot run, instead
+    of letting the test's own CUDA skip hide a runner without a device. Runs
+    before the skipping plugin; torch is imported only for such a job, since
+    the mace-core tests run without it."""
+    if item.get_closest_marker("gpu") is None or not _requires_gpu():
+        return
+    import torch
+
+    if not torch.cuda.is_available():
+        pytest.fail(
+            "MACE_REQUIRE_CAPS guarantees ['gpu'] but no GPU is visible to "
+            "torch: the job is broken, not the test.",
+            pytrace=False,
+        )
 
 
 @pytest.fixture

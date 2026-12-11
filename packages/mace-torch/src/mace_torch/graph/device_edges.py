@@ -18,10 +18,12 @@ structure carries, as the host path computes them. The cell is
 not touched, so the graph keeps the parsed cell whatever provider searched.
 
 The joined batch is the one host edges give under the same budgets, provided
-the host batch has a padding atom too. A batch built without edges always
-reserves one under a padding policy, because its padding edges are only
-counted after the search; a host batch whose real edges fill the budget
-exactly has none.
+the host batch has a padding atom too: the same edge set, padding rows, budgets
+and every field but ``shifts``, which agree to float64 rounding, since the
+device computes the product of unit shifts and cell with its own kernel. A
+batch built without edges always reserves a padding atom under a padding
+policy, because its padding edges are only counted after the search; a host
+batch whose real edges fill the budget exactly has none.
 
 The provider's edges are checked as cheaply as the host path checks a search:
 shapes, dtypes and device, read without touching a value
