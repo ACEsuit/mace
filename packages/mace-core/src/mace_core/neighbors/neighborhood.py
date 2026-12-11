@@ -24,9 +24,9 @@ directly:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Generic, TypeVar
+from typing import Any, TypeVar
 
 import numpy as np
 
@@ -39,21 +39,16 @@ __all__ = [
     "checked_edges",
     "get_neighborhood",
     "get_neighborhoods",
+    "search_all",
 ]
 
-
-#: The array type of a neighbour list: numpy for the framework-free group, a
-#: framework's tensor for that framework's group.
-ArrayT = TypeVar("ArrayT")
+#: What a caller of :func:`search_all` keeps of each structure's edges.
+Edges = TypeVar("Edges")
 
 
 @dataclass(frozen=True)
-class NeighborList(Generic[ArrayT]):
+class NeighborList:
     """The edges of one structure, and the cutoff they were searched with.
-
-    A provider registered under a framework's group returns the same fields as
-    that framework's arrays, on its own device. No provider returns a cell:
-    the graph carries the parsed one whatever provider searched.
 
     Attributes:
         edge_index: ``[2, n_edges]`` int64; row 0 the sender, row 1 the receiver.
@@ -68,9 +63,9 @@ class NeighborList(Generic[ArrayT]):
     Every array is read-only.
     """
 
-    edge_index: ArrayT
-    unit_shifts: ArrayT
-    shifts: ArrayT
+    edge_index: np.ndarray
+    unit_shifts: np.ndarray
+    shifts: np.ndarray
     cutoff: float
 
 
@@ -81,7 +76,7 @@ def get_neighborhood(
     cell: Any = None,
     *,
     backend: NeighborListBackend,
-) -> NeighborList[np.ndarray]:
+) -> NeighborList:
     """Every directed edge shorter than ``cutoff``.
 
     Args:
@@ -104,7 +99,7 @@ def get_neighborhood(
 
 
 class StructureSearchError(ValueError):
-    """One structure of :func:`get_neighborhoods` could not be searched.
+    """One structure of several could not be searched.
 
     Args:
         reason: What went wrong.
@@ -124,12 +119,63 @@ class StructureSearchError(ValueError):
         return type(self), (self.reason, self.index)
 
 
+def search_all(
+    backend: NeighborListBackend,
+    positions: Sequence[Any],
+    cutoff: float,
+    geometries: Sequence[SearchGeometry],
+    check: Callable[[Any, Any, int], Edges],
+) -> list[Edges]:
+    """Search every structure, in one ``search_batch`` call when the backend
+    has one, and check what each search returned: the one dispatch every
+    caller of a provider goes through, whatever array type it returns.
+
+    Args:
+        backend: The resolved provider.
+        positions: One ``[n_atoms, 3]`` array per structure, of the type and
+            on the device the provider searches.
+        cutoff: Strict distance bound in Angstrom.
+        geometries: One per structure.
+        check: ``(edge_index, unit_shifts, index)`` to what the caller keeps;
+            raises ``ValueError`` for what the provider got wrong.
+
+    Raises:
+        StructureSearchError: naming the structure, for a ``search`` or a
+            ``check`` that raises ``ValueError``. A ``search_batch`` that
+            raises names no structure, since it searched them all at once.
+        ValueError: if ``search_batch`` does not return one result per
+            structure.
+    """
+    if isinstance(backend, BatchedNeighborListBackend):
+        found = list(backend.search_batch(positions, float(cutoff), geometries))
+        if len(found) != len(positions):
+            raise ValueError(
+                f"the neighbour backend's search_batch returned {len(found)} "
+                f"results for {len(positions)} structures."
+            )
+    else:
+        found = []
+        for index, (p, geometry) in enumerate(zip(positions, geometries, strict=True)):
+            try:
+                found.append(backend.search(p, float(cutoff), geometry))
+            except ValueError as error:
+                raise StructureSearchError(str(error), index) from error
+    checked = []
+    for index, result in enumerate(found):
+        try:
+            edge_index, unit_shifts = result
+            checked.append(check(edge_index, unit_shifts, index))
+        except (TypeError, ValueError) as error:
+            raise StructureSearchError(str(error), index) from error
+    return checked
+
+
 def get_neighborhoods(
     structures: Sequence[tuple[Any, Any, Any]],
     cutoff: float,
     *,
     backend: NeighborListBackend,
-) -> list[NeighborList[np.ndarray]]:
+) -> list[NeighborList]:
     """The neighbour list of each structure, as :func:`get_neighborhood` gives
     it, in one ``search_batch`` call when the backend has one.
 
@@ -140,11 +186,8 @@ def get_neighborhoods(
 
     Raises:
         StructureSearchError: naming the structure, for what
-            :func:`get_neighborhood` refuses, the backend's search included.
-            A ``search_batch`` that fails names no structure, since it
-            searched them all at once.
-        ValueError: if ``search_batch`` does not return one result per
-            structure.
+            :func:`get_neighborhood` refuses, as :func:`search_all` does.
+        ValueError: as :func:`search_all` does.
     """
     inputs = []
     for index, (positions, pbc, cell) in enumerate(structures):
@@ -152,39 +195,17 @@ def get_neighborhoods(
             inputs.append(_search_input(positions, cutoff, pbc, cell))
         except ValueError as error:
             raise StructureSearchError(str(error), index) from error
-    if isinstance(backend, BatchedNeighborListBackend):
-        found = list(
-            backend.search_batch(
-                [p for p, _ in inputs], float(cutoff), [g for _, g in inputs]
-            )
+
+    def check(edge_index: Any, unit_shifts: Any, index: int) -> NeighborList:
+        positions, geometry = inputs[index]
+        cell = structures[index][2]
+        return _neighbor_list(
+            edge_index, unit_shifts, positions, geometry, cell, cutoff
         )
-        if len(found) != len(inputs):
-            raise ValueError(
-                f"the neighbour backend's search_batch returned {len(found)} "
-                f"results for {len(inputs)} structures."
-            )
-    else:
-        found = []
-        for index, (positions, geometry) in enumerate(inputs):
-            try:
-                found.append(backend.search(positions, float(cutoff), geometry))
-            except ValueError as error:
-                raise StructureSearchError(str(error), index) from error
-    lists = []
-    for index, (
-        (edge_index, unit_shifts),
-        (positions, geometry),
-        (_, _, cell),
-    ) in enumerate(zip(found, inputs, structures, strict=True)):
-        try:
-            lists.append(
-                _neighbor_list(
-                    edge_index, unit_shifts, positions, geometry, cell, cutoff
-                )
-            )
-        except ValueError as error:
-            raise StructureSearchError(str(error), index) from error
-    return lists
+
+    return search_all(
+        backend, [p for p, _ in inputs], cutoff, [g for _, g in inputs], check
+    )
 
 
 def _search_input(
@@ -202,7 +223,7 @@ def _neighbor_list(
     geometry: SearchGeometry,
     cell: Any,
     cutoff: float,
-) -> NeighborList[np.ndarray]:
+) -> NeighborList:
     edge_index, unit_shifts = checked_edges(
         edge_index, unit_shifts, len(positions), geometry.pbc
     )

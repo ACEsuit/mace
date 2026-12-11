@@ -4,13 +4,14 @@ a provider with the kernel backend.
 Besides the framework-free group ``mace.neighbor_backends``, providers whose
 edges stay on their device register in ``mace.neighbor_backends.torch``,
 mirroring the kernel backends: discovery records import failures, resolution
-raises. A torch provider returns the :class:`~mace_core.neighbors.NeighborList`
-fields as tensors on its own device (``edge_index`` and ``unit_shifts`` int64,
-``shifts = unit_shifts @ cell`` float64 with the parsed cell, and the cutoff)
-and is held to the same edge set as every other provider. It returns no cell:
-the graph carries the parsed cell whatever provider searched. A provider that
-bins may take its search box from :func:`~mace_core.neighbors.search_geometry`,
-and the box never leaves the provider.
+raises. A torch provider implements
+:class:`~mace_core.neighbors.NeighborListBackend` on tensors: it returns
+``(edge_index, unit_shifts)``, int64 on the device of the positions, and is
+held to the same edge set as every other provider. The join computes the
+shifts, and the graph carries the parsed cell whatever provider searched. A
+provider that bins may take its search box from
+:func:`~mace_core.neighbors.search_geometry`, and the box never leaves the
+provider.
 
 **Optional methods.** ``search_batch(positions, cutoff, geometries)`` searches
 several structures in one call and returns, per structure, the edges of
@@ -42,12 +43,9 @@ from mace_core.neighbors import (
     NEIGHBOR_BACKEND_GROUP,
     NeighborBackendNotAvailableError,
     NeighborListConfig,
-    get_neighbor_backend,
+    find_neighbor_backend,
     neighbor_capabilities,
-    registered_neighbor_backends,
 )
-
-from mace_torch.neighbors.protocols import TorchNeighborListBackend
 
 __all__ = ["DEFAULT_NEIGHBOR_BACKEND", "NeighborProvider", "resolve_neighbor_provider"]
 
@@ -107,20 +105,16 @@ def resolve_neighbor_provider(
     """
     config = config or NeighborListConfig()
     name = config.kind or DEFAULT_NEIGHBOR_BACKEND
-    backend = get_neighbor_backend(name, config.settings, framework="torch")
-    on_device = registered_neighbor_backends("torch")[name] != NEIGHBOR_BACKEND_GROUP
+    backend, group = find_neighbor_backend(name, config.settings, framework="torch")
+    on_device = group != NEIGHBOR_BACKEND_GROUP
     capabilities = neighbor_capabilities(backend, name)
     kind = torch.device(device).type
-    if on_device and not isinstance(backend, TorchNeighborListBackend):
-        raise NeighborBackendNotAvailableError(
-            f"the entry point {name!r} in 'mace.neighbor_backends.torch' built a "
-            f"{type(backend).__name__}, which has no search(positions, cutoff, "
-            f"geometry) method."
-        )
     if on_device and kind not in capabilities.devices:
         raise NeighborBackendNotAvailableError(
             f"the neighbour-list provider {name!r} keeps its edges on "
-            f"{sorted(capabilities.devices)}, and the batch goes to {kind!r}."
+            f"{sorted(capabilities.devices)}, and the batch goes to {kind!r}. A "
+            f"provider that searches there lists {kind!r} in its "
+            f"capabilities.devices; otherwise choose one that does."
         )
     edge_order = edge_order_for(
         backend_capabilities.edge_features,

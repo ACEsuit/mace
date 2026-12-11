@@ -21,9 +21,9 @@ from mace_core.neighbors.backends import (
     NeighborListBackend,
     NeighborListConfig,
     available_neighbor_backends,
+    find_neighbor_backend,
     get_neighbor_backend,
     neighbor_backend_group,
-    registered_neighbor_backends,
     resolve_neighbor_backend,
 )
 from mace_core.neighbors.capabilities import (
@@ -34,8 +34,10 @@ from mace_core.neighbors.capabilities import (
 from mace_core.neighbors.geometry import SearchGeometry, graph_cell, search_geometry
 from mace_core.neighbors.neighborhood import (
     NeighborList,
+    StructureSearchError,
     get_neighborhood,
     get_neighborhoods,
+    search_all,
 )
 
 __all__ = [
@@ -52,14 +54,16 @@ __all__ = [
     "NeighborListCapabilities",
     "NeighborListConfig",
     "SearchGeometry",
+    "StructureSearchError",
     "available_neighbor_backends",
+    "find_neighbor_backend",
     "get_neighbor_backend",
     "get_neighborhood",
     "get_neighborhoods",
     "graph_cell",
     "neighbor_backend_group",
     "neighbor_capabilities",
-    "registered_neighbor_backends",
     "resolve_neighbor_backend",
+    "search_all",
     "search_geometry",
 ]

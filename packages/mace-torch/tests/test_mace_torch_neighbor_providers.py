@@ -34,13 +34,13 @@ from mace_core.neighbors import (
     AllPairsBackend,
     DuplicateNeighborBackendError,
     NeighborBackendNotAvailableError,
-    NeighborList,
     NeighborListCapabilities,
     NeighborListConfig,
+    StructureSearchError,
     available_neighbor_backends,
+    find_neighbor_backend,
     get_neighbor_backend,
     neighbor_backend_group,
-    registered_neighbor_backends,
     search_geometry,
 )
 from mace_core.neighbors.conformance import check_neighbor_backend
@@ -51,9 +51,9 @@ from mace_torch.graph import (
     join_device_edges,
     pad_batch,
 )
+from mace_torch.graph.device_edges import device_matches
 from mace_torch.neighbors import resolve_neighbor_provider
 from mace_torch.neighbors.conformance import check_torch_neighbor_backend
-from mace_torch.neighbors.protocols import _device_matches
 
 CUTOFF = 3.0
 
@@ -64,8 +64,9 @@ def _all_pairs(positions: np.ndarray, cutoff: float, geometry):
     return edge_index[:, keep], unit_shifts[keep]
 
 
-class TorchPairs:
-    """A torch provider: the all-pairs edges, on the positions' device."""
+class TorchPairsOneByOne:
+    """A torch provider: the all-pairs edges, on the positions' device, one
+    structure per call."""
 
     capabilities: ClassVar = NeighborListCapabilities(
         devices=frozenset({"cpu", "meta"}),
@@ -75,14 +76,14 @@ class TorchPairs:
     def search(self, positions, cutoff, geometry):
         edge_index, unit_shifts = _all_pairs(positions.cpu().numpy(), cutoff, geometry)
         device = positions.device
-        unit_shifts = torch.as_tensor(unit_shifts, device=device)
-        return NeighborList(
-            edge_index=torch.as_tensor(edge_index, device=device),
-            unit_shifts=unit_shifts,
-            shifts=unit_shifts.to(torch.float64)
-            @ torch.tensor(geometry.search_cell, device=device),
-            cutoff=cutoff,
+        return (
+            torch.as_tensor(edge_index, device=device),
+            torch.as_tensor(unit_shifts, device=device),
         )
+
+
+class TorchPairs(TorchPairsOneByOne):
+    """:class:`TorchPairsOneByOne`, searching several structures per call."""
 
     def search_batch(self, positions, cutoff, geometries):
         return [
@@ -182,11 +183,11 @@ def test_every_framework_free_provider_passes_conformance():
 
 
 def test_every_torch_provider_passes_conformance():
-    groups = registered_neighbor_backends("torch")
     names = [
         found.name
         for found in available_neighbor_backends("torch")
-        if found.loaded and groups[found.name] == TORCH_GROUP
+        if found.loaded
+        and find_neighbor_backend(found.name, framework="torch")[1] == TORCH_GROUP
     ]
     assert "test_torch_pairs" in names
     for name in names:
@@ -202,12 +203,6 @@ def test_a_torch_provider_is_found_in_its_group_and_resolved_on_the_device():
     )
     assert provider.on_device and isinstance(provider.backend, TorchPairs)
     assert provider.edge_order == EdgeOrder(frozenset({"receiver_runs"}))
-    found = provider.backend.search(
-        torch.zeros((2, 3), dtype=torch.float64),
-        CUTOFF,
-        search_geometry(np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]), CUTOFF),
-    )
-    assert "cell" not in {field.name for field in dataclasses.fields(found)}
 
 
 def test_a_provider_whose_device_is_not_the_batchs_is_refused():
@@ -410,41 +405,50 @@ def test_padding_shifts_do_not_follow_the_process_default_dtype():
     assert torch.equal(joined["shifts"], host["shifts"])
 
 
-class _Malformed(TorchPairs):
+class _Malformed(TorchPairsOneByOne):
     """A torch provider that breaks one part of the contract, as asked."""
 
     def __init__(self, broken):
         self.broken = broken
 
     def search(self, positions, cutoff, geometry):
-        found = super().search(positions, cutoff, geometry)
+        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
         if self.broken == "transposed":
-            return dataclasses.replace(
-                found, edge_index=found.edge_index.T.contiguous()
-            )
+            return edge_index.T.contiguous(), unit_shifts
         if self.broken == "float_edges":
-            return dataclasses.replace(found, edge_index=found.edge_index.double())
-        if self.broken == "cutoff":
-            return dataclasses.replace(found, cutoff=99.0)
-        return (found.edge_index, found.unit_shifts)
+            return edge_index.double(), unit_shifts
+        if self.broken == "float_shifts":
+            return edge_index, unit_shifts.double()
+        if self.broken == "refused" and len(positions) == 3:
+            raise ValueError("cell too small for my bins")
+        if self.broken == "triple":
+            return edge_index, unit_shifts, None
+        return edge_index, unit_shifts
 
 
 @pytest.mark.parametrize(
     ("broken", "message"),
     [
-        ("transposed", "edge_index as torch.int64 of shape"),
-        ("float_edges", "edge_index as torch.float64"),
-        ("cutoff", "cutoff 99.0"),
-        ("tuple", "not a NeighborList"),
+        ("transposed", "structure 0: .*edge_index as torch.int64 of shape"),
+        ("float_edges", "structure 0: .*edge_index as torch.float64"),
+        ("float_shifts", "structure 0: .*unit_shifts as torch.float64"),
+        ("refused", "structure 1: cell too small for my bins"),
+        ("triple", "structure 0: too many values to unpack"),
     ],
 )
-def test_a_malformed_device_list_is_refused_by_the_join(broken, message):
+def test_a_malformed_device_list_is_refused_by_the_join_naming_the_structure(
+    broken, message
+):
+    """As the host search names the structure a provider refuses, so does the
+    join, for a refused search and for edges of the wrong shape alike."""
     graph, info = _edgeless(LAYOUT, FIXED)
     provider = dataclasses.replace(
         _provider("test_torch_pairs"), backend=_Malformed(broken)
     )
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(StructureSearchError, match=message) as raised:
         join_device_edges(graph, info, LAYOUT, provider, _geometries())
+    assert raised.value.index == (1 if broken == "refused" else 0)
+    assert raised.value.__cause__ is not None
 
 
 def test_the_join_refuses_what_it_cannot_join():
@@ -504,25 +508,6 @@ def test_the_join_reads_no_value_from_the_device(no_host_reads_in_the_join):
     assert joined["edge_index"].shape == (2, FIXED.edges_budget)
 
 
-class _MisShifted(TorchPairs):
-    """Measures its shifts in a cell of its own."""
-
-    def search(self, positions, cutoff, geometry):
-        found = super().search(positions, cutoff, geometry)
-        return dataclasses.replace(found, shifts=torch.zeros_like(found.shifts))
-
-
-def test_the_join_measures_the_shifts_in_the_parsed_cell_whatever_the_provider_did():
-    host, host_info = _host(LAYOUT, FIXED)
-    graph, info = _edgeless(LAYOUT, FIXED)
-    provider = dataclasses.replace(_provider("test_torch_pairs"), backend=_MisShifted())
-    joined, joined_info = join_device_edges(
-        graph, info, LAYOUT, provider, _geometries()
-    )
-    assert joined_info == host_info
-    assert torch.equal(joined["shifts"], host["shifts"])
-
-
 class _Short(TorchPairs):
     def search_batch(self, positions, cutoff, geometries):
         return super().search_batch(positions, cutoff, geometries)[:-1]
@@ -531,7 +516,7 @@ class _Short(TorchPairs):
 def test_a_provider_returning_the_wrong_number_of_lists_is_refused():
     graph, info = _edgeless(LAYOUT, FIXED)
     short = dataclasses.replace(_provider("test_torch_pairs"), backend=_Short())
-    with pytest.raises(ValueError, match="3 neighbour lists for 4 structures"):
+    with pytest.raises(ValueError, match="returned 3 results for 4 structures"):
         join_device_edges(graph, info, LAYOUT, short, _geometries())
 
 
@@ -568,10 +553,10 @@ def test_a_batch_whose_real_nodes_fill_the_budget_keeps_an_atom_to_pad_edges_on(
 
 def test_a_device_without_an_index_takes_any_index_of_its_kind():
     cuda = torch.device("cuda")
-    assert _device_matches(torch.device("cuda", 1), cuda)
-    assert _device_matches(torch.device("cuda", 0), torch.device("cuda", 0))
-    assert not _device_matches(torch.device("cuda", 1), torch.device("cuda", 0))
-    assert not _device_matches(torch.device("cpu"), cuda)
+    assert device_matches(torch.device("cuda", 1), cuda)
+    assert device_matches(torch.device("cuda", 0), torch.device("cuda", 0))
+    assert not device_matches(torch.device("cuda", 1), torch.device("cuda", 0))
+    assert not device_matches(torch.device("cpu"), cuda)
 
 
 def test_joined_shifts_equal_the_host_shifts_in_a_float32_triclinic_batch(

@@ -30,8 +30,11 @@ from mace_core.graph import (
 )
 from mace_core.graph.collate import sample_keys
 from mace_core.graph.schema import EDGE_LEVEL, FLOAT, NODE_LEVEL, FieldSpec
-from mace_core.neighbors import NeighborListBackend, get_neighborhoods
-from mace_core.neighbors.neighborhood import StructureSearchError
+from mace_core.neighbors import (
+    NeighborListBackend,
+    StructureSearchError,
+    get_neighborhoods,
+)
 
 __all__ = ["build_batch", "collate", "collate_targets"]
 

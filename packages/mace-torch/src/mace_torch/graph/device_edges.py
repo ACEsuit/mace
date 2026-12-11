@@ -19,10 +19,11 @@ reserves one under a padding policy, because its padding edges are only
 counted after the search; a host batch whose real edges fill the budget
 exactly has none.
 
-The provider's lists are checked as cheaply as the host path checks a search:
-shapes, dtypes, device and the recorded cutoff, all read without touching a
-value (:func:`~mace_torch.neighbors.protocols.check_neighbor_tensors`). Their
-values are the conformance harness's to check.
+The provider's edges are checked as cheaply as the host path checks a search:
+shapes, dtypes and device, read without touching a value
+(:func:`check_edge_tensors`). Their values are the conformance harness's to
+check. The search goes through :func:`~mace_core.neighbors.search_all`, as the
+host search does, so a structure a provider refuses is named the same way.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import torch
@@ -41,17 +42,12 @@ from mace_core.graph import (
     padded_edge_count,
 )
 from mace_core.graph.padding import PADDING_UNIT_SHIFT, padding_atom, padding_length
-from mace_core.neighbors import NeighborList, SearchGeometry
-
-from mace_torch.neighbors.protocols import (
-    BatchedTorchNeighborListBackend,
-    check_neighbor_tensors,
-)
+from mace_core.neighbors import SearchGeometry, search_all
 
 if TYPE_CHECKING:
     from mace_torch.neighbors.providers import NeighborProvider
 
-__all__ = ["join_device_edges"]
+__all__ = ["check_edge_tensors", "device_matches", "join_device_edges"]
 
 #: Where the join builds what it copies to the device: the host, whatever
 #: device a process sets as its default.
@@ -83,7 +79,9 @@ def join_device_edges(
     Raises:
         ValueError: for a batch that has edges or is not padded, a provider
             that is not a torch one, a geometry count that is not the real
-            structures'.
+            structures', or a ``search_batch`` that returns another count.
+        StructureSearchError: naming the structure, for a search that raises
+            ``ValueError`` or edges :func:`check_edge_tensors` refuses.
         PaddingOverflowError: for edges over a fixed budget under
             ``on_overflow="error"``, under the policy ``info`` records.
     """
@@ -114,15 +112,12 @@ def join_device_edges(
     positions = graph["positions"]
     found = _search(provider, positions, layout.cutoff, geometries, offsets)
     edge_index = torch.cat(
-        [
-            neighbors.edge_index + offset
-            for neighbors, offset in zip(found, offsets, strict=False)
-        ]
+        [edges + offset for (edges, _), offset in zip(found, offsets, strict=False)]
         or [positions.new_zeros((2, 0), dtype=torch.int64)],
         dim=1,
     )
     unit_shifts = torch.cat(
-        [n.unit_shifts for n in found]
+        [shifts for _, shifts in found]
         or [positions.new_zeros((0, 3), dtype=torch.int64)]
     )
     n_real = int(edge_index.shape[1])
@@ -154,27 +149,61 @@ def _search(
     cutoff: float,
     geometries: Sequence[SearchGeometry],
     offsets: Sequence[int],
-) -> list[NeighborList[torch.Tensor]]:
+) -> list[tuple[torch.Tensor, torch.Tensor]]:
     slices = [
         positions[start:stop].to(torch.float64)
         for start, stop in itertools.pairwise(offsets)
     ]
-    if isinstance(provider.backend, BatchedTorchNeighborListBackend):
-        found = list(provider.backend.search_batch(slices, cutoff, geometries))
-    else:
-        found = [
-            provider.backend.search(p, cutoff, g)
-            for p, g in zip(slices, geometries, strict=True)
-        ]
-    if len(found) != len(slices):
-        raise ValueError(
-            f"the neighbour-list provider {provider.name!r} returned {len(found)} "
-            f"neighbour lists for {len(slices)} structures."
-        )
-    for index, neighbors in enumerate(found):
-        where = f"the neighbour-list provider {provider.name!r}, on structure {index},"
-        check_neighbor_tensors(neighbors, cutoff, positions.device, where)
-    return found
+    where = f"the neighbour-list provider {provider.name!r}"
+
+    def check(
+        edge_index: object, unit_shifts: object, index: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        del index
+        return check_edge_tensors(edge_index, unit_shifts, positions.device, where)
+
+    return search_all(provider.backend, slices, cutoff, geometries, check)
+
+
+def check_edge_tensors(
+    edge_index: object,
+    unit_shifts: object,
+    device: torch.device,
+    where: str,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """A torch provider's edges of one structure, checked without reading a
+    value: ``[2, n_edges]`` ``edge_index`` and ``[n_edges, 3]``
+    ``unit_shifts``, both int64 on ``device``.
+
+    Raises:
+        ValueError: naming ``where`` and the first array that differs.
+    """
+    n_edges = edge_index.shape[-1] if isinstance(edge_index, torch.Tensor) else -1
+    for key, value, shape in (
+        ("edge_index", edge_index, (2, n_edges)),
+        ("unit_shifts", unit_shifts, (n_edges, 3)),
+    ):
+        if (
+            not isinstance(value, torch.Tensor)
+            or not device_matches(value.device, device)
+            or value.dtype != torch.int64
+            or tuple(value.shape) != shape
+        ):
+            raise ValueError(
+                f"{where} returned {key} as {getattr(value, 'dtype', type(value))} "
+                f"of shape {tuple(getattr(value, 'shape', ()))} on "
+                f"{getattr(value, 'device', None)}; a torch provider returns "
+                f"int64 of shape {list(shape)} on {device}."
+            )
+    return cast("torch.Tensor", edge_index), cast("torch.Tensor", unit_shifts)
+
+
+def device_matches(actual: torch.device, requested: torch.device) -> bool:
+    """Whether a tensor on ``actual`` is on ``requested``: the same kind, and
+    the same index when ``requested`` names one, so ``cuda`` takes ``cuda:0``."""
+    return actual.type == requested.type and (
+        requested.index is None or actual.index == requested.index
+    )
 
 
 def _structure_cells(

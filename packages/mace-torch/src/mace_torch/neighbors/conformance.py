@@ -27,6 +27,7 @@ from mace_core.graph import (
 )
 from mace_core.neighbors import (
     AllPairsBackend,
+    BatchedNeighborListBackend,
     get_neighbor_backend,
     neighbor_capabilities,
     search_geometry,
@@ -38,15 +39,9 @@ from mace_core.neighbors.conformance import (
 )
 
 from mace_torch.graph.collate import build_batch, collate
-from mace_torch.graph.device_edges import (
-    join_device_edges,
-)
+from mace_torch.graph.device_edges import check_edge_tensors, join_device_edges
 from mace_torch.graph.padding import pad_batch
 from mace_torch.graph.requirements import apply_batch_requirements
-from mace_torch.neighbors.protocols import (
-    BatchedTorchNeighborListBackend,
-    check_neighbor_tensors,
-)
 from mace_torch.neighbors.providers import NeighborProvider
 
 __all__ = ["check_torch_neighbor_backend"]
@@ -72,7 +67,7 @@ def check_torch_neighbor_backend(
         backend = get_neighbor_backend(name, settings, framework="torch")
         wrapper = (
             _OnHostBatched
-            if isinstance(backend, BatchedTorchNeighborListBackend)
+            if isinstance(backend, BatchedNeighborListBackend)
             else _OnHost
         )
         return wrapper(backend, name, device)
@@ -84,34 +79,26 @@ def check_torch_neighbor_backend(
 
 
 class _OnHost:
-    """A torch provider seen through the host protocol. Each list it returns
-    is checked on the way: its tensors, and its shifts against the search
-    box, which equals the parsed cell along every periodic axis."""
+    """A torch provider seen through the host protocol. Each pair it returns
+    is checked on the way, as the join checks it, then copied to the host."""
 
     def __init__(self, backend: Any, name: str, device: torch.device) -> None:
         self.backend, self.name, self.device = backend, name, device
         self.capabilities = neighbor_capabilities(backend, name)
 
-    def _host(self, found: Any, cutoff: float, geometry: Any) -> tuple:
-        where = f"{self.name!r}"
+    def _host(self, found: Any) -> tuple:
         try:
-            check_neighbor_tensors(found, cutoff, self.device, where)
-        except ValueError as error:
+            edge_index, unit_shifts = found
+            edge_index, unit_shifts = check_edge_tensors(
+                edge_index, unit_shifts, self.device, f"{self.name!r}"
+            )
+        except (TypeError, ValueError) as error:
             raise AssertionError(str(error)) from error
-        unit_shifts = found.unit_shifts.cpu().numpy()
-        assert np.allclose(
-            found.shifts.cpu().numpy(),
-            unit_shifts @ geometry.search_cell,
-            rtol=0.0,
-            atol=1e-12,
-        ), f"{where}: shifts are not unit_shifts @ the parsed cell"
-        return found.edge_index.cpu().numpy(), unit_shifts
+        return edge_index.cpu().numpy(), unit_shifts.cpu().numpy()
 
     def search(self, positions: np.ndarray, cutoff: float, geometry: Any) -> tuple:
         tensor = torch.tensor(positions, dtype=torch.float64, device=self.device)
-        return self._host(
-            self.backend.search(tensor, cutoff, geometry), cutoff, geometry
-        )
+        return self._host(self.backend.search(tensor, cutoff, geometry))
 
 
 class _OnHostBatched(_OnHost):
@@ -119,9 +106,9 @@ class _OnHostBatched(_OnHost):
         tensors = [
             torch.tensor(p, dtype=torch.float64, device=self.device) for p in positions
         ]
-        found = self.backend.search_batch(tensors, cutoff, geometries)
         return [
-            self._host(f, cutoff, g) for f, g in zip(found, geometries, strict=True)
+            self._host(f)
+            for f in self.backend.search_batch(tensors, cutoff, geometries)
         ]
 
 

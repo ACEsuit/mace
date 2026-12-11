@@ -73,9 +73,9 @@ __all__ = [
     "NeighborListBackend",
     "NeighborListConfig",
     "available_neighbor_backends",
+    "find_neighbor_backend",
     "get_neighbor_backend",
     "neighbor_backend_group",
-    "registered_neighbor_backends",
     "resolve_neighbor_backend",
 ]
 
@@ -97,12 +97,26 @@ DEFAULT_NEIGHBOR_BACKEND = "all_pairs"
 class NeighborListBackend(Protocol):
     """Finds every directed pair of atoms closer than the cutoff.
 
+    A provider of ``mace.neighbor_backends`` takes and returns numpy arrays.
+    One of a framework's group, ``mace.neighbor_backends.<framework>``, takes
+    that framework's arrays and returns its edges as int64 arrays of that
+    framework on the device of ``positions``; the annotations name numpy for
+    both.
+
     An entry point names a class or a factory. One that takes settings
     declares them as ``settings_section``, a
     :class:`~mace_core.config.ConfigSection` subclass: the registry validates
     the config section's ``settings`` against it and calls the factory with
     the validated section. A factory without one is called with no arguments
     and accepts no settings.
+
+    A provider may declare ``capabilities``, a
+    :class:`~mace_core.neighbors.NeighborListCapabilities`. Its ``devices``
+    are the device kinds a framework provider's edges may stay on, the host
+    alone when it declares none, so a provider searching on a GPU lists
+    ``"cuda"`` there. Its ``features`` are the edge features its order
+    guarantees, from :data:`~mace_core.neighbors.LIST_FEATURES`; the batch
+    builds the rest.
     """
 
     def search(
@@ -245,16 +259,6 @@ def _load(name: str, entry: Any) -> DiscoveredNeighborBackend:
     return DiscoveredNeighborBackend(name, True, "", factory)
 
 
-def registered_neighbor_backends(framework: str | None = None) -> dict[str, str]:
-    """The group each registered name is in, from metadata alone: nothing is
-    imported.
-
-    Raises:
-        DuplicateNeighborBackendError: as :func:`available_neighbor_backends`.
-    """
-    return {name: entry.group for name, entry in _registered(framework).items()}
-
-
 def available_neighbor_backends(
     framework: str | None = None,
 ) -> list[DiscoveredNeighborBackend]:
@@ -279,7 +283,25 @@ def get_neighbor_backend(
     *,
     framework: str | None = None,
 ) -> NeighborListBackend:
-    """The backend registered under ``name``, built with ``settings``.
+    """The backend registered under ``name``, built with ``settings``, as
+    :func:`find_neighbor_backend` finds it.
+
+    Raises:
+        NeighborBackendNotAvailableError: as :func:`find_neighbor_backend`.
+        DuplicateNeighborBackendError: as :func:`find_neighbor_backend`.
+    """
+    return find_neighbor_backend(name, settings, framework=framework)[0]
+
+
+def find_neighbor_backend(
+    name: str,
+    settings: Mapping[str, Any] | None = None,
+    *,
+    framework: str | None = None,
+) -> tuple[NeighborListBackend, str]:
+    """The backend registered under ``name``, built with ``settings``, and
+    the entry point group it is registered in: a framework's group keeps its
+    edges on its device.
 
     Only that backend is imported.
 
@@ -320,7 +342,7 @@ def get_neighbor_backend(
             f"the entry point {name!r} built a {type(backend).__name__}, which "
             f"has no search(positions, cutoff, geometry) method."
         )
-    return backend
+    return backend, registered[name].group
 
 
 def _build(name: str, factory: Any, settings: dict[str, Any]) -> Any:

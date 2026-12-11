@@ -22,7 +22,6 @@ import torch
 from mace_core.graph import requirement_registry
 from mace_core.kernels import BackendCapabilities
 from mace_core.neighbors import (
-    NeighborList,
     NeighborListCapabilities,
     NeighborListConfig,
 )
@@ -90,14 +89,9 @@ class CudaPairs:
     )
 
     def search(self, positions, cutoff, geometry):
-        mask, index, units, cell = _candidates(positions, cutoff, geometry, 0)
+        mask, index, units, _ = _candidates(positions, cutoff, geometry, 0)
         index, units = index[:, mask], units[mask]
-        return NeighborList(
-            edge_index=index,
-            unit_shifts=units,
-            shifts=units.to(torch.float64) @ cell,
-            cutoff=cutoff,
-        )
+        return index, units
 
 
 class _Replay(CudaPairs):
@@ -144,7 +138,6 @@ def _prepared(device, provider=None):
         _moved(graph, device),
         info,
         LAYOUT,
-        FIXED,
         provider or _provider(device),
         base._geometries(),
     )
@@ -154,7 +147,7 @@ def _prepared(device, provider=None):
 
 def _replayed(device):
     """The join's inputs with a provider replaying this batch's search."""
-    graph, info, layout, policy, provider, geometries = _prepared(device)
+    graph, info, layout, provider, geometries = _prepared(device)
     sizes = info.structure_sizes[: len(geometries)]
     offsets = itertools.pairwise(itertools.accumulate(sizes, initial=0))
     found = [
@@ -165,7 +158,7 @@ def _replayed(device):
     ]
     replay = dataclasses.replace(provider, backend=_Replay(found))
     torch.cuda.synchronize(device)
-    return graph, info, layout, policy, replay, geometries
+    return graph, info, layout, replay, geometries
 
 
 def _by_edge(graph, n_real):
