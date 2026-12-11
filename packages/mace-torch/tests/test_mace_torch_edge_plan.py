@@ -1,4 +1,4 @@
-"""Edge order on torch batches: the builders, EdgeRuns, resolution, the forward."""
+"""Edge order on torch batches: the builders, resolution, the forward."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from mace_core.graph import (
 from mace_core.kernels import BackendCapabilities, Precision
 from mace_core.neighbors import AllPairsBackend, NeighborListConfig
 from mace_torch.backends.reference import ReferenceBackend
-from mace_torch.graph import EdgeRuns, apply_batch_requirements, build_batch, pad_batch
+from mace_torch.graph import apply_batch_requirements, build_batch, pad_batch
 from mace_torch.graph import edge_order as torch_builder
 from mace_torch.kernels import initialize_model_weights
 from mace_torch.neighbors import resolve_neighbor_provider
@@ -98,13 +98,15 @@ def test_every_required_feature_holds_once_the_order_is_applied(order, policy):
         )
     for side, row in (("receiver", 1), ("sender", 0)):
         if f"{side}_runs" in order.plan:
-            runs = EdgeRuns.from_batch(built, side)
+            order_of_side = built[EdgeOrder.order_field(side)]
+            counts = built[EdgeOrder.counts_field(side)]
             nodes = built["edge_index"][row]
-            assert torch.equal(runs.order, torch.argsort(nodes, stable=True))
+            assert torch.equal(order_of_side, torch.argsort(nodes, stable=True))
+            offsets = torch.cat([counts.new_zeros(1), counts.cumsum(0)])
             for node in range(info.num_nodes):
-                edges = runs.order[runs.offsets[node] : runs.offsets[node + 1]]
+                edges = order_of_side[offsets[node] : offsets[node + 1]]
                 assert torch.all(nodes[edges] == node)
-            assert int(runs.offsets[-1]) == info.num_edges
+            assert int(offsets[-1]) == info.num_edges
 
 
 @pytest.mark.parametrize("order", ORDERS, ids=plan_id)
@@ -142,19 +144,6 @@ def test_the_torch_builder_sizes_nothing_by_the_data(order):
         built = torch_builder.build(order, fake, info, {})
     for side in order.sides():
         assert built[EdgeOrder.counts_field(side)].shape == (info.num_nodes,)
-
-
-def test_edge_runs_name_a_missing_feature():
-    graph, info, layout = _padded(ORDERS[0], NoPadding())
-    built = apply_batch_requirements(
-        graph,
-        info,
-        layout.requirements,
-    )
-    with pytest.raises(KeyError, match="'sender_runs'"):
-        EdgeRuns.from_batch(built, "sender")
-    with pytest.raises(ValueError, match="'receiver' or 'sender'"):
-        EdgeRuns.from_batch(built, "edge")  # ty: ignore[invalid-argument-type]
 
 
 # --- resolution ---------------------------------------------------------------------
