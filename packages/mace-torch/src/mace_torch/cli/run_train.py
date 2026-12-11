@@ -25,7 +25,7 @@ from mace_core.stages import load_data_bundle
 
 from mace_torch.kernels.dtypes import model_dtypes
 from mace_torch.models.build import model_layout
-from mace_torch.neighbors import resolve_neighbor_backend
+from mace_torch.neighbors import resolve_neighbor_provider
 from mace_torch.stages import model_stage
 from mace_torch.train import WeightedLoss, train, training_loaders
 
@@ -45,6 +45,10 @@ def main(argv: Sequence[str] | None = None) -> Path:
     Args:
         argv: The command line after the program name; ``sys.argv`` when
             ``None``.
+
+    Raises:
+        ValueError: for a neighbour-list provider that keeps its edges on the
+            device, before any structure is read.
     """
     logging.basicConfig(level=logging.INFO, stream=sys.stderr)
     parser = argparse.ArgumentParser(
@@ -63,10 +67,14 @@ def main(argv: Sequence[str] | None = None) -> Path:
     )
     backend = get_backend(runtime.backend)
     edge_order = edge_order_for(backend.capabilities().edge_features)
-    bundle = load_data_bundle(
-        config,
-        neighbor_backend=resolve_neighbor_backend(config.data.neighbor_list),
-    )
+    provider = resolve_neighbor_provider(config.data.neighbor_list)
+    if provider.on_device:
+        raise ValueError(
+            f"the neighbour-list provider {provider.name!r} keeps its edges on "
+            f"the device, and the training loaders search on the host. Name a "
+            f"provider of 'mace.neighbor_backends'."
+        )
+    bundle = load_data_bundle(config, neighbor_backend=provider.backend)
     model = model_stage(config, bundle.fitted, backend=backend, dtypes=dtypes)
     loss = WeightedLoss.from_config(config)
     layout = model_layout(

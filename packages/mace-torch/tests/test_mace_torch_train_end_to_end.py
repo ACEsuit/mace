@@ -333,6 +333,31 @@ def test_a_backend_reading_receiver_runs_trains_on_batches_carrying_them(
         assert torch.all(receivers[1:] >= receivers[:-1])
 
 
+def test_a_provider_keeping_its_edges_on_the_device_is_refused_before_any_read(
+    tmp_path, monkeypatch, install_distribution
+):
+    install_distribution(
+        "device_provider",
+        {
+            "mace.neighbor_backends.torch": [
+                "test_torch_pairs = test_mace_torch_neighbor_providers:TorchPairs"
+            ]
+        },
+    )
+    document = _document(
+        tmp_path,
+        tmp_path / "run",
+        data={"neighbor_list": {"kind": "searched", "backend": "test_torch_pairs"}},
+    )
+    monkeypatch.setattr(
+        run_train,
+        "load_data_bundle",
+        lambda *args, **kwargs: pytest.fail("the data stage ran"),
+    )
+    with pytest.raises(ValueError, match="'test_torch_pairs' keeps its edges"):
+        run_train.main(["--config", str(_config_file(tmp_path, document))])
+
+
 def test_a_loss_that_is_not_finite_stops_the_run_without_a_checkpoint(tmp_path):
     config = TrainingConfig.from_dict(
         _document(tmp_path, tmp_path / "run", loop={"max_num_epochs": 2})

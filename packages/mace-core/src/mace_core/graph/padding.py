@@ -53,6 +53,7 @@ from mace_core.observables import DEFAULT_CATALOGUE, ObservableCatalogue
 from mace_core.outputs import CORE_FIELD_NAMES, MACEOutput
 
 __all__ = [
+    "PADDING_UNIT_SHIFT",
     "AutoPadding",
     "FixedPadding",
     "NoPadding",
@@ -62,6 +63,7 @@ __all__ = [
     "PaddingPolicy",
     "padded_edge_count",
     "padding_budget",
+    "padding_cell",
     "padding_length",
     "padding_sample",
     "padding_samples",
@@ -93,11 +95,22 @@ def _auto_edges(n_edges: int, policy: AutoPadding) -> int:
     return (wanted + multiple - 1) // multiple * multiple
 
 
+#: The unit shift of a padding edge: one padding cell along x, so the edge is
+#: ``padding_length`` long and the cutoff envelope is zero on it.
+PADDING_UNIT_SHIFT = (1, 0, 0)
+
+
 def padding_length(r_max: float) -> float:
     """``max(2 * r_max, 1)``: the length of a padding edge and the side of the
     padding cell, in Angstrom. Longer than the cutoff, so the cutoff
     envelope is exactly zero on a padding edge."""
     return max(2.0 * float(r_max), 1.0)
+
+
+def padding_cell(r_max: float) -> np.ndarray:
+    """``[3, 3]`` float64: the cell of a padding structure, a cube of side
+    :func:`padding_length`."""
+    return np.eye(3) * padding_length(r_max)
 
 
 def padding_budget(
@@ -228,13 +241,12 @@ def padding_sample(
     sample: dict[str, Any] = {
         "positions": np.zeros((n_atoms, 3)),
         "node_atomic_numbers": np.zeros(n_atoms, dtype=np.int64),
-        "cell": np.eye(3) * length,
+        "cell": padding_cell(layout.cutoff),
         "pbc": np.zeros(3, dtype=bool),
         "head": np.int64(0),
     }
     if n_edges is not None:
-        unit_shifts = np.zeros((n_edges, 3))
-        unit_shifts[:, 0] = 1.0
+        unit_shifts = np.tile(np.asarray(PADDING_UNIT_SHIFT, dtype=float), (n_edges, 1))
         sample["edge_index"] = np.full((2, n_edges), n_atoms - 1, dtype=np.int64)
         sample["unit_shifts"] = unit_shifts
         sample["shifts"] = unit_shifts * length

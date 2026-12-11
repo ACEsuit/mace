@@ -6,9 +6,13 @@ once per batch, after collation and padding and never inside a forward, and
 puts the fields on the batch's device.
 
 A kind runs where its inputs are. One that reads the edges and registers a torch
-builder runs through it when the edges are on a device; every other case runs
-the requirement's own ``build`` on a :class:`~mace_core.batch.BatchHostView` and
-copies the result over.
+builder runs through it when the edges are on a device, as a device search
+leaves them; every other case runs the requirement's own ``build`` on a
+:class:`~mace_core.batch.BatchHostView` and copies the result over. A kind that
+reads device edges and has no torch builder is refused when the provider is
+resolved (:func:`mace_torch.neighbors.resolve_neighbor_provider`), not here. So
+the training loader builds the host kinds in its workers, before transfer, and
+the edge kinds after the device edges are joined.
 """
 
 from __future__ import annotations

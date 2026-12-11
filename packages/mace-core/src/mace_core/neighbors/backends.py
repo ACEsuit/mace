@@ -11,7 +11,10 @@ reproduce the all-pairs edge set.
 
 Backends register through the entry point group ``mace.neighbor_backends``,
 the same way kernel backends do, so one can live in its own distribution. The
-providers registered there return numpy arrays and import no framework.
+providers registered there return numpy arrays and import no framework. A
+framework registers providers whose edges stay on their device under
+``mace.neighbor_backends.<framework>`` (see ``mace_torch.neighbors``); a name
+is looked up in both groups, and registered in at most one.
 
 A provider may also implement :class:`BatchedNeighborListBackend`, which
 searches several structures in one call and returns, for each, the edges
@@ -21,8 +24,9 @@ searches several structures in one call and returns, for each, the edges
 is listed with the reason. Asking for it by name raises with that reason,
 because substituting another one would hide that the request was not met.
 
-**A name is registered once**, as :mod:`mace_core.entry_points` states: two
-entry points that name the same object are one registration.
+**A name is registered once**, as :mod:`mace_core.entry_points` states: it
+lives in one group, the framework-free one or a framework's, and two entry
+points of one group that name the same object are one registration.
 
 **Resolving a name imports one backend.** Listing imports every registered
 backend, because that is how it learns which ones fail; a backend that sets up
@@ -31,8 +35,10 @@ metadata of all of them and imports only the one it names.
 
 **One default per framework; anything else is asked for by name.** A config
 section that names no backend gets the default of the framework building the
-graphs, which it passes to :func:`resolve_neighbor_backend`; ``all_pairs``
-when no framework is involved. A named backend is used as named. Either is
+graphs: mace-torch resolves a section with
+:func:`mace_torch.neighbors.resolve_neighbor_provider`, and mace-jax passes
+its default to :func:`resolve_neighbor_backend`; ``all_pairs`` when no
+framework is involved. A named backend is used as named. Either is
 built or refused, never replaced by another. Only ``all_pairs`` is
 guaranteed by ``mace-core``. ``matscipy`` is its extra of the same name;
 ``vesin`` is registered by mace-torch, because importing vesin also imports
@@ -63,7 +69,7 @@ import numpy as np
 from pydantic import Field, ValidationError, field_validator, model_validator
 
 from mace_core.config.base import ConfigSection
-from mace_core.entry_points import registered
+from mace_core.entry_points import plugin_group, registered
 from mace_core.neighbors.geometry import SearchGeometry
 
 __all__ = [
@@ -76,6 +82,7 @@ __all__ = [
     "NeighborListBackend",
     "SearchedNeighborListConfig",
     "available_neighbor_backends",
+    "find_neighbor_backend",
     "get_neighbor_backend",
     "resolve_neighbor_backend",
 ]
@@ -92,12 +99,26 @@ DEFAULT_NEIGHBOR_BACKEND = "all_pairs"
 class NeighborListBackend(Protocol):
     """Finds every directed pair of atoms closer than the cutoff.
 
+    A provider of ``mace.neighbor_backends`` takes and returns numpy arrays.
+    One of a framework's group, ``mace.neighbor_backends.<framework>``, takes
+    that framework's arrays and returns its edges as int64 arrays of that
+    framework on the device of ``positions``, never with the zero-shift self
+    pair: the batch keeps every edge such a provider returns, since dropping
+    one would size it by a value on the device. The annotations name numpy
+    for both.
+
     An entry point names a class or a factory. One that takes settings
     declares them as ``settings_section``, a
     :class:`~mace_core.config.ConfigSection` subclass: the registry validates
     the config section's ``settings`` against it and calls the factory with
     the validated section. A factory without one is called with no arguments
     and accepts no settings.
+
+    A provider may declare ``capabilities``, a
+    :class:`~mace_core.neighbors.NeighborListCapabilities`. Its ``devices``
+    are the device kinds a framework provider's edges may stay on, the host
+    alone when it declares none, so a provider searching on a GPU lists
+    ``"cuda"`` there.
     """
 
     def search(
@@ -125,10 +146,12 @@ class NeighborListBackend(Protocol):
             and row 1 the receiver ``j``; and ``unit_shifts``, ``[n_edges, 3]``
             integers ``n`` such that ``positions[j] - positions[i] +
             n @ cell`` is the edge vector. Every pair appears once per
-            direction. The zero-shift self pair may be included or not;
+            direction. A host provider may include the zero-shift self pair
+            or not, and
             :func:`~mace_core.neighbors.neighborhood.get_neighborhood` drops
-            it either way. Edge order is unspecified. Both arrays are the
-            caller's: the backend never writes them again.
+            it either way; a framework's provider never includes it. Edge
+            order is unspecified. Both arrays are the caller's: the backend
+            never writes them again.
         """
         ...
 
@@ -156,10 +179,12 @@ class SearchedNeighborListConfig(ConfigSection):
     Attributes:
         kind: ``"searched"``, the one way a list reaches a batch so far.
         backend: A name registered in the ``mace.neighbor_backends`` entry
-            point group, or ``None`` for the default of the framework building
-            the graphs (see :func:`resolve_neighbor_backend`). ``all_pairs``
-            ships with ``mace-core``, ``matscipy`` with its extra of the same
-            name, and ``vesin`` with mace-torch, where it takes ``n_threads``.
+            point group or in a framework's group, or ``None`` for the default
+            of the framework building the graphs. A name of a framework's group
+            is resolved by that framework's resolver, never by
+            :func:`resolve_neighbor_backend`. ``all_pairs`` ships with
+            ``mace-core``, ``matscipy`` with its extra of the same name, and
+            ``vesin`` with mace-torch, where it takes ``n_threads``.
         settings: The backend's settings, validated against the section the
             backend declares (``settings_section``) when it is resolved. They
             stay a mapping here because a backend in its own distribution
@@ -199,7 +224,8 @@ class NeighborBackendNotAvailableError(RuntimeError):
 
 
 class DuplicateNeighborBackendError(RuntimeError):
-    """Two entry points registered different backends under one name."""
+    """Two entry points registered different backends under one name, or one
+    name in two groups."""
 
 
 @dataclass(frozen=True)
@@ -218,17 +244,19 @@ class DiscoveredNeighborBackend:
     factory: Any = field(default=None, repr=False, compare=False)
 
 
-def _registered() -> dict[str, Any]:
-    """Every entry point in the group by name, read from metadata only.
+def _registered(framework: str | None = None) -> dict[str, Any]:
+    """Every entry point of the framework-free group, and of ``framework``'s
+    group, by name, read from metadata only.
 
     Raises:
         DuplicateNeighborBackendError: if two entry points register different
-            objects under one name.
+            objects under one name in a group, or one name in two groups.
     """
+    groups = [NEIGHBOR_BACKEND_GROUP]
+    if framework is not None:
+        groups.append(plugin_group(NEIGHBOR_BACKEND_GROUP, framework))
     return registered(
-        NEIGHBOR_BACKEND_GROUP,
-        error=DuplicateNeighborBackendError,
-        what="neighbour-list backend name",
+        groups, error=DuplicateNeighborBackendError, what="neighbour-list backend name"
     )
 
 
@@ -240,23 +268,49 @@ def _load(name: str, entry: Any) -> DiscoveredNeighborBackend:
     return DiscoveredNeighborBackend(name, True, "", factory)
 
 
-def available_neighbor_backends() -> list[DiscoveredNeighborBackend]:
-    """Every registered neighbour-list backend, loaded or not, sorted by name.
+def available_neighbor_backends(
+    framework: str | None = None,
+) -> list[DiscoveredNeighborBackend]:
+    """Every registered neighbour-list backend, loaded or not, sorted by name:
+    the framework-free group, and ``framework``'s group when one is named.
 
     Imports every registered backend to find the ones that fail. Use
     :func:`get_neighbor_backend` to resolve one; it imports only that one.
 
     Raises:
         DuplicateNeighborBackendError: if two entry points register different
-            objects under one name.
+            objects under one name in a group, or one name in two groups.
     """
-    return [_load(name, entry) for name, entry in sorted(_registered().items())]
+    return [
+        _load(name, entry) for name, entry in sorted(_registered(framework).items())
+    ]
 
 
 def get_neighbor_backend(
-    name: str, settings: Mapping[str, Any] | None = None
+    name: str,
+    settings: Mapping[str, Any] | None = None,
+    *,
+    framework: str | None = None,
 ) -> NeighborListBackend:
-    """The backend registered under ``name``, built with ``settings``.
+    """The backend registered under ``name``, built with ``settings``, as
+    :func:`find_neighbor_backend` finds it.
+
+    Raises:
+        NeighborBackendNotAvailableError: as :func:`find_neighbor_backend`.
+        DuplicateNeighborBackendError: as :func:`find_neighbor_backend`.
+    """
+    return find_neighbor_backend(name, settings, framework=framework)[0]
+
+
+def find_neighbor_backend(
+    name: str,
+    settings: Mapping[str, Any] | None = None,
+    *,
+    framework: str | None = None,
+) -> tuple[NeighborListBackend, str]:
+    """The backend registered under ``name``, built with ``settings``, and
+    the entry point group it is registered in: a framework's group keeps its
+    edges on its device.
 
     Only that backend is imported.
 
@@ -266,6 +320,8 @@ def get_neighbor_backend(
         settings: Its settings, usually ``SearchedNeighborListConfig.settings``,
             validated against the section the backend declares. ``None`` and
             an empty mapping give the section's defaults.
+        framework: Also look in ``framework``'s group, whose providers keep
+            their edges on their device.
 
     Raises:
         NeighborBackendNotAvailableError: if no backend of that name is
@@ -273,14 +329,15 @@ def get_neighbor_backend(
             for it, or if what it built does not implement
             :class:`NeighborListBackend`. The message says which.
         DuplicateNeighborBackendError: if two entry points register different
-            objects under one name.
+            objects under one name in a group, or one name in two groups.
     """
-    entries_by_name = _registered()
+    entries_by_name = _registered(framework)
     if name not in entries_by_name:
+        groups = sorted({entry.group for entry in entries_by_name.values()})
         raise NeighborBackendNotAvailableError(
             f"no neighbour-list backend is registered as {name!r}. The "
             f"registered names are {sorted(entries_by_name)}, from the entry point "
-            f"group {NEIGHBOR_BACKEND_GROUP!r}."
+            f"groups {groups or [plugin_group(NEIGHBOR_BACKEND_GROUP, framework)]}."
         )
     discovered = _load(name, entries_by_name[name])
     if not discovered.loaded:
@@ -295,7 +352,7 @@ def get_neighbor_backend(
             f"the entry point {name!r} built a {type(backend).__name__}, which "
             f"has no search(positions, cutoff, geometry) method."
         )
-    return backend
+    return backend, entries_by_name[name].group
 
 
 def _build(name: str, factory: Any, settings: dict[str, Any]) -> Any:
@@ -338,7 +395,7 @@ def resolve_neighbor_backend(
             did not import or refused its settings, as
             :func:`get_neighbor_backend` does. No other backend is tried.
         DuplicateNeighborBackendError: if two entry points register different
-            objects under one name.
+            objects under one name in a group, or one name in two groups.
     """
     config = config or SearchedNeighborListConfig()
     if config.backend is None:

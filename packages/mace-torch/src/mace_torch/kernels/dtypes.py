@@ -18,6 +18,7 @@ from mace_core.kernels.precision import ModelPrecision, Precision
 __all__ = [
     "TORCH_DTYPES",
     "ModelDtypes",
+    "holds_float64",
     "model_dtypes",
     "torch_dtype",
 ]
@@ -32,6 +33,11 @@ TORCH_DTYPES: dict[Precision, torch.dtype] = {
 
 #: Device types that cannot hold a float64 tensor.
 _NO_FLOAT64 = frozenset({"mps"})
+
+
+def holds_float64(device: torch.device | str) -> bool:
+    """Whether a tensor on ``device`` can be float64."""
+    return torch.device(device).type not in _NO_FLOAT64
 
 
 def torch_dtype(name: str, argument: str = "precision") -> torch.dtype:
@@ -95,7 +101,7 @@ class ModelDtypes:
                     f"energies are held and added up at least as wide as they "
                     f"are computed."
                 )
-            if self.device.type in _NO_FLOAT64 and value.itemsize == 8:
+            if not holds_float64(self.device) and value.itemsize == 8:
                 raise ValueError(
                     f"{name}={value} on {self.device.type}, which has no float64; "
                     f"build the model in 'float32' there."
@@ -120,7 +126,7 @@ def model_dtypes(
     compute = torch_dtype(precision, "precision")
     node_energies = torch_dtype(node_energy_dtype, "node_energy_dtype")
     device = torch.device(device)
-    if device.type not in _NO_FLOAT64:
+    if holds_float64(device):
         return ModelDtypes(compute, node_energies, torch.float64, device=device)
     narrowed = ModelDtypes(compute, compute, compute, device=device)
     held_narrower = "the isolated-atom energies are held"

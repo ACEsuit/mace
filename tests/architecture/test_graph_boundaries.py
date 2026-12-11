@@ -38,6 +38,7 @@ BATCH_BUILDING = frozenset(
         "edge_order_for",
         "get_framework_builder",
         "get_requirement_type",
+        "join_device_edges",
         "lexsort",
         "msort",
         "resolve_neighbor_backend",
@@ -55,6 +56,7 @@ CHECKING_MODULES = frozenset(
         "packages/mace-core/src/mace_core/graph/validation.py",
         "packages/mace-torch/src/mace_torch/graph/collate.py",
         "packages/mace-torch/src/mace_torch/graph/padding.py",
+        "packages/mace-torch/src/mace_torch/neighbors/conformance.py",
     }
 )
 
