@@ -13,6 +13,11 @@ Backends register through the entry point group ``mace.neighbor_backends``,
 the same way kernel backends do, so one can live in its own distribution. The
 providers registered there return numpy arrays and import no framework.
 
+A provider may also implement :class:`BatchedNeighborListBackend`, which
+searches several structures in one call and returns, for each, the edges of
+``search`` in the same order. It is optional, and a provider that keeps state
+between calls on one system offers none.
+
 **Discovery records failures; resolution raises.** A backend whose import fails
 is listed with the reason. Asking for it by name raises with that reason,
 because substituting another one would hide that the request was not met.
@@ -38,12 +43,13 @@ backend returns the same edge set, so it is not part of a model's state.
 
 **Resolve once.** A graph builder resolves its backend when it is set up and
 hands the object to every
-:func:`~mace_core.neighbors.neighborhood.get_neighborhood` call.
+:func:`~mace_core.neighbors.neighborhood.get_neighborhoods` or
+``build_batch`` call.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -57,6 +63,7 @@ from mace_core.neighbors.geometry import SearchGeometry
 __all__ = [
     "DEFAULT_NEIGHBOR_BACKEND",
     "NEIGHBOR_BACKEND_GROUP",
+    "BatchedNeighborListBackend",
     "DiscoveredNeighborBackend",
     "DuplicateNeighborBackendError",
     "NeighborBackendNotAvailableError",
@@ -116,6 +123,21 @@ class NeighborListBackend(Protocol):
             :func:`~mace_core.neighbors.neighborhood.get_neighborhood` drops
             it either way. Edge order is unspecified.
         """
+        ...
+
+
+@runtime_checkable
+class BatchedNeighborListBackend(Protocol):
+    """A provider that searches several structures in one call."""
+
+    def search_batch(
+        self,
+        positions: Sequence[np.ndarray],
+        cutoff: float,
+        geometries: Sequence[SearchGeometry],
+    ) -> Sequence[tuple[np.ndarray, np.ndarray]]:
+        """``(edge_index, unit_shifts)`` per structure, each the edges of
+        ``search`` in the same order."""
         ...
 
 
