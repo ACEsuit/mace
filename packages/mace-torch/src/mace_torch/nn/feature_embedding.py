@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from typing import assert_never
 
 import torch
 from mace_core.config import (
@@ -114,6 +115,19 @@ class _ContinuousEmbedding(nn.Module):
                 tensor.copy_(state[name])
 
 
+def _embedder(
+    feature: EmbeddingFeatureConfig, components: int, dtype: torch.dtype
+) -> nn.Module:
+    """The embedding of one feature of ``components`` values, by its kind."""
+    match feature:
+        case CategoricalFeatureConfig():
+            return _CategoricalEmbedding(feature, dtype)
+        case ContinuousFeatureConfig():
+            return _ContinuousEmbedding(feature, components, dtype)
+        case _:
+            assert_never(feature)
+
+
 class FeatureEmbedding(nn.Module):
     """The joint embedding of a model's embedding features.
 
@@ -151,10 +165,7 @@ class FeatureEmbedding(nn.Module):
         for (feature, _), (_, _, components) in zip(
             declarations, self.reads, strict=True
         ):
-            if isinstance(feature, CategoricalFeatureConfig):
-                self.embeddings.append(_CategoricalEmbedding(feature, dtype))
-            else:
-                self.embeddings.append(_ContinuousEmbedding(feature, components, dtype))
+            self.embeddings.append(_embedder(feature, components, dtype))
         total = sum(feature.embedding_dim for feature, _ in declarations)
         self.projection = nn.Parameter(torch.zeros(total, num_channels, dtype=dtype))
 
