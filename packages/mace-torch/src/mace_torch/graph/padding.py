@@ -90,6 +90,7 @@ def pad_batch(
         n_real_nodes=info.num_nodes,
         n_real_edges=info.num_edges,
         n_real_graphs=info.num_graphs,
+        policy=policy,
     )
     reserve = reserves_padding_atom(layout, policy, with_edges="edge_index" in graph)
     budget = padding_budget(

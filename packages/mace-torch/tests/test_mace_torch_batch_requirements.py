@@ -184,7 +184,9 @@ class BatchBuilder:
             *collate(samples, self.layout, check=False), self.policy, self.layout
         )
         built = apply_batch_requirements(
-            graph, info, self.layout.requirements, self.policy
+            graph,
+            info,
+            self.layout.requirements,
         )
         return built, info
 
@@ -275,7 +277,11 @@ def test_padding_rows_sit_on_one_padding_atom_and_real_rows_are_unchanged():
 def test_the_torch_build_matches_the_numpy_reference():
     graph, info = BatchBuilder(LAYOUT, NoPadding())(STRUCTURES[:3])
     host = {key: value.numpy() for key, value in graph.items()}
-    reference = build_requirements(host, info, LAYOUT.requirements, NoPadding())
+    reference = build_requirements(
+        host,
+        info,
+        LAYOUT.requirements,
+    )
     for key, value in reference.items():
         assert np.array_equal(graph[key].numpy(), value), key
     assert graph["structure_pairs_mask"].dtype == graph["positions"].dtype
@@ -361,7 +367,11 @@ def test_a_requirement_reading_edges_that_are_not_there_yet_waits_for_them():
     samples = [graph_sample(c, None, layout)[0] for c in STRUCTURES[:2]]
     graph, info = pad_batch(*collate(samples, layout, check=False), NoPadding(), layout)
     with pytest.raises(BatchRequirementError, match=r"reads \['edge_index'\]"):
-        apply_batch_requirements(graph, info, [order], NoPadding())
+        apply_batch_requirements(
+            graph,
+            info,
+            [order],
+        )
 
 
 @pytest.mark.parametrize(

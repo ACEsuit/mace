@@ -215,7 +215,11 @@ POLICIES = [
 def test_built_runs_are_a_stable_argsort_and_the_edge_set_is_unchanged(order, policy):
     layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
     graph, info = _padded(layout, policy)
-    built = build_requirements(graph, info, layout.requirements, policy)
+    built = build_requirements(
+        graph,
+        info,
+        layout.requirements,
+    )
     check_layout(built, layout, info)
     check_batch_invariants(built, info)
     EDGE_ORDER.check_fields(order, built, info)
@@ -239,7 +243,11 @@ def test_sorting_a_padded_batch_keeps_its_padding_edges_last():
     policy = POLICIES[1]
     layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
     graph, info = _padded(layout, policy)
-    built = build_requirements(graph, info, layout.requirements, policy)
+    built = build_requirements(
+        graph,
+        info,
+        layout.requirements,
+    )
     real = info.padding.n_real_edges
     assert np.all(np.diff(built["edge_index"][0]) >= 0)
     assert np.all(built["edge_index"][:, real:] == info.num_nodes - 1)
@@ -253,7 +261,11 @@ def test_check_fields_rejects_inconsistent_runs():
     order = ORDERS[2]
     layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
     graph, info = _padded(layout, NoPadding())
-    built = build_requirements(graph, info, layout.requirements, NoPadding())
+    built = build_requirements(
+        graph,
+        info,
+        layout.requirements,
+    )
     for key, broken in (
         ("edge_runs_receiver_order", built["edge_runs_receiver_order"][::-1]),
         ("edge_runs_sender_counts", built["edge_runs_sender_counts"] + 1),
@@ -278,7 +290,11 @@ def test_building_never_runs_the_value_checks(monkeypatch):
         ("mace.batch_requirements", "edge_order"),
         broken,
     )
-    build_requirements(graph, info, layout.requirements, NoPadding())
+    build_requirements(
+        graph,
+        info,
+        layout.requirements,
+    )
 
 
 def test_two_plans_of_the_same_adapters_are_one_requirement():
@@ -295,9 +311,13 @@ def test_validate_runs_the_value_checks_and_catches_a_wrong_guarantee():
     order = EdgeOrder(frozenset({"sender_runs"}))
     layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
     graph, info = _padded(layout, NoPadding())
-    build_requirements(graph, info, layout.requirements, NoPadding())
+    build_requirements(
+        graph,
+        info,
+        layout.requirements,
+    )
     with pytest.raises(BatchRequirementError, match="edge_runs_sender_order"):
-        build_requirements(graph, info, layout.requirements, NoPadding(), validate=True)
+        build_requirements(graph, info, layout.requirements, validate=True)
 
 
 @pytest.mark.parametrize(

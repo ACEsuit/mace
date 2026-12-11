@@ -157,14 +157,14 @@ def _check_joined_batch(name: str, backend: Any, device: torch.device) -> None:
     ]
     provider = NeighborProvider(name, backend, True, None)
     joined, joined_info = join_device_edges(
-        edgeless, info, layout, policy, provider, geometries
+        edgeless, info, layout, provider, geometries
     )
     check_layout(joined, layout, joined_info)
     check_batch_invariants(joined, joined_info)
     every_order = EdgeOrder(
         frozenset({"receiver_runs", "sort_by_sender", "sender_runs"})
     )
-    apply_batch_requirements(joined, joined_info, [every_order], policy, validate=True)
+    apply_batch_requirements(joined, joined_info, [every_order], validate=True)
     assert torch.equal(
         joined["cell"].cpu(), pad_batch(host, host_info, policy, layout)[0]["cell"]
     ), f"{name!r}: the joined batch does not carry the parsed cells"

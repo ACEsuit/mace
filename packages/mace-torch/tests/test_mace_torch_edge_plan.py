@@ -84,7 +84,11 @@ POLICIES = [
 @pytest.mark.parametrize("order", ORDERS, ids=plan_id)
 def test_every_required_feature_holds_once_the_order_is_applied(order, policy):
     graph, info, layout = _padded(order, policy)
-    built = apply_batch_requirements(graph, info, layout.requirements, policy)
+    built = apply_batch_requirements(
+        graph,
+        info,
+        layout.requirements,
+    )
     check_layout(built, layout, info)
     EDGE_ORDER.check_fields(order, built, info)
     if "sort_by_sender" in order.plan:
@@ -111,7 +115,6 @@ def test_the_torch_builder_gives_what_the_numpy_builder_gives(order):
         {key: value.numpy() for key, value in graph.items()},
         info,
         layout.requirements,
-        POLICIES[1],
     )
     device = torch_builder.build(order, graph, info, {})
     numpy_built = EDGE_ORDER.build(
@@ -120,7 +123,11 @@ def test_the_torch_builder_gives_what_the_numpy_builder_gives(order):
     assert set(device) == set(numpy_built)
     for key in device:
         assert np.array_equal(device[key].numpy(), numpy_built[key]), key
-    applied = apply_batch_requirements(graph, info, layout.requirements, POLICIES[1])
+    applied = apply_batch_requirements(
+        graph,
+        info,
+        layout.requirements,
+    )
     for key, value in host.items():
         assert np.array_equal(applied[key].numpy(), value), key
 
@@ -139,7 +146,11 @@ def test_the_torch_builder_sizes_nothing_by_the_data(order):
 
 def test_edge_runs_name_a_missing_feature():
     graph, info, layout = _padded(ORDERS[0], NoPadding())
-    built = apply_batch_requirements(graph, info, layout.requirements, NoPadding())
+    built = apply_batch_requirements(
+        graph,
+        info,
+        layout.requirements,
+    )
     with pytest.raises(KeyError, match="'sender_runs'"):
         EdgeRuns.from_batch(built, "sender")
     with pytest.raises(ValueError, match="'receiver' or 'sender'"):
@@ -201,7 +212,11 @@ def _no_sorting_building_or_host_reads(monkeypatch):
 def test_nothing_in_a_forward_sorts_builds_a_requirement_or_reads_the_host(monkeypatch):
     order = ORDERS[2]
     graph, info, layout = _padded(order, POLICIES[1])
-    built = apply_batch_requirements(graph, info, layout.requirements, POLICIES[1])
+    built = apply_batch_requirements(
+        graph,
+        info,
+        layout.requirements,
+    )
     precision: Precision = (
         "float64" if torch.get_default_dtype() == torch.float64 else "float32"
     )

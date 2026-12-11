@@ -9,6 +9,7 @@ import dataclasses
 
 from mace_core.graph import (
     PaddingInfo,
+    check_padding_policy,
     collate,
     graph_sample,
     padding_budget,
@@ -31,8 +32,9 @@ def padded_batch(structures, layout, policy, backend):
         )[0]
         for s in structures
     ]
+    check_padding_policy(policy, layout)
     graph, info = collate(samples, layout, check=False)
-    real = PaddingInfo(info.num_nodes, info.num_edges, info.num_graphs)
+    real = PaddingInfo(info.num_nodes, info.num_edges, info.num_graphs, policy)
     budget = padding_budget(
         policy,
         n_nodes=info.num_nodes,

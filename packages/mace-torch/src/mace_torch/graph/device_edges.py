@@ -35,11 +35,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 from mace_core.graph import (
-    AutoPadding,
-    FixedPadding,
     GraphInfo,
     GraphLayout,
-    NoPadding,
     check_layout,
     padded_edge_count,
 )
@@ -65,7 +62,6 @@ def join_device_edges(
     graph: Mapping[str, torch.Tensor],
     info: GraphInfo,
     layout: GraphLayout,
-    policy: NoPadding | FixedPadding | AutoPadding,
     provider: NeighborProvider,
     geometries: Sequence[SearchGeometry],
 ) -> tuple[dict[str, torch.Tensor], GraphInfo]:
@@ -76,8 +72,6 @@ def join_device_edges(
             Not modified.
         info: Its ``GraphInfo``, as ``pad_batch`` returned it.
         layout: What the run batches; its cutoff is searched.
-        policy: The padding policy the batch was padded under; it sizes the
-            padding edges.
         provider: A resolved torch provider.
         geometries: One per real structure, computed on the host from its
             positions, pbc and cell.
@@ -89,9 +83,9 @@ def join_device_edges(
     Raises:
         ValueError: for a batch that has edges or is not padded, a provider
             that is not a torch one, a geometry count that is not the real
-            structures', or padding edges without a padding atom.
+            structures'.
         PaddingOverflowError: for edges over a fixed budget under
-            ``on_overflow="error"``.
+            ``on_overflow="error"``, under the policy ``info`` records.
     """
     padding = info.padding
     if "edge_index" in graph:
@@ -132,7 +126,7 @@ def join_device_edges(
         or [positions.new_zeros((0, 3), dtype=torch.int64)]
     )
     n_real = int(edge_index.shape[1])
-    budget = padded_edge_count(policy, n_real)
+    budget = padded_edge_count(padding, n_real)
     joined = _with_edges(
         graph, info, layout, geometries, edge_index, unit_shifts, budget - n_real
     )
@@ -146,13 +140,11 @@ def join_device_edges(
 
 
 def _padding_node(info: GraphInfo, n_padding_edges: int) -> int:
+    """The node padding edges loop on. ``pad_batch`` reserves a padding atom
+    for a batch without edges under any policy that pads, and the edges are
+    padded under that same policy, so padding edges always have one."""
     atom = padding_atom(info)
-    if atom is None and n_padding_edges:
-        raise ValueError(
-            f"{n_padding_edges} padding edges and no padding atom to loop on. Pad "
-            f"the batch with pad_batch, which reserves one for a batch without "
-            f"edges."
-        )
+    assert atom is not None or not n_padding_edges, "padding edges, no padding atom"
     return 0 if atom is None else atom
 
 

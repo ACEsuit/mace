@@ -631,7 +631,7 @@ def test_a_layout_without_requirements_imports_no_builder():
         layout = graph_layout([1], cutoff=2.0)
         config = Configuration(atomic_numbers=np.array([1]), positions=np.zeros((1, 3)))
         graph, info = collate([graph_sample(config, None, layout)[0]], layout)
-        assert build_requirements(graph, info, layout.requirements, None) == graph
+        assert build_requirements(graph, info, layout.requirements) == graph
         print(sorted(m for m in sys.modules if m.startswith("mace_core.edges")))
         """
     )
@@ -695,11 +695,11 @@ def test_a_structure_the_requirement_refuses_raises_from_graph_sample(registered
 def test_a_host_view_without_info_or_padding_is_refused():
     graph = {"ptr": np.array([0, 2])}
     with pytest.raises(BatchRequirementError, match="GraphInfo"):
-        batch_host_view(graph, None, {"ptr"})
+        batch_host_view(graph, None, {"ptr"})  # ty: ignore[invalid-argument-type]
     with pytest.raises(BatchRequirementError, match="pad_batch"):
         batch_host_view(graph, GraphInfo(1, 2, 0, (2,)), {"ptr"})
     view = batch_host_view(
-        graph, GraphInfo(1, 2, 0, (2,), PaddingInfo(2, 0, 1)), {"ptr"}
+        graph, GraphInfo(1, 2, 0, (2,), PaddingInfo(2, 0, 1, NoPadding())), {"ptr"}
     )
     with pytest.raises(BatchRequirementError, match="reads 'cell'"):
         view["cell"]
@@ -721,7 +721,11 @@ def test_unpadded_requirements_take_their_real_sizes(registered):
     del registered
     layout = _layout()
     graph, info = _padded(STRUCTURES, layout, NoPadding())
-    built = build_requirements(graph, info, layout.requirements, NoPadding())
+    built = build_requirements(
+        graph,
+        info,
+        layout.requirements,
+    )
     assert built["pairs_index"].shape == (2, REAL_PAIRS)
     check_layout(built, layout, info)
     assert graph.keys() < built.keys()
@@ -738,7 +742,11 @@ def test_a_fixed_budget_pads_an_own_dimension_on_the_padding_structure(registere
     )
     graph, info = _padded(STRUCTURES, layout, policy)
     assert info.num_nodes - info.padding.n_real_nodes > 1, "several padding atoms"
-    built = build_requirements(graph, info, layout.requirements, policy)
+    built = build_requirements(
+        graph,
+        info,
+        layout.requirements,
+    )
     check_layout(built, layout, info)
     index, structure = built["pairs_index"], built["pairs_structure"]
     assert index.shape == (2, 12)
@@ -747,7 +755,11 @@ def test_a_fixed_budget_pads_an_own_dimension_on_the_padding_structure(registere
     assert np.all(index[:, padding] == info.num_nodes - 1)
     assert np.all(structure[padding] == info.num_graphs - 1)
     unpadded, unpadded_info = _padded(STRUCTURES, layout, NoPadding())
-    real = build_requirements(unpadded, unpadded_info, layout.requirements, NoPadding())
+    real = build_requirements(
+        unpadded,
+        unpadded_info,
+        layout.requirements,
+    )
     assert np.array_equal(index[:, :REAL_PAIRS], real["pairs_index"])
 
 
@@ -765,11 +777,19 @@ def test_an_own_dimension_never_goes_below_its_floor(registered):
         ),
     ):
         graph, info = _padded(lone, layout, policy)
-        built = build_requirements(graph, info, layout.requirements, policy)
+        built = build_requirements(
+            graph,
+            info,
+            layout.requirements,
+        )
         assert built["pairs_index"].shape == (2, 2), policy
         assert np.all(built["pairs_index"] == info.num_nodes - 1)
     graph, info = _padded(lone, layout, NoPadding())
-    built = build_requirements(graph, info, layout.requirements, NoPadding())
+    built = build_requirements(
+        graph,
+        info,
+        layout.requirements,
+    )
     assert built["pairs_index"].shape == (2, 0)
 
 
@@ -778,7 +798,11 @@ def test_measure_agrees_with_the_built_sizes(registered):
     layout = _layout()
     graph, info = _padded(STRUCTURES, layout, NoPadding())
     view = batch_host_view(graph, info, Pairs().reads())
-    built = build_requirements(graph, info, layout.requirements, NoPadding())
+    built = build_requirements(
+        graph,
+        info,
+        layout.requirements,
+    )
     assert PAIRS.measure(Pairs(), view) == {
         "pairs:count": built["pairs_index"].shape[1]
     }
@@ -793,26 +817,28 @@ def test_an_own_dimension_over_its_fixed_budget_raises_naming_it():
         on_overflow="error",
     )
     with pytest.raises(PaddingOverflowError, match="'pairs:count'"):
-        requirement_budgets(Pairs(), {"pairs:count": 5}, policy)
+        requirement_budgets(Pairs(), {"pairs:count": 5}, _padded_under(policy))
     grow = policy.model_copy(update={"on_overflow": "grow"})
-    assert requirement_budgets(Pairs(), {"pairs:count": 5}, grow) == {"pairs:count": 5}
-    with pytest.raises(BatchRequirementError, match="no budget for 'pairs:count'"):
-        requirement_budgets(
-            Pairs(),
-            {"pairs:count": 1},
-            FixedPadding(nodes_budget=1, edges_budget=0, graphs_budget=1),
-        )
+    assert requirement_budgets(Pairs(), {"pairs:count": 5}, _padded_under(grow)) == {
+        "pairs:count": 5
+    }
+
+
+def _padded_under(policy):
+    return PaddingInfo(1, 0, 1, policy)
 
 
 def test_an_automatic_own_dimension_follows_the_edge_rule():
     policy = AutoPadding(edge_multiple=8, headroom=1.5)
-    assert requirement_budgets(Pairs(), {"pairs:count": 5}, policy) == {
+    padding = _padded_under(policy)
+    assert requirement_budgets(Pairs(), {"pairs:count": 5}, padding) == {
         "pairs:count": 8
     }
-    assert requirement_budgets(Pairs(), {"pairs:count": 0}, policy) == {
+    assert requirement_budgets(Pairs(), {"pairs:count": 0}, padding) == {
         "pairs:count": 2
     }
-    assert requirement_budgets(Pairs(), {"pairs:count": 5}, NoPadding()) is None
+    unpadded = _padded_under(NoPadding())
+    assert requirement_budgets(Pairs(), {"pairs:count": 5}, unpadded) is None
 
 
 def test_with_own_dimensions_real_nodes_at_the_node_budget_are_over_budget():
@@ -848,11 +874,15 @@ def test_a_builder_returning_other_fields_than_declared_is_refused(
         broken,
     )
     with pytest.raises(BatchRequirementError, match="come all together"):
-        build_requirements(graph, info, layout.requirements, NoPadding())
+        build_requirements(
+            graph,
+            info,
+            layout.requirements,
+        )
 
 
 def test_a_builder_writing_the_wrong_shape_or_a_stray_permutation_is_refused():
-    info = GraphInfo(1, 3, 0, (3,), PaddingInfo(3, 0, 1))
+    info = GraphInfo(1, 3, 0, (3,), PaddingInfo(3, 0, 1, NoPadding()))
     good = {
         "pairs_index": np.zeros((2, 6), dtype=np.int64),
         "pairs_structure": np.zeros(6, dtype=np.int64),
@@ -905,7 +935,11 @@ def test_a_measure_that_misreports_the_own_dimensions_is_refused(
     layout = _layout()
     graph, info = _padded(STRUCTURES, layout, policy)
     with pytest.raises(BatchRequirementError, match=message):
-        build_requirements(graph, info, layout.requirements, policy)
+        build_requirements(
+            graph,
+            info,
+            layout.requirements,
+        )
 
 
 # --- budgets checked before padding ---------------------------------------------------

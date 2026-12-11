@@ -53,6 +53,7 @@ from mace_core.batch.build import (
     check_requirement_fields,
     checked_build,
     measure_own_dimensions,
+    padding_of,
     permute_edges,
     requirement_budgets,
 )
@@ -101,6 +102,7 @@ __all__ = [
     "get_framework_builder",
     "get_requirement_builder",
     "measure_own_dimensions",
+    "padding_of",
     "permute_edges",
     "requirement_budgets",
     "requirement_from_record",

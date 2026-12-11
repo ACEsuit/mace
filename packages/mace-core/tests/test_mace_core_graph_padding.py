@@ -129,7 +129,7 @@ def test_a_padded_batch_is_the_collation_of_real_and_padding_structures():
     budget = PaddingBudget(nodes=8, edges=20, graphs=3)
     padding = padding_samples(
         budget,
-        PaddingInfo(info.num_nodes, info.num_edges, info.num_graphs),
+        PaddingInfo(info.num_nodes, info.num_edges, info.num_graphs, NoPadding()),
         LAYOUT,
     )
     padded, padded_info = collate([*real, *padding], LAYOUT, validate=True)
@@ -142,7 +142,7 @@ def test_a_padded_batch_is_the_collation_of_real_and_padding_structures():
 def test_padding_structures_without_edges_leave_the_edges_to_a_device_search():
     samples = padding_samples(
         PaddingBudget(nodes=5, edges=9, graphs=2),
-        PaddingInfo(3, 0, 1),
+        PaddingInfo(3, 0, 1, NoPadding()),
         LAYOUT,
         with_edges=False,
     )
@@ -173,7 +173,7 @@ def test_a_declared_input_pads_with_its_absent_value():
     _, info = collate(real, layout)
     padding = padding_samples(
         PaddingBudget(nodes=6, edges=info.num_edges + 4, graphs=3),
-        PaddingInfo(info.num_nodes, info.num_edges, info.num_graphs),
+        PaddingInfo(info.num_nodes, info.num_edges, info.num_graphs, NoPadding()),
         layout,
     )
     padded, padded_info = collate([*real, *padding], layout, validate=True)
@@ -186,11 +186,19 @@ def test_a_declared_input_pads_with_its_absent_value():
 @pytest.mark.parametrize(
     ("budget", "real", "message"),
     [
-        (PaddingBudget(nodes=2, edges=0, graphs=3), PaddingInfo(3, 0, 1), "below"),
-        (PaddingBudget(nodes=3, edges=0, graphs=0), PaddingInfo(3, 0, 1), "below"),
+        (
+            PaddingBudget(nodes=2, edges=0, graphs=3),
+            PaddingInfo(3, 0, 1, NoPadding()),
+            "below",
+        ),
+        (
+            PaddingBudget(nodes=3, edges=0, graphs=0),
+            PaddingInfo(3, 0, 1, NoPadding()),
+            "below",
+        ),
         (
             PaddingBudget(nodes=5, edges=0, graphs=1),
-            PaddingInfo(3, 0, 1),
+            PaddingInfo(3, 0, 1, NoPadding()),
             "no structure",
         ),
     ],
@@ -213,7 +221,9 @@ def test_unpadding_slices_arrays_of_any_framework_by_their_declaration():
         num_nodes=6,
         num_edges=0,
         structure_sizes=(2, 2, 2),
-        padding=PaddingInfo(n_real_nodes=4, n_real_edges=0, n_real_graphs=2),
+        padding=PaddingInfo(
+            n_real_nodes=4, n_real_edges=0, n_real_graphs=2, policy=NoPadding()
+        ),
     )
     real = unpad_outputs(
         {"forces": np.ones((6, 3)), "total_energy": np.arange(3.0), "stress": None},

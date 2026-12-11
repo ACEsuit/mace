@@ -16,22 +16,30 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from mace_core.graph.policy import AutoPadding, FixedPadding, NoPadding
+
 __all__ = ["GraphInfo", "PaddingInfo"]
 
 
 @dataclass(frozen=True)
 class PaddingInfo:
-    """The real sizes of a padded batch. Real slots come first in each.
+    """The real sizes of a padded batch, and the policy it was padded under.
+    Real slots come first in each.
 
     Attributes:
         n_real_nodes: Nodes before the first padding atom.
         n_real_edges: Edges before the first padding edge.
         n_real_graphs: Structures before the first padding structure.
+        policy: The policy :func:`~mace_torch.graph.pad_batch` padded under,
+            checked against the layout there. What is built on the batch
+            afterwards, the edges a device search joins and the own
+            dimensions of batch requirements, is padded under it too.
     """
 
     n_real_nodes: int
     n_real_edges: int
     n_real_graphs: int
+    policy: NoPadding | FixedPadding | AutoPadding
 
 
 @dataclass(frozen=True)

@@ -12,10 +12,9 @@ from typing import Any
 
 import numpy as np
 
-from mace_core.graph.info import GraphInfo
+from mace_core.graph.info import GraphInfo, PaddingInfo
 from mace_core.graph.padding import (
     AutoPadding,
-    FixedPadding,
     NoPadding,
     auto_padded_size,
     fixed_padded_size,
@@ -41,6 +40,7 @@ __all__ = [
     "check_requirement_fields",
     "checked_build",
     "measure_own_dimensions",
+    "padding_of",
     "permute_edges",
     "requirement_budgets",
 ]
@@ -67,12 +67,7 @@ class BatchHostView:
                 "a BatchHostView needs the batch's GraphInfo: builders take "
                 "sizes and padding from it, never from the dict."
             )
-        if self.info.padding is None:
-            raise BatchRequirementError(
-                "the batch has not been through pad_batch, so its padding is "
-                "unknown. Requirements are built on the padded batch; pad it "
-                "first, NoPadding included."
-            )
+        padding_of(self.info)
 
     def __getitem__(self, key: str) -> np.ndarray:
         if key not in self.arrays:
@@ -83,8 +78,24 @@ class BatchHostView:
         return self.arrays[key]
 
 
+def padding_of(info: GraphInfo) -> PaddingInfo:
+    """The padding record of a batch requirements are built on.
+
+    Raises:
+        BatchRequirementError: for a batch that has not been through
+            ``pad_batch``.
+    """
+    if info.padding is None:
+        raise BatchRequirementError(
+            "the batch has not been through pad_batch, so its padding is "
+            "unknown. Requirements are built on the padded batch; pad it "
+            "first, NoPadding included."
+        )
+    return info.padding
+
+
 def batch_host_view(
-    graph: Mapping[str, Any], info: GraphInfo | None, reads: Iterable[str]
+    graph: Mapping[str, Any], info: GraphInfo, reads: Iterable[str]
 ) -> BatchHostView:
     """The host view of ``graph`` holding ``reads``, copied from any device.
 
@@ -92,11 +103,6 @@ def batch_host_view(
         BatchRequirementError: for a missing ``info``, an unpadded batch, or a
             read key the batch does not carry.
     """
-    if info is None:
-        raise BatchRequirementError(
-            "a BatchHostView needs the batch's GraphInfo: builders take sizes "
-            "and padding from it, never from the dict."
-        )
     reads = frozenset(reads)
     _check_missing(reads, graph)
     return BatchHostView({key: host_array(graph[key]) for key in reads}, info)
@@ -169,21 +175,21 @@ def measure_own_dimensions(
 def requirement_budgets(
     requirement: BatchRequirement,
     measured: Mapping[str, int],
-    policy: NoPadding | FixedPadding | AutoPadding,
+    padding: PaddingInfo,
 ) -> dict[str, int] | None:
     """The padded size of each own dimension of ``requirement``, or ``None``
     under ``NoPadding``, where each takes its real size: the ``budgets`` its
-    builder is handed.
+    builder is handed. The policy is the one the batch was padded under.
 
-    ``FixedPadding`` reads ``extra_budgets``; ``AutoPadding`` applies its
-    edge rule, headroom then a multiple. Neither goes below the floor.
+    ``FixedPadding`` reads ``extra_budgets``, which ``pad_batch`` checked name
+    exactly the layout's own dimensions; ``AutoPadding`` applies its edge
+    rule, headroom then a multiple. Neither goes below the floor.
 
     Raises:
         PaddingOverflowError: naming the dimension, for a fixed budget the
             batch does not fit under ``on_overflow="error"``.
-        BatchRequirementError: for a fixed policy without a budget for an own
-            dimension.
     """
+    policy = padding.policy
     if isinstance(policy, NoPadding):
         return None
     budgets: dict[str, int] = {}
@@ -192,12 +198,6 @@ def requirement_budgets(
         if isinstance(policy, AutoPadding):
             budgets[dimension] = max(auto_padded_size(size, policy), floor)
             continue
-        if dimension not in policy.extra_budgets:
-            raise BatchRequirementError(
-                f"FixedPadding.extra_budgets has no budget for {dimension!r}, an "
-                f"own dimension of {requirement!r}. Budgets are fixed before the "
-                f"first step; measure it over the dataset and set one."
-            )
         budget = fixed_padded_size(
             f"rows along {dimension!r}",
             size,
@@ -265,7 +265,6 @@ def build_requirements(
     graph: Mapping[str, Any],
     info: GraphInfo,
     requirements: Iterable[BatchRequirement],
-    policy: NoPadding | FixedPadding | AutoPadding,
     *,
     validate: bool = False,
 ) -> dict[str, Any]:
@@ -278,9 +277,8 @@ def build_requirements(
     Args:
         graph: A padded batch of numpy arrays.
         info: Its ``GraphInfo``, as ``pad_batch`` returned it.
-        requirements: The layout's requirements.
-        policy: The padding policy the batch was padded under; it sizes the
-            requirements' own dimensions.
+        requirements: The layout's requirements. Their own dimensions are
+            padded under the policy ``info`` records.
         validate: Also run each kind's ``check_fields`` on the result, which
             reads its values: for tests, conformance and a hand-built batch.
 
@@ -295,7 +293,7 @@ def build_requirements(
         builder = get_requirement_builder(requirement.kind)
         view = batch_host_view(result, info, requirement.reads())
         measured = measure_own_dimensions(builder, requirement, view)
-        budgets = requirement_budgets(requirement, measured, policy)
+        budgets = requirement_budgets(requirement, measured, padding_of(info))
         sizes = measured if budgets is None else budgets
         fields, permutation = checked_build(
             requirement, builder.build(requirement, view, budgets), info, sizes

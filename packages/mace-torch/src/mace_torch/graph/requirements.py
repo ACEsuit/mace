@@ -31,10 +31,11 @@ from mace_core.batch import (
     get_framework_builder,
     get_requirement_builder,
     measure_own_dimensions,
+    padding_of,
     permute_edges,
     requirement_budgets,
 )
-from mace_core.graph import AutoPadding, FixedPadding, GraphInfo, NoPadding
+from mace_core.graph import GraphInfo
 from mace_core.graph.schema import EDGE_KEYS
 
 from mace_torch.graph.collate import as_tensor
@@ -46,7 +47,6 @@ def apply_batch_requirements(
     graph: Mapping[str, torch.Tensor],
     info: GraphInfo,
     requirements: Iterable[BatchRequirement],
-    policy: NoPadding | FixedPadding | AutoPadding,
     *,
     validate: bool = False,
 ) -> dict[str, torch.Tensor]:
@@ -56,9 +56,8 @@ def apply_batch_requirements(
         graph: A collated, padded batch. Not modified.
         info: Its ``GraphInfo``, as ``pad_batch`` returned it.
         requirements: The requirements to build now: all of the layout's, or
-            the subset whose reads the batch already carries.
-        policy: The padding policy the batch was padded under; it sizes the
-            requirements' own dimensions.
+            the subset whose reads the batch already carries. Their own
+            dimensions are padded under the policy ``info`` records.
         validate: Also run each kind's ``check_fields`` on the result, which
             copies its values to the host: for tests and conformance.
 
@@ -76,7 +75,7 @@ def apply_batch_requirements(
     """
     result = dict(graph)
     for requirement in build_order(requirements):
-        fields, permutation = _build(requirement, result, info, policy)
+        fields, permutation = _build(requirement, result, info)
         if permutation is not None:
             device = result["edge_index"].device
             result = permute_edges(result, torch.as_tensor(permutation, device=device))
@@ -90,7 +89,6 @@ def _build(
     requirement: BatchRequirement,
     graph: dict[str, torch.Tensor],
     info: GraphInfo,
-    policy: NoPadding | FixedPadding | AutoPadding,
 ) -> tuple[dict[str, torch.Tensor], object]:
     check_reads(requirement, graph)
     builder = get_requirement_builder(requirement.kind)
@@ -102,7 +100,7 @@ def _build(
     if requirement.own_dims() or device_builder is None:
         view = batch_host_view(graph, info, requirement.reads())
         measured = measure_own_dimensions(builder, requirement, view)
-    budgets = requirement_budgets(requirement, measured, policy)
+    budgets = requirement_budgets(requirement, measured, padding_of(info))
     if device_builder is not None:
         built = device_builder(requirement, graph, info, budgets)
     else:
