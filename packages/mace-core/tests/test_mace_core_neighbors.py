@@ -344,6 +344,19 @@ def test_matscipy_and_all_pairs_are_registered():
     assert {"matscipy", "all_pairs"} <= names
 
 
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        lambda: available_neighbor_backends("trch"),
+        lambda: get_neighbor_backend("all_pairs", framework="trch"),
+    ],
+    ids=["listing", "lookup"],
+)
+def test_a_framework_nothing_registers_for_is_refused(lookup):
+    with pytest.raises(ValueError, match="'trch' is not a framework"):
+        lookup()
+
+
 def test_the_config_section_leaves_the_choice_to_the_framework_by_default():
     assert NeighborListConfig().kind is None
     assert NeighborListConfig().settings == {}

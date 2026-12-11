@@ -18,6 +18,7 @@ from mace_core.kernels.precision import Precision
 __all__ = [
     "TORCH_DTYPES",
     "ModelDtypes",
+    "holds_float64",
     "model_dtypes",
     "torch_dtype",
 ]
@@ -30,6 +31,11 @@ TORCH_DTYPES: dict[Precision, torch.dtype] = {
 
 #: Device types that cannot hold a float64 tensor.
 _NO_FLOAT64 = frozenset({"mps"})
+
+
+def holds_float64(device: torch.device | str) -> bool:
+    """Whether a tensor on ``device`` can be float64."""
+    return torch.device(device).type not in _NO_FLOAT64
 
 
 def torch_dtype(name: str, argument: str = "precision") -> torch.dtype:
@@ -110,7 +116,7 @@ def model_dtypes(
     compute = torch_dtype(precision, "precision")
     node_energies = torch_dtype(node_energy_dtype, "node_energy_dtype")
     device_type = torch.device(device).type
-    if device_type not in _NO_FLOAT64:
+    if holds_float64(device_type):
         return ModelDtypes(compute, node_energies, torch.float64)
     if compute == torch.float64:
         raise ValueError(

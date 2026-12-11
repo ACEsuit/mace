@@ -53,6 +53,7 @@ from mace_core.observables import DEFAULT_CATALOGUE, ObservableCatalogue
 from mace_core.outputs import CORE_FIELD_NAMES, MACEOutput
 
 __all__ = [
+    "PADDING_UNIT_SHIFT",
     "AutoPadding",
     "FixedPadding",
     "NoPadding",
@@ -63,8 +64,10 @@ __all__ = [
     "auto_padded_size",
     "check_padding_policy",
     "fixed_padded_size",
+    "padded_edge_count",
     "padding_atom",
     "padding_budget",
+    "padding_cell",
     "padding_length",
     "padding_sample",
     "padding_samples",
@@ -172,11 +175,22 @@ def padding_atom(info: GraphInfo) -> int | None:
     return info.num_nodes - 1
 
 
+#: The unit shift of a padding edge: one padding cell along x, so the edge is
+#: ``padding_length`` long and the cutoff envelope is zero on it.
+PADDING_UNIT_SHIFT = (1, 0, 0)
+
+
 def padding_length(r_max: float) -> float:
     """``max(2 * r_max, 1)``: the length of a padding edge and the side of the
     padding cell, in Angstrom. Longer than the cutoff, so the cutoff
     envelope is exactly zero on a padding edge."""
     return max(2.0 * float(r_max), 1.0)
+
+
+def padding_cell(r_max: float) -> np.ndarray:
+    """``[3, 3]`` float64: the cell of a padding structure, a cube of side
+    :func:`padding_length`."""
+    return np.eye(3) * padding_length(r_max)
 
 
 def padding_budget(
@@ -299,6 +313,23 @@ def _check_budget(
     )
 
 
+def padded_edge_count(padding: PaddingInfo, n_edges: int) -> int:
+    """The padded edge count of a batch whose nodes and structures are padded
+    already, as a device search finds its ``n_edges`` real edges, under the
+    policy the batch was padded under.
+
+    Raises:
+        PaddingOverflowError: naming the edges, for a fixed budget the batch
+            does not fit under ``on_overflow="error"``.
+    """
+    policy = padding.policy
+    if isinstance(policy, NoPadding):
+        return n_edges
+    if isinstance(policy, AutoPadding):
+        return auto_padded_size(n_edges, policy)
+    return fixed_padded_size("edges", n_edges, policy.edges_budget, policy)
+
+
 def padding_sample(
     n_atoms: int,
     n_edges: int | None,
@@ -330,13 +361,12 @@ def padding_sample(
     sample: dict[str, Any] = {
         "positions": np.zeros((n_atoms, 3)),
         "node_atomic_numbers": np.zeros(n_atoms, dtype=np.int64),
-        "cell": np.eye(3) * length,
+        "cell": padding_cell(layout.cutoff),
         "pbc": np.zeros(3, dtype=bool),
         "head": np.int64(0),
     }
     if n_edges is not None:
-        unit_shifts = np.zeros((n_edges, 3))
-        unit_shifts[:, 0] = 1.0
+        unit_shifts = np.tile(np.asarray(PADDING_UNIT_SHIFT, dtype=float), (n_edges, 1))
         sample["edge_index"] = np.full((2, n_edges), n_atoms - 1, dtype=np.int64)
         sample["unit_shifts"] = unit_shifts
         sample["shifts"] = unit_shifts * length

@@ -204,7 +204,7 @@ def test_a_provider_named_by_the_user_warns_once_and_the_default_never(caplog):
         named = resolve_neighbor_provider(
             NeighborListConfig(kind="matscipy"), backend_capabilities=reads_runs
         )
-    assert named.edge_order == default.edge_order
+    assert named.edge_order == default.edge_order and not named.on_device
     assert len(caplog.records) == 1
     assert "'matscipy'" in caplog.text and "receiver_runs" in caplog.text
     plain = resolve_neighbor_provider(
