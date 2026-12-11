@@ -106,7 +106,7 @@ class LocalityInfo:
 GhostExchange = Callable[[Tensor, LocalityInfo], Tensor]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class NodeFeatures:
     """Every layer's node features, the backbone's whole output.
 
@@ -122,9 +122,10 @@ class NodeFeatures:
         embedding: ``[n_nodes, num_channels]``, what the first layer reads:
             the element embedding, with the feature embedding added.
 
-    What reads the elements after the backbone reads these two and forms no
-    lookup of its own. Under a :class:`LocalityInfo`, both hold the local
-    nodes only.
+    What reads the elements after the backbone reads ``node_attrs`` and
+    ``element_index`` and forms no lookup of its own. Under a
+    :class:`LocalityInfo`, every field holds the local nodes only. Fields are
+    tensors, so two instances compare by identity.
     """
 
     layers: tuple[Tensor, ...]

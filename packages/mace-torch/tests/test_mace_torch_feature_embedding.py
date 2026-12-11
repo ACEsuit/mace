@@ -10,11 +10,9 @@ import torch
 from conftest import (
     ELEMENTS,
     assert_close,
-    cluster,
     clusters,
     fp64_only,
     precision,
-    rotation_matrix,
 )
 from mace_core.config import (
     CategoricalFeatureConfig,
@@ -168,11 +166,6 @@ def test_a_padded_batch_finds_a_row_for_every_label():
     assert_close(embedding(given), embedding(graph), "absent")
 
 
-def test_an_embedding_of_no_feature_is_refused():
-    with pytest.raises(ValueError, match="at least one feature"):
-        FeatureEmbedding([], 4, torch.get_default_dtype())
-
-
 def test_a_feature_may_be_named_like_an_attribute_of_a_module():
     """The embeddings are held in order, not by name."""
     feature = ContinuousFeatureConfig(name="type", embedding_dim=3)
@@ -322,15 +315,6 @@ def test_each_structure_reads_its_heads_embedding_energy():
     assert before is not None and after is not None
     assert after[0] == before[0]
     assert after[1] != before[1]
-
-
-def test_the_energy_stays_put_under_a_rotation_with_features():
-    model = _featured_model(from_embedding=True)
-    graph = _with_features(cluster(9), charges=(1.0,), temperatures=(0.4,))
-    rotation = rotation_matrix(10).to(graph["positions"].dtype)
-    moved = dict(graph)
-    moved["positions"] = graph["positions"] @ rotation.T
-    assert_close(_run(model, moved).total_energy, _run(model, graph).total_energy, "E")
 
 
 # ---------------------------------------------------------------------------

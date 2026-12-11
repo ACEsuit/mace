@@ -383,7 +383,7 @@ def test_the_energy_writes_no_double_cast():
 @fp32_only
 def test_an_embedding_energy_keeps_its_digits_beside_a_large_e0(dtype):
     """Each per-atom term is widened before it is added: summed in float32
-    first, a 0.0123 eV term beside a 2041 eV one loses about 1e-5 eV."""
+    first, a 0.0123 eV term beside a 2041 eV one loses about 3e-5 eV."""
     embedding = torch.full((7,), 0.0123, dtype=dtype)
     embedding_readout = SiteEnergies()
     embedding_readout.values = [embedding]
