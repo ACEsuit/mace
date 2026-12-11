@@ -8,9 +8,10 @@ below is the factor that takes a quantity *into* that base, so
 
 The factors are read from :mod:`ase.units` rather than written out, so a CODATA
 revision reaches the two stacks together instead of leaving one of them on the
-old numbers. ``test_mace_core_units.py`` pins the values that revision would
-move, which is what keeps "follows ase" from meaning "changes without anyone
-noticing".
+old numbers. :data:`DEBYE_FROM_SI` is the one written out, from the exact SI
+definitions, which no revision moves. ``test_mace_core_units.py`` pins the
+values that revision would move, which is what keeps "follows ase" from
+meaning "changes without anyone noticing".
 
 Layout conventions
 ------------------
@@ -58,6 +59,7 @@ __all__ = [
     "BOHR",
     "BOLTZMANN",
     "DEBYE",
+    "DEBYE_FROM_SI",
     "ENERGY_UNIT",
     "FORCE_SIGN_CONVENTION",
     "GIGAPASCAL",
@@ -70,6 +72,7 @@ __all__ = [
     "SIGN_CONVENTIONS",
     "STRESS_SIGN_CONVENTION",
     "VIRIAL_SIGN_CONVENTION",
+    "dipole_unit",
 ]
 
 #: Name of the base energy unit. Present so an error message or a written
@@ -99,6 +102,44 @@ GIGAPASCAL: float = _ase_units.GPa
 
 #: One Debye, in the base dipole unit (elementary charge times Angstrom).
 DEBYE: float = _ase_units.Debye
+
+#: One Debye in elementary charge times Angstrom, from the exact SI values of
+#: the speed of light and the elementary charge: ``1e-11 / c / e``. It differs
+#: from :data:`DEBYE` in the ninth significant digit, ase's being an older
+#: CODATA value, and is written out because ase does not carry it.
+#: The frozen tree's dipole models convert the dipole of their input charges by
+#: this one, and a model trained against it is evaluated with it.
+DEBYE_FROM_SI: float = 1e-11 / 299_792_458.0 / 1.602_176_634e-19
+
+#: The units a dipole can be declared in when the model adds a charge part to
+#: it, each in elementary charge times Angstrom. Debye is
+#: :data:`DEBYE_FROM_SI`, the one the frozen dipole models use.
+_DIPOLE_UNITS: dict[str, float] = {
+    "e*A": 1.0,
+    "e*Angstrom": 1.0,
+    "e*Å": 1.0,
+    "e·Å": 1.0,
+    "Debye": DEBYE_FROM_SI,
+    "D": DEBYE_FROM_SI,
+}
+
+
+def dipole_unit(units: str) -> float:
+    """One ``units`` of dipole in elementary charge times Angstrom, the factor
+    that takes a dipole in it into the base. ``units`` is matched in any case.
+
+    Raises:
+        ValueError: If ``units`` is not a dipole unit this knows.
+    """
+    for spelling, value in _DIPOLE_UNITS.items():
+        if spelling.casefold() == units.casefold():
+            return value
+    known = ", ".join(repr(spelling) for spelling in _DIPOLE_UNITS)
+    raise ValueError(
+        f"{units!r} is not a dipole unit known here; declare the dipole in one "
+        f"of {known}."
+    )
+
 
 #: Boltzmann's constant, in eV/K. Reaches the model as the scale of the
 #: electronic temperature input.

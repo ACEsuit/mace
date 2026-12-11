@@ -8,7 +8,8 @@ the kind `none`, not an absent key. The envelope has one kind, so its section
 is a plain section without a tag.
 
 The model section also holds the observables the model reads out and how
-(`observables`, `readout`), and, per head, how that head's interaction energy
+(`observables`, `readout`), what it adds to them and reports besides them
+(`outputs`), and, per head, how that head's interaction energy
 is scaled and shifted (`scale_shift`). It holds the methods only: the scale and
 the shift are computed from the data before the model is built and are saved
 with the weights.
@@ -25,16 +26,19 @@ trainable. The trained value is saved with the weights, and is what a loaded
 model computes with.
 """
 
-from typing import Annotated, Literal
+from collections.abc import Sequence
+from typing import Annotated, Literal, NamedTuple
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from mace_core.clebsch_gordan.irreps import Irrep, Irreps, IrrepsError
 from mace_core.config.base import ConfigSection
 from mace_core.heads import DEFAULT_HEAD, HeadName
+from mace_core.kernels.canonical import gate_irreps_problem
 from mace_core.observables import (
     DEFAULT_CATALOGUE,
     ObservableCatalogue,
+    check_observable_name,
     declared_as,
 )
 from mace_core.outputs import (
@@ -43,6 +47,7 @@ from mace_core.outputs import (
     FIELD_BY_OBSERVABLE,
     INTERACTION_ENERGY,
 )
+from mace_core.units import dipole_unit
 
 __all__ = [
     "AgnesiTransformConfig",
@@ -53,6 +58,7 @@ __all__ = [
     "InteractionKind",
     "ModelConfig",
     "NoDistanceTransformConfig",
+    "OutputsConfig",
     "PolynomialCutoffConfig",
     "RadialBasisConfig",
     "ReadoutConfig",
@@ -196,16 +202,27 @@ class ScaleShiftConfig(ConfigSection):
 # ---------------------------------------------------------------------------
 
 
+def _parse_irreps(value: str, setting: str) -> Irreps:
+    """``value`` parsed, an error naming the setting it was given for."""
+    try:
+        return Irreps.parse(value)
+    except IrrepsError as error:
+        raise ValueError(f"{setting}={value!r}: {error}") from None
+
+
 class ReadoutConfig(ConfigSection):
     """How each declared observable is read out of the node features.
 
-    Each layer read is mapped to the observable, linearly or through a gated
-    middle (a linear map to ``mlp_irreps`` per head, a SiLU, and a linear map
-    to the observable), and the values of the layers are summed.
+    Each layer read is mapped to the observables, linearly or through a gated
+    middle: a linear map to the terms of ``mlp_irreps`` whose irrep the
+    readout produces, a SiLU on its scalars and each higher copy scaled by the
+    SiLU of a scalar of its own, and a linear map to the readout's output. The
+    values of the layers are summed. A middle left with none of the output's
+    irreps gives that layer no readout.
     """
 
-    #: The gated middle's irreps per head, the legacy `--MLP_irreps`. Even
-    #: scalars only, in one term.
+    #: The gated middle's irreps per head, the legacy `--MLP_irreps`, sorted
+    #: by degree, odd before even at one degree. Scalars are even.
     mlp_irreps: str = "16x0e"
     #: Which layers are read out, and which of them through the gated middle.
     #: `all` reads every layer, linearly except the last of a model with more
@@ -215,26 +232,165 @@ class ReadoutConfig(ConfigSection):
     #: gated middle, a one-layer model included.
     layers: Literal["all", "last", "all_gated"] = "all"
 
+    #: Observables read out together, by one readout producing all of them.
+    #: Within each irrep their copies follow the order of the group, so
+    #: `[charges, polarizability, dipole]` is the frozen dielectric readout's
+    #: `2x0e+1o+2e`: the charge, the polarizability's trace, the dipole and
+    #: the polarizability's traceless part. An observable is in one group at
+    #: most.
+    groups: tuple[tuple[str, ...], ...] = ()
+
     @model_validator(mode="after")
-    def _the_middle_holds_even_scalars(self) -> "ReadoutConfig":
-        try:
-            terms = Irreps.parse(self.mlp_irreps).terms
-        except IrrepsError as error:
-            raise ValueError(f"mlp_irreps={self.mlp_irreps!r}: {error}") from None
-        if any(irrep != Irrep(0, 1) for _, irrep in terms):
-            raise ValueError(
-                f"mlp_irreps={self.mlp_irreps!r} holds more than even scalars; "
-                f"the gated middle applies a SiLU, which only even scalars "
-                f"pass through unchanged in parity."
-            )
-        if len(terms) > 1:
-            width = sum(mul for mul, _ in terms)
-            raise ValueError(
-                f"mlp_irreps={self.mlp_irreps!r} is not one term per irrep; "
-                f"each head owns one block of the middle, so write it as "
-                f"'{width}x0e'."
-            )
+    def _the_middle_is_sorted_with_even_scalars(self) -> "ReadoutConfig":
+        problem = gate_irreps_problem(_parse_irreps(self.mlp_irreps, "mlp_irreps"))
+        if problem:
+            raise ValueError(f"mlp_irreps={self.mlp_irreps!r} {problem}.")
         return self
+
+    @model_validator(mode="after")
+    def _each_observable_is_in_one_group_at_most(self) -> "ReadoutConfig":
+        for group in self.groups:
+            twice = _repeated(group)
+            if twice:
+                raise ValueError(
+                    f"the readout group {list(group)} names {twice} twice."
+                )
+        repeated = _repeated([name for group in self.groups for name in group])
+        if repeated:
+            raise ValueError(f"{repeated} are in more than one readout group.")
+        short = [list(group) for group in self.groups if len(group) < 2]
+        if short:
+            raise ValueError(f"a readout group has two members at least, got {short}.")
+        return self
+
+
+#: Where the dipole's charge part comes from; see `OutputsConfig.dipole_charges`.
+DipoleCharges = Literal["none", "input", "predicted"]
+
+
+class OutputsConfig(ConfigSection):
+    """What the model adds to the observables it reads out, and what it
+    reports besides them."""
+
+    #: Where the dipole's charge part, ``sum_i q_i r_i``, comes from. It is
+    #: added to the dipole's readout in the unit the dipole is declared in,
+    #: one of those :func:`~mace_core.units.dipole_unit` knows.
+    #:
+    #: * `none`: no charge part.
+    #: * `input`: the `charges` input, the structure's own.
+    #: * `predicted`: the `charges` observable, every atom of a structure
+    #:   shifted by one constant so they sum to the `total_charge` input.
+    #:
+    #: The frozen dipole models are `input` in Debye, and the dielectric one
+    #: `predicted` in e*Angstrom.
+    dipole_charges: DipoleCharges = "none"
+    #: `0e+2e` observables of a structure reported as the symmetric matrix
+    #: they are, under their own name, and as their six components under
+    #: `<name>_sh`.
+    symmetric_matrices: tuple[str, ...] = ()
+    #: Structure observables whose per-atom values are reported as well, by
+    #: observable, under the given name. They are each atom's readout: the
+    #: dipole's leave out its charge part, so a structure's dipole is their
+    #: sum plus its charge part.
+    atomic_contributions: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("atomic_contributions")
+    @classmethod
+    def _contributions_are_reported_under_usable_names(
+        cls, value: dict[str, str]
+    ) -> dict[str, str]:
+        for name in value.values():
+            check_observable_name(name, "outputs.atomic_contributions")
+        return value
+
+    @model_validator(mode="after")
+    def _no_matrix_is_named_twice(self) -> "OutputsConfig":
+        twice = _repeated(self.symmetric_matrices)
+        if twice:
+            raise ValueError(f"outputs.symmetric_matrices names {twice} twice.")
+        return self
+
+
+#: The fields of the output the energy's derivatives fill, each with the
+#: input it is taken against and its sign, as :mod:`mace_core.units` states
+#: the conventions.
+_ENERGY_DERIVATIVE_FIELDS: dict[str, tuple[str, int]] = {
+    "forces": ("pos", -1),
+    "stress": ("strain", +1),
+    "virials": ("strain", -1),
+}
+
+
+def _repeated(names: Sequence[str]) -> list[str]:
+    """The names ``names`` holds more than once, sorted."""
+    return sorted({name for name in names if names.count(name) > 1})
+
+
+def _check_reported_names(
+    catalogue: ObservableCatalogue, outputs: OutputsConfig
+) -> None:
+    """Refuse a reported value that would land where another one does.
+
+    Besides each observable under its own name, the output reports a
+    symmetric matrix's components under ``<name>_sh`` and an observable's
+    per-atom values under the name ``atomic_contributions`` gives. Neither
+    takes a field of the output, nor a name another value is reported under:
+    a declared observable, a derivative, the energy's interaction energy or
+    another of these. A derivative takes no such name either, nor a field of
+    the output other than the energy's own forces, stress and virials. Two
+    values with one name would leave the one written last.
+    """
+    reported = {
+        spec.name: f"the observable {spec.name!r}" for spec in catalogue.observables
+    }
+    if ENERGY in reported:
+        reported[INTERACTION_ENERGY] = "the energy"
+    for derivative in catalogue.requested_derivatives():
+        name, of = derivative.name, derivative.of
+        field = FIELD_BY_OBSERVABLE.get(name, name)
+        wanted = _ENERGY_DERIVATIVE_FIELDS.get(field)
+        if wanted is not None and (of, derivative.wrt, derivative.sign) != (
+            ENERGY,
+            *wanted,
+        ):
+            wrt, sign = wanted
+            raise ValueError(
+                f"the derivative {name!r} of {of!r} against {derivative.wrt!r} "
+                f"with sign {derivative.sign} fills the output's {field!r} "
+                f"field, which holds the energy's against {wrt!r} with sign "
+                f"{sign}; declare it so, or under another name."
+            )
+        if wanted is None and field in CORE_FIELD_NAMES:
+            raise ValueError(
+                f"the derivative {name!r} of {of!r} would fill the output's "
+                f"{field!r} field, which holds a quantity of its own, not a "
+                f"derivative; declare it under another name."
+            )
+        if name in reported:
+            raise ValueError(
+                f"the derivative {name!r} of {of!r} and {reported[name]} would "
+                f"both be reported as {name!r}; declare it under another name."
+            )
+        reported[name] = f"the derivative {name!r}"
+    extra = [
+        (f"{name}_sh", f"the components of {name!r}")
+        for name in outputs.symmetric_matrices
+    ] + [
+        (target, f"the atoms' {name!r}")
+        for name, target in outputs.atomic_contributions.items()
+    ]
+    for name, by in extra:
+        if FIELD_BY_OBSERVABLE.get(name, name) in CORE_FIELD_NAMES:
+            raise ValueError(
+                f"{name!r} is a field of the output, and {by} cannot be "
+                f"reported under it; choose another name."
+            )
+        if name in reported:
+            raise ValueError(
+                f"{by} and {reported[name]} would both be reported as "
+                f"{name!r}; declare one of them under another name."
+            )
+        reported[name] = by
 
 
 # ---------------------------------------------------------------------------
@@ -265,7 +421,8 @@ class ModelConfig(ConfigSection):
 
     Defaults are the legacy command-line defaults. The node features of every
     layer but the last carry `num_channels` copies of each irrep up to `max_L`
-    with natural parity, `0e+1o+2e+...`; the last carries only the scalars.
+    with natural parity, `0e+1o+2e+...`; the last carries `num_channels`
+    copies of the irreps `last_layer_irreps` names.
     """
 
     #: The cutoff radius in Angstrom, shared by the radial basis, the envelope
@@ -305,15 +462,119 @@ class ModelConfig(ConfigSection):
     #: against. Recorded with the model and never inferred from what is
     #: installed; `full` builds only on a backend that declares it.
     clebsch_gordan_basis: Literal["reduced", "full"] = "reduced"
+    #: One channel of the last layer's node features: its scalars by
+    #: default, which is what an energy needs. A dipole model keeps its
+    #: vectors, and a dielectric one every degree, the legacy
+    #: `keep_last_layer_irreps`.
+    last_layer_irreps: str = "0e"
     #: What the model computes: the observables it reads out and the inputs
     #: they are differentiated against.
     observables: ObservableCatalogue = DEFAULT_CATALOGUE
     #: How the observables are read out.
     readout: ReadoutConfig = ReadoutConfig()
+    #: What is added to the observables read out, and reported besides them.
+    outputs: OutputsConfig = OutputsConfig()
     #: How each head's interaction energy is scaled and shifted, by head name.
     scale_shift: dict[HeadName, ScaleShiftConfig] = Field(
         default_factory=lambda: {DEFAULT_HEAD: ScaleShiftConfig()}, min_length=1
     )
+
+    @model_validator(mode="after")
+    def _the_last_layer_keeps_node_irreps(self) -> "ModelConfig":
+        hidden = Irreps.spherical_harmonics(self.max_L)
+        kept = _parse_irreps(self.last_layer_irreps, "last_layer_irreps")
+        if kept.terms != tuple((1, ir) for _, ir in hidden.terms if ir in kept):
+            raise ValueError(
+                f"last_layer_irreps={self.last_layer_irreps!r} is not a sorted "
+                f"choice of one copy each of the node irreps {str(hidden)!r}."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _readout_groups_are_declared(self) -> "ModelConfig":
+        for group in self.readout.groups:
+            for name in group:
+                _require(self.observables, "readout.groups", "observable", name)
+        return self
+
+    @model_validator(mode="after")
+    def _the_dipoles_charge_part_reads_what_is_declared(self) -> "ModelConfig":
+        source = self.outputs.dipole_charges
+        for read in _DIPOLE_CHARGES_READ[source]:
+            _require(
+                self.observables,
+                "outputs.dipole_charges",
+                read.kind,
+                read.name,
+                irreps=read.irreps,
+                per_atom=read.per_atom,
+            )
+        if source != "none":
+            units = self.observables.observable("dipole").units
+            try:
+                dipole_unit(units)
+            except ValueError as error:
+                raise ValueError(
+                    f"outputs.dipole_charges={source!r} adds the charge part in "
+                    f"the dipole's unit, and {error}"
+                ) from None
+        return self
+
+    @model_validator(mode="after")
+    def _symmetric_matrices_are_declared(self) -> "ModelConfig":
+        for name in self.outputs.symmetric_matrices:
+            _require(
+                self.observables,
+                "outputs.symmetric_matrices",
+                "observable",
+                name,
+                irreps="0e+2e",
+                per_atom=False,
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _atomic_contributions_are_of_structure_observables(self) -> "ModelConfig":
+        for name in self.outputs.atomic_contributions:
+            if name == ENERGY:
+                raise ValueError(
+                    "outputs.atomic_contributions names 'energy', whose "
+                    "per-atom values are node_energies already."
+                )
+            _require(
+                self.observables,
+                "outputs.atomic_contributions",
+                "observable",
+                name,
+                per_atom=False,
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _the_middle_has_only_declared_irreps(self) -> "ModelConfig":
+        declared = {
+            irrep
+            for spec in self.observables.observables
+            for _, irrep in Irreps.parse(spec.irreps).terms
+        }
+        mlp_irreps = self.readout.mlp_irreps
+        unused = [
+            f"{multiplicity}x{irrep}"
+            for multiplicity, irrep in Irreps.parse(mlp_irreps).terms
+            if irrep.degree > 0 and irrep not in declared
+        ]
+        if unused:
+            raise ValueError(
+                f"readout.mlp_irreps={mlp_irreps!r} has {unused}, which no "
+                f"declared observable has. A gated readout keeps only the irreps "
+                f"its output has, so they would be dropped; leave them out."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _every_value_is_reported_under_its_own_name(self) -> "ModelConfig":
+        _check_reported_names(self.observables, self.outputs)
+        return self
 
     @model_validator(mode="after")
     def _edge_irreps_need_a_nonlinear_layer(self) -> "ModelConfig":
@@ -335,10 +596,7 @@ class ModelConfig(ConfigSection):
                 "use_edge_irreps_first needs edge_irreps and a 'nonlinear' first layer."
             )
         if self.edge_irreps is not None:
-            try:
-                edge_irreps = Irreps.parse(self.edge_irreps)
-            except IrrepsError as error:
-                raise ValueError(f"edge_irreps={self.edge_irreps!r}: {error}") from None
+            edge_irreps = _parse_irreps(self.edge_irreps, "edge_irreps")
             multiplicities = sorted({mul for mul, _ in edge_irreps.terms})
             if len(multiplicities) != 1:
                 raise ValueError(
@@ -395,7 +653,7 @@ class ModelConfig(ConfigSection):
                         f"{_per(spec.per_atom)}. Declare it '1o' per structure, "
                         f"or under another name."
                     )
-            elif field in ("forces", "stress", "virials"):
+            elif field in _ENERGY_DERIVATIVE_FIELDS:
                 raise ValueError(
                     f"the observable {spec.name!r} names the output's {field!r} "
                     f"field, which the derivatives of the energy fill; declare "
@@ -430,3 +688,58 @@ class ModelConfig(ConfigSection):
 
 def _per(per_atom: bool) -> str:
     return "per atom" if per_atom else "per structure"
+
+
+class _Read(NamedTuple):
+    """A declaration a setting reads: its kind, name, irreps, and whether it
+    is per atom."""
+
+    kind: Literal["observable", "input"]
+    name: str
+    irreps: str
+    per_atom: bool
+
+
+#: What the dipole's charge part reads, by `outputs.dipole_charges`: the
+#: dipole it is added to, and the charges it is made of.
+_DIPOLE_CHARGES_READ: dict[DipoleCharges, tuple[_Read, ...]] = {
+    "none": (),
+    "input": (
+        _Read("observable", "dipole", "1o", per_atom=False),
+        _Read("input", "charges", "0e", per_atom=True),
+    ),
+    "predicted": (
+        _Read("observable", "dipole", "1o", per_atom=False),
+        _Read("observable", "charges", "0e", per_atom=True),
+        _Read("input", "total_charge", "0e", per_atom=False),
+    ),
+}
+
+
+def _require(
+    catalogue: ObservableCatalogue,
+    setting: str,
+    kind: Literal["observable", "input"],
+    name: str,
+    *,
+    irreps: str | None = None,
+    per_atom: bool | None = None,
+) -> None:
+    """Refuse ``setting`` reading ``name`` unless it is a declared ``kind``,
+    with ``irreps`` and per atom or not when they are given."""
+    try:
+        spec = getattr(catalogue, kind)(name)
+    except KeyError as error:
+        raise ValueError(f"{setting}: {error.args[0]}") from None
+    if per_atom is None:
+        return
+    if irreps is None:
+        if spec.per_atom == per_atom:
+            return
+    elif declared_as(spec, irreps, per_atom=per_atom):
+        return
+    shape = f"{irreps!r} {_per(per_atom)}" if irreps else _per(per_atom)
+    raise ValueError(
+        f"{setting} reads the {kind} {name!r}, which is not declared {shape}; "
+        f"declare it so in observables."
+    )

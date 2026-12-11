@@ -12,6 +12,8 @@ trees. This file asserts what the statements say.
 
 from __future__ import annotations
 
+import re
+
 import ase.units
 import pytest
 from mace_core import units
@@ -27,6 +29,7 @@ PINNED = {
     "KJ_PER_MOL": 0.010364269574711572,
     "GIGAPASCAL": 0.006241509125883258,
     "DEBYE": 0.20819433442462576,
+    "DEBYE_FROM_SI": 0.20819433270935597,
     "BOLTZMANN": 8.617330337217213e-05,
 }
 
@@ -50,7 +53,10 @@ def test_every_factor_the_module_defines_is_pinned():
 
 
 def test_the_constants_are_ase_s_and_not_a_second_copy():
-    assert {name: getattr(units, name) for name in PINNED} == {
+    """All but the one the frozen tree's dipole models computed for themselves
+    from the SI constants, which is pinned in ``PINNED``."""
+    following_ase = set(PINNED) - {"DEBYE_FROM_SI"}
+    assert {name: getattr(units, name) for name in following_ase} == {
         "BOHR": ase.units.Bohr,
         "HARTREE": ase.units.Hartree,
         "RYDBERG": ase.units.Rydberg,
@@ -68,6 +74,22 @@ def test_the_base_units_are_ase_s_base_units():
     assert ase.units.eV == 1.0
     assert ase.units.Ang == 1.0
     assert (units.ENERGY_UNIT, units.LENGTH_UNIT) == ("eV", "Angstrom")
+
+
+@pytest.mark.parametrize(
+    ("spelling", "in_e_angstrom"),
+    [("e*A", 1.0), ("DEBYE", units.DEBYE_FROM_SI)],
+)
+def test_a_dipole_unit_is_matched_in_any_case(spelling, in_e_angstrom):
+    assert units.dipole_unit(spelling) == in_e_angstrom
+
+
+def test_a_dipole_unit_not_known_here_is_refused_with_the_known_ones():
+    with pytest.raises(
+        ValueError, match=re.escape("'a.u.' is not a dipole unit")
+    ) as error:
+        units.dipole_unit("a.u.")
+    assert "'Debye'" in str(error.value)
 
 
 # ---------------------------------------------------------------------------
