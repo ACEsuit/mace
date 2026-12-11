@@ -73,7 +73,7 @@ def pad_batch(
     """
     if info.padding is not None:
         raise ValueError("the batch is padded already; pad a batch once.")
-    built = sorted(set(graph) & set(layout.requirement_fields))
+    built = sorted(set(graph) & set(layout.requirement_fields()))
     if built:
         raise ValueError(
             f"the batch carries the batch-requirement fields {built}. Pad first, "
