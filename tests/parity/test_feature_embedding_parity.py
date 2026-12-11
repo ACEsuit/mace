@@ -71,7 +71,13 @@ GRAPH_SPECS = {
 ATOM_SPECS = {
     "cat": {"type": "categorical", "per": "atom", "emb_dim": 8, "num_classes": 2},
     "quant": {"type": "continuous", "per": "atom", "in_dim": 1, "emb_dim": 8},
-    "quant_v": {"type": "continuous", "per": "atom", "in_dim": 2, "emb_dim": 8},
+    "quant_v": {
+        "type": "continuous",
+        "per": "atom",
+        "in_dim": 2,
+        "emb_dim": 8,
+        "use_bias": False,
+    },
 }
 
 
@@ -89,7 +95,9 @@ def _v1_features(specs):
                 )
             )
         else:
-            features.append(ContinuousFeatureConfig(**common))
+            features.append(
+                ContinuousFeatureConfig(bias=spec.get("use_bias", True), **common)
+            )
     return tuple(features)
 
 

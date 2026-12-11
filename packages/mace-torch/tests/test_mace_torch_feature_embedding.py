@@ -10,6 +10,7 @@ import torch
 from conftest import (
     ELEMENTS,
     assert_close,
+    cluster,
     clusters,
     fp64_only,
     precision,
@@ -31,9 +32,17 @@ from mace_torch.kernels import (
     initialize_model_weights,
     load_canonical_state,
 )
-from mace_torch.nn.backbone import MACEBackbone
+from mace_torch.nn.backbone import LocalityInfo, MACEBackbone
 from mace_torch.nn.feature_embedding import FeatureEmbedding
-from test_mace_torch_output_layer import BACKEND, _model, _run, _two_structures
+from test_mace_torch_backbone import _exchange
+from test_mace_torch_output_layer import (
+    BACKEND,
+    DIPOLE,
+    _config,
+    _model,
+    _run,
+    _two_structures,
+)
 from test_mace_torch_padding import BUDGET, MATSCIPY, R_MAX, _water
 from test_mace_torch_padding import INPUTS as PADDING_INPUTS
 
@@ -249,12 +258,15 @@ STRUCTURE_INPUTS = tuple(
 )
 
 
+FEATURED_CATALOGUE = ObservableCatalogue(
+    inputs=(*DEFAULT_CATALOGUE.inputs, *STRUCTURE_INPUTS),
+    observables=DEFAULT_CATALOGUE.observables,
+)
+
+
 def _featured_model(from_embedding=False, num_heads=1):
     return _model(
-        ObservableCatalogue(
-            inputs=DEFAULT_CATALOGUE.inputs + STRUCTURE_INPUTS,
-            observables=DEFAULT_CATALOGUE.observables,
-        ),
+        FEATURED_CATALOGUE,
         num_heads=num_heads,
         embedding_features=(CHARGE, TEMPERATURE),
         readout=ReadoutConfig(mlp_irreps="8x0e", from_embedding=from_embedding),
@@ -299,6 +311,64 @@ def test_the_energy_read_out_of_the_embedding_is_in_the_atoms_and_the_total():
     plain = _run(_featured_model(), _with_features(_two_structures()))
     assert plain.total_energy is not None
     assert not torch.allclose(total, plain.total_energy)
+
+
+def test_a_domain_with_ghosts_reads_its_local_atoms_embedding_energy():
+    """Under a locality split the embedding holds the local atoms only, as
+    every layer does, and their energies are the whole run's."""
+    backbone, outputs = _featured_model(from_embedding=True)
+    graph = _with_features(cluster(5), charges=(1.0,), temperatures=(0.4,))
+    whole = backbone(graph)
+    hook, _ = _exchange(whole.layers)
+    domain = MACEBackbone(
+        BACKEND,
+        _config(
+            FEATURED_CATALOGUE,
+            embedding_features=(CHARGE, TEMPERATURE),
+            readout=ReadoutConfig(mlp_irreps="8x0e", from_embedding=True),
+        ),
+        ELEMENTS,
+        avg_num_neighbors=3.0,
+        precision=precision(),
+        ghost_exchange=hook,
+    )
+    domain.load_state_dict(backbone.state_dict())
+    local = dict(graph)
+    keep = graph["edge_index"][1] < 3
+    local["edge_index"] = graph["edge_index"][:, keep]
+    local["shifts"] = graph["shifts"][keep]
+    features = domain(local, LocalityInfo(n_local=3, n_ghost=3))
+    assert torch.equal(features.embedding, whole.embedding[:3])
+    ours = outputs(local, features).node_energies
+    theirs = outputs(graph, whole).node_energies
+    assert ours is not None and theirs is not None
+    assert_close(ours, theirs[:3], "local atoms")
+
+
+def test_an_energy_read_out_with_others_reads_the_embedding_too():
+    """In a readout group the energy keeps its embedding readout."""
+    model = _model(
+        ObservableCatalogue(
+            inputs=FEATURED_CATALOGUE.inputs,
+            observables=(*DEFAULT_CATALOGUE.observables, DIPOLE),
+        ),
+        embedding_features=(CHARGE, TEMPERATURE),
+        readout=ReadoutConfig(
+            mlp_irreps="8x0e", from_embedding=True, groups=(("energy", "dipole"),)
+        ),
+    )
+    graph = _with_features(_two_structures())
+    output = _run(model, graph)
+    energies, total = output.node_energies, output.total_energy
+    assert energies is not None and total is not None
+    assert_close(torch.stack([energies[:6].sum(), energies[6:].sum()]), total, "sum")
+    energy = model[1].observables["energy+dipole"].members["energy"]
+    assert energy.embedding_readout is not None
+    weights = energy.embedding_readout.heads[0].maps[0]
+    state = dict(weights.to_canonical())
+    weights.load_canonical(state | {"weight": state["weight"] + 1.0})
+    changed = _run(model, graph).total_energy
+    assert changed is not None and not torch.allclose(changed, total)
 
 
 def test_each_structure_reads_its_heads_embedding_energy():
