@@ -1,5 +1,5 @@
 """The energy: its readout, the pair repulsion, the isolated-atom energies,
-the scale and shift, and two sums.
+the scale and shift, and one sum per term.
 
 Everything between the backbone's node features and the energy of a
 structure. The frozen tree runs it inside the forward of each energy model
@@ -10,11 +10,12 @@ The observable is handed its dtypes, which
 :func:`~mace_torch.kernels.dtypes.model_dtypes` resolves for the device the
 model is built for, and keeps one rule of its own:
 
-* **Two sums, then one add.** The isolated-atom energies and the interaction
-  energies are summed over a structure's atoms separately and added per
+* **One sum per term, then the adds.** The isolated-atom energies, the
+  energy read out of the node embedding when there is one, and the
+  interaction energies are each summed over a structure's atoms and added per
   structure. Summed together, the small interaction energies lose their digits
   to the large isolated-atom ones (about 0.7 eV at a thousand atoms in
-  float32, about 68 eV at ten thousand). The two sums of the total are taken
+  float32, about 68 eV at ten thousand). The sums of the total are taken
   at the per-atom energies' dtype and rounded to the model's once, so a
   float32 model with float64 per-atom energies, legacy ``ScaleShiftMACE``'s
   default, adds up its total in float64.
@@ -64,7 +65,7 @@ class EnergyObservable(ObservableModule):
             model fixes one of the two.
         dtypes: The model's dtypes on the device it is built for. The scale
             and shift are held at ``compute``, the table at
-            ``isolated_atom_energies``, and the per-atom energies and the two
+            ``isolated_atom_energies``, and the per-atom energies and the
             sums of the total are added up at ``node_energies``. Each atom's
             isolated-atom energy is taken at ``compute`` first, as the frozen
             tree takes it; a wider ``node_energies`` keeps the digits the sums
@@ -197,15 +198,19 @@ class EnergyObservable(ObservableModule):
         num_graphs = graph["ptr"].shape[0] - 1
         wide_interaction_energy = segment_sum(node_interaction, batch, num_graphs)
         e0_energy = segment_sum(node_e0, batch, num_graphs)
-        node_energies = node_e0
-        if self.embedding_readout is not None:
-            (node_embedding,) = self.embedding_readout([features.embedding], node_head)
-            node_embedding = node_embedding.squeeze(-1).to(wide)
-            e0_energy = e0_energy + segment_sum(node_embedding, batch, num_graphs)
-            node_energies = node_energies + node_embedding
+        if self.embedding_readout is None:
+            node_unscaled_energy, unscaled_energy = node_e0, e0_energy
+        else:
+            (node_embedding_energy,) = self.embedding_readout(
+                [features.embedding], node_head
+            )
+            node_embedding_energy = node_embedding_energy.squeeze(-1).to(wide)
+            embedding_energy = segment_sum(node_embedding_energy, batch, num_graphs)
+            node_unscaled_energy = node_e0 + node_embedding_energy
+            unscaled_energy = e0_energy + embedding_energy
         return {
-            ENERGY: (e0_energy + wide_interaction_energy).to(compute),
-            "node_energies": node_energies + node_interaction,
+            ENERGY: (unscaled_energy + wide_interaction_energy).to(compute),
+            "node_energies": node_unscaled_energy + node_interaction,
             INTERACTION_ENERGY: wide_interaction_energy.to(compute),
         }
 
