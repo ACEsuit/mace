@@ -58,6 +58,11 @@ from mace_torch.nn.radial import ZBLBasis
 
 __all__ = ["MACEOutputs"]
 
+#: The energy read out of the node embedding: one linear map per head, as the
+#: frozen tree's embedding readout is. The last layer of one is never gated;
+#: the model's readout section is not used, since its "all_gated" would gate it.
+_EMBEDDING_READOUT = ReadoutConfig(layers="last")
+
 
 class MACEOutputs(nn.Module):
     """Every declared observable, read out of the backbone's node features.
@@ -180,7 +185,7 @@ class MACEOutputs(nn.Module):
                         [declaration],
                         [f"{config.num_channels}x0e"],
                         len(heads),
-                        ReadoutConfig(),
+                        _EMBEDDING_READOUT,
                         precision=dtypes.precision,
                     )
                     if config.readout.from_embedding

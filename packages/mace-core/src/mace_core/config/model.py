@@ -702,14 +702,18 @@ class ModelConfig(ConfigSection):
 
     @model_validator(mode="after")
     def _the_embedding_readout_reads_embedding_features(self) -> "ModelConfig":
+        """An energy read out of the node embedding varies with the structure
+        only through the embedding features."""
         if not self.readout.from_embedding:
             return self
         _require(self.observables, "readout.from_embedding", "observable", ENERGY)
         if not self.embedding_features:
             raise ValueError(
-                "readout.from_embedding reads the embedding features' energy, and "
-                "no embedding feature is declared; the frozen tree's flag does "
-                "nothing without them."
+                "readout.from_embedding reads an energy out of the node "
+                "embedding, which without an embedding feature is the element "
+                "embedding alone: a per-element energy, which the isolated-atom "
+                "energies already give. Declare an embedding feature, or drop "
+                "from_embedding."
             )
         return self
 

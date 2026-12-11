@@ -786,7 +786,9 @@ def test_an_embedding_readout_reads_out_the_energy_of_embedding_features():
             _document([_DIPOLE], [_TEMPERATURE_IN], from_embedding=True)
             | {"embedding_features": [_TEMPERATURE]}
         )
-    with pytest.raises(ValidationError, match="no embedding feature is declared"):
+    with pytest.raises(
+        ValidationError, match="without an embedding feature is the element"
+    ):
         ModelConfig.model_validate({"readout": {"from_embedding": True}})
 
 
