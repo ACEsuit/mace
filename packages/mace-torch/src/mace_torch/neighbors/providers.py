@@ -31,17 +31,14 @@ from typing import Any
 
 import torch
 from mace_core.batch import BatchRequirement
-from mace_core.edges import (
-    EdgeOrder,
-    edge_order_for,
-    neighbor_capabilities,
-)
+from mace_core.edges import EdgeOrder, edge_order_for
 from mace_core.kernels import BackendCapabilities
 from mace_core.neighbors import (
     NEIGHBOR_BACKEND_GROUP,
     NeighborBackendNotAvailableError,
     NeighborListConfig,
     get_neighbor_backend,
+    neighbor_capabilities,
     registered_neighbor_backends,
 )
 
@@ -122,7 +119,10 @@ def resolve_neighbor_provider(
             f"{sorted(capabilities.devices)}, and the batch goes to {kind!r}."
         )
     edge_order = edge_order_for(
-        backend_capabilities.edge_features, capabilities, named=config.kind is not None
+        backend_capabilities.edge_features,
+        name,
+        capabilities,
+        named=config.kind is not None,
     )
     if on_device and kind != "cpu":
         check_device_edge_requirements(

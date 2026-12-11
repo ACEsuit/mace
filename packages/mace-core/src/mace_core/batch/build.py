@@ -258,7 +258,7 @@ def checked_build(
             f"the builder of {requirement!r} returned an edge permutation, and "
             f"the requirement does not permute the edges."
         )
-    declared = requirement.fields()
+    declared = requirement.batch_fields()
     if set(fields) != set(declared):
         raise BatchRequirementError(
             f"the builder of {requirement!r} returned {sorted(fields)}; the "

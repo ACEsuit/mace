@@ -19,7 +19,7 @@ import torch
 from mace_core.batch import BatchRequirement, BatchRequirementError, RequirementBuilder
 from mace_core.batch import registry as batch_registry
 from mace_core.data import Configuration
-from mace_core.edges import EdgeOrder, NeighborListCapabilities
+from mace_core.edges import EdgeOrder
 from mace_core.graph import (
     AutoPadding,
     FixedPadding,
@@ -35,6 +35,7 @@ from mace_core.neighbors import (
     DuplicateNeighborBackendError,
     NeighborBackendNotAvailableError,
     NeighborList,
+    NeighborListCapabilities,
     NeighborListConfig,
     available_neighbor_backends,
     get_neighbor_backend,
@@ -67,7 +68,6 @@ class TorchPairs:
     """A torch provider: the all-pairs edges, on the positions' device."""
 
     capabilities: ClassVar = NeighborListCapabilities(
-        "test_torch_pairs",
         devices=frozenset({"cpu", "meta"}),
         features=frozenset({"sorted_by_sender"}),
     )
@@ -128,7 +128,7 @@ class EdgeDegree(BatchRequirement):
     kind: ClassVar[str] = "test_edge_degree"
     field_prefix: ClassVar[str] = "edge_degree"
 
-    def fields(self):
+    def batch_fields(self):
         return {"edge_degree_counts": FieldSpec(shape=("n_nodes",), dtype="int64")}
 
     def reads(self):
@@ -201,7 +201,7 @@ def test_a_torch_provider_is_found_in_its_group_and_resolved_on_the_device():
         NeighborListConfig(kind="test_torch_pairs"), backend_capabilities=READS_RUNS
     )
     assert provider.on_device and isinstance(provider.backend, TorchPairs)
-    assert provider.edge_order == EdgeOrder(("receiver_runs",))
+    assert provider.edge_order == EdgeOrder(frozenset({"receiver_runs"}))
     found = provider.backend.search(
         torch.zeros((2, 3), dtype=torch.float64),
         CUTOFF,
@@ -235,7 +235,7 @@ def test_a_device_provider_refuses_a_kind_reading_edges_without_a_torch_builder(
     resolve_neighbor_provider(
         config,
         backend_capabilities=READS_RUNS,
-        requirements=[EdgeOrder(("receiver_runs",))],
+        requirements=[EdgeOrder(frozenset({"receiver_runs"}))],
         device="meta",
     )
     with pytest.raises(BatchRequirementError, match="'test_edge_degree'"):
@@ -360,7 +360,7 @@ def test_edges_over_a_fixed_budget_under_error_raise_naming_the_edges():
 
 
 def test_the_joined_batch_keeps_the_parsed_cell_and_builds_its_edge_order():
-    order = EdgeOrder(("receiver_runs", "sort_by_sender", "sender_runs"))
+    order = EdgeOrder(frozenset({"receiver_runs", "sort_by_sender", "sender_runs"}))
     layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
     policy = POLICIES[2]
     graph, info = _edgeless(layout, policy)

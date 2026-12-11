@@ -21,7 +21,7 @@ kept only until the data side reads its file keys by the declared inputs.
 The layout is resolved once per run and is plain data. It is not recorded
 with the model: its configured parts are in the config, and its element table
 is the model's, saved with the weights by the element embedding. Its batch
-requirements serialize by kind and fields and read back through the kind's
+requirements serialize by kind and parameters and read back through the kind's
 registered type, so the layout round-trips through JSON.
 """
 
@@ -414,7 +414,7 @@ class GraphLayout(ConfigSection):
                     f"neither positions nor parameters, and its declared "
                     f"per-structure inputs."
                 )
-            for name in requirement.fields():
+            for name in requirement.batch_fields():
                 check_graph_key(name, "batch-requirement field")
 
     def requirement_fields(self) -> dict[str, FieldSpec]:
@@ -422,12 +422,12 @@ class GraphLayout(ConfigSection):
         return {
             name: spec
             for requirement in self.requirements
-            for name, spec in requirement.fields().items()
+            for name, spec in requirement.batch_fields().items()
         }
 
     def requirement_groups(self) -> tuple[frozenset[str], ...]:
         """The field names of each requirement: each comes all together."""
-        return tuple(frozenset(r.fields()) for r in self.requirements)
+        return tuple(frozenset(r.batch_fields()) for r in self.requirements)
 
     def own_dims(self) -> dict[str, int]:
         """The requirements' own dimensions, with their floors."""

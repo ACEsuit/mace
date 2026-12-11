@@ -113,7 +113,7 @@ def _build(
         requirement, built, info, measured if budgets is None else budgets
     )
     device, float_dtype = graph["positions"].device, graph["positions"].dtype
-    specs = requirement.fields()
+    specs = requirement.batch_fields()
     tensors = {
         name: as_tensor(value, specs[name], float_dtype, device)
         for name, value in fields.items()

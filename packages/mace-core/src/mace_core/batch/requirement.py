@@ -3,7 +3,7 @@
 A requirement is a frozen dataclass of plain values, checked against its
 declared types on construction. :func:`collect_requirements` deduplicates a
 run's requirements into a canonical order and refuses those that would write
-the same field or both reorder the edges.
+the same field or own dimension, or both reorder the edges.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, get_args, get_origin, get_type_hints
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ConfigDict, TypeAdapter, ValidationError
 
 from mace_core.graph.schema import (
     EDGE_LEVEL,
@@ -40,6 +40,11 @@ EDGE_PERMUTATION = "edge_permutation"
 #: The dimensions a requirement field may name besides its own.
 _SHARED_DIMENSIONS = frozenset({NODE_LEVEL, EDGE_LEVEL, GRAPH_LEVEL})
 
+#: How a requirement's parameters are validated, on construction and when a
+#: record is read back: strictly, and with no parameter beyond the declared
+#: ones.
+_VALIDATION = ConfigDict(extra="forbid", strict=True)
+
 
 class BatchRequirementError(ValueError):
     """A requirement that is malformed, cannot be built, or refuses a
@@ -50,18 +55,25 @@ class BatchRequirementError(ValueError):
 class BatchRequirement:
     """What a consumer needs on a batch, as a frozen dataclass of plain values.
 
-    A subclass is a dataclass, frozen like this one (``dataclasses`` refuses
-    anything else), sets the two class variables, and declares its fields
-    with plain types: ``str``, ``int``, ``float``, ``bool``, a ``Literal``,
-    tuples and frozensets of those, or another requirement. Constructing one
-    checks every value against its declared type.
+    A subclass is decorated with ``@dataclass(frozen=True)``, sets the two
+    class variables, and declares its parameters with plain types: ``str``,
+    ``int``, ``float``, ``bool``, a ``Literal``, tuples and frozensets of
+    those, or another requirement. Constructing one checks every parameter
+    against its declared type, strictly, and keeps the checked value: a
+    declared ``float`` holds a Python float, a declared frozenset given as a
+    tuple, list or set holds a frozenset. A float is never NaN, which equals
+    nothing, so two equal requirements would not be collected once.
 
     Attributes:
         kind: Names the builder, the entry point name in
             ``mace.batch_requirements``.
-        field_prefix: Unique across kinds. The requirement's fields are named
-            ``<prefix>_<name>`` and its own dimensions ``<prefix>:<name>``.
+        field_prefix: Unique across kinds. The requirement's batch fields are
+            named ``<prefix>_<name>`` and its own dimensions
+            ``<prefix>:<name>``. It names what the fields hold, which need
+            not be the kind: edge order builds edge runs.
     """
+
+    __pydantic_config__ = _VALIDATION
 
     kind: ClassVar[str]
     field_prefix: ClassVar[str]
@@ -75,16 +87,27 @@ class BatchRequirement:
                     f"{cls.__name__}.{name} is {value!r}; a requirement names "
                     f"its {name} as a Python identifier."
                 )
-        for name, hint in _field_hints(cls).items():
+        for name, hint in _parameter_hints(cls).items():
+            value = getattr(self, name)
             try:
-                TypeAdapter(hint).validate_python(getattr(self, name), strict=True)
+                checked = _adapter(hint).validate_python(
+                    _as_declared_collection(value, hint), strict=True
+                )
             except ValidationError as error:
+                reason = error.errors()[0]["msg"]
                 raise BatchRequirementError(
-                    f"{cls.__name__}.{name} is {getattr(self, name)!r}, which is "
-                    f"not a {hint!r} as declared."
+                    f"{cls.__name__}.{name} is {value!r}, and it is declared "
+                    f"{_type_name(hint)}: {reason}."
                 ) from error
+            if _holds_nan(checked):
+                raise BatchRequirementError(
+                    f"{cls.__name__}.{name} is {value!r}, which holds NaN. A NaN "
+                    f"equals nothing, so a requirement holding one is never "
+                    f"recognised as built already; give a number."
+                )
+            object.__setattr__(self, name, checked)
 
-    def fields(self) -> Mapping[str, FieldSpec]:
+    def batch_fields(self) -> Mapping[str, FieldSpec]:
         """The fields its builder writes, by name, each ``<prefix>_<name>``.
         A shape may name the requirement's own dimensions beside ``n_nodes``,
         ``n_edges`` and ``n_graphs``."""
@@ -105,23 +128,37 @@ class BatchRequirement:
         return False
 
 
-def _field_hints(cls: type[BatchRequirement]) -> dict[str, Any]:
-    """The declared type of each field, checked to be one a record carries.
+def _parameter_hints(cls: type[BatchRequirement]) -> dict[str, Any]:
+    """The declared type of each parameter, checked to be one a record carries.
 
     Raises:
-        BatchRequirementError: naming the field typed otherwise.
+        BatchRequirementError: naming a class that is not a dataclass of its
+            own, an annotation that does not resolve, or a parameter typed
+            otherwise.
     """
-    hints = get_type_hints(cls)
-    fields = {item.name: hints[item.name] for item in dataclasses.fields(cls)}
-    for name, hint in fields.items():
+    if "__dataclass_fields__" not in vars(cls):
+        raise BatchRequirementError(
+            f"{cls.__name__} subclasses BatchRequirement without being a "
+            f"dataclass itself, so its parameters are not declared. Decorate it "
+            f"with @dataclass(frozen=True)."
+        )
+    try:
+        hints = get_type_hints(cls)
+    except (NameError, TypeError) as error:
+        raise BatchRequirementError(
+            f"the annotations of {cls.__name__} do not resolve: {error}. Declare "
+            f"its parameters with types its module defines or imports."
+        ) from error
+    parameters = {item.name: hints[item.name] for item in dataclasses.fields(cls)}
+    for name, hint in parameters.items():
         if not _plain(hint):
             raise BatchRequirementError(
-                f"{cls.__name__}.{name} is typed {hint!r}. A requirement holds "
-                f"plain values only (str, int, float, bool, a Literal, tuples "
-                f"and frozensets of those, another requirement), so it pickles "
-                f"without code and is recorded with the layout."
+                f"{cls.__name__}.{name} is typed {_type_name(hint)}. A requirement "
+                f"holds plain values only (str, int, float, bool, a Literal, "
+                f"tuples and frozensets of those, another requirement), so it "
+                f"pickles without code and is recorded with the layout."
             )
-    return fields
+    return parameters
 
 
 def _plain(hint: Any) -> bool:
@@ -137,18 +174,63 @@ def _plain(hint: Any) -> bool:
     )
 
 
+def _adapter(hint: Any) -> TypeAdapter[Any]:
+    """The validator of one parameter. A nested requirement carries
+    :data:`_VALIDATION` itself; pydantic takes no config beside it."""
+    if dataclasses.is_dataclass(hint):
+        return TypeAdapter(hint)
+    return TypeAdapter(hint, config=_VALIDATION)
+
+
+def _as_declared_collection(value: Any, hint: Any) -> Any:
+    """``value`` as the frozenset or tuple ``hint`` declares, when it is a
+    collection of another kind: a set, list or tuple for a frozenset, a list
+    for a tuple. A requirement is immutable, so it holds its own collections.
+    Elements are converted the same way; anything else is left for the
+    strict check to refuse."""
+    origin, arguments = get_origin(hint), get_args(hint)
+    if origin is frozenset and isinstance(value, set | frozenset | list | tuple):
+        return frozenset(_as_declared_collection(v, arguments[0]) for v in value)
+    if origin is tuple and isinstance(value, list | tuple):
+        variadic = len(arguments) == 2 and arguments[1] is Ellipsis
+        if variadic or len(arguments) == len(value):
+            return tuple(
+                _as_declared_collection(v, arguments[0 if variadic else i])
+                for i, v in enumerate(value)
+            )
+    return value
+
+
+def _holds_nan(value: Any) -> bool:
+    if isinstance(value, float):
+        return value != value
+    if isinstance(value, tuple | frozenset):
+        return any(_holds_nan(element) for element in value)
+    return False
+
+
+def _type_name(hint: Any) -> str:
+    """``hint`` as written in an annotation: ``float``, ``tuple[str, ...]``."""
+    return hint.__name__ if isinstance(hint, type) else repr(hint)
+
+
 def requirement_record(requirement: BatchRequirement) -> dict[str, Any]:
-    """``requirement`` as JSON-ready data: its kind and its fields. Tuples
-    become lists, frozensets sorted lists."""
-    record: dict[str, Any] = {"kind": requirement.kind}
-    for item in dataclasses.fields(requirement):
-        record[item.name] = _encode(getattr(requirement, item.name))
-    return record
+    """``requirement`` as JSON-ready data: its kind and its parameters. Tuples
+    become lists and frozensets sorted lists; a nested requirement is the
+    record of its parameters, since its declared type names its kind."""
+    return {"kind": requirement.kind, **_parameters(requirement)}
+
+
+def _parameters(requirement: BatchRequirement) -> dict[str, Any]:
+    return {
+        item.name: _encode(getattr(requirement, item.name))
+        for item in dataclasses.fields(requirement)
+    }
 
 
 def _encode(value: Any) -> Any:
     if isinstance(value, BatchRequirement):
-        return requirement_record(value)
+        return _parameters(value)
     if isinstance(value, tuple):
         return [_encode(element) for element in value]
     if isinstance(value, frozenset):
@@ -164,10 +246,11 @@ def collect_requirements(
 
     Raises:
         BatchRequirementError: for a value that is not a requirement, a field
-            or own dimension named outside its prefix or after a core key, a
-            field naming an undeclared dimension, two kinds sharing a prefix,
-            two kinds that permute edges, or two requirements declaring the
-            same field; the message names both.
+            or own dimension named outside its prefix, a field named like a
+            core key or the edge permutation, a field naming an undeclared
+            dimension, two kinds sharing a prefix, two kinds that permute
+            edges, or two requirements declaring the same field or the same
+            own dimension; the message names both.
     """
     unique = set()
     for requirement in requirements:
@@ -176,6 +259,7 @@ def collect_requirements(
         unique.add(requirement)
     ordered = tuple(sorted(unique, key=_sort_key))
     owners: dict[str, BatchRequirement] = {}
+    dimension_owners: dict[str, BatchRequirement] = {}
     prefixes: dict[str, str] = {}
     permuting = [r for r in ordered if r.permutes_edges()]
     if len(permuting) > 1:
@@ -192,7 +276,15 @@ def collect_requirements(
                 f"kind."
             )
         own = _checked_own_dims(requirement)
-        for name, spec in requirement.fields().items():
+        for dimension in own:
+            first = dimension_owners.setdefault(dimension, requirement)
+            if first is not requirement:
+                raise BatchRequirementError(
+                    f"{first!r} and {requirement!r} both declare the own dimension "
+                    f"{dimension!r}. A dimension has one size per batch, so it "
+                    f"belongs to one requirement; name each after its parameters."
+                )
+        for name, spec in requirement.batch_fields().items():
             _check_field(requirement, name, spec, own)
             if name in owners:
                 raise BatchRequirementError(
@@ -231,10 +323,16 @@ def _check_field(
     spec: FieldSpec,
     own: Mapping[str, int],
 ) -> None:
-    if name in GRAPH_CORE or name == EDGE_PERMUTATION:
+    if name == EDGE_PERMUTATION:
         raise BatchRequirementError(
-            f"{requirement!r} declares the field {name!r}, which is named like a "
-            f"key of the graph core. Name it '{requirement.field_prefix}_<name>'."
+            f"{requirement!r} declares the field {name!r}, the name reserved for "
+            f"the permutation a builder returns beside its fields. Choose another "
+            f"name."
+        )
+    if name in GRAPH_CORE:
+        raise BatchRequirementError(
+            f"{requirement!r} declares the field {name!r}, which is a key of the "
+            f"graph core. Choose another name after the prefix."
         )
     if not name.startswith(f"{requirement.field_prefix}_"):
         raise BatchRequirementError(

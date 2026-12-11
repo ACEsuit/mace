@@ -20,9 +20,12 @@ import test_mace_torch_edge_plan as edge_plan
 import test_mace_torch_neighbor_providers as base
 import torch
 from mace_core.batch import registry as batch_registry
-from mace_core.edges import NeighborListCapabilities
 from mace_core.kernels import BackendCapabilities
-from mace_core.neighbors import NeighborList, NeighborListConfig
+from mace_core.neighbors import (
+    NeighborList,
+    NeighborListCapabilities,
+    NeighborListConfig,
+)
 from mace_core.neighbors.conformance import canonical_edges
 from mace_torch.graph import edge_order as torch_edge_order
 from mace_torch.graph import join_device_edges
@@ -82,7 +85,6 @@ class CudaPairs:
     blocking; selecting the pairs within the cutoff waits for it."""
 
     capabilities: ClassVar = NeighborListCapabilities(
-        "test_cuda_pairs",
         devices=frozenset({"cpu", "cuda"}),
         features=frozenset({"sorted_by_sender"}),
     )
@@ -260,9 +262,7 @@ def test_the_join_makes_no_synchronizing_call():
         torch.cuda.set_sync_debug_mode("default")
 
 
-@pytest.mark.parametrize(
-    "order", edge_plan.ORDERS, ids=lambda order: "+".join(order.plan)
-)
+@pytest.mark.parametrize("order", edge_plan.ORDERS, ids=edge_plan.plan_id)
 def test_the_edge_order_builder_makes_no_synchronizing_call(order):
     graph, info, _ = edge_plan._padded(order, edge_plan.POLICIES[1])
     graph = _moved(graph, "cuda")

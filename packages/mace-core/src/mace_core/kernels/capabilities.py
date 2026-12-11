@@ -17,8 +17,10 @@ declares is an error with both sides named.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import field
 from typing import Literal, get_args
+
+from pydantic.dataclasses import dataclass
 
 from mace_core.kernels.specs import (
     KernelSpec,
@@ -32,7 +34,7 @@ __all__ = [
     "EdgeFeature",
     "EdgeRequirementError",
     "UnsupportedKernelSpecError",
-    "edge_features",
+    "checked_edge_features",
 ]
 
 #: What a batch's edges can offer a kernel:
@@ -49,10 +51,10 @@ EDGE_FEATURES: frozenset[str] = frozenset(get_args(EdgeFeature))
 
 
 class EdgeRequirementError(ValueError):
-    """An edge feature is unknown, or no adapter sequence can supply it."""
+    """An edge feature that is not in the vocabulary."""
 
 
-def edge_features(features: Iterable[str]) -> frozenset[str]:
+def checked_edge_features(features: Iterable[str]) -> frozenset[str]:
     """``features`` as a frozenset, each one of the vocabulary.
 
     Raises:
@@ -75,6 +77,9 @@ class UnsupportedKernelSpecError(RuntimeError):
 @dataclass(frozen=True)
 class BackendCapabilities:
     """The coarse filter, plus the hook for the exact answer.
+
+    A frozen pydantic dataclass: each field is validated against its type on
+    construction, and a set or list given for a frozenset is kept as one.
 
     Attributes:
         ops: Which factory names the backend implements, for example
@@ -107,10 +112,7 @@ class BackendCapabilities:
     layouts: frozenset[str] = field(default_factory=lambda: frozenset({"mul_ir"}))
     bases: frozenset[str] = field(default_factory=lambda: frozenset({"reduced"}))
     supports_double_backward: bool = False
-    edge_features: frozenset[str] = field(default_factory=frozenset)
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "edge_features", edge_features(self.edge_features))
+    edge_features: frozenset[EdgeFeature] = field(default_factory=frozenset)
 
     def supports(self, kernel_spec: KernelSpec) -> bool:
         """Whether this backend can build exactly this op.

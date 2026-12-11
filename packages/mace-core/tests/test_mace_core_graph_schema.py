@@ -159,7 +159,7 @@ class Single(BatchRequirement):
 
     name: str = "spin_extra"
 
-    def fields(self):
+    def batch_fields(self):
         return {self.name: SCALAR_PER_STRUCTURE}
 
 
@@ -170,7 +170,7 @@ class Pairs(BatchRequirement):
     kind: ClassVar[str] = "test_pairs"
     field_prefix: ClassVar[str] = "pairs"
 
-    def fields(self):
+    def batch_fields(self):
         return {
             "pairs_index": FieldSpec(shape=(2, "pairs:count"), dtype="int64"),
             "pairs_length": FieldSpec(shape=("pairs:count",), dtype="float"),
@@ -187,7 +187,7 @@ class Marks(BatchRequirement):
     kind: ClassVar[str] = "test_marks"
     field_prefix: ClassVar[str] = "marks"
 
-    def fields(self):
+    def batch_fields(self):
         return {
             "marks_node": FieldSpec(shape=("n_nodes",), dtype="float"),
             "marks_graph": FieldSpec(shape=("n_graphs",), dtype="float"),
@@ -293,7 +293,7 @@ def test_a_cutoff_that_is_not_a_positive_finite_distance_is_refused(cutoff):
 @pytest.mark.parametrize("name", sorted(GRAPH_CORE))
 @pytest.mark.parametrize("kind", ["inputs", "features", "targets", "requirements"])
 def test_a_declared_name_colliding_with_the_core_is_refused(name, kind):
-    with pytest.raises(ValueError, match="named like a key of the graph core"):
+    with pytest.raises(ValueError, match="a key of the graph core"):
         _layout(**_declared(kind, name))
 
 

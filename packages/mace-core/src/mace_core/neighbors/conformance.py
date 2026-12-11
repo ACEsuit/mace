@@ -29,12 +29,12 @@ from typing import Any
 
 import numpy as np
 
-from mace_core.edges import neighbor_capabilities
 from mace_core.neighbors.all_pairs import AllPairsBackend
 from mace_core.neighbors.backends import (
     BatchedNeighborListBackend,
     get_neighbor_backend,
 )
+from mace_core.neighbors.capabilities import neighbor_capabilities
 from mace_core.neighbors.neighborhood import get_neighborhood, get_neighborhoods
 
 __all__ = [

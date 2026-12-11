@@ -54,7 +54,7 @@ class StructurePairs(BatchRequirement):
 
     max_atoms: int = 6
 
-    def fields(self):
+    def batch_fields(self):
         return {
             "structure_pairs_index": FieldSpec(
                 shape=(2, "structure_pairs:count"), dtype="int64"
@@ -332,7 +332,7 @@ def test_equal_requirements_of_the_model_and_the_backend_are_built_once(monkeypa
         ("mace.batch_requirements", "test_structure_pairs"),
         dataclasses.replace(STRUCTURE_PAIRS, build=counting),
     )
-    order = EdgeOrder(("receiver_runs",))
+    order = EdgeOrder(frozenset({"receiver_runs"}))
     layout = graph_layout(
         [1],
         cutoff=CUTOFF,
@@ -356,7 +356,7 @@ def test_a_batch_without_requirements_carries_no_requirement_field():
 
 
 def test_a_requirement_reading_edges_that_are_not_there_yet_waits_for_them():
-    order = EdgeOrder(("receiver_runs",))
+    order = EdgeOrder(frozenset({"receiver_runs"}))
     layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
     samples = [graph_sample(c, None, layout)[0] for c in STRUCTURES[:2]]
     graph, info = pad_batch(*collate(samples, layout, check=False), NoPadding(), layout)

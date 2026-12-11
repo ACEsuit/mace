@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 import torch
 from mace_core.data.configuration import Configuration
-from mace_core.edges import EdgeOrder, neighbor_capabilities
+from mace_core.edges import EdgeOrder
 from mace_core.graph import (
     FixedPadding,
     check_batch_invariants,
@@ -28,6 +28,7 @@ from mace_core.graph import (
 from mace_core.neighbors import (
     AllPairsBackend,
     get_neighbor_backend,
+    neighbor_capabilities,
     search_geometry,
 )
 from mace_core.neighbors.conformance import (
@@ -160,7 +161,9 @@ def _check_joined_batch(name: str, backend: Any, device: torch.device) -> None:
     )
     check_layout(joined, layout, joined_info)
     check_batch_invariants(joined, joined_info)
-    every_order = EdgeOrder(("receiver_runs", "sort_by_sender", "sender_runs"))
+    every_order = EdgeOrder(
+        frozenset({"receiver_runs", "sort_by_sender", "sender_runs"})
+    )
     apply_batch_requirements(joined, joined_info, [every_order], policy, validate=True)
     assert torch.equal(
         joined["cell"].cpu(), pad_batch(host, host_info, policy, layout)[0]["cell"]

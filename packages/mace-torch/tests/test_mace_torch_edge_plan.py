@@ -59,10 +59,15 @@ def _padded(order, policy):
     return (*pad_batch(graph, info, policy, layout), layout)
 
 
+def plan_id(order):
+    """A test id naming the adapters of ``order``'s plan."""
+    return "+".join(sorted(order.plan))
+
+
 ORDERS = [
-    EdgeOrder(("receiver_runs",)),
-    EdgeOrder(("sort_by_sender", "sender_runs")),
-    EdgeOrder(("receiver_runs", "sort_by_sender", "sender_runs")),
+    EdgeOrder(frozenset({"receiver_runs"})),
+    EdgeOrder(frozenset({"sort_by_sender", "sender_runs"})),
+    EdgeOrder(frozenset({"receiver_runs", "sort_by_sender", "sender_runs"})),
 ]
 POLICIES = [
     NoPadding(),
@@ -71,7 +76,7 @@ POLICIES = [
 
 
 @pytest.mark.parametrize("policy", POLICIES, ids=["unpadded", "fixed"])
-@pytest.mark.parametrize("order", ORDERS, ids=lambda order: "+".join(order.plan))
+@pytest.mark.parametrize("order", ORDERS, ids=plan_id)
 def test_every_required_feature_holds_once_the_order_is_applied(order, policy):
     graph, info, layout = _padded(order, policy)
     built = apply_batch_requirements(graph, info, layout.requirements, policy)
@@ -93,7 +98,7 @@ def test_every_required_feature_holds_once_the_order_is_applied(order, policy):
             assert int(runs.offsets[-1]) == info.num_edges
 
 
-@pytest.mark.parametrize("order", ORDERS, ids=lambda order: "+".join(order.plan))
+@pytest.mark.parametrize("order", ORDERS, ids=plan_id)
 def test_the_torch_builder_gives_what_the_numpy_builder_gives(order):
     """The device path, run here on the CPU, against the reference."""
     graph, info, layout = _padded(order, POLICIES[1])
@@ -115,7 +120,7 @@ def test_the_torch_builder_gives_what_the_numpy_builder_gives(order):
         assert np.array_equal(applied[key].numpy(), value), key
 
 
-@pytest.mark.parametrize("order", ORDERS, ids=lambda order: "+".join(order.plan))
+@pytest.mark.parametrize("order", ORDERS, ids=plan_id)
 def test_the_torch_builder_sizes_nothing_by_the_data(order):
     """Fake tensors carry no values, so an op whose output size depends on
     them (and on a device reads them back to the host) raises here."""
@@ -143,7 +148,7 @@ def test_a_provider_named_by_the_user_warns_once_and_the_default_never(caplog):
     reads_runs = BackendCapabilities(edge_features=frozenset({"receiver_runs"}))
     with caplog.at_level(logging.WARNING):
         default = resolve_neighbor_provider(backend_capabilities=reads_runs)
-    assert default.edge_order == EdgeOrder(("receiver_runs",))
+    assert default.edge_order == EdgeOrder(frozenset({"receiver_runs"}))
     assert not caplog.records
     with caplog.at_level(logging.WARNING):
         named = resolve_neighbor_provider(

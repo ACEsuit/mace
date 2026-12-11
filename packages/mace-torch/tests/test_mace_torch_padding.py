@@ -466,7 +466,7 @@ def test_padding_a_batch_twice_is_refused(padded):
 
 
 #: A batch requirement: the edges of each node, grouped by receiver.
-RECEIVER_RUNS = [EdgeOrder(("receiver_runs",))]
+RECEIVER_RUNS = [EdgeOrder(frozenset({"receiver_runs"}))]
 
 
 def test_a_batch_carrying_a_requirement_field_is_refused():

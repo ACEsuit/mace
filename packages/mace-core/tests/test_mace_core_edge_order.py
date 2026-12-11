@@ -17,10 +17,8 @@ from mace_core.edges import (
     EDGE_FEATURES,
     EdgeOrder,
     EdgeRequirementError,
-    NeighborListCapabilities,
-    edge_features,
+    checked_edge_features,
     edge_order_for,
-    neighbor_capabilities,
     plan_edges,
 )
 from mace_core.edges.builder import EDGE_ORDER
@@ -32,7 +30,11 @@ from mace_core.graph import (
     graph_layout,
 )
 from mace_core.kernels import BackendCapabilities
-from mace_core.neighbors import AllPairsBackend
+from mace_core.neighbors import (
+    AllPairsBackend,
+    NeighborListCapabilities,
+    neighbor_capabilities,
+)
 from mace_core_batches import padded_batch
 
 FEATURE_SETS = [
@@ -70,11 +72,13 @@ def _cheapest_cost(required, guaranteed):
 
 def test_an_unknown_feature_is_refused_by_name():
     with pytest.raises(EdgeRequirementError, match="'receiver_order'"):
-        edge_features({"receiver_runs", "receiver_order"})
+        checked_edge_features({"receiver_runs", "receiver_order"})
     with pytest.raises(EdgeRequirementError, match="'receiver_order'"):
         plan_edges({"receiver_order"}, set())
-    with pytest.raises(EdgeRequirementError, match="'receiver_order'"):
-        BackendCapabilities(edge_features=frozenset({"receiver_order"}))
+    with pytest.raises(ValueError, match="'receiver_order'"):
+        BackendCapabilities(
+            edge_features=frozenset({"receiver_order"})  # ty: ignore[invalid-argument-type]
+        )
 
 
 @pytest.mark.parametrize("guaranteed", FEATURE_SETS, ids=sorted)
@@ -98,16 +102,17 @@ def test_the_plans_a_backend_meets_most_often():
 
 
 def test_a_list_guarantees_an_order_and_never_runs():
-    assert neighbor_capabilities(object(), "plain") == NeighborListCapabilities("plain")
-    with pytest.raises(EdgeRequirementError, match="Runs are fields"):
-        NeighborListCapabilities("lying", features=frozenset({"receiver_runs"}))
+    assert neighbor_capabilities(object(), "plain") == NeighborListCapabilities()
+    with pytest.raises(ValueError, match="Runs are fields"):
+        NeighborListCapabilities(features=frozenset({"receiver_runs"}))
 
 
 def test_a_provider_named_by_the_user_warns_once_naming_the_adapters(caplog):
-    provider = NeighborListCapabilities("unsorted")
     with caplog.at_level(logging.WARNING, logger="mace_core.edges"):
-        order = edge_order_for({"sender_runs"}, provider, named=True)
-    assert order == EdgeOrder(("sort_by_sender", "sender_runs"))
+        order = edge_order_for(
+            {"sender_runs"}, "unsorted", NeighborListCapabilities(), named=True
+        )
+    assert order == EdgeOrder(frozenset({"sort_by_sender", "sender_runs"}))
     assert len(caplog.records) == 1
     assert "'unsorted'" in caplog.text and "sort_by_sender" in caplog.text
 
@@ -115,39 +120,58 @@ def test_a_provider_named_by_the_user_warns_once_naming_the_adapters(caplog):
 def test_the_default_provider_never_warns_and_a_complete_one_needs_no_order(caplog):
     with caplog.at_level(logging.WARNING, logger="mace_core.edges"):
         assert edge_order_for(
-            {"receiver_runs"}, NeighborListCapabilities("d"), named=False
+            {"receiver_runs"}, "d", NeighborListCapabilities(), named=False
         )
-        sorted_list = NeighborListCapabilities(
-            "s", features=frozenset({"sorted_by_sender"})
+        sorted_list = NeighborListCapabilities(features=frozenset({"sorted_by_sender"}))
+        assert (
+            edge_order_for({"sorted_by_sender"}, "s", sorted_list, named=True) is None
         )
-        assert edge_order_for({"sorted_by_sender"}, sorted_list, named=True) is None
     assert not caplog.records
 
 
-def test_no_plan_names_the_provider_and_the_feature():
+def test_an_unknown_feature_names_the_provider():
     with pytest.raises(EdgeRequirementError, match=r"'matscipy'.*'receiver_order'"):
         edge_order_for(
-            {"receiver_order"}, NeighborListCapabilities("matscipy"), named=True
+            {"receiver_order"}, "matscipy", NeighborListCapabilities(), named=True
         )
 
 
 # --- the EdgeOrder requirement --------------------------------------------------------
 
 
-@pytest.mark.parametrize("plan", [(), ("sort",), ("receiver_runs", "receiver_runs")])
-def test_an_edge_order_with_a_bad_plan_is_refused(plan):
-    with pytest.raises(BatchRequirementError, match="a plan names"):
+@pytest.mark.parametrize(
+    ("plan", "message"),
+    [((), "empty plan"), (("sort",), "EdgeOrder.plan is .*'sort_by_sender'")],
+)
+def test_an_edge_order_with_a_bad_plan_is_refused(plan, message):
+    with pytest.raises(BatchRequirementError, match=message):
         EdgeOrder(plan)
 
 
+@pytest.mark.parametrize(
+    "plan",
+    [
+        ("sort_by_sender", "sender_runs"),
+        ["sender_runs", "sort_by_sender", "sender_runs"],
+        {"sender_runs", "sort_by_sender"},
+        frozenset({"sort_by_sender", "sender_runs"}),
+    ],
+    ids=["tuple", "list", "set", "frozenset"],
+)
+def test_a_plan_given_as_any_collection_is_held_as_a_frozenset(plan):
+    order = EdgeOrder(plan)
+    assert order.plan == frozenset({"sort_by_sender", "sender_runs"})
+    assert hash(order) == hash(EdgeOrder(frozenset(order.plan)))
+
+
 def test_an_edge_order_declares_the_runs_its_plan_builds():
-    assert set(EdgeOrder(("sort_by_sender",)).fields()) == set()
-    assert set(EdgeOrder(("receiver_runs",)).fields()) == {
+    assert set(EdgeOrder(frozenset({"sort_by_sender"})).batch_fields()) == set()
+    assert set(EdgeOrder(frozenset({"receiver_runs"})).batch_fields()) == {
         "edge_runs_receiver_order",
         "edge_runs_receiver_counts",
     }
-    both = EdgeOrder(("receiver_runs", "sort_by_sender", "sender_runs"))
-    assert len(both.fields()) == 4
+    both = EdgeOrder(frozenset({"receiver_runs", "sort_by_sender", "sender_runs"}))
+    assert len(both.batch_fields()) == 4
     assert both.reads() == frozenset({"edge_index"})
 
 
@@ -176,9 +200,9 @@ def _padded(layout, policy):
 
 
 ORDERS = [
-    EdgeOrder(("receiver_runs",)),
-    EdgeOrder(("sort_by_sender", "sender_runs")),
-    EdgeOrder(("receiver_runs", "sort_by_sender", "sender_runs")),
+    EdgeOrder(frozenset({"receiver_runs"})),
+    EdgeOrder(frozenset({"sort_by_sender", "sender_runs"})),
+    EdgeOrder(frozenset({"receiver_runs", "sort_by_sender", "sender_runs"})),
 ]
 POLICIES = [
     NoPadding(),
@@ -187,7 +211,7 @@ POLICIES = [
 
 
 @pytest.mark.parametrize("policy", POLICIES, ids=["unpadded", "fixed"])
-@pytest.mark.parametrize("order", ORDERS, ids=lambda o: "+".join(o.plan))
+@pytest.mark.parametrize("order", ORDERS, ids=lambda o: "+".join(sorted(o.plan)))
 def test_built_runs_are_a_stable_argsort_and_the_edge_set_is_unchanged(order, policy):
     layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
     graph, info = _padded(layout, policy)
@@ -211,7 +235,7 @@ def test_built_runs_are_a_stable_argsort_and_the_edge_set_is_unchanged(order, po
 
 
 def test_sorting_a_padded_batch_keeps_its_padding_edges_last():
-    order = EdgeOrder(("sort_by_sender",))
+    order = EdgeOrder(frozenset({"sort_by_sender"}))
     policy = POLICIES[1]
     layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
     graph, info = _padded(layout, policy)
@@ -256,17 +280,17 @@ def test_building_never_runs_the_value_checks(monkeypatch):
 
 
 def test_two_plans_of_the_same_adapters_are_one_requirement():
-    assert EdgeOrder(("sender_runs", "sort_by_sender")) == EdgeOrder(
-        ("sort_by_sender", "sender_runs")
+    assert EdgeOrder(frozenset({"sender_runs", "sort_by_sender"})) == EdgeOrder(
+        frozenset({"sort_by_sender", "sender_runs"})
     )
-    assert EdgeOrder(("receiver_runs",)).permutes_edges() is False
-    assert EdgeOrder(("sort_by_sender",)).permutes_edges() is True
+    assert EdgeOrder(frozenset({"receiver_runs"})).permutes_edges() is False
+    assert EdgeOrder(frozenset({"sort_by_sender"})).permutes_edges() is True
 
 
 def test_validate_runs_the_value_checks_and_catches_a_wrong_guarantee():
     """Sender runs from a list said to be sorted, on edges that are not: the
     build trusts the guarantee, and only the value checks see through it."""
-    order = EdgeOrder(("sender_runs",))
+    order = EdgeOrder(frozenset({"sender_runs"}))
     layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
     graph, info = _padded(layout, NoPadding())
     build_requirements(graph, info, layout.requirements, NoPadding())
@@ -274,20 +298,17 @@ def test_validate_runs_the_value_checks_and_catches_a_wrong_guarantee():
         build_requirements(graph, info, layout.requirements, NoPadding(), validate=True)
 
 
-def test_capabilities_are_refused_unless_they_name_the_registered_provider():
-    with pytest.raises(ValueError, match="a name and at least one device"):
-        NeighborListCapabilities(" ")
-    with pytest.raises(ValueError, match="a name and at least one device"):
-        NeighborListCapabilities("cpu_less", devices=frozenset())
+@pytest.mark.parametrize(
+    "devices", [frozenset(), "cuda"], ids=["no device", "a string"]
+)
+def test_capabilities_without_a_set_of_devices_are_refused(devices):
+    with pytest.raises(ValueError, match="devices"):
+        NeighborListCapabilities(devices=devices)
 
-    class Declaring:
-        capabilities = NeighborListCapabilities("some_other_name")
 
-    with pytest.raises(EdgeRequirementError, match="registered as 'registered'"):
-        neighbor_capabilities(Declaring(), "registered")
-
+def test_capabilities_that_are_not_the_record_are_refused():
     class Wrong:
-        capabilities: ClassVar = {"name": "registered"}
+        capabilities: ClassVar = {"devices": ["cpu"]}
 
-    with pytest.raises(EdgeRequirementError, match="not a NeighborListCapabilities"):
+    with pytest.raises(ValueError, match="not a NeighborListCapabilities"):
         neighbor_capabilities(Wrong(), "registered")

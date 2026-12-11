@@ -26,6 +26,11 @@ from mace_core.neighbors.backends import (
     registered_neighbor_backends,
     resolve_neighbor_backend,
 )
+from mace_core.neighbors.capabilities import (
+    LIST_FEATURES,
+    NeighborListCapabilities,
+    neighbor_capabilities,
+)
 from mace_core.neighbors.geometry import SearchGeometry, graph_cell, search_geometry
 from mace_core.neighbors.neighborhood import (
     NeighborList,
@@ -35,6 +40,7 @@ from mace_core.neighbors.neighborhood import (
 
 __all__ = [
     "DEFAULT_NEIGHBOR_BACKEND",
+    "LIST_FEATURES",
     "NEIGHBOR_BACKEND_GROUP",
     "AllPairsBackend",
     "BatchedNeighborListBackend",
@@ -43,6 +49,7 @@ __all__ = [
     "NeighborBackendNotAvailableError",
     "NeighborList",
     "NeighborListBackend",
+    "NeighborListCapabilities",
     "NeighborListConfig",
     "SearchGeometry",
     "available_neighbor_backends",
@@ -51,6 +58,7 @@ __all__ = [
     "get_neighborhoods",
     "graph_cell",
     "neighbor_backend_group",
+    "neighbor_capabilities",
     "registered_neighbor_backends",
     "resolve_neighbor_backend",
     "search_geometry",

@@ -7,11 +7,12 @@ wherever batches are built (a loader worker, the calculator, a runtime
 adapter) and never inside a forward. The model never learns where a field
 came from. Edge order, :class:`mace_core.edges.EdgeOrder`, is the first kind.
 
-**A requirement is data.** Its fields hold plain values only: ``str``,
+**A requirement is data.** Its parameters hold plain values only: ``str``,
 ``int``, ``float``, ``bool``, a ``Literal``, tuples and frozensets of those,
-and other requirements. So it pickles without code, hashes, compares, deduplicates, and
-is recorded with the :class:`~mace_core.graph.GraphLayout`. A consumer that
-declares nothing pays nothing.
+and other requirements. So it pickles without code, hashes, compares,
+deduplicates, and is recorded with the :class:`~mace_core.graph.GraphLayout`.
+The batch fields its builder writes are declared by ``batch_fields()``. A
+consumer that declares nothing pays nothing.
 
 **Builders are found by kind.** A kind registers one
 :class:`RequirementBuilder` in the entry point group
