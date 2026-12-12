@@ -6,7 +6,7 @@
 
 import argparse
 import logging
-from typing import Dict
+from typing import Dict, Optional
 
 import ase.data
 import ase.io
@@ -179,6 +179,26 @@ def get_model_output(
     return model(batch, **forward_args)
 
 
+def _resolve_head_name(
+    model: torch.nn.Module, requested_head: Optional[str]
+) -> str:
+    available_heads = list(getattr(model, "heads", ["Default"]))
+    if requested_head is not None:
+        if requested_head not in available_heads:
+            raise ValueError(
+                f"Head {requested_head!r} not found in available heads {available_heads}"
+            )
+        return requested_head
+    if len(available_heads) == 1:
+        return available_heads[0]
+    default_head = next((h for h in available_heads if h.lower() == "default"), None)
+    if default_head is not None:
+        return default_head
+    raise ValueError(
+        f"Multiple heads available {available_heads}, please specify --head"
+    )
+
+
 def main() -> None:
     args = parse_args()
     run(args)
@@ -235,11 +255,7 @@ def run(args: argparse.Namespace) -> None:
 
     # Load data and prepare input
     atoms_list = ase.io.read(args.configs, index=":")
-    if args.head is not None:
-        assert args.head in model.heads
-        head_name = args.head
-    else:
-        head_name = "Default"
+    head_name = _resolve_head_name(model, args.head)
     key_specification = data.model_key_specification(model, vars(args))
     configs = [
         data.config_from_atoms(
