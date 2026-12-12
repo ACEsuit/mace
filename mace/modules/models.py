@@ -133,6 +133,7 @@ class MACE(torch.nn.Module):
         self.use_so3 = use_so3
         self.use_last_readout_only = use_last_readout_only
         self.use_edge_irreps_first = use_edge_irreps_first
+        self.keep_last_layer_irreps = keep_last_layer_irreps
 
         # Embedding
         node_attr_irreps = o3.Irreps([(num_elements, (0, 1))])
