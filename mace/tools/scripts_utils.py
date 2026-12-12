@@ -347,7 +347,6 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
         ),
         "use_so3": model.use_so3 if hasattr(model, "use_so3") else False,
         "use_edge_irreps_first": _use_edge_irreps_first(model),
-        "keep_last_layer_irreps": _keep_last_layer_irreps(model),
         "use_agnostic_product": (
             model.use_agnostic_product
             if hasattr(model, "use_agnostic_product")
@@ -392,6 +391,8 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
     if hasattr(model, "scale_shift"):
         config["atomic_inter_scale"] = scale.cpu().numpy()
         config["atomic_inter_shift"] = shift.cpu().numpy()
+    if model.__class__.__name__ in ["ScaleShiftMACE", "MACELES", "PolarMACE"]:
+        config["keep_last_layer_irreps"] = _keep_last_layer_irreps(model)
     if model.__class__.__name__ in ["ScaleShiftMACE", "MACELES"]:
         config["MLP_irreps"] = o3.Irreps(f"{mlp_scalars_per_head}x0e")
     if model.__class__.__name__ == "MACELES":
