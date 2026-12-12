@@ -179,9 +179,7 @@ def get_model_output(
     return model(batch, **forward_args)
 
 
-def _resolve_head_name(
-    model: torch.nn.Module, requested_head: Optional[str]
-) -> str:
+def _resolve_head_name(model: torch.nn.Module, requested_head: Optional[str]) -> str:
     available_heads = list(getattr(model, "heads", ["Default"]))
     if requested_head is not None:
         if requested_head not in available_heads:
