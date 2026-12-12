@@ -302,6 +302,13 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
             return "Soft"
         return radial.distance_transform.__class__.__name__
 
+    def _keep_last_layer_irreps(m: torch.nn.Module) -> bool:
+        if hasattr(m, "keep_last_layer_irreps"):
+            return bool(m.keep_last_layer_irreps)
+        first_irreps = o3.Irreps(str(m.products[0].linear.irreps_out))
+        last_irreps = o3.Irreps(str(m.products[-1].linear.irreps_out))
+        return len(first_irreps) > 1 and last_irreps == first_irreps
+
     if hasattr(model, "scale_shift"):
         scale = model.scale_shift.scale
         shift = model.scale_shift.shift
@@ -384,6 +391,8 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
     if hasattr(model, "scale_shift"):
         config["atomic_inter_scale"] = scale.cpu().numpy()
         config["atomic_inter_shift"] = shift.cpu().numpy()
+    if model.__class__.__name__ in ["ScaleShiftMACE", "MACELES", "PolarMACE"]:
+        config["keep_last_layer_irreps"] = _keep_last_layer_irreps(model)
     if model.__class__.__name__ in ["ScaleShiftMACE", "MACELES"]:
         config["MLP_irreps"] = o3.Irreps(f"{mlp_scalars_per_head}x0e")
     if model.__class__.__name__ == "MACELES":
@@ -428,7 +437,6 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
             model, "_fixedpoint_update_config"
         ).copy()
         config["field_readout_config"] = getattr(model, "_field_readout_config").copy()
-        config["keep_last_layer_irreps"] = model.keep_last_layer_irreps
     return config
 
 
