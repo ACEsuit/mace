@@ -8,7 +8,7 @@ import dataclasses
 import logging
 import time
 from collections import defaultdict
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -26,6 +26,7 @@ from mace.cli.visualise_train import TrainingPlotter
 
 from . import torch_geometric
 from .checkpoint import CheckpointHandler, CheckpointState
+from .parameter_freezing import preserve_grad_state
 from .torch_tools import to_numpy
 from .utils import (
     MetricsLogger,
@@ -570,22 +571,6 @@ def take_step_lbfgs(
     }
 
     return loss, loss_dict
-
-
-# Keep parameters frozen/active after evaluation
-@contextmanager
-def preserve_grad_state(model):
-    # save the original requires_grad state for all parameters
-    requires_grad_backup = {param: param.requires_grad for param in model.parameters()}
-    try:
-        # temporarily disable gradients for all parameters
-        for param in model.parameters():
-            param.requires_grad = False
-        yield  # perform evaluation here
-    finally:
-        # restore the original requires_grad states
-        for param, requires_grad in requires_grad_backup.items():
-            param.requires_grad = requires_grad
 
 
 def evaluate(

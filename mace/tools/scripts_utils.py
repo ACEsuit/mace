@@ -22,6 +22,7 @@ from torch.optim.swa_utils import SWALR, AveragedModel
 from mace import data, modules, tools
 from mace.data import KeySpecification
 from mace.tools.checkpoint import load_model_state
+from mace.tools.parameter_freezing import freeze_named_modules
 from mace.tools.train import SWAContainer
 
 
@@ -1005,7 +1006,9 @@ def get_params_options(
 
     lr_params_factors = json.loads(args.lr_params_factors)
 
-    if args.freeze:
+    if isinstance(args.freeze, str):
+        freeze_named_modules(model, args.freeze)
+    elif args.freeze:
         if args.freeze >= 7:
             logging.info("Freezing readout weights")
             lr_params_factors["readouts_lr_factor"] = 0.0

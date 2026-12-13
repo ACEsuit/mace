@@ -9,6 +9,7 @@ import os
 from typing import Dict, Optional
 
 from .default_keys import DefaultKeys
+from .parameter_freezing import parse_freeze
 
 
 def build_default_arg_parser() -> argparse.ArgumentParser:
@@ -942,8 +943,13 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--freeze",
-        help="Freeze layers from 1 to N. Can be positive or negative, e.g. -1 means the last layer is frozen. 0 or None means all layers are active and is a default setting",
-        type=int,
+        help=(
+            "Legacy integer level (>=1: embedding, >=5: also interactions, "
+            ">=6: also products, >=7: also readouts; <=0: no additional freezing), "
+            "or comma-separated module names to freeze, e.g. "
+            "products,interactions.1,readouts. Existing frozen weights stay frozen."
+        ),
+        type=parse_freeze,
         default=None,
     )
     parser.add_argument(
