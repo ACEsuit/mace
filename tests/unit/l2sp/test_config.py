@@ -73,6 +73,15 @@ def test_l2sp_accepts_existing_and_named_freezing(freeze):
     assert {name for group in options["params"] for name in group["param_names"]} == {
         name for name, p in model.named_parameters() if p.requires_grad
     }
+    if freeze == 6:
+        assert [group["name"] for group in options["params"]] == ["readouts"]
+
+
+def test_l2sp_freeze_seven_rejects_empty_selection():
+    model = load_anchor("tiny_scaleshift")
+    with pytest.raises(ValueError, match="L2-SP selected no trainable parameters"):
+        get_params_options(args_for(freeze=7), model)
+    assert not any(parameter.requires_grad for parameter in model.parameters())
 
 
 def test_oeq_metadata_does_not_change_parameter_selection():

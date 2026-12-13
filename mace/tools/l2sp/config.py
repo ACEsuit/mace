@@ -1,6 +1,5 @@
 """L2-SP configuration and optimizer groups for already-selected parameters."""
 
-import json
 import logging
 import math
 
@@ -32,15 +31,14 @@ def validate_args(args):
         raise ValueError("--l2sp does not support adding or changing embeddings")
 
 
-def get_param_options(args, model):
-    """Retain LR multipliers and apply L2-SP to all eligible parameters."""
+def get_param_options(args, model, lr_params_factors):
+    """Build groups from trainable parameters and the resolved LR multipliers."""
     if type(model).__name__ not in ("MACE", "ScaleShiftMACE") or len(model.heads) != 1:
         raise ValueError("L2-SP currently supports single-head MACE and ScaleShiftMACE")
     parameters = dict(model.named_parameters())
     selected = {name for name, param in parameters.items() if param.requires_grad}
     if not selected:
         raise ValueError("L2-SP selected no trainable parameters")
-    factors = json.loads(args.lr_params_factors)
     groups = {}
     for name, param in parameters.items():
         if name not in selected:
@@ -48,7 +46,7 @@ def get_param_options(args, model):
         module_name = name.split(".", 1)[0]
         group_name = "embedding" if module_name == "node_embedding" else module_name
         if group_name not in groups:
-            factor = factors.get(f"{group_name}_lr_factor", 1.0)
+            factor = lr_params_factors.get(f"{group_name}_lr_factor", 1.0)
             if not math.isfinite(factor) or factor < 0:
                 raise ValueError(f"Invalid L2-SP learning-rate factor for {group_name}")
             groups[group_name] = {

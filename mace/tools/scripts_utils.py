@@ -1029,7 +1029,7 @@ def get_params_options(
     if getattr(args, "l2sp", False):
         from .l2sp import get_param_options
 
-        return get_param_options(args, model)
+        return get_param_options(args, model, lr_params_factors)
 
     param_options = dict(
         params=[
