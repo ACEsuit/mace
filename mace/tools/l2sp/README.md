@@ -147,7 +147,7 @@ explicit penalty.
 
 The implementation supports single-head MACE/ScaleShiftMACE, all existing MACE
 optimizers, EMA, stage two, and distributed data parallel training. LoRA,
-multihead replay, new embeddings, and OEQ training are rejected explicitly.
+multihead replay, and new embeddings are rejected explicitly.
 
 ## References
 

@@ -75,22 +75,27 @@ def test_l2sp_accepts_existing_and_named_freezing(freeze):
     }
 
 
-def test_oeq_backend_inherited_from_foundation_is_checked():
+def test_oeq_metadata_does_not_change_parameter_selection():
     model = load_anchor("tiny_scaleshift")
+    expected = get_params_options(args_for(), model)
     model.oeq_config = SimpleNamespace(enabled=True)
-    with pytest.raises(ValueError, match="OEQ backend"):
-        get_params_options(args_for(), model)
+    actual = get_params_options(args_for(enable_oeq=True), model)
+    assert [group["param_names"] for group in actual["params"]] == [
+        group["param_names"] for group in expected["params"]
+    ]
+    assert all(group["weight_decay"] == 0 for group in actual["params"])
 
 
 @pytest.mark.parametrize(
     "overrides",
     [
         {"enable_cueq": True},
+        {"enable_oeq": True},
         {"only_cueq": True},
         {"enable_cueq": True, "enable_oeq": True},
     ],
 )
-def test_cueq_arguments_follow_existing_backend_selection(overrides):
+def test_backend_arguments_follow_existing_backend_selection(overrides):
     validate_args(args_for(**overrides))
 
 
@@ -121,7 +126,6 @@ def test_invalid_selection_is_not_silently_ignored(selection):
         {"multiheads_finetuning": True},
         {"lora": True},
         {"foundation_model_readout": False},
-        {"enable_oeq": True},
         {"embedding_specs": "{}"},
     ],
 )

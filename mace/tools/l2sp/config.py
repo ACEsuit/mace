@@ -28,8 +28,6 @@ def validate_args(args):
         raise ValueError("--l2sp cannot be combined with --lora")
     if not args.foundation_model_readout:
         raise ValueError("--l2sp requires --foundation_model_readout=True")
-    if args.enable_oeq and not args.enable_cueq:
-        raise ValueError("--l2sp does not currently support the OEQ backend")
     if args.embedding_specs:
         raise ValueError("--l2sp does not support adding or changing embeddings")
 
@@ -38,8 +36,6 @@ def get_param_options(args, model):
     """Retain LR multipliers and apply L2-SP to all eligible parameters."""
     if type(model).__name__ not in ("MACE", "ScaleShiftMACE") or len(model.heads) != 1:
         raise ValueError("L2-SP currently supports single-head MACE and ScaleShiftMACE")
-    if getattr(getattr(model, "oeq_config", None), "enabled", False):
-        raise ValueError("L2-SP does not currently support the OEQ backend")
     parameters = dict(model.named_parameters())
     selected = {name for name, param in parameters.items() if param.requires_grad}
     if not selected:
