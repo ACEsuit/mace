@@ -28,9 +28,9 @@ def fixture_clean_root():
     root.handlers, root.filters, root.level = handlers, filters, level
 
 
-def logs(clean_root, tmp_path, level, rank=0):
+def logs(clean_root, tmp_path, level):
     """Set up logging, emit one record per level, and read back both files."""
-    setup_logger(level=level, tag="run", directory=str(tmp_path), rank=rank)
+    setup_logger(level=level, tag="run", directory=str(tmp_path))
     logging.info("an info line")
     logging.debug("a debug line")
     for handler in clean_root.handlers:
@@ -79,12 +79,16 @@ def test_a_level_above_info_silences_the_main_log_without_silencing_the_run(
     assert "an info line" in debug
 
 
-def test_only_rank_zero_logs(clean_root, tmp_path):
-    """The filter sits on the logger rather than on a handler, so a non-zero rank
-    writes nothing at all -- neither file, not even the debug one. That is what
-    keeps a distributed run's log readable, and also why a rank-1 crash leaves no
-    trace of its own."""
-    main, debug = logs(clean_root, tmp_path, "DEBUG", rank=1)
+@pytest.mark.parametrize("logger_name", [None, "mace.tools.deprecation"])
+def test_only_rank_zero_logs(clean_root, tmp_path, capsys, logger_name):
+    """A non-zero rank logs nothing from the root logger or a named one: no console line, no file."""
+    # pytest's own log capture handlers would stand in for a run's missing ones
+    clean_root.handlers = []
+    setup_logger(level="DEBUG", tag="run", directory=str(tmp_path), rank=1)
+    # logging.warning, unlike a logger's own method, can install a stderr handler
+    (logging if logger_name is None else logging.getLogger(logger_name)).warning(
+        "a warning line"
+    )
 
-    assert main == ""
-    assert debug == ""
+    assert capsys.readouterr() == ("", "")
+    assert list(tmp_path.iterdir()) == []

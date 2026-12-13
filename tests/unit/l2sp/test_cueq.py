@@ -107,7 +107,6 @@ def test_checkpoint_resume_and_e3nn_export(model_pair, backend, selection, tmp_p
     CheckpointBuilder.load_checkpoint(
         CheckpointState(resumed, resumed_opt, resumed_scheduler),
         checkpoint,
-        strict=False,
     )
     for refs, restored_refs in zip(
         optimizer.l2sp.references, resumed_opt.l2sp.references
@@ -139,7 +138,7 @@ def test_checkpoint_resume_and_e3nn_export(model_pair, backend, selection, tmp_p
     e3nn_scheduler = torch.optim.lr_scheduler.ExponentialLR(e3nn_opt, gamma=0.9)
     with pytest.raises(L2SPCheckpointError):
         CheckpointBuilder.load_checkpoint(
-            CheckpointState(source, e3nn_opt, e3nn_scheduler), checkpoint, strict=False
+            CheckpointState(source, e3nn_opt, e3nn_scheduler), checkpoint
         )
 
     exported = to_e3nn(deepcopy(model).cpu(), device="cpu")

@@ -8,6 +8,7 @@ from tests.helpers import REPO_ROOT
 import yaml
 from ase.atoms import Atoms
 
+from mace.cli.preprocess_data import expand_glob
 from tests.helpers import preprocess_data, run_mace_train
 
 pytest_mace_dir = REPO_ROOT
@@ -46,11 +47,19 @@ def fixture_sample_configs():
     return configs
 
 
-def test_preprocess_data(tmp_path, sample_configs):
-    ase.io.write(tmp_path / "sample.xyz", sample_configs)
+@pytest.mark.parametrize("as_glob", [False, True])
+def test_preprocess_data(tmp_path, sample_configs, as_glob):
+    """Every training config lands in the shards, also when read from a quoted glob over several files."""
+    if as_glob:
+        ase.io.write(tmp_path / "part_a.xyz", sample_configs[:6])
+        ase.io.write(tmp_path / "part_b.xyz", sample_configs[6:])
+        train_file = str(tmp_path / "part_*.xyz")
+    else:
+        ase.io.write(tmp_path / "sample.xyz", sample_configs)
+        train_file = tmp_path / "sample.xyz"
 
     preprocess_params = {
-        "train_file": tmp_path / "sample.xyz",
+        "train_file": train_file,
         "r_max": 5.0,
         "config_type_weights": "{'Default':1.0}",
         "num_process": 2,
@@ -151,6 +160,21 @@ def test_preprocess_data(tmp_path, sample_configs):
     np.testing.assert_allclose(original_forces, h5_forces, rtol=1e-5, atol=1e-8)
 
     print("All checks passed successfully!")
+
+
+def test_expand_glob_sorts_matches_and_refuses_an_empty_one(tmp_path):
+    """A glob gives its matches sorted, a literal name is kept even with glob characters, no match raises."""
+    for name in ("b.xyz", "a.xyz", "c[1].xyz"):
+        (tmp_path / name).touch()
+
+    assert expand_glob(str(tmp_path / "?.xyz")) == [
+        str(tmp_path / "a.xyz"),
+        str(tmp_path / "b.xyz"),
+    ]
+    assert expand_glob(str(tmp_path / "c[1].xyz")) == [str(tmp_path / "c[1].xyz")]
+    assert expand_glob(None) is None
+    with pytest.raises(FileNotFoundError, match="No files match"):
+        expand_glob(str(tmp_path / "*.extxyz"))
 
 
 def test_preprocess_config(tmp_path, sample_configs):

@@ -222,7 +222,6 @@ def test_penalty_checkpoint_restores_initial_reference_and_continuation(kind):
     CheckpointBuilder.load_checkpoint(
         CheckpointState(resumed, resumed_optimizer, resumed_scheduler),
         saved,
-        strict=False,
     )
     assert resumed_optimizer.l2sp.references[0][0].item() == 0.4
     for _ in range(3):
@@ -256,7 +255,7 @@ def test_incompatible_checkpoint_fails_before_loading_model(change):
     else:
         del saved["model"]["weight"]
     with pytest.raises(L2SPCheckpointError):
-        CheckpointBuilder.load_checkpoint(state, saved, strict=False)
+        CheckpointBuilder.load_checkpoint(state, saved)
     assert model.weight.item() == 0.4
 
 
@@ -332,7 +331,7 @@ def test_legacy_explicit_loss_checkpoint_compatibility(kind, compatible):
     metadata["mode"] = "loss"
     del metadata["rule"]
     if compatible:
-        CheckpointBuilder.load_checkpoint(state, saved, strict=False)
+        CheckpointBuilder.load_checkpoint(state, saved)
     else:
         with pytest.raises(L2SPCheckpointError, match="regularization rule"):
-            CheckpointBuilder.load_checkpoint(state, saved, strict=False)
+            CheckpointBuilder.load_checkpoint(state, saved)

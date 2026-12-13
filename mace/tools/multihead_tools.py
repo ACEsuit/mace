@@ -3,12 +3,12 @@ import ast
 import dataclasses
 import logging
 import os
-import urllib.request
 from copy import deepcopy
 from typing import Any, Dict, List, Optional, Union
 
 import torch
 
+from mace.calculators.foundations_models import _urlretrieve_with_timeout
 from mace.cli.fine_tuning_select import (
     FilteringType,
     SelectionSettings,
@@ -23,7 +23,7 @@ from mace.tools.scripts_utils import (
     extract_config_mace_model,
     get_dataset_from_xyz,
 )
-from mace.tools.utils import AtomicNumberTable, get_cache_dir
+from mace.tools.utils import AtomicNumberTable, get_cache_dir, run_on_root_rank
 
 
 @dataclasses.dataclass
@@ -143,6 +143,15 @@ def prepare_pt_head(
     return pt_head
 
 
+def _download_and_select(url: str, settings: SelectionSettings) -> None:
+    if not os.path.isfile(settings.configs_pt):
+        os.makedirs(os.path.dirname(settings.configs_pt), exist_ok=True)
+        logging.info("Downloading MP structures for finetuning")
+        _urlretrieve_with_timeout(url, settings.configs_pt)
+        logging.info(f"Materials Project dataset to {settings.configs_pt}")
+    select_samples(settings)
+
+
 def assemble_replay_data(
     name: str,
     args: argparse.Namespace,
@@ -167,18 +176,6 @@ def assemble_replay_data(
             c for c in os.path.basename(checkpoint_url) if c.isalnum() or c in "_"
         )
         cached_dataset_path = f"{cache_dir}/{checkpoint_url_name}"
-        if not os.path.isfile(cached_dataset_path):
-            os.makedirs(cache_dir, exist_ok=True)
-            # download and save to disk
-            logging.info("Downloading MP structures for finetuning")
-            _, http_msg = urllib.request.urlretrieve(
-                checkpoint_url, cached_dataset_path
-            )
-            if "Content-Type: text/html" in http_msg:
-                raise RuntimeError(
-                    f"Dataset download failed, please check the URL {checkpoint_url}"
-                )
-            logging.info(f"Materials Project dataset to {cached_dataset_path}")
         output = f"mp_finetuning-{tag}.xyz"
         atomic_numbers = (
             ast.literal_eval(args.atomic_numbers)
@@ -198,7 +195,8 @@ def assemble_replay_data(
             default_dtype=args.default_dtype,
             allow_random_padding=args.allow_random_padding_pt,
         )
-        select_samples(settings)
+        # Rank 0 alone downloads and selects, the other ranks then read its output
+        run_on_root_rank(_download_and_select, checkpoint_url, settings)
         head_config_pt.train_file = [output]
         collections_mp, _ = get_dataset_from_xyz(
             work_dir=args.work_dir,
@@ -221,7 +219,8 @@ def assemble_replay_data(
         return collections_mp
     except Exception as exc:
         raise RuntimeError(
-            "Foundation model replay data or descriptors cached data not found and download failed"
+            "Foundation model replay data or descriptors cached data not found and "
+            f"download failed: {exc}"
         ) from exc
 
 

@@ -161,7 +161,7 @@ class Dataset(torch.utils.data.Dataset):
             warnings.warn(
                 "The `pre_filter` argument differs from the one used in the "
                 "pre-processed version of this dataset. If you want to make "
-                "use of another pre-fitering technique, make sure to delete "
+                "use of another pre-filtering technique, make sure to delete "
                 "'{self.processed_dir}' first"
             )
 

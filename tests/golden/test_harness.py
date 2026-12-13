@@ -323,7 +323,7 @@ def test_magmom_is_read_from_the_array_the_model_reads():
     would put moments in the reference that the evaluation never used.
     """
     atoms = _spun([0.7, -0.2, 0.1] * 3)
-    atoms.info["total_charge"] = -1.0
+    atoms.info["charge"] = -1.0
     snap = harness.snapshot_outputs(FakeSource(), {"spun": atoms})
     inputs = snap["fixtures"]["spun"]["inputs"]
     assert inputs["magmom"]["kind"] == harness.PER_ATOM_VECTOR
@@ -348,13 +348,13 @@ def test_ase_initial_moments_without_the_array_are_refused():
         harness.snapshot_outputs(FakeSource(), {"spun": atoms})
 
 
-def test_the_two_spellings_of_a_graph_input_must_agree():
+def test_the_two_spellings_of_an_input_must_agree():
     atoms = harness.load_fixtures(["water_cluster"])["water_cluster"]
-    atoms.info["total_charge"] = -1.0
-    atoms.info["charge"] = -1.0
+    atoms.set_array("REF_charges", np.full(9, -0.1))
+    atoms.set_array("Qs", np.full(9, -0.1))
     snap = harness.snapshot_outputs(FakeSource(), {"c": atoms})
-    assert snap["fixtures"]["c"]["inputs"]["total_charge"]["value"] == -1.0
-    atoms.info["charge"] = 0.0
+    assert snap["fixtures"]["c"]["inputs"]["input_charges"]["value"][0] == -0.1
+    atoms.set_array("Qs", np.zeros(9))
     with pytest.raises(ValueError, match="different values"):
         harness.snapshot_outputs(FakeSource(), {"c": atoms})
 
@@ -439,8 +439,8 @@ def test_the_probed_key_replaces_the_default_rather_than_joining_it():
     snap = harness.snapshot_outputs(Configured(), {"spun": atoms})
     assert snap["fixtures"]["spun"]["inputs"]["magmom"]["value"][0][2] == 2.5
     # ... while two spellings of the *same* input still have to agree
-    atoms.info["total_charge"] = -1.0
-    atoms.info["charge"] = 0.0
+    atoms.set_array("REF_charges", np.full(9, -0.1))
+    atoms.set_array("Qs", np.zeros(9))
     with pytest.raises(ValueError, match="different values"):
         harness.snapshot_outputs(Configured(), {"spun": atoms})
 
@@ -636,9 +636,9 @@ def test_the_default_spellings_match_what_the_package_says_they_are():
     The harness may not import the framework, so it cannot derive its
     fallback spellings; they are literals. What it can do is be held to the
     truth: DefaultKeys fixes one spelling per property,
-    update_keyspec_from_kwargs says which store each is read from, and each
-    calculator's own defaults add the second spelling for three of them
-    (charge, spin, Qs). Drift fails here.
+    update_keyspec_from_kwargs says which store each is read from, and the
+    calculators' own defaults add a second spelling for the input charges
+    (Qs). Drift fails here.
     """
     surface = surface_scan.scan_input_surface()
     assert surface.stores, "the input-surface scan found nothing"

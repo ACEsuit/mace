@@ -511,20 +511,36 @@ def _polar_slab_atoms(vacuum: float) -> Atoms:
     )
 
 
-def _run_polar_slab(model, dtype, vacuum: float) -> dict:
-    """Build a slab config through get_neighborhood -> AtomicData and run PolarMACE."""
+def _polar_batch(model, atoms_list, dtype) -> dict:
+    """Batch configs through get_neighborhood -> AtomicData -> DataLoader."""
     z_table = utils.AtomicNumberTable([int(z) for z in model.atomic_numbers])
-    config = data.config_from_atoms(_polar_slab_atoms(vacuum), head_name="Default")
-    atomic_data = data.AtomicData.from_config(
-        config, z_table=z_table, cutoff=float(model.r_max), heads=model.heads
+    keyspec = data.KeySpecification(
+        info_keys={"total_charge": "charge", "total_spin": "spin"}
     )
+    dataset = [
+        data.AtomicData.from_config(
+            data.config_from_atoms(
+                atoms, key_specification=keyspec, head_name="Default"
+            ),
+            z_table=z_table,
+            cutoff=float(model.r_max),
+            heads=model.heads,
+        )
+        for atoms in atoms_list
+    ]
     loader = torch_geometric.dataloader.DataLoader(
-        dataset=[atomic_data], batch_size=1, shuffle=False, drop_last=False
+        dataset=dataset, batch_size=len(dataset), shuffle=False, drop_last=False
     )
     batch = next(iter(loader)).to("cpu").to_dict()
     for key, value in batch.items():
         if torch.is_tensor(value) and value.dtype.is_floating_point:
             batch[key] = value.to(dtype)
+    return batch
+
+
+def _run_polar_slab(model, dtype, vacuum: float) -> dict:
+    """Build a slab config through get_neighborhood -> AtomicData and run PolarMACE."""
+    batch = _polar_batch(model, [_polar_slab_atoms(vacuum)], dtype)
     with torch_tools.default_dtype(dtype):
         out = model(batch, training=False, compute_force=True, compute_stress=True)
     return {
@@ -615,6 +631,91 @@ def test_polar_slab_electrostatics_converge_with_vacuum(dtype):
         f"(d(30->45)={d1!r}, d(45->60)={d2!r}); with the Yeh-Berkowitz slab "
         "correction active a dipole-free slab must converge"
     )
+
+
+def _charged_atoms(symbols, positions, charge, **kwargs) -> Atoms:
+    atoms = Atoms(symbols, positions=positions, **kwargs)
+    atoms.info["charge"] = charge
+    atoms.info["spin"] = 1
+    return atoms
+
+
+MIXED_PBC_STRUCTURES = {
+    "hydronium": lambda: _charged_atoms(
+        "OHHH",
+        [[0, 0, 0], [0.97, 0.05, 0.1], [-0.3, 0.92, -0.05], [-0.25, -0.4, 0.88]],
+        charge=1.0,
+    ),
+    "lone_anion": lambda: _charged_atoms("O", [[0, 0, 0]], charge=-1.0),
+    "crystal": lambda: _periodic_water(np.diag([4.6, 4.4, 4.8])),
+    "slab": lambda: _polar_slab_atoms(vacuum=18.0),
+    "periodic_along_x": lambda: _charged_atoms(
+        "OHH",
+        [[0.1, 0.2, 0.3], [1.05, -0.11, 0.05], [-0.2, 0.95, 0.12]],
+        charge=0.0,
+        cell=np.diag([4.6, 4.4, 4.8]),
+        pbc=(True, False, False),
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("hydronium", "crystal"),
+        ("crystal", "hydronium", "slab", "lone_anion"),
+        ("periodic_along_x", "lone_anion", "hydronium"),
+        ("hydronium", "lone_anion"),
+        ("crystal", "slab", "periodic_along_x"),
+    ],
+    ids="+".join,
+)
+def test_polar_auto_batch_matches_single_structures(names):
+    """An auto-mode batch gives every graph the electrostatics it gets alone."""
+    torch.manual_seed(0)
+    model = _build_minimal_model(torch.device("cpu"), torch.float64).eval()
+    atoms_list = [MIXED_PBC_STRUCTURES[name]() for name in names]
+    field = torch.linspace(-0.05, 0.05, 3 * len(names), dtype=torch.float64)
+    kwargs = {
+        "compute_stress": True,
+        "compute_atomic_stresses": True,
+        "compute_polarizability": True,
+    }
+
+    def evaluate(atoms_sublist, field_rows):
+        batch = _polar_batch(model, atoms_sublist, torch.float64)
+        with torch_tools.default_dtype(torch.float64):
+            out = model(batch, external_field=field_rows.reshape(-1, 3), **kwargs)
+        return {key: value.detach() for key, value in out.items() if value is not None}
+
+    batched = evaluate(atoms_list, field)
+    singles = [
+        evaluate([atoms], field[3 * idx : 3 * idx + 3])
+        for idx, atoms in enumerate(atoms_list)
+    ]
+    assert batched.keys() == singles[0].keys()
+    for key, value in batched.items():
+        # 1e-11 is ~15x the largest batched-vs-single gap of the open-boundary
+        # electrostatics gradient, which all-open batches already show
+        expected = torch.cat([single[key] for single in singles])
+        torch.testing.assert_close(
+            value, expected, rtol=1e-12, atol=1e-11, msg=lambda msg: f"{key}: {msg}"
+        )
+
+    # callers can differentiate the energy w.r.t. the inputs and the displacement
+    batch = _polar_batch(model, atoms_list, torch.float64)
+    with torch_tools.default_dtype(torch.float64):
+        out = model(batch, training=True, compute_stress=True)
+    grads = torch.autograd.grad(
+        out["energy"].sum(), [batch["positions"], out["displacement"]]
+    )
+    for grad, key in zip(grads, ("forces", "virials")):
+        torch.testing.assert_close(-grad, out[key], rtol=1e-12, atol=1e-12)
+
+    periodic = [any(atoms.pbc) for atoms in atoms_list]
+    if any(periodic) and not all(periodic):
+        with pytest.raises(NotImplementedError, match="compute_hessian"):
+            model(_polar_batch(model, atoms_list, torch.float64), compute_hessian=True)
 
 
 # ---------------------------------------------------------------------------
@@ -944,6 +1045,63 @@ def test_polar_calculator_polarizability_energy_method_is_symmetric():
 
     with pytest.raises(ValueError, match="polarizability method"):
         calc.get_polarizability(atoms, method="hessian")
+
+
+@pytest.mark.parametrize("padding", [{}, {"pad_num_atoms": 8, "pad_num_edges": 64}])
+def test_polar_calculator_field_is_the_atoms_info_field(padding):
+    """A calculator-level field gives exactly what the same atoms.info field does."""
+    field = [0.02, -0.01, 0.03]
+    calc, atoms = _polar_calc_and_atoms()
+    model = calc.models[0]
+    with_info = atoms.copy()
+    with_info.info["external_field"] = np.array(field)
+    results = []
+    for kwargs, probe in (({"external_field": field}, atoms), ({}, with_info)):
+        calc = MACECalculator(
+            models=model,
+            device="cpu",
+            default_dtype="float64",
+            model_type="PolarMACE",
+            **kwargs,
+            **padding,
+        )
+        calc.calculate(probe)
+        operator = calc.get_hessian_operator(probe)
+        results.append(
+            {
+                **calc.results,
+                "hessian": calc.get_hessian(probe),
+                "operator": operator @ np.eye(operator.shape[0]),
+                "alpha_dipole": calc.get_polarizability(probe),
+                "alpha_energy": calc.get_polarizability(probe, method="energy"),
+            }
+        )
+    by_calculator, by_info = results
+    assert by_calculator.keys() == by_info.keys()
+    for key, value in by_calculator.items():
+        np.testing.assert_array_equal(value, by_info[key], err_msg=key)
+    hessian = by_calculator["hessian"].reshape(by_calculator["operator"].shape)
+    atol = 1e3 * np.finfo(float).eps * np.abs(hessian).max()  # measured 6 eps
+    np.testing.assert_allclose(by_calculator["operator"], hessian, rtol=0, atol=atol)
+
+
+@pytest.mark.parametrize("method", ["dipole", "energy"])
+def test_polar_committee_polarizability_is_each_member_s_in_its_dtype(method):
+    """A mixed-precision committee returns what each member returns alone."""
+    torch.manual_seed(0)
+    model = _build_minimal_model(torch.device("cpu"), torch.float64).eval()
+    models = [model, copy.deepcopy(model).float()]
+    atoms = _water_atoms()
+    atoms.info["external_field"] = np.array([0.02, -0.01, 0.03])
+    committee = MACECalculator(models=models, device="cpu", model_type="PolarMACE")
+    for alpha, member in zip(committee.get_polarizability(atoms, method), models):
+        alone = MACECalculator(models=member, device="cpu", model_type="PolarMACE")
+        expected = alone.get_polarizability(atoms, method)
+        assert alpha.dtype == expected.dtype
+        # Measured bit-identical; 10 eps of the member's dtype allows for
+        # summation order
+        atol = 10 * np.finfo(expected.dtype).eps * np.abs(expected).max()
+        np.testing.assert_allclose(alpha, expected, rtol=0, atol=atol)
 
 
 def test_polar_model_polarizability_is_opt_in():
@@ -1513,3 +1671,78 @@ def test_polar_pair_repulsion_energy_forces_stress(interaction_scale):
         actual["stress"] - baseline["stress"],
         grad_strain / data["volume"].view(-1, 1, 1),
     )
+
+
+def test_polar_dimer_repels_at_short_range():
+    """An O-H dimer pushed below its bond length is repelled by the full model.
+
+    Without the pair term nothing in PolarMACE forbids the collapse: this
+    untrained model, electrostatics included, pulls the two atoms together at
+    these distances. The dimer goes through the calculator, so the edges come
+    from the real neighbour list rather than being written by hand.
+
+    The bond lies off the Cartesian axes. The open-boundary electrostatics
+    represent each dipole by charges displaced 0.1 Angstrom along x, y and z,
+    and a separation equal to one of those displacements is a separate
+    singularity of that term.
+    """
+    with torch.random.fork_rng():
+        torch.manual_seed(2026)
+        model = _build_minimal_model(
+            torch.device("cpu"), torch.float64, pair_repulsion=True
+        ).eval()
+    calc = MACECalculator(
+        models=model, device="cpu", default_dtype="float64", model_type="PolarMACE"
+    )
+
+    oxygen = np.array([5.0, 5.0, 5.0])
+    bond_direction = np.array([1.0, 2.0, 2.0]) / 3.0
+    energies, bond_forces = [], []
+    for distance in [0.4, 0.3, 0.2, 0.15]:
+        atoms = Atoms(
+            "OH",
+            positions=[oxygen, oxygen + distance * bond_direction],
+            cell=[10.0, 10.0, 10.0],
+            pbc=False,
+        )
+        atoms.calc = calc
+        energies.append(atoms.get_potential_energy())
+        bond_forces.append(atoms.get_forces()[1] @ bond_direction)
+
+    assert all(force > 0.0 for force in bond_forces), bond_forces
+    assert all(np.diff(energies) > 0.0), energies
+
+
+def test_eval_configs_reads_charge_and_spin_like_the_calculator(tmp_path):
+    """eval_configs feeds PolarMACE atoms.info["charge"] and ["spin"], as the calculator does."""
+    from tests.helpers import REPO_ROOT, run_mace_train
+
+    torch.manual_seed(0)
+    with torch_tools.default_dtype(torch.float64):
+        model = _build_minimal_model("cpu", torch.float64).eval()
+    torch.save(model, tmp_path / "polar.model")
+    configs = []
+    for charge, spin in ((0, 1), (1, 2)):
+        atoms = _water_atoms()
+        atoms.info.update(charge=charge, spin=spin)
+        configs.append(atoms)
+    ase.io.write(tmp_path / "in.xyz", configs)
+    params = {
+        "configs": str(tmp_path / "in.xyz"),
+        "model": str(tmp_path / "polar.model"),
+        "output": str(tmp_path / "out.xyz"),
+        "device": "cpu",
+        "default_dtype": "float64",
+    }
+    script = REPO_ROOT / "mace" / "cli" / "eval_configs.py"
+    result = run_mace_train(params, script=script, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr[-2000:]
+
+    calc = MACECalculator(
+        models=model, device="cpu", default_dtype="float64", model_type="PolarMACE"
+    )
+    expected = [calc.get_potential_energy(atoms) for atoms in configs]
+    evaluated = [frame.info["MACE_energy"] for frame in read(tmp_path / "out.xyz", ":")]
+    # float64 in both processes; extxyz writes energies to full precision
+    np.testing.assert_allclose(evaluated, expected, rtol=1e-12, atol=0)
+    assert expected[0] != expected[1]  # the charge reached both

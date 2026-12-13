@@ -29,7 +29,9 @@ pytestmark = [
 ]
 
 POLAR_MODELS = [
-    ("polar-1-l", -2079.86474609375),
+    # 240 s per case on a CI runner, so pull requests skip it; push and
+    # nightly runs keep it.
+    pytest.param("polar-1-l", -2079.86474609375, marks=pytest.mark.slow),
     ("polar-1-m", -2079.86376953125),
     ("polar-1-s", -2079.86474609375),
 ]

@@ -164,12 +164,25 @@ def test_a_different_seed_selects_differently(tmp_path, pool):
 
 def test_a_local_checkpoint_is_used_for_the_descriptors(tmp_path, pool, model):
     """`--model` pointing at a file, rather than the "small" default that would
-    reach for the network."""
-    select(tmp_path, pool, num_samples=3, subselect="fps", model=model, device="cpu")
+    reach for the network. The pool's and the selection's descriptors are saved
+    next to the output."""
+    output = tmp_path / "nested" / "out.xyz"
+    output.parent.mkdir()
+    select(
+        tmp_path,
+        pool,
+        num_samples=3,
+        subselect="fps",
+        model=model,
+        device="cpu",
+        output=output,
+    )
 
-    descriptors = tmp_path / "pt_descriptors.npy"
-    assert descriptors.exists(), "the model was never asked for descriptors"
-    assert len(read_selection(tmp_path)) == 3
+    pool_descriptors = np.load(output.parent / "out_pool_descriptors.npy", allow_pickle=True)
+    assert len(pool_descriptors) == 8
+    assert len(np.load(output.parent / "out_descriptors.npy", allow_pickle=True)) == 3
+    assert list(tmp_path.glob("*.npy")) == []
+    assert len(read_selection(output.parent)) == 3
 
 
 def test_a_model_path_that_does_not_exist_is_refused(tmp_path, pool):
@@ -206,7 +219,7 @@ def test_the_descriptors_follow_the_requested_dtype(tmp_path, pool, model, dtype
         default_dtype=dtype,
     )
 
-    saved = np.load(tmp_path / "pt_descriptors.npy", allow_pickle=True)
+    saved = np.load(tmp_path / "out_pool_descriptors.npy", allow_pickle=True)
     first = saved[0]
     array = first[sorted(first)[0]] if isinstance(first, dict) else first
 

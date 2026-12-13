@@ -21,7 +21,7 @@ def xpu_device_index(local_rank: int) -> int:
 def init_distributed(args):
     """
     Returns (rank, local_rank, world_size) and initialises the process-group.
-    Works for: slurm | torchrun | mpi | none
+    Works for: slurm | torchrun | mpi
     """
     if not args.distributed:
         return 0, 0, 1  # single-GPU / debug run
@@ -75,7 +75,7 @@ def init_distributed(args):
         os.environ["LOCAL_RANK"] = str(local_rank)
 
     else:  # "none"
-        return 0, 0, 1
+        raise ValueError("--distributed needs --launcher slurm, torchrun or mpi")
 
     if not torch.distributed.is_initialized():
         if args.device == "cuda":

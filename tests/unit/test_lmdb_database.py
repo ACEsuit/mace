@@ -3,6 +3,7 @@ import tempfile
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import torch
 from ase.build import molecule
 from ase.calculators.singlepoint import SinglePointCalculator
@@ -141,10 +142,9 @@ def test_lmdb_dataset_honors_key_specification():
     """A CLI key specification must reach the loaded data.
 
     OMol-style data stores charge/spin under the row ``data`` dict (surfaced as
-    ``atoms.info["charge"]`` / ``["spin"]``). A key specification built from
-    ``--total_charge_key=charge --total_spin_key=spin`` must be honored; without
-    one the defaults apply and ``total_charge`` / ``total_spin`` silently fall
-    back to 0 / 1.
+    ``atoms.info["charge"]`` / ``["spin"]``), the default keys. A key
+    specification built from other flags must be honored, and then the default
+    keys are not read.
     """
     torch.set_default_dtype(torch.float64)
 
@@ -157,24 +157,22 @@ def test_lmdb_dataset_honors_key_specification():
 
         z_table = AtomicNumberTable([1, 8])  # H and O
 
-        # Key spec as built by --total_charge_key=charge --total_spin_key=spin
+        default_item = LMDBDataset(file_path=db_path, r_max=5.0, z_table=z_table)[0]
+        assert float(default_item.total_charge) == charge
+        assert float(default_item.total_spin) == spin
+
+        # Key spec as built by --total_charge_key=q --total_spin_key=s
         key_spec = KeySpecification.from_defaults()
         update_keyspec_from_kwargs(
-            key_spec, {"total_charge_key": "charge", "total_spin_key": "spin"}
+            key_spec, {"total_charge_key": "q", "total_spin_key": "s"}
         )
-        item = LMDBDataset(
-            file_path=db_path,
-            r_max=5.0,
-            z_table=z_table,
-            key_specification=key_spec,
-        )[0]
-        assert float(item.total_charge) == charge
-        assert float(item.total_spin) == spin
-
-        # Without a key spec the defaults apply (backward-compatible fallback)
-        default_item = LMDBDataset(file_path=db_path, r_max=5.0, z_table=z_table)[0]
-        assert float(default_item.total_charge) == 0.0
-        assert float(default_item.total_spin) == 1.0
+        with pytest.raises(ValueError, match=r"atoms.info\['charge'\] = -1"):
+            LMDBDataset(
+                file_path=db_path,
+                r_max=5.0,
+                z_table=z_table,
+                key_specification=key_spec,
+            )[0]
 
 
 def test_load_dataset_for_path_forwards_key_specification():

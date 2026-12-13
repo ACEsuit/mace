@@ -10,6 +10,16 @@ import numpy as np
 import pytest
 from ase.atoms import Atoms
 
+# Allowlists slice for torch's safe unpickler, which e3nn needs on import, so
+# test modules can import e3nn before mace.
+import mace  # noqa: F401  # pylint: disable=unused-import
+from mace.modules.wrapper_ops import OEQ_AVAILABLE
+
+# torch's escape hatch would let every bare torch.load pass and hide load sites
+# that need weights_only=False
+if "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD" in os.environ:
+    raise RuntimeError("unset TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD to run the tests")
+
 # ---------------------------------------------------------------------------
 # Capability model
 #
@@ -60,7 +70,7 @@ def _lammps_available() -> bool:
 CAPABILITY_PROBES = {
     "gpu": _gpu_available,
     "cueq": lambda: _module_available("cuequivariance"),
-    "oeq": lambda: _module_available("openequivariance"),
+    "oeq": lambda: OEQ_AVAILABLE,
     "polar": lambda: _module_available("graph_longrange"),
     "les": lambda: _module_available("les"),
     "magnetic": lambda: _module_available("sphericart"),
@@ -299,6 +309,20 @@ def fixture_pretraining_configs():
     configs[-1].info["REF_energy"] = -4.0
     configs[-1].info["config_type"] = "IsolatedAtom"
     return configs
+
+
+@pytest.fixture(name="cpu_inductor")
+def fixture_cpu_inductor(request):
+    """Skip CPU compile tests on torch versions where compile_kwargs refuses CPU.
+    A non-cpu `device` param opts out."""
+    from mace.tools.compile import compile_kwargs
+
+    callspec = getattr(request.node, "callspec", None)
+    device = callspec.params.get("device", "cpu") if callspec else "cpu"
+    try:
+        compile_kwargs(device, "default")
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
 
 
 # ru_maxrss is in bytes on macOS and in kilobytes on Linux.

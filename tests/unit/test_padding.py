@@ -5,8 +5,8 @@ import pytest
 import torch
 from ase import build
 
-from mace.data import AtomicData
-from mace.data.padding_tools import build_fake_padding_graph
+from mace.data import AtomicData, KeySpecification, config_from_atoms
+from mace.data.padding_tools import ATOM_LEVEL_INPUTS, build_fake_padding_graph
 from mace.tools import torch_geometric, utils
 
 
@@ -54,13 +54,15 @@ class TestBuildFakePaddingGraph:
     def test_cell_scale(self, water_graph):
         r_max = 5.0
         fake = build_fake_padding_graph(
-            water_graph, num_atoms=2, num_edges=4, r_max=r_max
+            water_graph, num_atoms=3, num_edges=4, r_max=r_max
         )
         expected_scale = max(r_max * 2.0, 1.0)
         assert torch.allclose(
             fake["cell"],
             torch.eye(3, dtype=fake["cell"].dtype) * expected_scale,
         )
+        # Fake atoms at one point made a long-range real-space sum 0/0
+        assert torch.pdist(fake["positions"]).min() >= expected_scale
 
     def test_pbc_disabled(self, water_graph):
         fake = build_fake_padding_graph(
@@ -85,6 +87,43 @@ class TestBuildFakePaddingGraph:
             water_graph, num_atoms=4, num_edges=8, r_max=3.5
         )
         assert (fake["node_attrs"][:, 0] == 1.0).all()
+
+    @pytest.mark.parametrize("formula", ["H2O", "H"])
+    def test_graph_level_keys_keep_their_shape(self, formula):
+        """Per-graph inputs stay per graph when their length equals the atom count (rcell for 3 atoms, external_field for 1); named per-atom extras get a row per fake atom."""
+        atoms = build.molecule(formula)
+        atoms.info["external_field"] = np.array([0.1, -0.2, 0.3])
+        atoms.info["field"] = np.arange(len(atoms), dtype=float)
+        atoms.new_array("site", np.ones(len(atoms)))
+        keyspec = KeySpecification(
+            info_keys={"external_field": "external_field", "field": "field"},
+            arrays_keys={"site": "site"},
+        )
+        config = config_from_atoms(atoms, key_specification=keyspec)
+        graph = AtomicData.from_config(
+            config, z_table=utils.AtomicNumberTable([1, 8]), cutoff=3.5
+        )
+        fake = build_fake_padding_graph(
+            graph, num_atoms=5, num_edges=3, r_max=3.5, atom_level_keys=["site"]
+        )
+        for key in ("rcell", "external_field", "field"):
+            assert fake[key].shape == graph[key].shape
+        torch.testing.assert_close(fake["external_field"], graph["external_field"])
+        assert fake["site"].shape[0] == 5
+
+    def test_atom_level_inputs_are_atomic_datas_per_atom_fields(self):
+        """A per-atom AtomicData field missing from ATOM_LEVEL_INPUTS would keep the real graph's rows in the padding graph."""
+        methane = build.molecule("CH4")  # 5 atoms: no per-graph field has 5 rows
+        config = config_from_atoms(methane, key_specification=KeySpecification())
+        graph = AtomicData.from_config(
+            config, z_table=utils.AtomicNumberTable([1, 6]), cutoff=3.5
+        )
+        per_atom = {
+            key
+            for key, value in graph.to_dict().items()
+            if torch.is_tensor(value) and value.dim() > 0 and value.shape[0] == 5
+        }
+        assert per_atom == ATOM_LEVEL_INPUTS
 
 
 class TestSliceRealOutputs:

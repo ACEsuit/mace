@@ -181,8 +181,14 @@ def test_dipole_mace():
     )
 
 
-def test_dipole_polar_mace():
-    # create dipole MACE model
+@pytest.mark.parametrize(
+    "use_polarizability,legacy_readout",
+    [(True, False), (False, False), (False, True)],
+    ids=["polar", "dipole-only", "legacy-dipole-only"],
+)
+def test_dipole_polar_mace(use_polarizability, legacy_readout):
+    """Dipoles must come from the l=1 channels with or without polarizability
+    (#1844), and from old 4-channel [charge, dipole] readouts."""
     model_config = dict(
         r_max=5,
         num_bessel=8,
@@ -204,8 +210,14 @@ def test_dipole_polar_mace():
         atomic_numbers=table.zs,
         correlation=3,
         radial_type="gaussian",
+        use_polarizability=use_polarizability,
     )
     model = modules.AtomicDielectricMACE(**model_config)
+    if legacy_readout:
+        model.readouts = torch.nn.ModuleList(
+            o3.Linear(model_config["hidden_irreps"], o3.Irreps("1x0e + 1x1o"))
+            for _ in model.readouts
+        )
 
     atomic_data = data.AtomicData.from_config(config, z_table=table, cutoff=3.0)
     atomic_data2 = data.AtomicData.from_config(
@@ -229,18 +241,21 @@ def test_dipole_polar_mace():
         np.array(rot @ output["dipole"][0].detach().numpy()),
         output["dipole"][1].detach().numpy(),
     )
-    # sanity check of polarizability being the right shape
-    assert (
-        output["polarizability"][0].unsqueeze(0).shape
-        == atomic_data.polarizability.shape
-    )
-    # test equivariance of output polarizability
-    assert np.allclose(
-        np.array(rot @ output["polarizability"][0].detach().numpy() @ rot.T),
-        output["polarizability"][1].detach().numpy(),
-        rtol=1e-5,
-        atol=1e-6,
-    )
+    if use_polarizability:
+        # sanity check of polarizability being the right shape
+        assert (
+            output["polarizability"][0].unsqueeze(0).shape
+            == atomic_data.polarizability.shape
+        )
+        # test equivariance of output polarizability
+        assert np.allclose(
+            np.array(rot @ output["polarizability"][0].detach().numpy() @ rot.T),
+            output["polarizability"][1].detach().numpy(),
+            rtol=1e-5,
+            atol=1e-6,
+        )
+    else:
+        assert output["polarizability"] is None
 
 
 def test_energy_dipole_mace():
@@ -696,29 +711,203 @@ def test_use_edge_irreps_first_narrows_the_first_interaction_block():
     plain_off = modules.ScaleShiftMACE(
         **_energy_model_config(use_edge_irreps_first=False)
     )
-    assert (
-        plain_on.interactions[0].edge_irreps == plain_off.interactions[0].edge_irreps
-    )
+    assert plain_on.interactions[0].edge_irreps == plain_off.interactions[0].edge_irreps
 
 
-def test_use_edge_irreps_first_survives_the_checkpoint_config_round_trip():
-    """The flag is stored on the model and re-emitted by
-    `extract_config_mace_model`, which is what every conversion CLI rebuilds
-    from. If it were dropped there, a converted model would silently get a
-    wider first layer and the weights would not fit."""
+@pytest.mark.parametrize(
+    "radial_type, edge_irreps, use_edge_irreps_first, stores_flag",
+    [
+        ("bessel", "8x0e + 8x1o", True, True),
+        ("gaussian", "8x0e + 8x1o", True, True),
+        ("chebyshev", "8x0e + 8x1o", True, True),
+        ("bessel", "8x0e + 8x1o", True, False),
+        ("bessel", "8x0e + 8x1o", False, False),
+        # as many edge scalars as channels: the flag changes nothing in the
+        # weights, so only the stored attribute knows it
+        ("bessel", "16x0e + 16x1o", True, True),
+    ],
+)
+def test_model_survives_the_checkpoint_config_round_trip(
+    radial_type, edge_irreps, use_edge_irreps_first, stores_flag
+):
+    """Every conversion CLI rebuilds from `extract_config_mace_model`, so the
+    rebuilt model must take the original weights."""
     model = modules.ScaleShiftMACE(
         **_energy_model_config(
-            edge_irreps=o3.Irreps("8x0e + 8x1o"), use_edge_irreps_first=True
+            edge_irreps=o3.Irreps(edge_irreps),
+            use_edge_irreps_first=use_edge_irreps_first,
+            radial_type=radial_type,
+            num_bessel=11,
         )
     )
-    assert model.use_edge_irreps_first is True
-    extracted = tools.scripts_utils.extract_config_mace_model(model)
-    assert extracted["use_edge_irreps_first"] is True
-    rebuilt = modules.ScaleShiftMACE(**extracted)
-    assert rebuilt.interactions[0].edge_irreps == o3.Irreps("8x0e")
-    assert sum(p.numel() for p in rebuilt.parameters()) == sum(
-        p.numel() for p in model.parameters()
+    if not stores_flag:  # pickled before models stored it, like the HF mace-mh-1
+        del model.use_edge_irreps_first
+    config = tools.scripts_utils.extract_config_mace_model(model)
+    assert config["use_edge_irreps_first"] == use_edge_irreps_first
+    # strict loading fails on a dropped use_edge_irreps_first (wider first
+    # layer), the wrong radial basis or the wrong number of basis functions
+    modules.ScaleShiftMACE(**config).load_state_dict(model.state_dict())
+
+
+def test_extract_model_rebuilds_in_the_model_dtype():
+    """A float64 model rebuilt under a float32 default keeps its weights exact; plain MACE is refused."""
+    with tools.torch_tools.default_dtype(torch.float64):
+        model = modules.ScaleShiftMACE(**_energy_model_config())
+    with tools.torch_tools.default_dtype(torch.float32):
+        rebuilt = tools.scripts_utils.extract_model(model)
+    rebuilt_state = rebuilt.state_dict()
+    for name, tensor in model.state_dict().items():
+        assert torch.equal(rebuilt_state[name], tensor), name
+    config = _energy_model_config()
+    del config["atomic_inter_scale"], config["atomic_inter_shift"]
+    with pytest.raises(TypeError, match="Cannot rebuild MACE: Model is not a"):
+        tools.scripts_utils.extract_model(modules.MACE(**config))
+
+
+MULTIHEAD_OVERRIDES = dict(
+    heads=["pt_head", "ft"],
+    atomic_energies=np.array([[1.0, 3.0], [2.0, 4.0]]),
+    atomic_inter_scale=[1.0, 2.0],
+    atomic_inter_shift=[0.0, 0.5],
+)
+
+
+@pytest.mark.parametrize(
+    "rebuild, overrides",
+    [
+        (tools.scripts_utils.extract_model, {}),
+        (tools.scripts_utils.remove_pt_head, MULTIHEAD_OVERRIDES),
+    ],
+    ids=["extract_model", "remove_pt_head"],
+)
+def test_rebuild_loads_every_key_in_the_model_dtype(rebuild, overrides, monkeypatch):
+    """Rebuilds load every key, embedding hidden layers and the empty biases of bias-free readouts included, in the model's dtype; one that lost embedding layers raises."""
+    site_spec = {"type": "continuous", "per": "atom", "in_dim": 1, "emb_dim": 4, "num_hidden_layers": 3}
+    model = modules.ScaleShiftMACE(
+        **_energy_model_config(
+            embedding_specs={"site": site_spec}, use_embedding_readout=True, **overrides
+        )
     )
+    state = model.state_dict()
+    # a float64 model is not rounded to a float32 default
+    with tools.torch_tools.default_dtype(torch.float32):
+        rebuilt_state = rebuild(model).state_dict()
+    assert list(rebuilt_state) == list(state)
+    for name, tensor in rebuilt_state.items():
+        assert tensor.dtype == state[name].dtype, name
+        if rebuild is tools.scripts_utils.extract_model:
+            assert torch.equal(tensor, state[name]), name
+
+    extract_config = tools.scripts_utils.extract_config_mace_model
+
+    def config_without_depth(model):
+        config = extract_config(model)
+        return {**config, "embedding_specs": {"site": {**site_spec, "num_hidden_layers": 1}}}
+
+    monkeypatch.setattr(tools.scripts_utils, "extract_config_mace_model", config_without_depth)
+    with pytest.raises(RuntimeError, match=r"unexpected keys \['joint_embedding"):
+        rebuild(model)
+
+
+@pytest.mark.parametrize(
+    "dropped, added, match",
+    [
+        # flags newer models derive from their config, buffers older MACE / e3nn
+        # versions stored that current modules no longer have, and the
+        # avg_num_neighbors buffers interactions take from pre-#1538 checkpoints
+        # through their own load hook
+        (
+            [
+                "products.0.symmetric_contractions.contractions.0.weights_max_zeroed",
+                "interactions.0.avg_num_neighbors",
+                "interactions.1.avg_num_neighbors",
+            ],
+            {
+                "pair_repulsion_fn.cutoff.p": torch.tensor(6),
+                "interactions.0.equivariant_nonlin.mul.output_mask": torch.ones(3),
+                "field_dependent_charges_maps.0.readout.equivariant_nonlin.mul.weight": torch.zeros(0),
+            },
+            None,
+        ),
+        # the allowlists stop at the legacy keys: real weights next to them raise
+        (
+            ["readouts.0.linear.weight", "products.0.symmetric_contractions.contractions.0.weights_max"],
+            {"pair_repulsion_fn.a_exp": torch.zeros(1), "interactions.0.equivariant_nonlin.linear.weight": torch.zeros(1)},
+            r"missing keys \['products.0.symmetric_contractions.contractions.0.weights_max', "
+            r"'readouts.0.linear.weight'\], unexpected keys \['pair_repulsion_fn.a_exp', "
+            r"'interactions.0.equivariant_nonlin.linear.weight'\]",
+        ),
+    ],
+)
+def test_load_model_state_allows_only_legacy_key_mismatches(dropped, added, match):
+    """Only keys of older MACE / e3nn versions may be missing or unexpected."""
+    state = {
+        name: tensor
+        for name, tensor in modules.ScaleShiftMACE(**_energy_model_config()).state_dict().items()
+        if name not in dropped
+    }
+    state.update(added)
+    target = modules.ScaleShiftMACE(**_energy_model_config())
+    if match:
+        with pytest.raises(RuntimeError, match=match):
+            tools.checkpoint.load_model_state(target, state)
+        return
+    tools.checkpoint.load_model_state(target, state)
+    for name, tensor in target.state_dict().items():
+        if name in state:
+            assert torch.equal(state[name], tensor), name
+
+
+@pytest.mark.parametrize("pad_num_atoms", [0, 10])
+def test_calculator_reads_embedding_features_of_any_in_dim(pad_num_atoms):
+    """The calculator reads every embedding feature from the key it was trained on, padded or not, recomputes when one changes, and names a missing one."""
+    from mace.calculators import MACECalculator
+
+    embedding_specs = {
+        # a known property, which AtomicData defaults to 0 when not read
+        "elec_temp": {"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4},
+        # read from the default key "charge", not the feature name
+        "total_charge": {"type": "continuous", "per": "graph", "in_dim": 1, "emb_dim": 4},
+        "field": {"type": "continuous", "per": "graph", "in_dim": 3, "emb_dim": 4},
+        "site": {"type": "continuous", "per": "atom", "in_dim": 2, "emb_dim": 4, "key": "site_values"},
+    }
+    model = modules.ScaleShiftMACE(**_energy_model_config(embedding_specs=embedding_specs))
+    water = build.molecule("H2O")
+    water.info["elec_temp"] = 3000.0
+    water.info["charge"] = 1.0
+    water.info["field"] = np.array([0.5, -1.0, 2.0])
+    water.new_array("site_values", np.arange(6.0).reshape(3, 2))
+
+    atomic_data = data.AtomicData.from_config(
+        data.config_from_atoms(water), z_table=table, cutoff=5.0
+    )
+    batch = next(iter(torch_geometric.dataloader.DataLoader([atomic_data]))).to_dict()
+    batch["elec_temp"] = torch.tensor([3000.0])
+    batch["total_charge"] = torch.tensor([1.0])
+    batch["field"] = torch.tensor([[0.5, -1.0, 2.0]])
+    batch["site"] = torch.arange(6.0).reshape(3, 2)
+    expected = model(batch, training=False)["energy"].item()
+
+    calc = MACECalculator(
+        models=model,
+        device="cpu",
+        default_dtype="float64",
+        pad_num_atoms=pad_num_atoms,
+        pad_num_edges=128 if pad_num_atoms else 0,
+    )
+    np.testing.assert_allclose(calc.get_potential_energy(water), expected, rtol=1e-12, atol=0)
+    # a changed per-atom feature is a new state, not the cached energy
+    water.arrays["site_values"] = water.arrays["site_values"] * 2
+    assert calc.get_potential_energy(water) != expected
+    # a charge the model reads, left under the other spelling, is not ignored
+    water.info["total_charge"] = 5.0
+    with pytest.raises(ValueError, match=r"atoms.info\['total_charge'\] = 5.0, but"):
+        calc.get_potential_energy(water)
+    del water.info["total_charge"]
+    # a structure without a custom-named feature fails with its name, not a KeyError
+    del water.info["field"]
+    with pytest.raises(ValueError, match=r"lacks embedding feature 'field'"):
+        calc.get_potential_energy(water)
 
 
 def test_non_linear_first_interaction_block_runs_and_is_equivariant():
@@ -755,14 +944,9 @@ def test_non_linear_first_interaction_block_runs_and_is_equivariant():
     )
 
 
-def test_non_linear_first_interaction_block_cannot_be_torchscripted():
-    """Characterization of a real limitation, not a wish: TorchScript cannot
-    resolve the `-> o3.Irreps` annotation on `GatedEquivariantBlock.irreps_in`
-    (`mace/modules/gate.py:205`), so a model with this block compiles nowhere
-    -- which rules out the LAMMPS export path, whose whole artifact is a
-    scripted module. Every other interaction block scripts fine, so this is
-    the block's property and not the model's.
-    """
+def test_non_linear_first_interaction_block_scripts_like_eager():
+    """The gated block scripts (#1713), so such models export to LAMMPS, and
+    the scripted model gives the eager energy bit for bit."""
     model = modules.ScaleShiftMACE(
         **_energy_model_config(
             interaction_cls_first=modules.interaction_classes[
@@ -770,11 +954,20 @@ def test_non_linear_first_interaction_block_cannot_be_torchscripted():
             ]
         )
     )
-    with pytest.raises(RuntimeError, match="o3.Irreps"):
-        jit.compile(model)
+    compiled = jit.compile(model)
+    atomic_data = data.AtomicData.from_config(config, z_table=table, cutoff=3.0)
+    batch = next(
+        iter(torch_geometric.dataloader.DataLoader(dataset=[atomic_data], batch_size=1))
+    )
 
-    # the same model with the default first block scripts without complaint
-    assert jit.compile(modules.ScaleShiftMACE(**_energy_model_config())) is not None
+    expected = model(batch.to_dict())
+    actual = compiled(batch.to_dict())
+    torch.testing.assert_close(actual["energy"], expected["energy"], rtol=0, atol=0)
+    # TorchScript's backward orders its sums differently: forces differ by a few
+    # float64 eps (1e-17 absolute) with or without the gate, so allow ~1000 eps.
+    torch.testing.assert_close(
+        actual["forces"], expected["forces"], rtol=2e-13, atol=1e-15
+    )
 
 
 # ===========================================================================
@@ -806,9 +999,7 @@ _TRANSLATION_SLAB_CELLS = {
     "tilted_out_of_plane": np.array(
         [[3.2, 0.0, 1.6], [0.0, 3.1, -1.6], [0.0, 0.0, 0.0]]
     ),
-    "acute_and_tilted": np.array(
-        [[3.0, 0.0, 0.0], [2.82, 1.03, 0.4], [0.0, 0.0, 0.0]]
-    ),
+    "acute_and_tilted": np.array([[3.0, 0.0, 0.0], [2.82, 1.03, 0.4], [0.0, 0.0, 0.0]]),
 }
 
 _TRANSLATIONS = [

@@ -101,7 +101,7 @@ def configure_model(
 
         if args.foundation_model_elements:
             foundation_z_table = AtomicNumberTable(
-                [int(z) for z in model_foundation.atomic_numbers]
+                sorted(int(z) for z in model_foundation.atomic_numbers)
             )
             model_config_foundation["atomic_numbers"] = foundation_z_table.zs
             model_config_foundation["num_elements"] = len(foundation_z_table)
@@ -137,6 +137,15 @@ def configure_model(
         elif args.model in ("MACE", "ScaleShiftMACE"):
             args.model = "FoundationMACE"
         model_config_foundation["heads"] = heads
+        # A MACELES model keeps the foundation's LES settings; --les_arguments
+        # overrides only the keys it sets
+        if args.model != "FoundationMACELES":
+            model_config_foundation.pop("les_arguments", None)
+        elif args.les_arguments is not None:
+            model_config_foundation["les_arguments"] = {
+                **model_config_foundation.get("les_arguments", {}),
+                **args.les_arguments,
+            }
         model_config = model_config_foundation
 
         logging.info("Model configuration extracted from foundation model")
@@ -215,14 +224,13 @@ def configure_model(
     if model_foundation is not None:
         if getattr(args, "finetune_dipoles_polarizabilities", False):
             # MDP fine-tuning: dedicated loader that handles higher-order irreps
-            load_foundations_mdp(model, model_foundation, z_table, max_L=args.max_L)
+            load_foundations_mdp(model, model_foundation, z_table)
         else:
             model = load_foundations_elements(
                 model,
                 model_foundation,
                 z_table,
                 load_readout=args.foundation_model_readout,
-                max_L=args.max_L,
                 default_dtype=dtype_dict.get(args.default_dtype, torch.float64),
             )
 
@@ -280,6 +288,8 @@ def _build_model(
             num_mag_radial_basis=args.num_mag_radial_basis,
             num_mag_radial_basis_one_body=args.num_mag_radial_basis_one_body,
             use_magmom_one_body=args.use_magmom_one_body,
+            embedding_specs=args.embedding_specs,
+            use_embedding_readout=args.use_embedding_readout,
         )
     if args.model == "MACE":
         if args.interaction_first not in [
@@ -377,10 +387,7 @@ def _build_model(
     if args.model == "FoundationMACELES":
         from mace.modules.extensions import MACELES
 
-        return MACELES(
-            les_arguments=args.les_arguments,
-            **model_config_foundation,
-        )
+        return MACELES(**model_config_foundation)
     if args.model == "ScaleShiftBOTNet":
         # say it is deprecated
         raise RuntimeError("ScaleShiftBOTNet is deprecated, use MACE instead")

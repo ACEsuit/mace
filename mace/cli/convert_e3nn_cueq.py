@@ -4,7 +4,13 @@ import os
 from typing import Dict, List, Tuple, Union
 
 import torch
-from e3nn import o3
+
+# isort: off
+# run as a file, this must import mace (which allowlists slice) before e3nn
+import mace  # noqa: F401  # pylint: disable=unused-import
+from e3nn import o3  # pylint: disable=wrong-import-order
+
+# isort: on
 
 from mace.modules.wrapper_ops import CuEquivarianceConfig
 from mace.tools import deprecation
@@ -229,7 +235,7 @@ def run(
     # logging.warning(f"Loading model")
     # check if input_model is a path or a model
     if isinstance(input_model, str):
-        source_model = torch.load(input_model, map_location=device)
+        source_model = torch.load(input_model, map_location=device, weights_only=False)
     else:
         source_model = input_model
     default_dtype = next(source_model.parameters()).dtype

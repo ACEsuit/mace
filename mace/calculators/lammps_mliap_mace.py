@@ -1,4 +1,3 @@
-import logging
 import os
 import sys
 import time
@@ -52,7 +51,9 @@ def timer(name: str, enabled: bool = True):
         yield
     finally:
         elapsed = time.perf_counter() - start
-        logging.info(f"Timer - {name}: {elapsed*1000:.3f} ms")
+        # print, not logging: LAMMPS's embedded Python leaves the root logger
+        # at WARNING, which silently drops INFO records.
+        print(f"Timer - {name}: {elapsed*1000:.3f} ms", flush=True)
 
 
 @compile_mode("script")
@@ -139,6 +140,12 @@ class LAMMPS_MLIAP_MACE(MLIAPUnified):
         self.initialized = False
         self.step = 0
 
+    def __setstate__(self, state):
+        # LAMMPS unpickles the exported artifact without calling __init__, so
+        # read the MACE_* variables of the run, not those of the export.
+        self.__dict__.update(state)
+        self.config = MACELammpsConfig()
+
     def _initialize_device(self, data):
         using_kokkos = "kokkos" in data.__class__.__module__.lower()
 
@@ -153,7 +160,7 @@ class LAMMPS_MLIAP_MACE(MLIAPUnified):
 
         self.device = device
         self.model = self.model.to(device)
-        logging.info(f"MACE model initialized on device: {device}")
+        print(f"MACE model initialized on device: {device}", flush=True)
         self.initialized = True
 
     def _check_ghost_exchange_support(self, data):
@@ -273,13 +280,13 @@ class LAMMPS_MLIAP_MACE(MLIAPUnified):
             return
 
         if self.step == self.config.profile_start_step:
-            logging.info(f"Starting CUDA profiler at step {self.step}")
+            print(f"Starting CUDA profiler at step {self.step}", flush=True)
             torch.cuda.profiler.start()
 
         if self.step == self.config.profile_end_step:
-            logging.info(f"Stopping CUDA profiler at step {self.step}")
+            print(f"Stopping CUDA profiler at step {self.step}", flush=True)
             torch.cuda.profiler.stop()
-            logging.info("Profiling complete. Exiting.")
+            print("Profiling complete. Exiting.", flush=True)
             sys.exit()
 
     def compute_descriptors(self, data):

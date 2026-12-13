@@ -1,6 +1,7 @@
 import os
 import urllib.parse
 import urllib.request
+import uuid
 import warnings
 from pathlib import Path
 from typing import Any, Literal, Optional, Union, overload
@@ -59,7 +60,8 @@ def _urlretrieve_with_timeout(url, filename, timeout=_DOWNLOAD_TIMEOUT):
     interrupted downloads never leave a truncated file at *filename* (which
     would later make ``torch.load`` fail with a confusing zip-archive error).
     """
-    tmp = filename + ".part"
+    # Unique per call, so concurrent downloads never share it; mkstemp would set 0600
+    tmp = f"{filename}.{uuid.uuid4().hex}.part"
     success = False
     try:
         with urllib.request.urlopen(
@@ -71,6 +73,7 @@ def _urlretrieve_with_timeout(url, filename, timeout=_DOWNLOAD_TIMEOUT):
                 raise RuntimeError(f"Model download failed, please check the URL {url}")
             total = int(response.headers.get("Content-Length", 0))
             downloaded = 0
+            printed_pct = -1  # print per whole percent, not per block
             block_size = 256 * 1024  # 256 KB
             with open(tmp, "wb") as out:
                 while True:
@@ -79,8 +82,9 @@ def _urlretrieve_with_timeout(url, filename, timeout=_DOWNLOAD_TIMEOUT):
                         break
                     out.write(block)
                     downloaded += len(block)
-                    if total > 0:
+                    if total > 0 and int(downloaded * 100 / total) > printed_pct:
                         pct = min(100, downloaded * 100 / total)
+                        printed_pct = int(pct)
                         print(
                             f"\rDownloading: {pct:.1f}% "
                             f"({downloaded / 1024 / 1024:.1f} MB / "
@@ -338,7 +342,7 @@ def mace_mp(
         )
 
     if return_raw_model:
-        return torch.load(model_path, map_location=device)
+        return torch.load(model_path, map_location=device, weights_only=False)
 
     mace_calc = MACECalculator(
         model_paths=model_path, device=device, default_dtype=default_dtype, **kwargs
@@ -351,7 +355,7 @@ def mace_mp(
         from torch_dftd.torch_dftd3_calculator import TorchDFTD3Calculator
     except ImportError as exc:
         raise RuntimeError(
-            "Please install torch-dftd to use dispersion corrections (see https://github.com/pfnet-research/torch-dftd)"
+            'Please install torch-dftd with `pip install "mace-torch[dftd]"` to use dispersion corrections (see https://github.com/pfnet-research/torch-dftd)'
         ) from exc
 
     print("Using TorchDFTD3Calculator for D3 dispersion corrections")
@@ -384,7 +388,7 @@ def mace_polar(
 
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     if return_raw_model:
-        return torch.load(model_path, map_location=device)
+        return torch.load(model_path, map_location=device, weights_only=False)
     return MACECalculator(
         model_paths=str(model_path),
         device=device,
@@ -463,7 +467,7 @@ def mace_off(
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
 
     if return_raw_model:
-        return torch.load(model, map_location=device)
+        return torch.load(model, map_location=device, weights_only=False)
 
     if default_dtype == "float64":
         print(
@@ -532,7 +536,7 @@ def mace_anicc(
             raise RuntimeError(f"Failed to download model: {e}") from e
 
     if return_raw_model:
-        return torch.load(model_path, map_location=device)
+        return torch.load(model_path, map_location=device, weights_only=False)
     return MACECalculator(
         model_paths=model_path, device=device, default_dtype="float64"
     )
@@ -614,7 +618,7 @@ def mace_omol(
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
 
     if return_raw_model:
-        return torch.load(model, map_location=device)
+        return torch.load(model, map_location=device, weights_only=False)
 
     if default_dtype == "float64":
         print(
@@ -700,7 +704,7 @@ def mace_mdp(
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
 
     if return_raw_model:
-        return torch.load(model_path, map_location=device)
+        return torch.load(model_path, map_location=device, weights_only=False)
 
     return MACECalculator(
         model_paths=model_path,

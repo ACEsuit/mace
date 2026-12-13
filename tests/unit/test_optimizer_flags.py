@@ -24,6 +24,7 @@ import torch
 from e3nn import o3
 
 from mace import modules, tools
+from mace.tools.arg_parser import build_default_arg_parser
 from mace.tools.scripts_utils import LRScheduler, get_optimizer, get_params_options
 
 LR = 0.017
@@ -110,6 +111,30 @@ def test_amsgrad_off_stays_off(model):
     optimizer = get_optimizer(args_for(amsgrad=False), options)
 
     assert not any(group["amsgrad"] for group in optimizer.param_groups)
+
+
+@pytest.mark.parametrize(
+    "argv,expected",
+    [
+        ((), True),
+        (("--amsgrad",), True),
+        (("--amsgrad", "--restart_latest"), True),
+        (("--amsgrad", "False"), False),
+        (("--amsgrad=false",), False),
+    ],
+)
+def test_amsgrad_parses_from_the_command_line(argv, expected):
+    """A `store_true` flag defaulting to True could never turn amsgrad off."""
+    args = build_default_arg_parser().parse_args(["--name", "t", *argv])
+    assert args.amsgrad is expected
+
+
+@pytest.mark.parametrize("value,expected", [("false", False), ("true", True)])
+def test_amsgrad_parses_from_a_config_file(tmp_path, value, expected):
+    config = tmp_path / "config.yaml"
+    config.write_text(f"name: t\namsgrad: {value}\n", encoding="utf-8")
+    args = build_default_arg_parser().parse_args(["--config", str(config)])
+    assert args.amsgrad is expected
 
 
 def test_the_learning_rate_reaches_every_group(model):

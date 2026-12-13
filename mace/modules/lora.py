@@ -7,6 +7,31 @@ import torch.nn.functional as F
 from e3nn import o3
 from e3nn.nn._fc import _Layer as E3NNFCLayer
 from torch import nn
+from torch.func import functional_call
+
+from mace.modules.symmetric_contraction import Contraction
+
+try:
+    import cuequivariance as cue
+    import cuequivariance_torch as cuet
+except ImportError:
+    cue = None
+    cuet = None
+
+
+def _is_cuet_linear(module: nn.Module) -> bool:
+    return cuet is not None and isinstance(module, cuet.Linear)
+
+
+def _linear_instructions(linear: nn.Module):
+    if hasattr(linear, "instructions"):
+        return linear.instructions
+    return o3.Linear(
+        o3.Irreps(str(linear.irreps_in)),
+        o3.Irreps(str(linear.irreps_out)),
+        internal_weights=False,
+        biases=False,
+    ).instructions
 
 
 def build_lora_irreps(
@@ -16,8 +41,8 @@ def build_lora_irreps(
     Choose an equivariant bottleneck irreps that preserves symmetry: for every irrep
     present in BOTH input and output, allocate `rank` copies.
     """
-    in_set = {ir for _, ir in o3.Irreps(irreps_in)}
-    out_set = {ir for _, ir in o3.Irreps(irreps_out)}
+    in_set = {ir for _, ir in o3.Irreps(str(irreps_in))}
+    out_set = {ir for _, ir in o3.Irreps(str(irreps_out))}
     shared = sorted(in_set & out_set, key=lambda ir: (ir.l, ir.p))
     if not shared:
         raise ValueError(
@@ -28,13 +53,13 @@ def build_lora_irreps(
 
 
 class LoRAO3Linear(nn.Module):
-    """LoRA for equivariant o3.Linear-like layers (preserves O(3) equivariance).
+    """LoRA for equivariant o3.Linear and cuet.Linear layers (preserves O(3) equivariance).
 
     Uses fused weight computation: W_merged = W_base + scaling * (W_A @ W_B)
     with automatic caching during inference (when grad is disabled).
     """
 
-    def __init__(self, base_linear: o3.Linear, rank: int = 4, alpha: float = 1.0):
+    def __init__(self, base_linear: nn.Module, rank: int = 4, alpha: float = 1.0):
         super().__init__()
         self.base = base_linear
         self.irreps_in = self.base.irreps_in
@@ -42,19 +67,46 @@ class LoRAO3Linear(nn.Module):
         self.scaling = float(alpha) / float(rank)
         self.lora_irreps = build_lora_irreps(self.irreps_in, self.irreps_out, rank)
 
-        # Use the same class as base to avoid layout mismatches if possible
-        layer_type = type(self.base)
-        self.lora_A = layer_type(
-            self.irreps_in, self.lora_irreps, internal_weights=True, biases=False
-        )
-        self.lora_B = layer_type(
-            self.lora_irreps, self.irreps_out, internal_weights=True, biases=False
-        )
-
-        # Match dtype/device to base
         base_param = next(self.base.parameters())
-        self.lora_A.to(dtype=base_param.dtype, device=base_param.device)
-        self.lora_B.to(dtype=base_param.dtype, device=base_param.device)
+        if _is_cuet_linear(self.base):
+            # match the base's layouts at the ends; the bottleneck stays mul_ir
+            lora_irreps_cue = cue.Irreps(
+                self.base.irreps_in.irrep_class, str(self.lora_irreps)
+            )
+
+            def cuet_linear(irreps_in, irreps_out, layout_in, layout_out):
+                return cuet.Linear(
+                    irreps_in,
+                    irreps_out,
+                    layout_in=layout_in,
+                    layout_out=layout_out,
+                    shared_weights=self.base.shared_weights,
+                    internal_weights=True,
+                    device=base_param.device,
+                    dtype=base_param.dtype,
+                    method=self.base.method,
+                )
+
+            self.lora_A = cuet_linear(
+                self.base.irreps_in,
+                lora_irreps_cue,
+                self.base.transpose_in.source,
+                cue.mul_ir,
+            )
+            self.lora_B = cuet_linear(
+                lora_irreps_cue,
+                self.base.irreps_out,
+                cue.mul_ir,
+                self.base.transpose_out.target,
+            )
+        else:
+            layer_type = type(self.base)
+            self.lora_A = layer_type(
+                self.irreps_in, self.lora_irreps, internal_weights=True, biases=False
+            ).to(dtype=base_param.dtype, device=base_param.device)
+            self.lora_B = layer_type(
+                self.lora_irreps, self.irreps_out, internal_weights=True, biases=False
+            ).to(dtype=base_param.dtype, device=base_param.device)
 
         # Cache for merged weight (used during inference)
         self._cached_merged_weight: torch.Tensor | None = None
@@ -65,44 +117,48 @@ class LoRAO3Linear(nn.Module):
         with torch.no_grad():
             for p in self.lora_B.parameters():
                 p.zero_()
-            for p in self.lora_A.parameters():
-                if p.dim() >= 2:
-                    p.normal_(mean=0.0, std=1e-3)
 
     def _build_instruction_mapping(self) -> None:
         """Build lookup tables for matching instructions between base, A, and B."""
+        self._base_instructions = _linear_instructions(self.base)
+        self._A_instructions = _linear_instructions(self.lora_A)
+        self._B_instructions = _linear_instructions(self.lora_B)
+
         # lora_A: maps i_in -> (instruction_idx, i_out, path_weight)
         self._A_by_i_in = {}
-        for idx, instr in enumerate(self.lora_A.instructions):
+        for idx, instr in enumerate(self._A_instructions):
             self._A_by_i_in[instr.i_in] = (idx, instr.i_out, instr.path_weight)
 
         # lora_B: maps (i_in, i_out) -> (instruction_idx, path_weight)
         self._B_by_in_out = {}
-        for idx, instr in enumerate(self.lora_B.instructions):
+        for idx, instr in enumerate(self._B_instructions):
             self._B_by_in_out[(instr.i_in, instr.i_out)] = (idx, instr.path_weight)
 
     @staticmethod
-    def _extract_weight_blocks(linear: o3.Linear) -> dict[int, torch.Tensor]:
+    def _extract_weight_blocks(
+        linear: nn.Module, instructions
+    ) -> dict[int, torch.Tensor]:
         """Extract weight blocks indexed by instruction."""
+        flat_weight = linear.weight.reshape(-1)
         blocks = {}
         offset = 0
-        for idx, instr in enumerate(linear.instructions):
+        for idx, instr in enumerate(instructions):
             if instr.i_in == -1:
                 continue
             size = math.prod(instr.path_shape)
-            block = linear.weight[offset : offset + size].reshape(instr.path_shape)
+            block = flat_weight[offset : offset + size].reshape(instr.path_shape)
             blocks[idx] = block
             offset += size
         return blocks
 
     def compute_merged_weight(self) -> torch.Tensor:
         """Compute W_base + scaling * composed(W_A, W_B) in weight space."""
-        base_blocks = self._extract_weight_blocks(self.base)
-        A_blocks = self._extract_weight_blocks(self.lora_A)
-        B_blocks = self._extract_weight_blocks(self.lora_B)
+        base_blocks = self._extract_weight_blocks(self.base, self._base_instructions)
+        A_blocks = self._extract_weight_blocks(self.lora_A, self._A_instructions)
+        B_blocks = self._extract_weight_blocks(self.lora_B, self._B_instructions)
 
         merged_blocks = []
-        for base_idx, base_instr in enumerate(self.base.instructions):
+        for base_idx, base_instr in enumerate(self._base_instructions):
             i_in_base = base_instr.i_in
             i_out_base = base_instr.i_out
             pw_base = base_instr.path_weight
@@ -134,7 +190,9 @@ class LoRAO3Linear(nn.Module):
             merged = base_blocks[base_idx] + self.scaling * ratio * delta
             merged_blocks.append(merged)
 
-        return torch.cat([b.flatten() for b in merged_blocks])
+        return torch.cat([b.flatten() for b in merged_blocks]).reshape_as(
+            self.base.weight
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if torch.is_grad_enabled():
@@ -153,7 +211,7 @@ class LoRAO3Linear(nn.Module):
         finally:
             self.base.weight.data = original_weight
 
-    def merge_into_base(self) -> o3.Linear:
+    def merge_into_base(self) -> nn.Module:
         """Permanently merge LoRA weights into base and return the base layer."""
         with torch.no_grad():
             self.base.weight.copy_(self.compute_merged_weight())
@@ -284,26 +342,102 @@ class LoRAFCLayer(nn.Module):
         return self.base
 
 
+class LoRAContraction(nn.Module):
+    """LoRA for Contraction (the core of SymmetricContraction).
+
+    Uses fused weight computation: W_merged = weights_max + scaling * (lora_A_max @ lora_B_max)
+    with automatic caching during inference (when grad is disabled).
+
+    Only weights_max (highest correlation order) receives the LoRA update.
+    """
+
+    def __init__(self, base: Contraction, rank: int = 4, alpha: float = 1.0):
+        super().__init__()
+        self.base = base
+        self.scaling = float(alpha) / float(rank)
+
+        # LoRA matrices: delta = lora_A_max @ lora_B_max
+        # lora_A_max: (num_elements, num_params, rank), lora_B_max: (rank, num_features)
+        num_elements, num_params, num_features = base.weights_max.shape
+        w = base.weights_max
+        self.lora_A_max = nn.Parameter(
+            torch.empty(num_elements, num_params, rank, device=w.device, dtype=w.dtype)
+        )
+        self.lora_B_max = nn.Parameter(
+            torch.empty(rank, num_features, device=w.device, dtype=w.dtype)
+        )
+
+        # Cache for weight delta (used during inference)
+        self._cached_delta: torch.Tensor | None = None
+
+        with torch.no_grad():
+            nn.init.zeros_(self.lora_B_max)
+            nn.init.normal_(self.lora_A_max, mean=0.0, std=1e-3)
+
+    def __getattr__(self, name: str):
+        try:
+            return super().__getattr__(name)
+        except AttributeError:
+            return getattr(self.base, name)
+
+    def compute_delta(self) -> torch.Tensor:
+        """Compute the LoRA weight delta: lora_A_max @ lora_B_max."""
+        return self.lora_A_max @ self.lora_B_max
+
+    def forward(self, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        if torch.is_grad_enabled():
+            # Training: compute fresh delta (gradients flow through lora_A_max @ lora_B_max)
+            self._cached_delta = None
+            delta = self.compute_delta()
+        else:
+            # Inference: use cached delta
+            if self._cached_delta is None:
+                self._cached_delta = self.compute_delta()
+            delta = self._cached_delta
+
+        # Run the base layer itself with the adapted weights_max, so this stays in
+        # step with Contraction.forward
+        effective = self.base.weights_max + self.scaling * delta
+        return functional_call(self.base, {"weights_max": effective}, (x, y))
+
+    def merge_into_base(self) -> Contraction:
+        """Permanently merge LoRA weights into base and return the base layer."""
+        with torch.no_grad():
+            self.base.weights_max.add_(self.scaling * self.compute_delta())
+        return self.base
+
+
 def inject_lora(
     module: nn.Module,
     rank: int = 4,
     alpha: float = 1.0,
     wrap_equivariant: bool = True,
     wrap_dense: bool = True,
+    wrap_contraction: bool = True,
     _is_root: bool = True,
 ) -> None:
     """Recursively replace eligible linears with LoRA-wrapped versions."""
     for child_name, child in list(module.named_children()):
         # Skip already wrapped
-        if isinstance(child, (LoRAO3Linear, LoRADenseLinear, LoRAFCLayer)):
+        if isinstance(
+            child, (LoRAO3Linear, LoRADenseLinear, LoRAFCLayer, LoRAContraction)
+        ):
             continue
-        # Equivariant o3.Linear
-        if wrap_equivariant and isinstance(child, o3.Linear):
+        # Equivariant o3.Linear / cuet.Linear
+        if wrap_equivariant and (
+            isinstance(child, o3.Linear)
+            or (
+                _is_cuet_linear(child)
+                and child.internal_weights
+                and child.weight_classes == 1
+            )
+        ):
             try:
                 wrapped = LoRAO3Linear(child, rank=rank, alpha=alpha)
             except ValueError:  # If no shared irreps, skip
                 continue
             setattr(module, child_name, wrapped)
+            continue
         # Dense nn.Linear
         if wrap_dense and isinstance(child, nn.Linear):
             wrapped = LoRADenseLinear(child, rank=rank, alpha=alpha)
@@ -314,8 +448,21 @@ def inject_lora(
             wrapped = LoRAFCLayer(child, rank=rank, alpha=alpha)
             setattr(module, child_name, wrapped)
             continue
+        # Symmetric Contraction core
+        if wrap_contraction and isinstance(child, Contraction):
+            wrapped = LoRAContraction(child, rank=rank, alpha=alpha)
+            setattr(module, child_name, wrapped)
+            continue
         # Recurse
-        inject_lora(child, rank, alpha, wrap_equivariant, wrap_dense, _is_root=False)
+        inject_lora(
+            child,
+            rank,
+            alpha,
+            wrap_equivariant,
+            wrap_dense,
+            wrap_contraction,
+            _is_root=False,
+        )
 
     if _is_root:
         for name, p in module.named_parameters():
@@ -323,7 +470,14 @@ def inject_lora(
 
 
 def inject_LoRAs(model: nn.Module, rank: int = 4, alpha: int = 1):
-    inject_lora(model, rank=rank, alpha=alpha, wrap_equivariant=True, wrap_dense=True)
+    inject_lora(
+        model,
+        rank=rank,
+        alpha=alpha,
+        wrap_equivariant=True,
+        wrap_dense=True,
+        wrap_contraction=True,
+    )
     return model
 
 
@@ -335,7 +489,8 @@ def merge_lora_weights(model: nn.Module, inplace: bool = True) -> nn.Module:
     adaptations directly into the original weight matrices. After merging:
     - LoRADenseLinear -> nn.Linear (with merged weights)
     - LoRAFCLayer -> e3nn _Layer (with merged weights)
-    - LoRAO3Linear -> o3.Linear (with merged weights)
+    - LoRAO3Linear -> o3.Linear or cuet.Linear (with merged weights)
+    - LoRAContraction -> Contraction (with merged weights_max)
 
     Args:
         model: Model containing LoRA layers to merge.
@@ -352,7 +507,9 @@ def merge_lora_weights(model: nn.Module, inplace: bool = True) -> nn.Module:
 
     def merge_recursive(module: nn.Module) -> None:
         for name, child in list(module.named_children()):
-            if isinstance(child, (LoRADenseLinear, LoRAFCLayer, LoRAO3Linear)):
+            if isinstance(
+                child, (LoRADenseLinear, LoRAFCLayer, LoRAO3Linear, LoRAContraction)
+            ):
                 setattr(module, name, child.merge_into_base())
             else:
                 merge_recursive(child)

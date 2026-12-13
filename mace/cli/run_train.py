@@ -68,6 +68,7 @@ from mace.tools.scripts_utils import (
     get_config_type_weights,
     get_dataset_from_xyz,
     get_files_with_suffix,
+    get_foundation_e0s,
     get_loss_fn,
     get_optimizer,
     get_params_options,
@@ -77,7 +78,7 @@ from mace.tools.scripts_utils import (
     setup_wandb,
 )
 from mace.tools.tables_utils import create_error_table
-from mace.tools.utils import AtomicNumberTable
+from mace.tools.utils import AtomicNumberTable, run_on_root_rank
 
 
 def main() -> None:
@@ -118,6 +119,7 @@ def run(args) -> None:
     # Setup
     tools.set_seeds(args.seed)
     tools.setup_logger(level=args.log_level, tag=tag, directory=args.log_dir, rank=rank)
+    logging.getLogger("matplotlib").setLevel(logging.WARNING)
     logging.info("===========VERIFYING SETTINGS===========")
     for message, loglevel in input_log_messages:
         logging.log(level=loglevel, msg=message)
@@ -177,7 +179,7 @@ def run(args) -> None:
             "MDP fine-tuning mode: loss=dipole_polar, multiheads_finetuning disabled"
         )
 
-    if args.foundation_model is not None:
+    def load_foundation_model() -> torch.nn.Module:
         if args.foundation_model in polar_model_names:
             logging.info(
                 f"Using Polar foundation model {args.foundation_model} as initial checkpoint."
@@ -220,12 +222,23 @@ def run(args) -> None:
             model_foundation = calc.models[0]
         else:
             model_foundation = torch.load(
-                args.foundation_model, map_location=args.device
+                args.foundation_model, map_location=args.device, weights_only=False
             )
             logging.info(
                 f"Using foundation model {args.foundation_model} as initial checkpoint."
             )
+        return model_foundation
+
+    if args.foundation_model is not None:
+        # Rank 0 downloads an uncached model first, the others then load it from the cache
+        model_foundation = run_on_root_rank(load_foundation_model)
+        if model_foundation is None:
+            model_foundation = load_foundation_model()
         args.r_max = model_foundation.r_max.item()
+        if args.apply_cutoff is None:
+            # models built from args (MDP fine-tuning) must place the envelope like
+            # the foundation, whose checkpoint may predate storing apply_cutoff (True)
+            args.apply_cutoff = getattr(model_foundation, "apply_cutoff", True)
         inherited_magnetic_args = inherit_magnetic_hyperparameters_from_foundation(
             args, model_foundation
         )
@@ -249,7 +262,7 @@ def run(args) -> None:
         ):
             if args.multiheads_finetuning:
                 logging.warning(
-                    "Using multiheads finetuning with a foundation model that is not a Materials Project model, need to provied a path to a pretraining file with --pt_train_file."
+                    "Using multiheads finetuning with a foundation model that is not a Materials Project model, need to provide a path to a pretraining file with --pt_train_file."
                 )
             args.multiheads_finetuning = False
         if args.multiheads_finetuning:
@@ -524,43 +537,17 @@ def run(args) -> None:
                 )
             elif head_config.E0s.lower() == "foundation":
                 assert args.foundation_model is not None
-                z_table_foundation = AtomicNumberTable(
-                    [int(z) for z in model_foundation.atomic_numbers]
-                )
-                foundation_atomic_energies = model_foundation.atomic_energies_fn.atomic_energies
-                if foundation_atomic_energies.ndim > 1:
-                    foundation_atomic_energies = foundation_atomic_energies.squeeze()
-                    if foundation_atomic_energies.ndim == 2:
-                        foundation_atomic_energies = foundation_atomic_energies[0]
-                        logging.info("Foundation model has multiple heads, using the first head as foundation E0s.")
+                foundation_e0s = get_foundation_e0s(model_foundation)
                 atomic_energies_dict[head_config.head_name] = {
-                    z: foundation_atomic_energies[
-                        z_table_foundation.z_to_index(z)
-                    ].item()
-                    for z in z_table.zs
+                    z: foundation_e0s[z] for z in z_table.zs
                 }
             elif head_config.E0s.lower() == "estimated":
                 assert args.foundation_model is not None, "Foundation model must be provided for E0s estimation"
                 assert all(check_path_ase_read(f) for f in head_config.train_file), "E0s estimation requires training data in .xyz format"
                 logging.info("Estimating E0s from foundation model predictions on training data")
-                z_table_foundation = AtomicNumberTable(
-                    [int(z) for z in model_foundation.atomic_numbers]
-                )
-                foundation_atomic_energies = model_foundation.atomic_energies_fn.atomic_energies
-                if foundation_atomic_energies.ndim > 1:
-                    foundation_atomic_energies = foundation_atomic_energies.squeeze()
-                    if foundation_atomic_energies.ndim == 2:
-                        foundation_atomic_energies = foundation_atomic_energies[0]
-                        logging.info("Foundation model has multiple heads, using the first head for E0 estimation.")
-                foundation_e0s = {
-                    z: foundation_atomic_energies[
-                        z_table_foundation.z_to_index(z)
-                    ].item()
-                    for z in z_table_foundation.zs
-                }
                 atomic_energies_dict[head_config.head_name] = data.estimate_e0s_from_foundation(
                     foundation_model=model_foundation,
-                    foundation_e0s=foundation_e0s,
+                    foundation_e0s=get_foundation_e0s(model_foundation),
                     collections_train=head_config.collections.train,
                     z_table=head_config.z_table,
                     device=device,
@@ -575,31 +562,25 @@ def run(args) -> None:
         assert (
             model_foundation is not None
         ), "Model foundation must be provided for multiheads finetuning"
-        z_table_foundation = AtomicNumberTable(
-            [int(z) for z in model_foundation.atomic_numbers]
-        )
-        foundation_atomic_energies = model_foundation.atomic_energies_fn.atomic_energies
-        if foundation_atomic_energies.ndim > 1:
-            foundation_atomic_energies = foundation_atomic_energies.squeeze()
-            if foundation_atomic_energies.ndim == 2:
-                foundation_atomic_energies = foundation_atomic_energies[0]
-                logging.info("Foundation model has multiple heads, using the first head as foundation E0s.")
-        atomic_energies_dict["pt_head"] = {
-            z: foundation_atomic_energies[
-                z_table_foundation.z_to_index(z)
-            ].item()
-            for z in z_table.zs
-        }
+        foundation_e0s = get_foundation_e0s(model_foundation)
+        atomic_energies_dict["pt_head"] = {z: foundation_e0s[z] for z in z_table.zs}
     heads = sorted(heads, key=lambda x: -1000 if x == "pt_head" else 0)
     # Padding atomic energies if keeping all elements of the foundation model
     if args.foundation_model_elements and model_foundation:
-        atomic_energies_dict_padded = {}
+        # elements absent from a head's data keep the foundation's E0s, so the
+        # fine-tuned model still predicts them on the foundation's energy scale
+        foundation_e0s = get_foundation_e0s(model_foundation)
         for head_name, head_energies in atomic_energies_dict.items():
-            energy_head_padded = {}
-            for z in z_table.zs:
-                energy_head_padded[z] = head_energies.get(z, 0.0)
-            atomic_energies_dict_padded[head_name] = energy_head_padded
-        atomic_energies_dict = atomic_energies_dict_padded
+            missing = [z for z in z_table.zs if z not in head_energies]
+            if missing:
+                logging.info(
+                    f"Head {head_name}: using the foundation model's E0s for elements "
+                    f"absent from its data: {missing}"
+                )
+            atomic_energies_dict[head_name] = {
+                z: head_energies[z] if z in head_energies else foundation_e0s[z]
+                for z in z_table.zs
+            }
 
     if args.model == "AtomicDipolesMACE":
         atomic_energies = None
@@ -857,28 +838,6 @@ def run(args) -> None:
     model, output_args = configure_model(args, train_loader, atomic_energies, model_foundation, heads, z_table, head_configs)
     model.to(device)
 
-    if args.lora:
-        lora_rank = args.lora_rank
-        lora_alpha = args.lora_alpha
-
-        logging.info(
-            "Injecting LoRA layers with rank=%s and alpha=%s",
-            lora_rank,
-            lora_alpha,
-        )
-
-        logging.info(
-            "Original model has %s trainable parameters.",
-            tools.count_parameters(model),
-        )
-
-        model = inject_LoRAs(model, rank=lora_rank, alpha=lora_alpha)
-
-        logging.info(
-            "Model with LoRA has %s trainable parameters.",
-            tools.count_parameters(model),
-        )
-
     logging.info("===========OPTIMIZER INFORMATION===========")
     logging.info(f"Using {args.optimizer.upper()} as parameter optimizer")
     logging.info(f"Batch size: {args.batch_size}")
@@ -921,6 +880,28 @@ def run(args) -> None:
         ]
         model = run_e3nn_to_oeq(deepcopy(model), device=device)
 
+    if args.lora:
+        lora_rank = args.lora_rank
+        lora_alpha = args.lora_alpha
+
+        logging.info(
+            "Injecting LoRA layers with rank=%s and alpha=%s",
+            lora_rank,
+            lora_alpha,
+        )
+
+        logging.info(
+            "Original model has %s trainable parameters.",
+            tools.count_parameters(model),
+        )
+
+        model = inject_LoRAs(model, rank=lora_rank, alpha=lora_alpha)
+
+        logging.info(
+            "Model with LoRA has %s trainable parameters.",
+            tools.count_parameters(model),
+        )
+
     # Optimizer
     if (
         hasattr(model, "onebody_magmombasis_coeffs")
@@ -961,37 +942,46 @@ def run(args) -> None:
     start_epoch = 0
     opt_start_epoch = None
     if args.restart_latest:
-        try:
-            opt_start_epoch = checkpoint_handler.load_latest(
-                state=tools.CheckpointState(model, optimizer, lr_scheduler),
-                swa=True,
-                device=device,
-            )
-        except L2SPCheckpointError:
-            raise
-        except Exception:  # pylint: disable=W0703
+        latest, load_error = None, None
+        if rank == 0:
+            # the latest stage-two checkpoint if there is one, else stage one; a
+            # checkpoint that exists but cannot be loaded raises. On the CPU, to
+            # send it to the other ranks: loading moves it to the model's device
             try:
-                opt_start_epoch = checkpoint_handler.load_latest(
-                    state=tools.CheckpointState(model, optimizer, lr_scheduler),
-                    swa=False,
-                    device=device,
-                )
-            except L2SPCheckpointError:
-                raise
-            except Exception:  # pylint: disable=W0703
-                if getattr(args, "l2sp", False):
+                latest = checkpoint_handler.io.load_latest(
+                    swa=True, device="cpu"
+                ) or checkpoint_handler.io.load_latest(swa=False, device="cpu")
+            except Exception as exc:  # pylint: disable=broad-except
+                if not args.distributed:
                     raise
-                # Both attempts raising used to set a flag for the reload below,
-                # so a run that asked to resume and could not started from
-                # scratch without saying so.
-                logging.warning(
-                    "--restart_latest was requested but no checkpoint could be "
-                    "loaded; training starts from scratch"
-                )
-        if getattr(args, "l2sp", False) and opt_start_epoch is None:
-            raise L2SPCheckpointError("--restart_latest found no L2-SP checkpoint")
+                load_error = exc
+        if args.distributed:
+            # every rank resumes from rank 0's checkpoint, also ranks that cannot
+            # see it: DDP syncs the weights but not the epoch or optimizer state.
+            # A failed load is sent too, so the other ranks raise instead of waiting
+            error = None if load_error is None else f"{type(load_error).__name__}: {load_error}"
+            shared = [latest, error]
+            torch.distributed.broadcast_object_list(shared, src=0)
+            latest, error = shared
+            if error is not None:
+                raise RuntimeError(
+                    f"rank 0 could not load the checkpoint: {error}"
+                ) from load_error
+        if latest is None:
+            if getattr(args, "l2sp", False):
+                raise L2SPCheckpointError("--restart_latest found no L2-SP checkpoint")
+            logging.warning(
+                "--restart_latest was requested but no checkpoint was found; "
+                "training starts from scratch"
+            )
+        else:
+            checkpoint, opt_start_epoch = latest
+            checkpoint_handler.builder.load_checkpoint(
+                tools.CheckpointState(model, optimizer, lr_scheduler), checkpoint
+            )
         if opt_start_epoch is not None:
-            start_epoch = opt_start_epoch
+            # Checkpoint filenames identify the epoch already trained.
+            start_epoch = opt_start_epoch + 1
             if swa is not None:
                 # Restoring the optimizer replaces its param groups, including the
                 # "swa_lr" that SWALR stored there: a checkpoint written without
@@ -1016,7 +1006,8 @@ def run(args) -> None:
                           max_iter=20,
                           line_search_fn="strong_wolfe")
 
-    if args.wandb:
+    log_wandb = args.wandb and rank == 0
+    if log_wandb:
         setup_wandb(args)
     if args.distributed:
         # device_ids is only valid for single-device accelerator modules;
@@ -1084,7 +1075,7 @@ def run(args) -> None:
         ema=ema,
         max_grad_norm=args.clip_grad,
         log_errors=args.error_table,
-        log_wandb=args.wandb,
+        log_wandb=log_wandb,
         distributed=args.distributed,
         distributed_model=distributed_model,
         plotter=plotter,
@@ -1130,22 +1121,20 @@ def run(args) -> None:
             # Same head-prefixed key as the ASE branch above: two heads whose
             # test files share a basename would otherwise overwrite each other,
             # and visualise_train looks the sets up by that prefix.
-            if not args.multi_processed_test:
-                test_files = get_files_with_suffix(head_config.test_dir, "_test.h5")
-                for test_file in test_files:
-                    name = os.path.splitext(os.path.basename(test_file))[0]
-                    test_sets[head_config.head_name + "_" + name] = data.HDF5Dataset(
-                        test_file, r_max=args.r_max, z_table=z_table, heads=heads, head=head_config.head_name
+            # Both layouts in one directory: a folder of shards per set, as
+            # mace_prepare_data writes it, and single `<name>_test.h5` files.
+            for test_file in get_files_with_suffix(head_config.test_dir, "_test.h5"):
+                name = os.path.splitext(os.path.basename(test_file))[0]
+                test_sets[head_config.head_name + "_" + name] = data.HDF5Dataset(
+                    test_file, r_max=args.r_max, z_table=z_table, heads=heads, head=head_config.head_name
+                )
+            for folder in sorted(glob(head_config.test_dir + "/*/")):
+                name = os.path.basename(os.path.normpath(folder))
+                test_sets[head_config.head_name + "_" + name] = (
+                    data.dataset_from_sharded_hdf5(
+                        folder, r_max=args.r_max, z_table=z_table, heads=heads, head=head_config.head_name
                     )
-            else:
-                test_folders = glob(head_config.test_dir + "/*")
-                for folder in test_folders:
-                    name = os.path.splitext(os.path.basename(folder))[0]
-                    test_sets[head_config.head_name + "_" + name] = (
-                        data.dataset_from_sharded_hdf5(
-                            folder, r_max=args.r_max, z_table=z_table, heads=heads, head=head_config.head_name
-                        )
-                    )
+                )
         for test_name, test_set in test_sets.items():
             test_sampler = None
             if args.distributed:
@@ -1177,34 +1166,33 @@ def run(args) -> None:
     trainable_parameter_ids = {
         id(param) for param in model.parameters() if param.requires_grad
     }
+    # Write every model before evaluating any of them. The evaluation below
+    # runs over the whole training set and can take longer than the job has
+    # left; when it ran between the two saves, a job killed while evaluating
+    # the stage-one model never wrote the stage-two model (#1745).
     for swa_eval in swas:
         epoch = checkpoint_handler.load_latest(
             state=tools.CheckpointState(model, optimizer, lr_scheduler),
             swa=swa_eval,
             device=device,
         )
-        model.to(device)
-        # The error-table pass below disables every parameter's gradients.
-        # Restore the selected set before exporting or wrapping the next stage.
-        for param in model.parameters():
-            param.requires_grad_(id(param) in trainable_parameter_ids)
+        # a run that wrote no checkpoint at all (e.g. --max_num_epochs 0) evaluates
+        # the model as it is; one that wrote some, but none of this stage, would
+        # save whatever weights the model last held (raw rather than EMA, or the
+        # other stage's) as this stage's model
+        stage_missing = [epoch is None and checkpoint_handler.io.has_checkpoint()]
         if args.distributed:
-            # device_ids is only valid for single-device accelerator modules;
-            # CPU (gloo) requires device_ids=None. xpu counts as an accelerator:
-            # narrowing this to cuda alone silently gave XPU runs a CPU-style DDP.
-            if args.device == "cuda":
-                device_ids = [local_rank]
-            elif args.device == "xpu":
-                device_ids = [xpu_device_index(local_rank)]
-            else:
-                device_ids = None
-            distributed_model = DDP(model, device_ids=device_ids)
-        model_to_evaluate = model if not args.distributed else distributed_model
-        if swa_eval:
-            logging.info(f"Loaded Stage two model from epoch {epoch} for evaluation")
-        else:
-            logging.info(f"Loaded Stage one model from epoch {epoch} for evaluation")
-
+            # DDP below copies rank 0's weights to every rank, so rank 0 decides,
+            # also for ranks that cannot see its checkpoints, and all stop together
+            torch.distributed.broadcast_object_list(stage_missing, src=0)
+        if stage_missing[0]:
+            stage = "stage-two" if swa_eval else "stage-one"
+            raise RuntimeError(
+                f"No {stage} checkpoint in {args.checkpoints_dir} to evaluate: the "
+                "stage trained no epoch, as when a finished run is resumed with stage "
+                "two starting after its last epoch."
+            )
+        model.to(device)
         if rank == 0:
             # Save entire model
             if swa_eval:
@@ -1217,18 +1205,18 @@ def run(args) -> None:
                 logging.info("Merging LoRA weights into base model")
                 merge_lora_weights(model_to_save)
             if args.enable_cueq and not args.only_cueq:
-                logging.info("RUNING CUEQ TO E3NN")
-                model_to_save = run_cueq_to_e3nn(deepcopy(model), device=device)
+                logging.info("RUNNING CUEQ TO E3NN")
+                model_to_save = run_cueq_to_e3nn(model_to_save, device=device)
             if args.enable_oeq:
-                logging.info("RUNING OEQ TO E3NN")
-                model_to_save = run_oeq_to_e3nn(deepcopy(model), device=device)
+                logging.info("RUNNING OEQ TO E3NN")
+                model_to_save = run_oeq_to_e3nn(model_to_save, device=device)
             if args.save_cpu:
                 model_to_save = model_to_save.to("cpu")
             torch.save(model_to_save, model_path)
             extra_files = {
                 "commit.txt": commit.encode("utf-8") if commit is not None else b"",
                 "config.yaml": json.dumps(
-                    convert_to_json_format(extract_config_mace_model(model))
+                    convert_to_json_format(extract_config_mace_model(model_to_save))
                 ),
             }
             os.makedirs(args.model_dir, exist_ok=True)
@@ -1279,6 +1267,34 @@ def run(args) -> None:
                         f"was not written: {e}"
                     )
 
+    for swa_eval in swas:
+        epoch = checkpoint_handler.load_latest(
+            state=tools.CheckpointState(model, optimizer, lr_scheduler),
+            swa=swa_eval,
+            device=device,
+        )
+        model.to(device)
+        # The preceding stage's error-table pass disables parameter gradients.
+        # Restore only the selected parameters before constructing DDP again.
+        for param in model.parameters():
+            param.requires_grad_(id(param) in trainable_parameter_ids)
+        if args.distributed:
+            # device_ids is only valid for single-device accelerator modules;
+            # CPU (gloo) requires device_ids=None. xpu counts as an accelerator:
+            # narrowing this to cuda alone silently gave XPU runs a CPU-style DDP.
+            if args.device == "cuda":
+                device_ids = [local_rank]
+            elif args.device == "xpu":
+                device_ids = [xpu_device_index(local_rank)]
+            else:
+                device_ids = None
+            distributed_model = DDP(model, device_ids=device_ids)
+        model_to_evaluate = model if not args.distributed else distributed_model
+        if swa_eval:
+            logging.info(f"Loaded Stage two model from epoch {epoch} for evaluation")
+        else:
+            logging.info(f"Loaded Stage one model from epoch {epoch} for evaluation")
+
         logging.info("Computing metrics for training, validation, and test sets")
         for param in model.parameters():
             param.requires_grad = False
@@ -1291,7 +1307,7 @@ def run(args) -> None:
             model=model_to_evaluate,
             loss_fn=loss_fn,
             output_args=output_args,
-            log_wandb=args.wandb,
+            log_wandb=log_wandb,
             device=device,
             distributed=args.distributed,
             skip_heads=skip_heads,
@@ -1305,7 +1321,7 @@ def run(args) -> None:
                 model=model_to_evaluate,
                 loss_fn=loss_fn,
                 output_args=output_args,
-                log_wandb=args.wandb,
+                log_wandb=log_wandb,
                 device=device,
                 distributed=args.distributed,
             )

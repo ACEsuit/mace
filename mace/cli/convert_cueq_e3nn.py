@@ -5,7 +5,13 @@ from typing import Dict, List, Tuple, Union
 
 import numpy as np
 import torch
-from e3nn import o3
+
+# isort: off
+# run as a file, this must import mace (which allowlists slice) before e3nn
+import mace  # noqa: F401  # pylint: disable=unused-import
+from e3nn import o3  # pylint: disable=wrong-import-order
+
+# isort: on
 
 from mace.tools import deprecation
 from mace.tools.cg import O3_e3nn
@@ -235,7 +241,7 @@ def run(input_model, output_model="_e3nn.model", device="cpu", return_model=True
 
     # Load CuEq model
     if isinstance(input_model, str):
-        source_model = torch.load(input_model, map_location=device)
+        source_model = torch.load(input_model, map_location=device, weights_only=False)
     else:
         source_model = input_model
     default_dtype = next(source_model.parameters()).dtype

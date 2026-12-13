@@ -16,14 +16,19 @@ tests).
 """
 
 import argparse
+import builtins
 import dataclasses
+import os
+import time
+import urllib.request
+from unittest import mock
 
 import numpy as np
 import pytest
 import torch
+import torch.multiprocessing as mp
 import ase.io
 from ase import Atoms
-from e3nn import o3
 
 from mace import modules, tools
 from mace.data.utils import config_from_atoms
@@ -42,6 +47,11 @@ from mace.tools.multihead_tools import (
     prepare_pt_head,
     pseudolabel_weight,
 )
+from tests.helpers import destroy_process_group, init_gloo_ranks
+from tests.unit.test_download_http import Response
+
+# imported after mace, whose torch.load allowlist e3nn needs in spawned ranks
+from e3nn import o3
 
 
 def parse_minimal_args(extra=None):
@@ -547,6 +557,18 @@ def _seed_replay_cache(tmp_path, monkeypatch, name="mp", count=6):
     return cached
 
 
+def _assemble_replay(work_dir, extra=None):
+    # `--num_samples_pt` defaults to 10000, and asking a six-structure cache for
+    # that many fails before any weight is written.
+    args = parse_minimal_args(["--num_samples_pt", "4"] + list(extra or []))
+    args.work_dir = str(work_dir)
+    head_config_pt = prepare_pt_head(
+        args, args.key_specification, foundation_model_num_neighbours=8.0
+    )
+    config = dict_head_to_dataclass(head_config_pt, "pt_head", args)
+    return assemble_replay_data("mp", args, config, tag="tagged")
+
+
 def _replay(tmp_path, monkeypatch, extra=None):
     """Run `assemble_replay_data` in `tmp_path` and read back what it wrote.
 
@@ -555,16 +577,7 @@ def _replay(tmp_path, monkeypatch, extra=None):
     """
     _seed_replay_cache(tmp_path, monkeypatch)
     monkeypatch.chdir(tmp_path)
-    # `--num_samples_pt` defaults to 10000, and asking a six-structure cache for
-    # that many fails before any weight is written.
-    args = parse_minimal_args(["--num_samples_pt", "4"] + list(extra or []))
-    args.work_dir = str(tmp_path)
-    head_config_pt = prepare_pt_head(
-        args, args.key_specification, foundation_model_num_neighbours=8.0
-    )
-    config = dict_head_to_dataclass(head_config_pt, "pt_head", args)
-
-    assemble_replay_data("mp", args, config, tag="tagged")
+    _assemble_replay(tmp_path, extra)
 
     written = ase.io.read(tmp_path / "mp_finetuning-tagged.xyz", index=":")
     assert written, "the selection wrote no replay configurations"
@@ -595,3 +608,54 @@ def test_the_replay_configs_are_tagged_as_the_pretraining_head(tmp_path, monkeyp
 
     assert {atoms.info["head"] for atoms in written} == {"pbe_mp"}
     assert {atoms.info["pretrained"] for atoms in written} == {True}
+
+
+@pytest.mark.parametrize(
+    ("content_type", "cause"),
+    [("application/octet-stream", "timed out"), ("text/html", "check the URL")],
+)
+def test_a_failed_replay_download_caches_nothing(
+    tmp_path, monkeypatch, content_type, cause
+):
+    """An interrupted or HTML replay download leaves no file for later runs to reuse."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.chdir(tmp_path)
+    response = Response(b"<html>not a replay set</html>", content_type)
+    response.read = mock.Mock(side_effect=[b"partial", TimeoutError("timed out")])
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *_, **__: response)
+
+    with pytest.raises(RuntimeError, match=f"download failed: .*{cause}"):
+        _assemble_replay(tmp_path)
+    assert os.listdir(tools.utils.get_cache_dir()) == []
+
+
+def _replay_on_rank(rank, init_method, work_dir):
+    init_gloo_ranks(rank, init_method)
+    os.chdir(work_dir)
+    try:
+        real_open, written = builtins.open, []
+
+        def slow_recording_open(file, mode="r", *args, **kwargs):
+            if any(flag in mode for flag in "wax"):
+                written.append(os.path.basename(str(file)))
+                time.sleep(1)  # a rank that reads before rank 0 is done fails
+            return real_open(file, mode, *args, **kwargs)
+
+        with mock.patch.object(builtins, "open", slow_recording_open):
+            collections = _assemble_replay(work_dir, ["--num_samples_pt", "100"])
+    finally:
+        destroy_process_group()
+    if rank == 0:
+        assert "mp_finetuning-tagged.xyz" in written, written
+        assert any("valid_indices" in name for name in written), written
+    else:
+        assert written == [], f"rank {rank} wrote {written}"
+    assert (len(collections.train), len(collections.valid)) == (90, 10)
+
+
+def test_replay_data_is_selected_on_rank_zero_and_read_by_all(tmp_path, monkeypatch):
+    """Only rank 0 writes the replay selection and valid indices, the others read them."""
+    _seed_replay_cache(tmp_path, monkeypatch, count=110)
+    mp.spawn(
+        _replay_on_rank, args=((tmp_path / "rendezvous").as_uri(), str(tmp_path)), nprocs=2
+    )

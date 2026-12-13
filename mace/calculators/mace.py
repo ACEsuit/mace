@@ -11,21 +11,23 @@ import logging
 import os
 from glob import glob
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
-
-os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 import torch
+from ase import Atoms
 from ase.calculators.calculator import Calculator, all_changes
 from ase.stress import full_3x3_to_voigt_6_stress
 from e3nn import o3
+from scipy.sparse.linalg import LinearOperator
 
 from mace import data as mace_data
+from mace.data.padding_tools import ATOM_LEVEL_OUTPUTS, GRAPH_LEVEL_OUTPUTS
 from mace.modules.models import ScaleShiftMACE
 from mace.modules.utils import extract_invariant
 from mace.tools import torch_geometric, torch_tools, utils
 from mace.tools.compile import (
+    compile_kwargs,
     configure_autograd_for_compile,
     disable_e3nn_codegen,
     prepare,
@@ -44,13 +46,8 @@ except (ImportError, ModuleNotFoundError):
     CUEQQ_AVAILABLE = False
     run_e3nn_to_cueq = None
 
-try:
-    from mace.cli.convert_e3nn_oeq import run as run_e3nn_to_oeq
-
-    OEQ_AVAILABLE = True
-except (ImportError, ModuleNotFoundError):
-    OEQ_AVAILABLE = False
-    run_e3nn_to_oeq = None
+from mace.cli.convert_e3nn_oeq import run as run_e3nn_to_oeq
+from mace.modules.wrapper_ops import OEQ_AVAILABLE
 
 try:
     from mace.cli.convert_e3nn_hybrid import run as run_e3nn_to_hybrid
@@ -86,6 +83,34 @@ def _uses_scale_shift_forward(model: torch.nn.Module) -> bool:
     if isinstance(model, torch.jit.ScriptModule):
         return model.original_name == "ScaleShiftMACE"
     return type(model).forward is ScaleShiftMACE.forward
+
+
+def _info_equal(a: Any, b: Any) -> bool:
+    """Equality of `Atoms.info` values, numpy arrays included at any depth.
+
+    `a != b` on two arrays, or on dicts and lists holding them, returns an array
+    whose truth value raises, so containers are compared item by item and arrays
+    and floats by shape and value, with NaN equal to NaN (an unchanged NaN entry
+    is no change).
+    """
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_info_equal(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(map(_info_equal, a, b))
+    numeric = (np.ndarray, np.generic, float)
+    if isinstance(a, numeric) or isinstance(b, numeric):
+        a, b = np.asarray(a), np.asarray(b)
+        nan_able = a.dtype.kind in "fc" and b.dtype.kind in "fc"
+        return a.shape == b.shape and bool(np.array_equal(a, b, equal_nan=nan_able))
+    return bool(a == b)
+
+
+def _arrays_equal(atoms: Atoms, other: Atoms, keys: Iterable[str]) -> bool:
+    """Whether the ``atoms.arrays`` entries a model reads are unchanged, which
+    ASE's check_state does not compare beyond positions, numbers and the like."""
+    return all(
+        _info_equal(atoms.arrays.get(key), other.arrays.get(key)) for key in keys
+    )
 
 
 class MACECalculator(Calculator):
@@ -211,16 +236,6 @@ class MACECalculator(Calculator):
             )
 
         self.results = {}
-        if info_keys is None:
-            info_keys = {
-                "total_spin": "spin",
-                "total_charge": "charge",
-                "external_field": "external_field",
-            }
-        if arrays_keys is None:
-            arrays_keys = {}
-        self.info_keys = info_keys
-        self.arrays_keys = arrays_keys
 
         self.model_type = model_type
         self.compute_atomic_stresses = False
@@ -276,7 +291,7 @@ class MACECalculator(Calculator):
                     "polarizability_sh",
                 ]
             )
-        if getattr(self, "compute_bec", False):
+        if self.compute_bec:
             self.implemented_properties.append("bec")
 
         if model_paths is not None:
@@ -292,7 +307,7 @@ class MACECalculator(Calculator):
                 raise ValueError("No mace file names supplied")
             self.num_models = len(model_paths)
             self.models = [
-                torch.load(f=model_path, map_location=device)
+                torch.load(f=model_path, map_location=device, weights_only=False)
                 for model_path in model_paths
             ]
         elif models is not None:
@@ -342,7 +357,14 @@ class MACECalculator(Calculator):
         self.z_table = utils.AtomicNumberTable(
             [int(z) for z in self.models[0].atomic_numbers]
         )
-        self.charges_key = charges_key
+        # info_keys/arrays_keys override single entries of the model's keys
+        # (atoms.info["charge"], ["spin"], ...) and keep the others
+        self.key_specification = mace_data.model_key_specification(
+            self.models[0]
+        ).update(
+            info_keys=info_keys,
+            arrays_keys={**(arrays_keys or {}), "charges": charges_key},
+        )
         # Only ScaleShiftMACE.forward takes the option. Overridden forwards
         # define their own energy terms and keep their own reductions.
         self.forwards_energy_accumulation = all(
@@ -445,14 +467,16 @@ class MACECalculator(Calculator):
                 with disable_e3nn_codegen():
                     self.models = [simplify(m) for m in self.models]
                 self.models = [
-                    torch.compile(m, mode=compile_mode, fullgraph=False)
+                    torch.compile(
+                        m, **compile_kwargs(device, compile_mode), fullgraph=False
+                    )
                     for m in self.models
                 ]
             else:
                 self.models = [
                     torch.compile(
                         prepare(extract_model)(model=model, map_location=device),
-                        mode=compile_mode,
+                        **compile_kwargs(device, compile_mode),
                         fullgraph=fullgraph,
                     )
                     for model in self.models
@@ -489,20 +513,13 @@ class MACECalculator(Calculator):
             list: A list of changes detected in the system.
         """
 
-        def _infos_equal(a: dict, b: dict) -> bool:
-            if a.keys() != b.keys():
-                return False
-            for k in a:
-                va, vb = a[k], b[k]
-                if isinstance(va, np.ndarray) or isinstance(vb, np.ndarray):
-                    continue
-                if va != vb:
-                    return False
-            return True
-
         state = super().check_state(atoms, tol=tol)
-        if (not state) and (not _infos_equal(self.atoms.info, atoms.info)):
+        if (not state) and (not _info_equal(self.atoms.info, atoms.info)):
             state.append("info")
+        if (not state) and not _arrays_equal(
+            self.atoms, atoms, self.key_specification.arrays_keys.values()
+        ):
+            state.append("arrays")
         return state
 
     @staticmethod
@@ -510,42 +527,13 @@ class MACECalculator(Calculator):
         out: Dict[str, Union[torch.Tensor, None]], num_real_atoms: int
     ) -> Dict[str, Union[torch.Tensor, None]]:
         """Strip padding from model outputs, keeping only real-atom results."""
-        graph_level_keys = {
-            "energy",
-            "stress",
-            "virials",
-            "dipole",
-            "polarizability",
-            "polarizability_sh",
-            "displacement",
-            "contributions",
-        }
-        atom_level_keys = {
-            "node_energy",
-            "forces",
-            "charges",
-            "atomic_stresses",
-            "atomic_virials",
-            "atomic_dipoles",
-            "node_feats",
-            "fukui_functions",
-            # LES outputs are per-atom too. BEC, latent_alphas and
-            # latent_kappas are the three that reach self.results; the rest
-            # are listed so a future consumer does not inherit padded rows.
-            "BEC",
-            "latent_alphas",
-            "latent_kappas",
-            "latent_charges",
-            "latent_dipoles",
-            "latent_quads",
-        }
         sliced: Dict[str, Union[torch.Tensor, None]] = {}
         for key, value in out.items():
             if value is None or not torch.is_tensor(value):
                 sliced[key] = value
-            elif key in graph_level_keys and value.ndim > 0:
+            elif key in GRAPH_LEVEL_OUTPUTS and value.ndim > 0:
                 sliced[key] = value[0]
-            elif key in atom_level_keys:
+            elif key in ATOM_LEVEL_OUTPUTS:
                 sliced[key] = value[:num_real_atoms]
             else:
                 sliced[key] = value
@@ -632,15 +620,9 @@ class MACECalculator(Calculator):
         )
 
     def _atoms_to_batch(self, atoms):
-        # arrays_keys maps property name -> atoms.arrays key, not the reverse:
-        # config_from_atoms reads atoms.arrays[value] into properties[key].
-        self.arrays_keys.update({"charges": self.charges_key})
-        keyspec = mace_data.KeySpecification(
-            info_keys=self.info_keys, arrays_keys=self.arrays_keys
-        )
         with torch_tools.default_dtype(self.default_dtype):
             config = mace_data.config_from_atoms(
-                atoms, key_specification=keyspec, head_name=self.head
+                atoms, key_specification=self.key_specification, head_name=self.head
             )
             real_graph = mace_data.AtomicData.from_config(
                 config,
@@ -685,18 +667,62 @@ class MACECalculator(Calculator):
                     num_atoms=pad_atoms,
                     num_edges=pad_edges,
                     r_max=self.r_max,
+                    atom_level_keys=self.key_specification.arrays_keys,
                 )
             )
 
         batch = torch_geometric.Batch.from_data_list(data_list).to(self.device)
         return batch
 
-    def _clone_batch(self, batch):
-        batch_clone = batch.clone()
+    def _model_inputs(self, model, batch) -> Dict[str, Any]:
+        """A clone of ``batch`` in ``model``'s dtype, with the calculator's
+        external_field, if set, in place of atoms.info's (one row per graph)."""
+        batch = batch.clone()
         if self.use_compile:
-            batch_clone["node_attrs"].requires_grad_(True)
-            batch_clone["positions"].requires_grad_(True)
-        return batch_clone
+            batch["node_attrs"].requires_grad_(True)
+            batch["positions"].requires_grad_(True)
+        model_dtype = next(model.parameters()).dtype
+        data = {
+            key: (
+                value.to(model_dtype)
+                if torch.is_tensor(value) and torch.is_floating_point(value)
+                else value
+            )
+            for key, value in batch.to_dict().items()
+        }
+        if self.external_field is not None:
+            field = data["external_field"]
+            data["external_field"] = field.new_tensor(self.external_field).expand_as(
+                field
+            )
+        return data
+
+    def _forward_each(
+        self, atoms, **model_kwargs
+    ) -> Tuple[torch.Tensor, List[Dict[str, Any]]]:
+        """The batch positions, which require grad, and every model's outputs on
+        ``atoms``, each fed its inputs as calculate(). Grad is enabled, so the
+        getters work under no_grad or inference mode."""
+        with torch_tools.default_dtype(self.default_dtype), torch.inference_mode(False):
+            batch = self._atoms_to_batch(atoms)
+            positions = batch["positions"].requires_grad_(True)
+            return positions, [
+                model(self._model_inputs(model, batch), **model_kwargs)
+                for model in self.models
+            ]
+
+    def _hessian_atoms(self, atoms):
+        """``atoms`` (or the calculator's), refusing models without a Hessian."""
+        if atoms is None and self.atoms is None:
+            raise ValueError("atoms not set")
+        if self.model_type not in ["MACE", "PolarMACE"]:
+            raise NotImplementedError("Only implemented for MACE/PolarMACE models")
+        if self.compute_bec and self.external_field is not None:
+            raise NotImplementedError(
+                "The Born effective charge force correction under an external "
+                "field is not an energy gradient, so it has no Hessian"
+            )
+        return self.atoms if atoms is None else atoms
 
     def set_electrostatic_pbcs(self, pbc_handling: str) -> None:
         """Set every Polar model's evaluator and invalidate cached ASE results.
@@ -712,7 +738,7 @@ class MACECalculator(Calculator):
 
     def _validate_electrostatic_pbcs(self, atoms) -> None:
         """Check compatibility of geometry and pbc_handling. For pbc_handling in
-        [realspace, slab, molecule_in_box], checks that atoms.pbc is as exepected."""
+        [realspace, slab, molecule_in_box], checks that atoms.pbc is as expected."""
         flags = tuple(bool(flag) for flag in atoms.pbc)
         supported_flags = (
             (False, False, False),
@@ -764,13 +790,7 @@ class MACECalculator(Calculator):
         ret_tensors = None
         node_e0 = None
         for i, model in enumerate(self.models):
-            batch = self._clone_batch(batch_base)
-            model_dtype = next(model.parameters()).dtype
-            for key in batch.keys:
-                value = batch[key]
-                if torch.is_tensor(value) and torch.is_floating_point(value):
-                    batch[key] = value.to(dtype=model_dtype)
-            batch_dict = batch.to_dict()
+            batch_dict = self._model_inputs(model, batch_base)
 
             if oeq_compile and compute_stress:
                 positions = batch_dict["positions"]
@@ -783,20 +803,13 @@ class MACECalculator(Calculator):
                 displacement = displacement + positions.sum() * 0.0
                 batch_dict["displacement"] = displacement
 
-            if getattr(self, "external_field", None) is not None:
-                batch_dict["external_field"] = torch.tensor(
-                    self.external_field,
-                    device=batch_dict["positions"].device,
-                    dtype=batch_dict["positions"].dtype,
-                )
-
             model_kwargs: Dict[str, Any] = {
                 "compute_stress": compute_stress,
                 "training": self.use_compile and not oeq_compile,
                 "compute_edge_forces": self.compute_atomic_stresses,
                 "compute_atomic_stresses": self.compute_atomic_stresses,
             }
-            if getattr(self, "compute_bec", False):
+            if self.compute_bec:
                 model_kwargs["compute_bec"] = True
             if self.forwards_energy_accumulation:
                 model_kwargs["energy_accumulation_dtype"] = (
@@ -813,7 +826,7 @@ class MACECalculator(Calculator):
                 out = self._slice_real_outputs(out, num_real_atoms)
             if i == 0:
                 ret_tensors, node_e0 = self._create_result_tensors(
-                    self.num_models, num_real_atoms, batch, out
+                    self.num_models, num_real_atoms, batch_dict, out
                 )
             for key, val in ret_tensors.items():
                 if out.get(key) is not None:
@@ -833,11 +846,7 @@ class MACECalculator(Calculator):
                 "atomic_stresses",
                 self.energy_units_to_eV / self.length_units_to_A**3,
             ),
-            (
-                "virials",
-                "atomic_virials",
-                self.energy_units_to_eV / self.length_units_to_A**3,
-            ),
+            ("virials", "atomic_virials", self.energy_units_to_eV),
             ("dipole", "dipole", 1.0),
             ("charges", "charges", 1.0),
             ("polarizability", "polarizability", 1.0),
@@ -932,11 +941,11 @@ class MACECalculator(Calculator):
             self.results["LES_kappas"] = (
                 torch.mean(ret_tensors["latent_kappas"], dim=0).cpu().numpy()
             )
-        if getattr(self, "compute_bec", False) and "BEC" in ret_tensors:
+        if self.compute_bec and "BEC" in ret_tensors:
             self.results["bec"] = torch.mean(ret_tensors["BEC"], dim=0).cpu().numpy()
         if (
             self.external_field is not None
-            and getattr(self, "compute_bec", False)
+            and self.compute_bec
             and "bec" in self.results
         ):
             bec_output = self.results["bec"]  # [N_atoms, 2, 3, 3] or [N_atoms, 3, 3]
@@ -994,59 +1003,84 @@ class MACECalculator(Calculator):
             raise NotImplementedError(
                 "Only implemented for DipoleMACE or DipolePolarizabilityMACE models"
             )
-        batch = self._atoms_to_batch(atoms)
-        with torch_tools.default_dtype(self.default_dtype):
-            outputs = [
-                model(
-                    self._clone_batch(batch).to_dict(),
-                    compute_dielectric_derivatives=True,
-                    training=self.use_compile,
-                )
-                for model in self.models
-            ]
+        _, outputs = self._forward_each(
+            atoms, compute_dielectric_derivatives=True, training=self.use_compile
+        )
+        num_atoms = len(atoms)  # [component, atom, direction], minus padding
         dipole_derivatives = [
-            output["dmu_dr"].clone().detach().cpu().numpy() for output in outputs
+            output["dmu_dr"][:, :num_atoms].detach().cpu().numpy() for output in outputs
         ]
         if self.models[0].use_polarizability:
             polarizability_derivatives = [
-                output["dalpha_dr"].clone().detach().cpu().numpy() for output in outputs
+                output["dalpha_dr"][:, :num_atoms].detach().cpu().numpy()
+                for output in outputs
             ]
             if self.num_models == 1:
                 dipole_derivatives = dipole_derivatives[0]
                 polarizability_derivatives = polarizability_derivatives[0]
-            del outputs, batch, atoms
             return dipole_derivatives, polarizability_derivatives
         if self.num_models == 1:
             return dipole_derivatives[0]
-        del outputs, batch, atoms
         return dipole_derivatives
 
     def get_hessian(self, atoms=None):
-        if atoms is None and self.atoms is None:
-            raise ValueError("atoms not set")
-        if atoms is None:
-            atoms = self.atoms
-        if self.model_type not in ["MACE", "PolarMACE"]:
-            raise NotImplementedError("Only implemented for MACE/PolarMACE models")
-        batch = self._atoms_to_batch(atoms)
-        with torch_tools.default_dtype(self.default_dtype):
-            hessians = [
-                model(
-                    self._clone_batch(batch).to_dict(),
-                    compute_hessian=True,
-                    compute_stress=False,
-                    training=self.use_compile,
-                )["hessian"]
-                for model in self.models
-            ]
-        hessians = [hessian.detach().cpu().numpy() for hessian in hessians]
+        atoms = self._hessian_atoms(atoms)
+        _, outputs = self._forward_each(
+            atoms, compute_hessian=True, compute_stress=False, training=self.use_compile
+        )
+        unit_conv = self.energy_units_to_eV / self.length_units_to_A**2
+        num_atoms = len(atoms)  # (3 N, N, 3), minus padding rows and columns
+        hessians = [
+            out["hessian"][: 3 * num_atoms, :num_atoms].detach().cpu().numpy()
+            * unit_conv
+            for out in outputs
+        ]
         if self.num_models == 1:
             return hessians[0]
         return hessians
 
+    def get_hessian_operator(self, atoms=None) -> LinearOperator:
+        """The committee-mean energy Hessian of ``atoms`` (eV/A^2, constraints
+        ignored, as get_hessian) as a matrix-free scipy LinearOperator: each
+        product is one backward pass, e.g. for the lowest modes with
+        ``scipy.sparse.linalg.eigsh(operator, k=6, which="SA")``. It keeps the
+        force graph of ``atoms`` at call time alive, so later changes to
+        ``atoms`` do not reach it.
+        """
+        atoms = self._hessian_atoms(atoms)
+        if self.use_compile:
+            raise NotImplementedError("Not implemented for compiled models")
+        num_atoms = len(atoms)
+        positions, outputs = self._forward_each(
+            atoms, training=True, compute_stress=False
+        )
+        with torch.inference_mode(False):  # also enables grad, for the graph
+            forces = sum(out["forces"][:num_atoms] for out in outputs)
+        unit_conv = (
+            self.energy_units_to_eV / self.length_units_to_A**2 / self.num_models
+        )
+
+        def matvec(vector):
+            if np.iscomplexobj(vector):  # torch.as_tensor drops imaginary parts
+                return matvec(vector.real) + 1j * matvec(vector.imag)
+            direction = torch.as_tensor(
+                np.ascontiguousarray(vector),
+                dtype=positions.dtype,
+                device=positions.device,
+            ).reshape(num_atoms, 3)
+            (gradient,) = torch.autograd.grad(
+                forces, positions, direction, retain_graph=True
+            )
+            return -unit_conv * gradient[:num_atoms].cpu().numpy().ravel()
+
+        shape = (3 * num_atoms, 3 * num_atoms)
+        dtype = np.dtype(self.default_dtype)
+        return LinearOperator(shape, matvec=matvec, rmatvec=matvec, dtype=dtype)
+
     def get_polarizability(self, atoms=None, method: str = "dipole"):
         """Polarizability tensor alpha_ij = d(dipole_i)/d(field_j), shape (3, 3),
-        evaluated at the field in atoms.info["external_field"] (zero if unset).
+        evaluated at the field calculate() uses: the calculator's external_field
+        if set, else atoms.info["external_field"] (zero if unset).
 
         :param method: "dipole" (default) differentiates the model's dipole
             readout once with respect to the field. "energy" differentiates the
@@ -1071,19 +1105,14 @@ class MACECalculator(Calculator):
                 "dipole is not well defined under periodic boundary conditions "
                 f"(got pbc={tuple(bool(flag) for flag in atoms.pbc)})"
             )
-        batch = self._atoms_to_batch(atoms)
-        with torch_tools.default_dtype(self.default_dtype):
-            outputs = [
-                model(
-                    self._clone_batch(batch).to_dict(),
-                    compute_polarizability=True,
-                    polarizability_method=method,
-                    compute_force=False,
-                    compute_stress=False,
-                    training=self.use_compile,
-                )
-                for model in self.models
-            ]
+        _, outputs = self._forward_each(
+            atoms,
+            compute_polarizability=True,
+            polarizability_method=method,
+            compute_force=False,
+            compute_stress=False,
+            training=self.use_compile,
+        )
         # [0]: the real graph; a padding graph, if any, comes after it.
         polarizabilities = [
             out["polarizability"].detach().cpu().numpy()[0] for out in outputs
@@ -1108,11 +1137,9 @@ class MACECalculator(Calculator):
         num_interactions = int(self.models[0].num_interactions)
         if num_layers == -1:
             num_layers = num_interactions
-        batch = self._atoms_to_batch(atoms)
-        with torch_tools.default_dtype(self.default_dtype):
-            descriptors = [
-                model(batch.to_dict())["node_feats"] for model in self.models
-            ]
+        descriptors = [
+            out["node_feats"][: len(atoms)] for out in self._forward_each(atoms)[1]
+        ]
 
         irreps_out = o3.Irreps(str(self.models[0].products[0].linear.irreps_out))
         l_max = irreps_out.lmax
@@ -1212,12 +1239,6 @@ class MagneticMACECalculator(Calculator):
             )
 
         self.results = {}
-        if info_keys is None:
-            info_keys = {"total_spin": "spin", "total_charge": "charge"}
-        if arrays_keys is None:
-            arrays_keys = {}
-        self.info_keys = info_keys
-        self.arrays_keys = arrays_keys
 
         self.model_type = model_type
 
@@ -1265,7 +1286,7 @@ class MagneticMACECalculator(Calculator):
             # dtype change and for the `models=` branch too. Doing it twice
             # fed a converted model to a converter expecting e3nn layout.
             self.models = [
-                torch.load(f=model_path, map_location=device)
+                torch.load(f=model_path, map_location=device, weights_only=False)
                 for model_path in model_paths
             ]
 
@@ -1294,7 +1315,7 @@ class MagneticMACECalculator(Calculator):
             self.models = [
                 torch.compile(
                     prepare(extract_model)(model=model, map_location=device),
-                    mode=compile_mode,
+                    **compile_kwargs(device, compile_mode),
                     fullgraph=fullgraph,
                 )
                 for model in self.models
@@ -1314,6 +1335,16 @@ class MagneticMACECalculator(Calculator):
         if not np.all(r_maxs == r_maxs[0]):
             raise ValueError(f"committee r_max are not all the same {r_maxs.tolist()}")
         self.r_max = float(r_maxs[0])
+        self.key_specification = mace_data.model_key_specification(
+            getattr(self.models[0], "magmom_mace", self.models[0])
+        ).update(
+            info_keys=info_keys,
+            arrays_keys={
+                **(arrays_keys or {}),
+                "charges": charges_key,
+                "magmom": magmom_key,
+            },
+        )
 
         self.device = torch_tools.init_device(device)
         self.energy_units_to_eV = energy_units_to_eV
@@ -1326,7 +1357,6 @@ class MagneticMACECalculator(Calculator):
                 ).atomic_numbers
             ]
         )
-        self.charges_key = charges_key
         self.magmom_key = magmom_key
 
         try:
@@ -1410,20 +1440,6 @@ class MagneticMACECalculator(Calculator):
             list: A list of changes detected in the system.
         """
 
-        def _infos_equal(a: dict, b: dict) -> bool:
-            # Raw dict `!=` on `Atoms.info` raises when a value is a numpy
-            # array (arr != arr returns an array, not a bool). Skip ndarray
-            # values — matches the safe pattern used by MACECalculator above.
-            if a.keys() != b.keys():
-                return False
-            for k in a:
-                va, vb = a[k], b[k]
-                if isinstance(va, np.ndarray) or isinstance(vb, np.ndarray):
-                    continue
-                if va != vb:
-                    return False
-            return True
-
         def _magmoms_equal(a, b) -> bool:
             if a is None or b is None:
                 return a is None and b is None
@@ -1431,7 +1447,7 @@ class MagneticMACECalculator(Calculator):
             return a.shape == b.shape and bool(np.allclose(a, b, atol=tol, rtol=0.0))
 
         state = super().check_state(atoms, tol=tol)
-        if (not state) and (not _infos_equal(self.atoms.info, atoms.info)):
+        if (not state) and (not _info_equal(self.atoms.info, atoms.info)):
             state.append("info")
         # Magmoms are a primary input here, but they live under magmom_key
         # (REF_magmom by default), which is not one of ASE's all_changes. Left
@@ -1443,6 +1459,10 @@ class MagneticMACECalculator(Calculator):
             )
         ):
             state.append(self.magmom_key)
+        if (not state) and not _arrays_equal(
+            self.atoms, atoms, self.key_specification.arrays_keys.values()
+        ):
+            state.append("arrays")
         return state
 
     def _create_result_tensors(
@@ -1475,21 +1495,12 @@ class MagneticMACECalculator(Calculator):
         return dict_of_tensors
 
     def _atoms_to_batch(self, atoms):
-        self.arrays_keys.update(
-            {
-                "charges": self.charges_key,
-                "magmom": self.magmom_key,
-            }
-        )
-        keyspec = mace_data.KeySpecification(
-            info_keys=self.info_keys, arrays_keys=self.arrays_keys
-        )
         # The scope has to cover AtomicData.from_config too, not just the
         # config: that is where the tensors are built, and it reads the
         # process-wide default dtype for every one of them.
         with torch_tools.default_dtype(self.default_dtype):
             config = mace_data.config_from_atoms(
-                atoms, key_specification=keyspec, head_name=self.head
+                atoms, key_specification=self.key_specification, head_name=self.head
             )
             data_loader = torch_geometric.dataloader.DataLoader(
                 dataset=[
@@ -1665,7 +1676,8 @@ class MagneticMACECalculator(Calculator):
                 )["hessian"]
                 for model in self.models
             ]
-        hessians = [hessian.detach().cpu().numpy() for hessian in hessians]
+        unit_conv = self.energy_units_to_eV / self.length_units_to_A**2
+        hessians = [hessian.detach().cpu().numpy() * unit_conv for hessian in hessians]
         if self.num_models == 1:
             return hessians[0]
         return hessians

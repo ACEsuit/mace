@@ -210,7 +210,7 @@ def test_checkpoint_builder_rejects_changing_optimizer_kind_before_model_load():
     plain_optimizer = torch.optim.AdamW(model.parameters())
     state = CheckpointState(model, plain_optimizer, scheduler)
     with pytest.raises(L2SPCheckpointError, match="requires --l2sp"):
-        CheckpointBuilder.load_checkpoint(state, saved, strict=False)
+        CheckpointBuilder.load_checkpoint(state, saved)
     torch.testing.assert_close(model.weight, original, atol=0, rtol=0)
 
 
@@ -222,4 +222,4 @@ def test_checkpoint_model_is_strict_for_l2sp():
     saved = deepcopy(CheckpointBuilder.create_checkpoint(state))
     del saved["model"]["weight"]
     with pytest.raises(L2SPCheckpointError, match="model is incompatible"):
-        CheckpointBuilder.load_checkpoint(state, saved, strict=False)
+        CheckpointBuilder.load_checkpoint(state, saved)

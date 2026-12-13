@@ -83,7 +83,7 @@ def test_charges_key_selects_the_arrays_field(dipole_model, charges_key):
 def test_arrays_keys_maps_property_name_to_atoms_key(dipole_model):
     calc = _calc(dipole_model, charges_key="Qs")
     calc._atoms_to_batch(_water("Qs"))  # pylint: disable=protected-access
-    assert calc.arrays_keys["charges"] == "Qs"
+    assert calc.key_specification.arrays_keys["charges"] == "Qs"
 
 
 def test_unconfigured_key_is_not_read(dipole_model):

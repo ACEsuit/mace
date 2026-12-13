@@ -65,6 +65,7 @@ class ChebychevBasis(torch.nn.Module):
 
     def __init__(self, r_max: float, num_basis=8):
         super().__init__()
+        # Unused, but part of the state dict of existing checkpoints
         self.register_buffer(
             "n",
             torch.arange(1, num_basis + 1, dtype=torch.get_default_dtype()).unsqueeze(
@@ -75,9 +76,12 @@ class ChebychevBasis(torch.nn.Module):
         self.r_max = r_max
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:  # [..., 1]
-        x = x.repeat(1, self.num_basis)
-        n = self.n.repeat(len(x), 1)
-        return torch.special.chebyshev_polynomial_t(x, n)
+        # T_k = 2x T_{k-1} - T_{k-2}, since torch.special.chebyshev_polynomial_t
+        # has no derivative and forces and stress lost dT/dr
+        terms = [torch.ones_like(x), x]
+        for _ in range(self.num_basis - 1):
+            terms.append(2 * x * terms[-1] - terms[-2])
+        return torch.cat(terms[1:], dim=-1)
 
     def __repr__(self):
         return (

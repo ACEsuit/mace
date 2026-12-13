@@ -1,4 +1,4 @@
-"""Four flags whose effect is visible in the model or in the resolved arguments.
+"""Three flags whose effect is visible in the model or in the resolved arguments.
 
 All four are MERGE rows in the inventory: they survive the rewrite in some other
 form, and a MERGE promises the same behaviour under a different name, so today's
@@ -7,10 +7,7 @@ behaviour is what the merge gets judged against.
 `--use_last_readout_only` and `--use_embedding_readout` change which readout
 blocks a model has, which is structural and cheap to check. `--downloads_dir`
 is resolved from `--work_dir` when it is not given, which is the kind of default
-that is only wrong once and then wrong everywhere. `--multi_processed_test` is
-covered where it is decidable without a sharded dataset: the flag exists to skip
-the per-file HDF5 test loading, so what is pinned is the branch it guards being
-keyed on it.
+that is only wrong once and then wrong everywhere.
 """
 
 import os

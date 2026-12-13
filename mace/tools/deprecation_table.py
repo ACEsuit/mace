@@ -273,14 +273,6 @@ DISPOSITIONS: Tuple[Tuple[str, str, str, str], ...] = (
         "like forces and stress",
     ),
     (
-        "train.multi_processed_test",
-        MERGE,
-        "--multi_processed_test",
-        "the data layer infers sharding from the dataset; whether a test set is "
-        "split across files is not something the user should have to declare and "
-        "get wrong (today it is a bare if in run_train.py)",
-    ),
-    (
         "train.atomic_numbers",
         MERGE,
         "--atomic_numbers",
@@ -603,6 +595,34 @@ DISPOSITIONS: Tuple[Tuple[str, str, str, str], ...] = (
         "redeclaring it on the data-preparation command",
     ),
     (
+        "prep.elec_temp_key",
+        MERGE,
+        "--elec_temp_key",
+        "the v1 config system declares this once for the whole run instead of "
+        "redeclaring it on the data-preparation command",
+    ),
+    (
+        "prep.total_spin_key",
+        MERGE,
+        "--total_spin_key",
+        "the v1 config system declares this once for the whole run instead of "
+        "redeclaring it on the data-preparation command",
+    ),
+    (
+        "prep.total_charge_key",
+        MERGE,
+        "--total_charge_key",
+        "the v1 config system declares this once for the whole run instead of "
+        "redeclaring it on the data-preparation command",
+    ),
+    (
+        "prep.external_field_key",
+        MERGE,
+        "--external_field_key",
+        "the v1 config system declares this once for the whole run instead of "
+        "redeclaring it on the data-preparation command",
+    ),
+    (
         "prep.head_key",
         MERGE,
         "--head_key",
@@ -674,6 +694,30 @@ DISPOSITIONS: Tuple[Tuple[str, str, str, str], ...] = (
         "cli.eval_configs.magmom_key",
         MERGE,
         "--magmom_key",
+        "it becomes property-key convention",
+    ),
+    (
+        "cli.eval_configs.elec_temp_key",
+        MERGE,
+        "--elec_temp_key",
+        "it becomes property-key convention",
+    ),
+    (
+        "cli.eval_configs.total_spin_key",
+        MERGE,
+        "--total_spin_key",
+        "it becomes property-key convention",
+    ),
+    (
+        "cli.eval_configs.total_charge_key",
+        MERGE,
+        "--total_charge_key",
+        "it becomes property-key convention",
+    ),
+    (
+        "cli.eval_configs.external_field_key",
+        MERGE,
+        "--external_field_key",
         "it becomes property-key convention",
     ),
     (
@@ -1433,9 +1477,8 @@ DISPOSITIONS: Tuple[Tuple[str, str, str, str], ...] = (
         "stdenv.TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD",
         DROP,
         "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD",
-        "v1 checkpoints are neutral-format (safetensors + manifest), so nothing "
-        "needs the unsafe-pickle escape hatch; the legacy loader keeps it until the "
-        "converter is the only reader",
+        "mace no longer sets it: each pickle load site passes weights_only=False "
+        "instead, and v1 checkpoints are neutral-format (safetensors + manifest)",
     ),
     (
         "kwarg.default_dtype",

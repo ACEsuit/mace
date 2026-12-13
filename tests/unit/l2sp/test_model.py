@@ -155,7 +155,6 @@ def test_evaluate_resume_and_export_preserve_model(tmp_path):
         CheckpointBuilder.load_checkpoint(
             CheckpointState(resumed, resumed_opt, resumed_scheduler),
             checkpoint,
-            strict=False,
         )
         for candidate, opt in ((model, optimizer), (resumed, resumed_opt)):
             take_step(

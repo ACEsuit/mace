@@ -20,6 +20,7 @@ from ase.atoms import Atoms
 from tests.helpers import REPO_ROOT
 
 run_train = REPO_ROOT / "mace" / "cli" / "run_train.py"
+NONLINEAR_RESIDUAL = "RealAgnosticResidualNonLinearInteractionBlock"
 
 
 # ---------------------------------------------------------------------------
@@ -124,6 +125,8 @@ def test_mdp_finetune_updates_params(fitting_configs, tmp_path):
         valid_file=str(train_file),
         model_dir=str(tmp_path / "foundation"),
         checkpoints_dir=str(tmp_path / "foundation_ckpts"),
+        interaction=NONLINEAR_RESIDUAL,
+        apply_cutoff=True,  # not the default for this block
     )
     _run_subprocess(foundation_params)
 
@@ -141,6 +144,7 @@ def test_mdp_finetune_updates_params(fitting_configs, tmp_path):
         foundation_model=str(foundation_model_path),
         finetune_dipoles_polarizabilities=True,
         multiheads_finetuning=False,
+        interaction=NONLINEAR_RESIDUAL,
     )
     _run_subprocess(ft_params)
 
@@ -150,6 +154,9 @@ def test_mdp_finetune_updates_params(fitting_configs, tmp_path):
     # Verify at least some parameters changed after fine-tuning
     foundation = torch.load(str(foundation_model_path), map_location="cpu", weights_only=False)
     finetuned = torch.load(str(ft_model_path), map_location="cpu", weights_only=False)
+    # the fine-tuned weights only mean what they meant in the foundation if the
+    # envelope stays where the foundation had it
+    assert finetuned.apply_cutoff is foundation.apply_cutoff is True
 
     foundation_sd = foundation.state_dict()
     finetuned_sd = finetuned.state_dict()
