@@ -139,9 +139,10 @@ for inference.
 
 Training metrics include `l2sp_squared_distance`, the sum of squared differences
 from the reference weights over selected parameters after each optimizer step.
-Validation loss and model selection use the data loss. The logged training loss
-is the data loss for Adam, AdamW, and ScheduleFree; for L-BFGS it includes the
-explicit penalty.
+Logged training loss, validation loss, and model selection use the data loss
+for every optimizer. For L-BFGS, the logged value is from the first closure
+evaluation; the full regularized objective is still used for optimization and
+line search.
 
 ## Supported combinations
 

@@ -510,8 +510,10 @@ def take_step_lbfgs(
         total_sample_count = global_sample_count.item()
 
     signal = torch.zeros(1, device=device) if distributed else None
+    initial_data_loss = None
 
     def closure():
+        nonlocal initial_data_loss
         if distributed:
             if rank == 0:
                 signal.fill_(1)
@@ -552,6 +554,10 @@ def take_step_lbfgs(
         if distributed:
             torch.distributed.all_reduce(total_loss, op=torch.distributed.ReduceOp.SUM)
         if penalty is not None:
+            if initial_data_loss is None:
+                # L-BFGS returns the first closure's objective. Keep its data
+                # loss before the in-place penalty addition and line search.
+                initial_data_loss = total_loss.detach().clone()
             # Once per full-dataset closure, after reducing the data loss.
             # Every rank adds the same penalty, without multiplying it by rank
             # count or number of batches, including L-BFGS line-search calls.
@@ -587,7 +593,7 @@ def take_step_lbfgs(
         ema.update()
 
     loss_dict = {
-        "loss": to_numpy(loss),
+        "loss": to_numpy(initial_data_loss if initial_data_loss is not None else loss),
         "time": time.time() - start_time,
     }
 

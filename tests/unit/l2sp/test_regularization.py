@@ -5,6 +5,7 @@ from copy import deepcopy
 import pytest
 import torch
 
+from mace.tools import torch_tools
 from mace.tools.checkpoint import CheckpointBuilder, CheckpointState
 from mace.tools.l2sp import L2SPCheckpointError, L2SPRegularization, validate_args
 from mace.tools.scripts_utils import get_optimizer, get_params_options
@@ -148,6 +149,46 @@ def test_lbfgs_counts_penalty_once_per_closure_independent_of_batch_partition(
     assert metrics["l2sp_squared_distance"] == pytest.approx(0.64**2, abs=1e-9)
 
 
+@pytest.mark.parametrize("strength", [None, 0.0, 3.0])
+def test_lbfgs_logs_initial_data_loss_without_changing_the_objective(strength):
+    with torch_tools.default_dtype("float64"):
+        model = Model()
+        optimizer = make_optimizer(
+            model, "lbfgs", strength=strength or 0.0, regularize=strength is not None
+        )
+        # Move away from the captured reference so the initial penalty is nonzero.
+        with torch.no_grad():
+            model.weight.fill_(1.2)
+        batches = [Batch(2), Batch(3)]
+        batches[1].target.fill_(3.0)
+        loss, metrics = take_step_lbfgs(
+            model,
+            data_loss,
+            batches,
+            optimizer,
+            None,
+            OUTPUTS,
+            None,
+            torch.device("cpu"),
+            False,
+            0,
+        )
+        # Data loss: 2/5 * (1.2 - 2)^2 + 3/5 * (1.2 - 3)^2 = 2.2.
+        # L-BFGS returns the first closure's objective, including its penalty.
+        coefficient = strength or 0.0
+        assert loss.item() == pytest.approx(2.2 + coefficient / 2 * 0.8**2)
+        assert metrics["loss"] == pytest.approx(2.2, abs=1e-12)
+        assert optimizer.state[model.weight]["func_evals"] > 1
+        expected_weight = (2 * 2.6 + coefficient * 0.4) / (2 + coefficient)
+        assert model.weight.item() == pytest.approx(expected_weight, abs=1e-9)
+        if strength is not None:
+            assert metrics["l2sp_squared_distance"] == pytest.approx(
+                (expected_weight - 0.4) ** 2, abs=1e-9
+            )
+        else:
+            assert "l2sp_squared_distance" not in metrics
+
+
 @pytest.mark.parametrize("world_size", [1, 2, 4])
 def test_lbfgs_distributed_normalization_for_identical_replicas(
     monkeypatch, world_size
@@ -164,19 +205,23 @@ def test_lbfgs_distributed_normalization_for_identical_replicas(
     monkeypatch.setattr(torch.distributed, "get_world_size", lambda: world_size)
     model = Model()
     optimizer = make_optimizer(model, "lbfgs")
-    take_step_lbfgs(
-        model,
-        data_loss,
-        [Batch(2), Batch(3)],
-        optimizer,
-        None,
-        OUTPUTS,
-        None,
-        torch.device("cpu"),
-        True,
-        0,
-    )
+    with torch.no_grad():
+        model.weight.fill_(1.2)
+    with torch_tools.default_dtype("float64"):
+        _, metrics = take_step_lbfgs(
+            model,
+            data_loss,
+            [Batch(2), Batch(3)],
+            optimizer,
+            None,
+            OUTPUTS,
+            None,
+            torch.device("cpu"),
+            True,
+            0,
+        )
     assert model.weight.item() == pytest.approx(1.04, abs=1e-9)
+    assert metrics["loss"] == pytest.approx(0.8**2)
 
 
 @pytest.mark.parametrize("kind", [*OPTIMIZERS, "lbfgs"])
