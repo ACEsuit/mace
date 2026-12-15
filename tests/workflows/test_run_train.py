@@ -1545,11 +1545,13 @@ def test_run_train_real_pt_data_ratio(
     assert l_ratio[0].strip().endswith(" 1")
 
 
+@pytest.mark.parametrize("pt_head_first_inferred", [False, True])
 def test_run_train_local_replay_selection(
     tmp_path,
     mini_foundation_model,
     multihead_finetuning_config_5,
     pretraining_configs,
+    pt_head_first_inferred,
 ):
     local_replay = tmp_path / "local_replay.xyz"
     local_valid = tmp_path / "local_valid.xyz"
@@ -1566,6 +1568,18 @@ def test_run_train_local_replay_selection(
     ase.io.write(local_valid, pretraining_configs[4:6])
     original_bytes = local_replay.read_bytes()
 
+    config_path = multihead_finetuning_config_5[0]
+    if pt_head_first_inferred:
+        # Place pt_head before the fine-tuning heads to verify element
+        # inference from args.heads does not depend on head iteration order.
+        ordered_config = tmp_path / "ordered_heads.yaml"
+        ordered_config.write_text(
+            "heads:\n  pt_head:\n    energy_key: REF_energy\n"
+            + config_path.read_text(encoding="utf-8").split("heads:\n", 1)[1],
+            encoding="utf-8",
+        )
+        config_path = ordered_config
+
     params = {
         "name": "local_replay_ft",
         "work_dir": str(tmp_path),
@@ -1580,16 +1594,17 @@ def test_run_train_local_replay_selection(
         "loss": "weighted",
         "default_dtype": "float64",
         "foundation_model": str(mini_foundation_model[0]),
-        "config": str(multihead_finetuning_config_5[0]),
+        "config": str(config_path),
         "pt_train_file": str(local_replay),
         "pt_valid_file": str(local_valid),
         "num_samples_pt": 2,
         "subselect_pt": "random",
         "filter_type_pt": "exclusive",
-        "atomic_numbers": "[1, 8]",
         "force_mh_ft_lr": True,
         "dry_run": None,
     }
+    if not pt_head_first_inferred:
+        params["atomic_numbers"] = "[1, 8]"
     p = run_mace_train(params, capture_output=True)
     assert p.returncode == 0
     stdout = p.stdout.decode("utf-8")

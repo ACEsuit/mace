@@ -388,9 +388,11 @@ def run(args) -> None:
             if args.multiheads_finetuning and head_config.head_name == "pt_head":
                 ft_files = [
                     f
-                    for hc in head_configs
-                    if hc.head_name != "pt_head" and hc.train_file
-                    for f in hc.train_file
+                    for head_name, head_dict in args.heads.items()
+                    if head_name != "pt_head"
+                    for train_file in [head_dict.get("train_file", args.train_file)]
+                    if train_file is not None
+                    for f in normalize_file_paths(train_file)
                     if check_path_ase_read(f)
                 ]
                 train_files_ase_list = select_local_replay_data(
