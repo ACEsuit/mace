@@ -644,5 +644,8 @@ def test_maceles_embedding_readout_multihead_node_energy_sum():
         batch = maceles_surfaces.graph_for(model, atoms)
         out = model(batch, compute_force=False)
         torch.testing.assert_close(
-            out["node_energy"].sum(), out["energy"].squeeze(), atol=1e-12, rtol=1e-12
+            out["node_energy"].sum() + out["les_energy"].squeeze(),
+            out["energy"].squeeze(),
+            atol=1e-12,
+            rtol=1e-12,
         )

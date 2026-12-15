@@ -525,7 +525,7 @@ def test_magnetic_mace_applies_embeddings(use_embedding_readout):
         data = _make_magnetic_cluster_data()
         data["temp"] = torch.tensor([temp])
         out = model(data, compute_force=False)
-        torch.testing.assert_close(out["node_energy"].sum(), out["energy"])
+        torch.testing.assert_close(out["node_energy"].sum(), out["energy"].squeeze())
         outputs.append(out["energy"])
     assert outputs[0].item() != outputs[1].item()
     assert hasattr(model, "embedding_readout") == use_embedding_readout
