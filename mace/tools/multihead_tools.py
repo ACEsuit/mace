@@ -152,11 +152,86 @@ def _download_and_select(url: str, settings: SelectionSettings) -> None:
     select_samples(settings)
 
 
+DEFAULT_NUM_SAMPLES_PT = 10000
+
+
+def _build_replay_selection_settings(
+    args: argparse.Namespace,
+    configs_pt: Union[str, List[str]],
+    output: str,
+    *,
+    num_samples: Optional[int],
+    head_pt: Optional[str] = None,
+    configs_ft: Optional[List[str]] = None,
+    model_foundation: Optional[torch.nn.Module] = None,
+) -> SelectionSettings:
+    """Build shared SelectionSettings for named and local replay datasets."""
+    atomic_numbers = (
+        ast.literal_eval(args.atomic_numbers)
+        if args.atomic_numbers is not None
+        else None
+    )
+    foundation_model = getattr(args, "foundation_model", None) or "small"
+    return SelectionSettings(
+        configs_pt=configs_pt,
+        output=output,
+        configs_ft=configs_ft if atomic_numbers is None else None,
+        filter_atomic_numbers_pt=atomic_numbers,
+        num_samples=num_samples,
+        seed=args.seed,
+        head_pt=head_pt,
+        weight_pt=args.weight_pt_head,
+        filtering_type=FilteringType(args.filter_type_pt),
+        subselect=SubselectType(args.subselect_pt),
+        model=foundation_model if isinstance(foundation_model, str) else "small",
+        loaded_model=model_foundation,
+        device=str(getattr(args, "device", "cpu")),
+        default_dtype=args.default_dtype,
+        allow_random_padding=args.allow_random_padding_pt,
+    )
+
+
+def select_local_replay_data(
+    train_files: List[str],
+    args: argparse.Namespace,
+    head_config_pt: HeadConfig,
+    tag: str,
+    *,
+    configs_ft: Optional[List[str]] = None,
+    model_foundation: Optional[torch.nn.Module] = None,
+) -> List[str]:
+    """Filter and subsample local replay files on rank 0 when requested."""
+    filtering_type = FilteringType(args.filter_type_pt)
+    if args.num_samples_pt is None and filtering_type == FilteringType.NONE:
+        return train_files
+
+    logging.info(
+        f"Selecting local replay data ({args.num_samples_pt}, {args.filter_type_pt}, {args.subselect_pt}). "
+        "You can also construct a different subset using `fine_tuning_select.py` script."
+    )
+    output = os.path.join(args.work_dir, f"pt_finetuning-{tag}.xyz")
+    os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
+    settings = _build_replay_selection_settings(
+        args,
+        configs_pt=train_files[0] if len(train_files) == 1 else train_files,
+        output=output,
+        num_samples=args.num_samples_pt,
+        head_pt=None,
+        configs_ft=configs_ft,
+        model_foundation=model_foundation,
+    )
+    # Rank 0 alone runs selection, the other ranks then read its output
+    run_on_root_rank(select_samples, settings)
+    head_config_pt.train_file = [output]
+    return [output]
+
+
 def assemble_replay_data(
     name: str,
     args: argparse.Namespace,
     head_config_pt: HeadConfig,
     tag: str,
+    model_foundation: Optional[torch.nn.Module] = None,
 ) -> SubsetCollection:
     """Assemble data for replay fine-tuning."""
     try:
@@ -177,23 +252,18 @@ def assemble_replay_data(
         )
         cached_dataset_path = f"{cache_dir}/{checkpoint_url_name}"
         output = f"mp_finetuning-{tag}.xyz"
-        atomic_numbers = (
-            ast.literal_eval(args.atomic_numbers)
-            if args.atomic_numbers is not None
-            else None
+        num_samples = (
+            DEFAULT_NUM_SAMPLES_PT
+            if args.num_samples_pt is None
+            else args.num_samples_pt
         )
-        settings = SelectionSettings(
+        settings = _build_replay_selection_settings(
+            args,
             configs_pt=cached_dataset_path,
-            output=f"mp_finetuning-{tag}.xyz",
-            filter_atomic_numbers_pt=atomic_numbers,
-            num_samples=args.num_samples_pt,
-            seed=args.seed,
+            output=output,
+            num_samples=num_samples,
             head_pt="pbe_mp",
-            weight_pt=args.weight_pt_head,
-            filtering_type=FilteringType(args.filter_type_pt),
-            subselect=SubselectType(args.subselect_pt),
-            default_dtype=args.default_dtype,
-            allow_random_padding=args.allow_random_padding_pt,
+            model_foundation=model_foundation,
         )
         # Rank 0 alone downloads and selects, the other ranks then read its output
         run_on_root_rank(_download_and_select, checkpoint_url, settings)
