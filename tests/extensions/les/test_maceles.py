@@ -610,3 +610,39 @@ def test_a_batch_with_different_fields_per_graph_is_refused():
     )
     with pytest.raises(ValueError, match="different fields per graph"):
         model(data)
+
+
+@pytest.mark.les
+@pytest.mark.skipif(not LES_AVAILABLE, reason="LES library is not available")
+def test_maceles_embedding_readout_multihead_node_energy_sum():
+    specs = {
+        "total_charge": {
+            "type": "categorical",
+            "per": "graph",
+            "num_classes": 5,
+            "emb_dim": 4,
+            "offset": 2,
+        }
+    }
+    cfg = dict(
+        MODEL_CONFIG,
+        heads=["h0", "h1"],
+        atomic_energies=np.array([[1.0, 2.0], [3.0, 4.0]]),
+        atomic_inter_scale=[1.0, 1.0],
+        atomic_inter_shift=[0.0, 0.0],
+        embedding_specs=specs,
+        use_embedding_readout=True,
+    )
+    with default_dtype(torch.float64):
+        model = MACELES(**cfg).eval()
+        with torch.no_grad():
+            for param in model.embedding_readout.parameters():
+                param.fill_(0.25)
+        atoms = Atoms("H2O", positions=[[0, 0, 0], [0.95, 0, 0], [-0.24, 0.93, 0]])
+        atoms.info["total_charge"] = 1.0
+        atoms.info["head"] = "h1"
+        batch = maceles_surfaces.graph_for(model, atoms)
+        out = model(batch, compute_force=False)
+        torch.testing.assert_close(
+            out["node_energy"].sum(), out["energy"].squeeze(), atol=1e-12, rtol=1e-12
+        )
