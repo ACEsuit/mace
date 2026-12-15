@@ -1545,6 +1545,64 @@ def test_run_train_real_pt_data_ratio(
     assert l_ratio[0].strip().endswith(" 1")
 
 
+def test_run_train_local_replay_selection(
+    tmp_path,
+    mini_foundation_model,
+    multihead_finetuning_config_5,
+    pretraining_configs,
+):
+    local_replay = tmp_path / "local_replay.xyz"
+    local_valid = tmp_path / "local_valid.xyz"
+    mixed = [a.copy() for a in pretraining_configs[:4]]
+    for i in range(4):
+        c_atoms = ase.Atoms(
+            "CO", positions=[[0, 0, 0], [1.13, 0, 0]], cell=[8, 8, 8], pbc=True
+        )
+        c_atoms.info["REF_energy"] = -1.0 - 0.1 * i
+        c_atoms.arrays["REF_forces"] = np.zeros((2, 3))
+        c_atoms.info["REF_stress"] = np.zeros(6)
+        mixed.append(c_atoms)
+    ase.io.write(local_replay, mixed)
+    ase.io.write(local_valid, pretraining_configs[4:6])
+    original_bytes = local_replay.read_bytes()
+
+    params = {
+        "name": "local_replay_ft",
+        "work_dir": str(tmp_path),
+        "checkpoints_dir": str(tmp_path),
+        "model_dir": str(tmp_path),
+        "model": "MACE",
+        "hidden_irreps": "32x0e",
+        "r_max": 5.0,
+        "batch_size": 2,
+        "device": "cpu",
+        "seed": 42,
+        "loss": "weighted",
+        "default_dtype": "float64",
+        "foundation_model": str(mini_foundation_model[0]),
+        "config": str(multihead_finetuning_config_5[0]),
+        "pt_train_file": str(local_replay),
+        "pt_valid_file": str(local_valid),
+        "num_samples_pt": 2,
+        "subselect_pt": "random",
+        "filter_type_pt": "exclusive",
+        "atomic_numbers": "[1, 8]",
+        "force_mh_ft_lr": True,
+        "dry_run": None,
+    }
+    p = run_mace_train(params, capture_output=True)
+    assert p.returncode == 0
+    stdout = p.stdout.decode("utf-8")
+    assert "Selecting local replay data" in stdout
+    assert "Total number of configurations in pretraining: train=2, valid=2" in stdout
+    selected = ase.io.read(
+        tmp_path / "pt_finetuning-local_replay_ft_run-42.xyz", index=":"
+    )
+    assert len(selected) == 2
+    assert {a.get_chemical_formula() for a in selected} == {"H2O"}
+    assert local_replay.read_bytes() == original_bytes
+
+
 @pytest.mark.network
 @pytest.mark.skipif(
     os.getenv("CI", "").lower() in {"1", "true", "yes"},

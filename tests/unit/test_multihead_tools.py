@@ -46,6 +46,7 @@ from mace.tools.multihead_tools import (
     prepare_default_head,
     prepare_pt_head,
     pseudolabel_weight,
+    select_local_replay_data,
 )
 from tests.helpers import destroy_process_group, init_gloo_ranks
 from tests.unit.test_download_http import Response
@@ -658,4 +659,220 @@ def test_replay_data_is_selected_on_rank_zero_and_read_by_all(tmp_path, monkeypa
     _seed_replay_cache(tmp_path, monkeypatch, count=110)
     mp.spawn(
         _replay_on_rank, args=((tmp_path / "rendezvous").as_uri(), str(tmp_path)), nprocs=2
+    )
+
+
+# ---------------------------------------------------------------------------
+# select_local_replay_data
+# ---------------------------------------------------------------------------
+
+
+def _write_local_replay(path, formulas, seed=7):
+    rng = np.random.default_rng(seed)
+    atoms_list = []
+    for index, formula in enumerate(formulas):
+        atoms = Atoms(formula, cell=[8, 8, 8], pbc=True)
+        n_atoms = len(atoms)
+        atoms.positions = np.arange(n_atoms * 3, dtype=float).reshape(n_atoms, 3) * 0.4
+        atoms.positions += rng.normal(0.0, 0.03, size=atoms.positions.shape)
+        atoms.info["REF_energy"] = float(-5.0 - 0.1 * index)
+        atoms.info["config_type"] = f"local_{index}_{formula}"
+        atoms.arrays["REF_forces"] = rng.normal(0.0, 0.05, size=(n_atoms, 3))
+        atoms_list.append(atoms)
+    ase.io.write(path, atoms_list, format="extxyz")
+    return atoms_list
+
+
+def _run_local_replay(
+    tmp_path,
+    train_files,
+    extra=None,
+    *,
+    tag="local",
+    configs_ft=None,
+    model_foundation=None,
+):
+    args = parse_minimal_args(["--work_dir", str(tmp_path)] + list(extra or []))
+    pt_head = prepare_pt_head(
+        args, args.key_specification, foundation_model_num_neighbours=8.0
+    )
+    pt_head["train_file"] = list(train_files)
+    head_config = dict_head_to_dataclass(pt_head, "pt_head", args)
+    out = select_local_replay_data(
+        list(train_files),
+        args,
+        head_config,
+        tag=tag,
+        configs_ft=configs_ft,
+        model_foundation=model_foundation,
+    )
+    return out, head_config
+
+
+def test_select_local_replay_noop_leaves_source_files_untouched(tmp_path):
+    """When neither --num_samples_pt nor --filter_type_pt is requested,
+    local replay files pass straight through without creating a subset file."""
+    replay_path = tmp_path / "replay.xyz"
+    _write_local_replay(replay_path, ["H2O"] * 5)
+
+    out, head_config = _run_local_replay(tmp_path, [str(replay_path)])
+
+    assert out == [str(replay_path)]
+    assert head_config.train_file == [str(replay_path)]
+    assert not (tmp_path / "pt_finetuning-local.xyz").exists()
+
+
+@pytest.mark.parametrize("subselect_pt", ["random", "fps"])
+def test_select_local_replay_subsamples_deterministically_without_modifying_input(
+    tmp_path, subselect_pt
+):
+    replay_path = tmp_path / "replay.xyz"
+    _write_local_replay(replay_path, ["H2O"] * 8)
+    source_bytes = replay_path.read_bytes()
+
+    with default_dtype(torch.float64):
+        model = _tiny_model() if subselect_pt == "fps" else None
+        out1, head_config = _run_local_replay(
+            tmp_path,
+            [str(replay_path)],
+            [
+                "--num_samples_pt",
+                "4",
+                "--subselect_pt",
+                subselect_pt,
+                "--weight_pt_head",
+                "0.5",
+                "--seed",
+                "13",
+            ],
+            tag="run1",
+            model_foundation=model,
+        )
+        selected1 = ase.io.read(out1[0], index=":")
+
+        out2, _ = _run_local_replay(
+            tmp_path,
+            [str(replay_path)],
+            [
+                "--num_samples_pt",
+                "4",
+                "--subselect_pt",
+                subselect_pt,
+                "--weight_pt_head",
+                "0.5",
+                "--seed",
+                "13",
+            ],
+            tag="run2",
+            model_foundation=model,
+        )
+        selected2 = ase.io.read(out2[0], index=":")
+
+    assert len(selected1) == 4
+    assert head_config.train_file == out1
+    assert [a.info["config_type"] for a in selected1] == [
+        a.info["config_type"] for a in selected2
+    ]
+    assert {a.info["config_weight"] for a in selected1} == {0.5}
+    assert replay_path.read_bytes() == source_bytes
+    if subselect_pt == "fps":
+        assert (tmp_path / "pt_finetuning-run1_descriptors.npy").exists()
+
+
+@pytest.mark.parametrize(
+    ("filter_type", "expected_formulas"),
+    [
+        ("combinations", {"H2", "O2", "H2O"}),
+        ("exclusive", {"H2O"}),
+        ("inclusive", {"H2O", "CH2O"}),
+    ],
+)
+def test_select_local_replay_filtering_modes_and_source_inference(
+    tmp_path, filter_type, expected_formulas
+):
+    replay_path = tmp_path / "replay_mixed.xyz"
+    ft_path = tmp_path / "ft_water.xyz"
+    _write_local_replay(replay_path, ["H2", "O2", "H2O", "CO", "CH2O"])
+    _write_local_replay(ft_path, ["H2O"])
+
+    # Filter elements via --atomic_numbers (no num_samples_pt: keep all matches)
+    out, _ = _run_local_replay(
+        tmp_path,
+        [str(replay_path)],
+        ["--filter_type_pt", filter_type, "--atomic_numbers", "[1, 8]"],
+        tag=f"z_{filter_type}",
+    )
+    selected = ase.io.read(out[0], index=":")
+    assert {a.get_chemical_formula() for a in selected} == expected_formulas
+
+    # Filter elements inferred from fine-tuning configs when --atomic_numbers is omitted
+    out_ft, _ = _run_local_replay(
+        tmp_path,
+        [str(replay_path)],
+        ["--filter_type_pt", filter_type],
+        tag=f"ft_{filter_type}",
+        configs_ft=[str(ft_path)],
+    )
+    selected_ft = ase.io.read(out_ft[0], index=":")
+    assert {a.get_chemical_formula() for a in selected_ft} == expected_formulas
+
+
+def test_select_local_replay_padding_and_multi_file_inputs(tmp_path):
+    file_a = tmp_path / "part_a.xyz"
+    file_b = tmp_path / "part_b.xyz"
+    _write_local_replay(file_a, ["H2O", "CO2", "CH4"])
+    _write_local_replay(file_b, ["CO", "N2", "NH3"])
+
+    out, _ = _run_local_replay(
+        tmp_path,
+        [str(file_a), str(file_b)],
+        [
+            "--num_samples_pt",
+            "4",
+            "--filter_type_pt",
+            "exclusive",
+            "--atomic_numbers",
+            "[1, 8]",
+        ],
+        tag="multi",
+    )
+    selected = ase.io.read(out[0], index=":")
+    assert len(selected) == 4
+    assert any(a.get_chemical_formula() == "H2O" for a in selected)
+
+
+def _local_replay_on_rank(rank, init_method, work_dir, replay_path):
+    init_gloo_ranks(rank, init_method)
+    try:
+        real_open, written = builtins.open, []
+
+        def recording_open(file, mode="r", *args, **kwargs):
+            if any(flag in mode for flag in "wax"):
+                written.append(os.path.basename(str(file)))
+            return real_open(file, mode, *args, **kwargs)
+
+        with mock.patch.object(builtins, "open", recording_open):
+            out, head_config = _run_local_replay(
+                work_dir,
+                [replay_path],
+                ["--num_samples_pt", "4", "--subselect_pt", "random", "--seed", "11"],
+                tag="ddp",
+            )
+    finally:
+        destroy_process_group()
+    if rank == 0:
+        assert "pt_finetuning-ddp.xyz" in written, written
+    else:
+        assert written == [], f"rank {rank} wrote {written}"
+    assert head_config.train_file == out
+    assert len(ase.io.read(out[0], index=":")) == 4
+
+
+def test_select_local_replay_runs_on_rank_zero_only(tmp_path):
+    replay_path = tmp_path / "replay_ddp.xyz"
+    _write_local_replay(replay_path, ["H2O"] * 8)
+    mp.spawn(
+        _local_replay_on_rank,
+        args=((tmp_path / "rendezvous").as_uri(), str(tmp_path), str(replay_path)),
+        nprocs=2,
     )
