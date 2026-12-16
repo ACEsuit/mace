@@ -105,7 +105,8 @@ class OpenParts:
     backends read it, which LMDB requires, and the number of open files has
     one bound. A file is opened on its first lease and closed when it is the
     least recently leased of more than ``capacity``, unless it is leased at
-    that moment.
+    that moment. A file is opened outside the cache's lock, so a slow open
+    delays only the leases of that file.
 
     Open files cannot be used across a fork, by libhdf5 or by LMDB. A forked
     process closes the files it inherited, in its own copy only, before it
@@ -118,25 +119,50 @@ class OpenParts:
     def __init__(self, capacity: int) -> None:
         self._capacity = capacity
         self._open: OrderedDict[Hashable, _Entry] = OrderedDict()
+        self._opening: dict[Hashable, threading.Event] = {}
         self._lock = threading.Lock()
 
     @contextmanager
     def lease(self, key: Hashable, opener: Callable[[], Any]) -> Iterator[Any]:
         """The open file under ``key``, opened with ``opener`` if it is not,
-        and not closed while the lease lasts."""
-        with self._lock:
-            entry = self._open.get(key)
-            if entry is None:
-                entry = self._open[key] = _Entry(opener())
-            else:
-                self._open.move_to_end(key)
-            entry.leases += 1
+        and not closed while the lease lasts. ``opener`` runs once however
+        many threads ask for the file while it opens, since LMDB refuses a
+        second open of one file in a process."""
+        entry = self._leased_entry(key, opener)
         try:
             yield entry.handle
         finally:
             with self._lock:
                 entry.leases -= 1
                 self._close_beyond_capacity()
+
+    def _leased_entry(self, key: Hashable, opener: Callable[[], Any]) -> _Entry:
+        while True:
+            with self._lock:
+                entry = self._open.get(key)
+                if entry is not None:
+                    self._open.move_to_end(key)
+                    entry.leases += 1
+                    return entry
+                opened = self._opening.get(key)
+                if opened is None:
+                    opened = self._opening[key] = threading.Event()
+                    break
+            # Another thread is opening it: take its file, or open it anew if
+            # that open failed.
+            opened.wait()
+        try:
+            handle = opener()
+        except BaseException:
+            with self._lock:
+                del self._opening[key]
+            opened.set()
+            raise
+        with self._lock:
+            del self._opening[key]
+            entry = self._open[key] = _Entry(handle, leases=1)
+        opened.set()
+        return entry
 
     def holds(self, key: Hashable) -> bool:
         """Whether a file is open under ``key``."""
@@ -160,6 +186,7 @@ class OpenParts:
 
     def _forget_inherited(self) -> None:
         self._lock = threading.Lock()
+        self._opening = {}
         inherited, self._open = self._open, OrderedDict()
         for entry in inherited.values():
             entry.handle.close()

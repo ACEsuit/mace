@@ -11,7 +11,10 @@ import json
 import os
 import re
 import stat
+import threading
+import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -632,6 +635,75 @@ def test_a_leased_file_is_not_closed_however_many_are_opened():
         assert "held" not in closed
     assert held.name == "held"
     assert closed == ["x", "y"]
+
+
+def test_a_slow_open_does_not_hold_up_a_file_already_open():
+    closed: list[str] = []
+    parts = OpenParts(capacity=4)
+    with parts.lease("open", lambda: _Handle("open", closed)):
+        pass
+    opening, release = threading.Event(), threading.Event()
+
+    def slow_open():
+        opening.set()
+        release.wait(timeout=5)
+        return _Handle("slow", closed)
+
+    def lease_slow():
+        with parts.lease("slow", slow_open):
+            pass
+
+    worker = threading.Thread(target=lease_slow)
+    worker.start()
+    try:
+        assert opening.wait(timeout=5)
+
+        def lease_open():
+            with parts.lease("open", lambda: _Handle("again", closed)):
+                pass
+
+        leased = threading.Thread(target=lease_open)
+        leased.start()
+        leased.join(timeout=2)
+        assert not leased.is_alive(), "the lease waited behind another file's open"
+    finally:
+        release.set()
+        worker.join(timeout=5)
+
+
+def test_threads_asking_for_a_file_while_it_opens_share_one_open():
+    closed: list[str] = []
+    parts = OpenParts(capacity=4)
+    opens, release = [], threading.Event()
+
+    def opener():
+        opens.append(1)
+        release.wait(timeout=5)
+        return _Handle("shared", closed)
+
+    def lease():
+        with parts.lease("shared", opener) as handle:
+            return handle
+
+    with ThreadPoolExecutor(8) as pool:
+        handles = [pool.submit(lease) for _ in range(8)]
+        time.sleep(0.1)
+        release.set()
+        names = {future.result(timeout=5).name for future in handles}
+    assert opens == [1] and names == {"shared"}
+
+
+def test_a_failed_open_lets_the_next_lease_open_the_file():
+    parts = OpenParts(capacity=4)
+
+    def failing():
+        raise OSError("unreadable")
+
+    with pytest.raises(OSError, match="unreadable"), parts.lease("a", failing):
+        pass
+    assert not parts.holds("a")
+    with parts.lease("a", lambda: _Handle("a", [])) as handle:
+        assert handle.name == "a"
 
 
 def test_a_forked_process_closes_the_files_it_inherited():
