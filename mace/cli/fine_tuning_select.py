@@ -63,7 +63,7 @@ class SelectionSettings:
     head_ft: str | None = None
     filtering_type: FilteringType = FilteringType.COMBINATIONS
     weight_ft: float = 1.0
-    weight_pt: float = 1.0
+    weight_pt: float | None = 1.0
     allow_random_padding: bool = True
     seed: int = 42
     config: str | None = None
@@ -492,11 +492,15 @@ def _subsample_data(
 
 
 def _write_metadata(
-    atoms: list[ase.Atoms], pretrained: bool, config_weight: float, head: str | None
+    atoms: list[ase.Atoms],
+    pretrained: bool,
+    config_weight: float | None,
+    head: str | None,
 ) -> None:
     for a in atoms:
         a.info["pretrained"] = pretrained
-        a.info["config_weight"] = config_weight
+        if config_weight is not None:
+            a.info["config_weight"] = config_weight
         if head is not None:
             a.info["head"] = head
 

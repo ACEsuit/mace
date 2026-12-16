@@ -773,10 +773,38 @@ def test_select_local_replay_subsamples_deterministically_without_modifying_inpu
     assert [a.info["config_type"] for a in selected1] == [
         a.info["config_type"] for a in selected2
     ]
-    assert {a.info["config_weight"] for a in selected1} == {0.5}
+    assert all("config_weight" not in a.info for a in selected1)
     assert replay_path.read_bytes() == source_bytes
     if subselect_pt == "fps":
         assert (tmp_path / "pt_finetuning-run1_descriptors.npy").exists()
+
+
+@pytest.mark.parametrize("num_samples_pt", ["6", "3"])
+def test_select_local_replay_keeps_the_config_weight_of_the_file(
+    tmp_path, num_samples_pt
+):
+    """Requesting a selection changes which configurations are kept, never
+    their weight: the pass-through path keeps the file's config_weight, so the
+    selected subset keeps it too, and --weight_pt_head does not replace it."""
+    replay_path = tmp_path / "replay.xyz"
+    atoms_list = _write_local_replay(replay_path, ["H2O"] * 6)
+    weights = {}
+    for index, atoms in enumerate(atoms_list):
+        if index % 2 == 0:
+            atoms.info["config_weight"] = 3.0 + index
+        weights[atoms.info["config_type"]] = atoms.info.get("config_weight")
+    ase.io.write(replay_path, atoms_list, format="extxyz")
+
+    out, _ = _run_local_replay(
+        tmp_path,
+        [str(replay_path)],
+        ["--num_samples_pt", num_samples_pt, "--weight_pt_head", "0.5"],
+    )
+    selected = ase.io.read(out[0], index=":")
+
+    assert len(selected) == int(num_samples_pt)
+    for atoms in selected:
+        assert atoms.info.get("config_weight") == weights[atoms.info["config_type"]]
 
 
 @pytest.mark.parametrize(

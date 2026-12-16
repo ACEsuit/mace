@@ -161,6 +161,7 @@ def _build_replay_selection_settings(
     output: str,
     *,
     num_samples: Optional[int],
+    weight_pt: Optional[float],
     head_pt: Optional[str] = None,
     configs_ft: Optional[List[str]] = None,
     model_foundation: Optional[torch.nn.Module] = None,
@@ -180,7 +181,7 @@ def _build_replay_selection_settings(
         num_samples=num_samples,
         seed=args.seed,
         head_pt=head_pt,
-        weight_pt=args.weight_pt_head,
+        weight_pt=weight_pt,
         filtering_type=FilteringType(args.filter_type_pt),
         subselect=SubselectType(args.subselect_pt),
         model=foundation_model if isinstance(foundation_model, str) else "small",
@@ -216,6 +217,9 @@ def select_local_replay_data(
         configs_pt=train_files[0] if len(train_files) == 1 else train_files,
         output=output,
         num_samples=args.num_samples_pt,
+        # A local file keeps the config_weight its configurations carry, as it
+        # does when no selection is requested
+        weight_pt=None,
         head_pt=None,
         configs_ft=configs_ft,
         model_foundation=model_foundation,
@@ -262,6 +266,7 @@ def assemble_replay_data(
             configs_pt=cached_dataset_path,
             output=output,
             num_samples=num_samples,
+            weight_pt=args.weight_pt_head,
             head_pt="pbe_mp",
             model_foundation=model_foundation,
         )
