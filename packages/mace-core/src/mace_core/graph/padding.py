@@ -104,14 +104,19 @@ def reserves_padding_atom(
     with_edges: bool,
 ) -> bool:
     """Whether a batch of ``layout`` padded under ``policy`` keeps one padding
-    atom whatever its sizes: when the layout's requirements have own
-    dimensions, whose padding rows are self-pairs on it, and when a device
-    search will join the edges, whose padding edges loop on it and are only
-    counted after the search. :func:`padding_budget` takes the answer; under
+    atom whatever its sizes. It does when the layout's requirements have own
+    dimensions, whose padding rows are self-pairs on it. It does too when a
+    device search will join the edges, whose padding edges loop on it and are
+    only counted after the search, unless the policy adds no padding edge: a
+    fixed edge budget of zero. :func:`padding_budget` takes the answer; under
     ``NoPadding`` nothing is padded."""
     if isinstance(policy, NoPadding):
         return False
-    return bool(layout.own_dims()) or not with_edges
+    if layout.own_dims():
+        return True
+    if with_edges:
+        return False
+    return isinstance(policy, AutoPadding) or policy.edges_budget > 0
 
 
 def check_padding_policy(
@@ -201,7 +206,8 @@ def padding_budget(
     ``reserve_padding_atom`` reserves one padding atom on one padding
     structure whatever the other sizes: for a layout whose batch requirements
     have own dimensions, whose padding rows are self-pairs on a padding atom,
-    and for a batch whose edges a device search joins.
+    and for a batch whose edges a device search joins under a policy that pads
+    edges.
     Under a fixed policy a batch whose real nodes reach ``nodes_budget`` is
     then over budget.
 
