@@ -42,14 +42,15 @@ def _dense(values: Tensor, weight: Tensor, bias: Tensor | None) -> Tensor:
 
 
 class _CategoricalEmbedding(nn.Module):
-    """A label, offset into a table of one row per class.
+    """A class, offset into a table of one row per class.
 
-    A label arrives as a float, is offset and truncated toward zero to its
-    row, as the frozen joint embedding does, so ``1.9`` reads the row of
-    ``1``. A label outside the table is torch's own error, which names no
-    feature: an ``IndexError`` on the CPU, an error from the device on MPS and
-    an asynchronous device-side assert on CUDA. The absent value is always
-    inside it, by the configuration's own check.
+    A class arrives as a float and is offset to its row. A layout built with
+    the model's :meth:`~mace_core.config.model.ModelConfig.input_classes`
+    refuses a structure whose value is not a whole number in the table, naming
+    the input, and the configuration checks that the absent value and the
+    padding value are in it. A batch built without them is read as the frozen
+    joint embedding reads it: truncated toward zero, and a row outside the
+    table is torch's own error.
     """
 
     def __init__(self, feature: CategoricalFeatureConfig, dtype: torch.dtype) -> None:

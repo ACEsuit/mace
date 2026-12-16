@@ -663,8 +663,14 @@ _SPIN_IN = {"name": "total_spin", "irreps": "0e", "per_atom": False, "units": "1
 _TEMPERATURE = {"kind": "continuous", "name": "elec_temp", "embedding_dim": 4}
 
 
-def _input(name, irreps="0e", per_atom=False):
-    return {"name": name, "irreps": irreps, "per_atom": per_atom, "units": "1"}
+def _input(name, irreps="0e", per_atom=False, absent_value=None):
+    return {
+        "name": name,
+        "irreps": irreps,
+        "per_atom": per_atom,
+        "units": "1",
+        "absent_value": absent_value,
+    }
 
 
 def _featured(inputs, features, **settings):
@@ -806,29 +812,44 @@ def test_an_embedding_readout_reads_out_the_energy_of_embedding_features():
         ModelConfig.model_validate({"readout": {"from_embedding": True}})
 
 
+def _label(name, num_classes, offset):
+    return {
+        "kind": "categorical",
+        "name": name,
+        "num_classes": num_classes,
+        "offset": offset,
+        "embedding_dim": 4,
+    }
+
+
 @pytest.mark.parametrize(
-    ("name", "num_classes", "offset", "row"),
+    ("absent", "num_classes", "offset", "message"),
     [
-        ("site_label", 2, -1, "carries 0, which reads row -1"),
-        ("site_label", 2, 2, "carries 0, which reads row 2"),
-        ("total_charge", 5, -1, "carries 0, which reads row -1"),
-        ("total_spin", 2, -2, "carries 1, which reads row -1"),
+        (None, 2, -1, "holds the classes 1 to 2, and padding writes 0"),
+        (None, 2, 2, "holds the classes -2 to -1, and padding writes 0"),
+        (0.0, 5, -1, "carries the input's absent value 0, which"),
+        (1.0, 2, -2, "carries the input's absent value 1, which"),
+        (0.5, 2, 0, "carries the input's absent value 0.5, which"),
     ],
 )
 def test_a_table_without_a_row_for_the_absent_value_is_refused(
-    name, num_classes, offset, row
+    absent, num_classes, offset, message
 ):
-    """Padding, and a structure without the value, write the layout's absent
-    value, and a table without a row for it fails only on a padded batch."""
-    with pytest.raises(ValidationError, match=re.escape(row)):
-        CategoricalFeatureConfig(
-            name=name, num_classes=num_classes, offset=offset, embedding_dim=4
-        )
+    """Padding, and a structure without the value, write a value the table
+    must hold, or the model fails on a padded batch."""
+    document = _featured(
+        [_input("site_label", per_atom=True, absent_value=absent)],
+        [_label("site_label", num_classes, offset)],
+    )
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        ModelConfig.model_validate(document)
 
 
 def test_a_total_spin_table_may_start_at_the_closed_shell():
-    """A total spin is absent as 1, so its first row may be 1."""
-    spin = CategoricalFeatureConfig(
-        name="total_spin", num_classes=2, offset=-1, embedding_dim=4
+    """A total spin absent as 1 lets its table start at 1."""
+    config = ModelConfig.model_validate(
+        _featured(
+            [_input("total_spin", absent_value=1.0)], [_label("total_spin", 2, -1)]
+        )
     )
-    assert spin.offset == -1
+    assert config.input_classes() == {"total_spin": (1, 3)}

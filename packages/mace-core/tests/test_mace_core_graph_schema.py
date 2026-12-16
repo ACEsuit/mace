@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import subprocess
 import sys
 
@@ -44,9 +45,15 @@ DIPOLE = ObservableSpec(name="dipole", irreps="1o", per_atom=False, units="e·Å
 POLARIZABILITY = ObservableSpec(
     name="polarizability", irreps="0e+1e+2e", per_atom=False, units="e·Å²/V"
 )
-TOTAL_CHARGE = InputSpec(name="total_charge", irreps="0e", per_atom=False, units="e")
-TOTAL_SPIN = InputSpec(name="total_spin", irreps="0e", per_atom=False, units="1")
-MAGMOM = InputSpec(name="magmom", irreps="1e", per_atom=True, units="μB")
+TOTAL_CHARGE = InputSpec(
+    name="total_charge", irreps="0e", per_atom=False, units="e", absent_value=0.0
+)
+TOTAL_SPIN = InputSpec(
+    name="total_spin", irreps="0e", per_atom=False, units="1", absent_value=1.0
+)
+MAGMOM = InputSpec(
+    name="magmom", irreps="1e", per_atom=True, units="μB", absent_value=0.0
+)
 
 LAYOUT = graph_layout(
     ELEMENTS,
@@ -488,7 +495,9 @@ def test_a_declared_observable_is_batched_with_no_new_code():
 
 
 def test_a_declared_input_is_batched_with_no_new_code():
-    site_field = InputSpec(name="site_field", irreps="1o", per_atom=True, units="V/Å")
+    site_field = InputSpec(
+        name="site_field", irreps="1o", per_atom=True, units="V/Å", absent_value=0.0
+    )
     layout = graph_layout(ELEMENTS, cutoff=CUTOFF, inputs=[site_field])
     values = np.full((3, 3), 0.5)
     graph, _, info = _batch(
@@ -497,6 +506,31 @@ def test_a_declared_input_is_batched_with_no_new_code():
     np.testing.assert_array_equal(graph["site_field"][:3], values)
     assert not graph["site_field"][3:].any()
     assert info.structure_sizes == (3, 2)
+
+
+def test_a_structure_without_a_required_input_is_refused():
+    """An input declared without an absent value is never made up."""
+    site_field = InputSpec(name="site_field", irreps="1o", per_atom=True, units="V/Å")
+    layout = graph_layout(ELEMENTS, cutoff=CUTOFF, inputs=[site_field])
+    with pytest.raises(SampleError, match="no value for input 'site_field'"):
+        _sample(_crystal(layout), layout)
+
+
+@pytest.mark.parametrize("value", [0.5, -3.0, 3.0])
+def test_a_class_outside_the_models_classes_is_refused(value):
+    """A class is a whole number in the range the model's table holds."""
+    charge = InputSpec(name="total_charge", irreps="0e", per_atom=False, units="e")
+    layout = graph_layout(
+        ELEMENTS, cutoff=CUTOFF, inputs=[charge], classes={"total_charge": (-2, 3)}
+    )
+    _sample(_crystal(layout, total_charge=2.0), layout)
+    with pytest.raises(SampleError, match=re.escape(f"'total_charge' = [{value}]")):
+        _sample(_crystal(layout, total_charge=value), layout)
+
+
+def test_classes_are_given_only_for_a_declared_input():
+    with pytest.raises(ValueError, match="not declared inputs"):
+        graph_layout(ELEMENTS, cutoff=CUTOFF, classes={"total_charge": (0, 2)})
 
 
 # --- from a Configuration to a sample -------------------------------------------------

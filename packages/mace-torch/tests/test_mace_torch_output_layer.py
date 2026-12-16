@@ -450,7 +450,9 @@ DIPOLE = ObservableSpec(name="dipole", irreps="1o", per_atom=False, units="e*A")
 CHARGES = ObservableSpec(name="charges", irreps="0e", per_atom=True, units="e")
 ALPHA = ObservableSpec(name="polarizability", irreps="0e+2e", per_atom=False, units="1")
 CHARGES_INPUT = InputSpec(name="charges", irreps="0e", per_atom=True, units="e")
-TOTAL_CHARGE = InputSpec(name="total_charge", irreps="0e", per_atom=False, units="e")
+TOTAL_CHARGE = InputSpec(
+    name="total_charge", irreps="0e", per_atom=False, units="e", absent_value=0.0
+)
 
 
 def test_a_group_is_one_term_per_irrep_its_members_in_order():

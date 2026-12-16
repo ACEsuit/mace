@@ -47,8 +47,14 @@ from test_mace_torch_padding import BUDGET, MATSCIPY, R_MAX, _water
 from test_mace_torch_padding import INPUTS as PADDING_INPUTS
 
 
-def _input(name, irreps="0e", per_atom=False):
-    return InputSpec(name=name, irreps=irreps, per_atom=per_atom, units="1")
+def _input(name, irreps="0e", per_atom=False, absent_value=None):
+    return InputSpec(
+        name=name,
+        irreps=irreps,
+        per_atom=per_atom,
+        units="1",
+        absent_value=absent_value,
+    )
 
 
 CHARGE = CategoricalFeatureConfig(
@@ -64,7 +70,7 @@ INPUTS = {
     for spec in (
         _input("total_charge"),
         _input("elec_temp"),
-        _input("label", per_atom=True),
+        _input("label", per_atom=True, absent_value=0.0),
         _input("field", per_atom=True),
     )
 }
@@ -370,7 +376,10 @@ def test_each_structure_reads_its_heads_embedding_energy():
 # ---------------------------------------------------------------------------
 
 #: Inputs the data side reads through embedding_specs, each one per structure.
-FIELD_INPUTS = (_input("fermi_level"), _input("electrode_potential"))
+FIELD_INPUTS = (
+    _input("fermi_level", absent_value=0.0),
+    _input("electrode_potential", absent_value=0.0),
+)
 FIELD_CATALOGUE = ObservableCatalogue(
     inputs=DEFAULT_CATALOGUE.inputs + FIELD_INPUTS,
     observables=DEFAULT_CATALOGUE.observables,

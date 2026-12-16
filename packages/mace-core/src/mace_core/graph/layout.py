@@ -54,7 +54,6 @@ __all__ = [
     "ENGINE_INPUTS",
     "FloatDtype",
     "GraphLayout",
-    "absent_value",
     "check_graph_key",
     "engine_input_message",
     "feature_field",
@@ -83,18 +82,6 @@ def engine_input_message(name: str, kind: str) -> str:
 
 #: The structure-level loss weight every target set carries.
 STRUCTURE_WEIGHT = "weight"
-
-#: What a structure without a value for an input carries, where it is not 0.
-#: A total spin is a multiplicity, and 1 is the closed shell.
-_ABSENT_VALUES: dict[str, float] = {DefaultKeys.TOTAL_SPIN.convention_name: 1.0}
-
-
-def absent_value(name: str) -> float:
-    """What the batch holds under ``name`` for a structure without a value
-    for it, a padding structure included: 1 for a total spin, the closed
-    shell, and 0 for every other input and every embedding feature."""
-    return _ABSENT_VALUES.get(name, 0.0)
-
 
 #: Weights with one entry per component of their label, as develop stores them.
 _WEIGHT_SHAPES: dict[str, tuple[int, ...]] = {
@@ -144,17 +131,29 @@ def _value_shape(name: str, irreps: str) -> tuple[int, ...]:
     return () if scalar else (dimension,)
 
 
-def _declared(per_atom: bool, value_shape: tuple[int, ...], absent: float) -> FieldSpec:
+def _declared(
+    per_atom: bool,
+    value_shape: tuple[int, ...],
+    absent: float | None,
+    classes: tuple[int, int] | None = None,
+) -> FieldSpec:
     """A float field with one row per atom if ``per_atom``, else one per
     structure, each row of shape ``value_shape``."""
     level = NODE_LEVEL if per_atom else GRAPH_LEVEL
-    return FieldSpec(shape=(level, *value_shape), dtype=FLOAT, absent_value=absent)
+    return FieldSpec(
+        shape=(level, *value_shape),
+        dtype=FLOAT,
+        absent_value=absent,
+        classes=classes,
+    )
 
 
-def input_field(spec: InputSpec) -> FieldSpec:
+def input_field(spec: InputSpec, classes: tuple[int, int] | None = None) -> FieldSpec:
     """Translate a declared input into the description of its batch tensor:
     its level, the shape of one value and what a structure without it
     carries. The model's embedding of the input reads the same field.
+    ``classes`` are the whole numbers it may take, for an input the model
+    embeds as a class.
 
     Raises:
         ValueError: if the name is ``pos`` or ``strain``, is a key of the
@@ -162,7 +161,7 @@ def input_field(spec: InputSpec) -> FieldSpec:
             declared with another shape or level than the data stores it with.
     """
     shape = _value_shape(spec.name, spec.irreps)
-    field = _declared(spec.per_atom, shape, absent_value(spec.name))
+    field = _declared(spec.per_atom, shape, spec.absent_value, classes)
     _check_input_field(spec.name, field)
     return field
 
@@ -180,6 +179,11 @@ def _check_input_field(name: str, field: FieldSpec) -> None:
             f"its own value under it. Give the input a name of its own."
         )
     _check_declared(name, field, "input")
+    if field.classes is not None and len(field.shape) != 1:
+        raise ValueError(
+            f"input {name!r} is given classes and has shape {field.shape}; a "
+            f"class is one number per atom or per structure."
+        )
 
 
 def target_field(spec: ObservableSpec) -> FieldSpec:
@@ -399,6 +403,7 @@ def graph_layout(
     features: Mapping[str, tuple[Storage, Sequence[int]]] | None = None,
     targets: Iterable[ObservableSpec] = (),
     requirement_fields: Mapping[str, FieldSpec] | None = None,
+    classes: Mapping[str, tuple[int, int]] | None = None,
 ) -> GraphLayout:
     """The layout of a run, from what the model and the trainer declare.
 
@@ -417,6 +422,10 @@ def graph_layout(
             features are among ``inputs``, not here.
         targets: The observables the trainer fits.
         requirement_fields: The fields the model's batch requirements build.
+        classes: For each input the model embeds as a class, the whole
+            numbers it may take, as
+            :meth:`~mace_core.config.model.ModelConfig.input_classes` gives
+            them. A structure with another value is refused when it is built.
 
     Raises:
         ValueError: if a name is declared twice, a feature has the name of an
@@ -424,6 +433,13 @@ def graph_layout(
     """
     inputs, targets = tuple(inputs), tuple(targets)
     features = dict(features or {})
+    classes = dict(classes or {})
+    undeclared = sorted(set(classes) - {spec.name for spec in inputs})
+    if undeclared:
+        raise ValueError(
+            f"classes are given for {undeclared}, which are not declared "
+            f"inputs; a class is read from a declared input."
+        )
     _unique([spec.name for spec in inputs], "input")
     _unique([spec.name for spec in targets], "target")
     tolist = getattr(atomic_numbers, "tolist", None)
@@ -432,7 +448,9 @@ def graph_layout(
         heads=tuple(heads),
         cutoff=cutoff,
         float_dtype=float_dtype,
-        inputs={spec.name: input_field(spec) for spec in inputs},
+        inputs={
+            spec.name: input_field(spec, classes.get(spec.name)) for spec in inputs
+        },
         features={
             name: feature_field(name, storage, value_shape)
             for name, (storage, value_shape) in features.items()

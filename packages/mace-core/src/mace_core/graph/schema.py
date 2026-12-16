@@ -30,7 +30,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, FiniteFloat, model_validator
 
 from mace_core.config.base import ConfigSection
 
@@ -85,13 +85,32 @@ class FieldSpec(ConfigSection):
             ``"bool"``.
         required: Whether every graph carries the key.
         absent_value: What a structure without a value for a declared input
-            carries, and what padding writes.
+            carries, and what padding writes. ``None`` for an input every
+            structure must carry, which padding writes as 0.
+        classes: For an input embedded as a class, the whole numbers it may
+            take, from the first up to but not including the second. A
+            structure with another value is refused when it is built.
     """
 
     shape: tuple[Size | DimensionName, ...]
     dtype: Literal["float", "int64", "bool"]
     required: bool = True
-    absent_value: float = 0.0
+    absent_value: FiniteFloat | None = 0.0
+    classes: tuple[int, int] | None = None
+
+    @model_validator(mode="after")
+    def _classes_are_a_range(self) -> FieldSpec:
+        if self.classes is not None and self.classes[0] >= self.classes[1]:
+            raise ValueError(
+                f"classes {list(self.classes)} hold no whole number; the first "
+                f"is the lowest class and the second is one past the highest."
+            )
+        return self
+
+    def padding_value(self) -> float:
+        """What padding writes: the absent value, or 0 for an input every
+        structure must carry."""
+        return 0.0 if self.absent_value is None else self.absent_value
 
     def level(self) -> str | None:
         """``n_nodes``, ``n_edges`` or ``n_graphs``: the dimension the key is

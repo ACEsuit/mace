@@ -61,8 +61,12 @@ from mace_torch.graph import (
 R_MAX = 3.5
 ELEMENTS = (1, 8)
 INPUTS = [
-    InputSpec(name="total_charge", irreps="0e", per_atom=False, units="e"),
-    InputSpec(name="total_spin", irreps="0e", per_atom=False, units="1"),
+    InputSpec(
+        name="total_charge", irreps="0e", per_atom=False, units="e", absent_value=0.0
+    ),
+    InputSpec(
+        name="total_spin", irreps="0e", per_atom=False, units="1", absent_value=1.0
+    ),
 ]
 TARGETS = [
     ObservableSpec(name="energy", irreps="0e", per_atom=False, units="eV"),

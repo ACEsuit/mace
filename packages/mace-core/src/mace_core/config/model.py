@@ -35,7 +35,6 @@ from mace_core.clebsch_gordan.irreps import Irrep, Irreps, IrrepsError
 from mace_core.config.base import ConfigSection
 from mace_core.graph.layout import (
     ENGINE_INPUTS,
-    absent_value,
     engine_input_message,
     input_field,
 )
@@ -232,22 +231,10 @@ class CategoricalFeatureConfig(_EmbeddingFeature):
     #: negative, such as a charge, finds a row.
     offset: int = 0
 
-    @model_validator(mode="after")
-    def _an_absent_value_finds_a_row(self) -> "CategoricalFeatureConfig":
-        """Raises when the rows ``num_classes`` and ``offset`` select do not
-        include the absent value, which a structure without a value, a
-        padding structure included, carries."""
-        absent = absent_value(self.name)
-        row = absent + self.offset
-        if not 0 <= row < self.num_classes:
-            raise ValueError(
-                f"embedding feature {self.name!r} reads row value + offset of a "
-                f"table of {self.num_classes} row(s), and a structure without "
-                f"a value, a padding structure included, carries {absent:g}, "
-                f"which reads row {row:g}. Choose an offset that puts {absent:g} "
-                f"in the table, adding a class if the labels need one."
-            )
-        return self
+    def classes(self) -> tuple[int, int]:
+        """The whole numbers the input may take, from the first up to but not
+        including the second: those that ``offset`` puts in the table."""
+        return -self.offset, self.num_classes - self.offset
 
 
 class ContinuousFeatureConfig(_EmbeddingFeature):
@@ -698,7 +685,19 @@ class ModelConfig(ConfigSection):
                     f"vector or another object that transforms is not "
                     f"supported."
                 )
+            if isinstance(feature, CategoricalFeatureConfig):
+                _check_padding_class(feature, spec)
         return self
+
+    def input_classes(self) -> dict[str, tuple[int, int]]:
+        """For each input embedded as a class, the whole numbers it may take,
+        from the first up to but not including the second. A layout built with
+        them refuses a structure with another value when it is built."""
+        return {
+            feature.name: feature.classes()
+            for feature in self.embedding_features
+            if isinstance(feature, CategoricalFeatureConfig)
+        }
 
     @model_validator(mode="after")
     def _a_label_is_not_differentiated(self) -> "ModelConfig":
@@ -911,3 +910,24 @@ def _require(
         f"{setting} reads the {kind} {name!r}, which is not declared {shape}; "
         f"declare it so in observables."
     )
+
+
+def _check_padding_class(feature: CategoricalFeatureConfig, spec: InputSpec) -> None:
+    """Raises when the classes of ``feature`` do not include what a structure
+    without a value carries, or, for an input every structure must carry,
+    what padding writes."""
+    low, high = feature.classes()
+    filled = 0.0 if spec.absent_value is None else spec.absent_value
+    if not (filled == round(filled) and low <= filled < high):
+        carrier = (
+            "padding writes 0"
+            if spec.absent_value is None
+            else f"a structure without a value, a padding structure included, "
+            f"carries the input's absent value {filled:g}"
+        )
+        raise ValueError(
+            f"embedding feature {feature.name!r} holds the classes {low} to "
+            f"{high - 1}, and {carrier}, which is not one of them. Choose an "
+            f"offset that puts it in the table, adding a class if needed, or "
+            f"declare the input's absent_value as one of the classes."
+        )

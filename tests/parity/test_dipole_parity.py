@@ -49,7 +49,9 @@ POLARIZABILITY = ObservableSpec(
 )
 ENERGY = ObservableSpec(name="energy", irreps="0e", per_atom=False, units="eV")
 CHARGES_INPUT = InputSpec(name="charges", irreps="0e", per_atom=True, units="e")
-TOTAL_CHARGE = InputSpec(name="total_charge", irreps="0e", per_atom=False, units="e")
+TOTAL_CHARGE = InputSpec(
+    name="total_charge", irreps="0e", per_atom=False, units="e", absent_value=0.0
+)
 
 
 @pytest.fixture(name="fixtures", scope="module")

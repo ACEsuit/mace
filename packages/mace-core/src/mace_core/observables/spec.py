@@ -41,6 +41,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    FiniteFloat,
     ValidationInfo,
     field_validator,
     model_validator,
@@ -136,6 +137,11 @@ class InputSpec(ConfigSection):
     #: graph.
     per_atom: bool
     units: str = Field(min_length=1)
+    #: What a structure without a value for the input carries. ``None``, the
+    #: default, makes the value required: a structure without one is refused
+    #: when it is batched. Set it where a missing value has a meaning, such as
+    #: 0 for a total charge or 1 for a total spin, the closed shell.
+    absent_value: FiniteFloat | None = None
 
     @model_validator(mode="after")
     def _validate(self) -> InputSpec:

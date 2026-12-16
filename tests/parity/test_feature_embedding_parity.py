@@ -300,8 +300,20 @@ def test_a_structure_without_a_field_carries_what_the_frozen_tree_gives_it():
         [1, 8],
         cutoff=3.0,
         inputs=[
-            InputSpec(name="fermi_level", irreps="0e", per_atom=False, units="1"),
-            InputSpec(name="external_field", irreps="1o", per_atom=False, units="1"),
+            InputSpec(
+                name="fermi_level",
+                irreps="0e",
+                per_atom=False,
+                units="1",
+                absent_value=0.0,
+            ),
+            InputSpec(
+                name="external_field",
+                irreps="1o",
+                per_atom=False,
+                units="1",
+                absent_value=0.0,
+            ),
         ],
         float_dtype=str(torch.get_default_dtype()).removeprefix("torch."),
     )
