@@ -26,18 +26,35 @@ imports only its builder, once per process: a scan of the entry points costs
 over a millisecond and :func:`~mace_core.graph.graph_sample` validates every
 structure against every requirement.
 
-**A requirement changes no number.** A builder reads the host arrays of the
-batch named in :data:`HOST_VIEW_KEYS` and the declared per-structure inputs,
-never positions or parameters, and returns fields that are a pure function of
-them.
+**A requirement changes no number.** A builder reads the host view of the
+batch (:class:`BatchHostView`), never positions or parameters, and returns
+fields that are a pure function of it.
+
+**Padding.** Requirements are built on the padded batch. A builder takes
+sizes and padding from the batch's :class:`~mace_core.graph.GraphInfo`, skips
+padding structures, and writes the rows it must write for them as self-pairs
+on one padding atom (:func:`~mace_core.graph.padding_atom`). A requirement's own
+dimensions are padded beside nodes, edges and structures, under the policy
+the batch records and never below their floor.
+
+**One loop.** :func:`build_requirements` builds every requirement, numpy as
+the reference and any framework through its :class:`BatchFramework` hooks, so
+each kind is built, sized and checked the same way wherever it runs.
 
 The requirement type and its builder registry live below the layout, in
 :mod:`mace_core.graph.requirement` and
 :mod:`mace_core.graph.requirement_registry`, since a layout holds
-requirements and reads their records back; this package re-exports both.
-Nothing here imports a framework.
+requirements and reads their records back; this package builds them on a
+batch and re-exports both. Nothing here imports a framework.
 """
 
+from mace_core.batch.build import (
+    NUMPY_BATCH,
+    BatchFramework,
+    BatchHostView,
+    batch_host_view,
+    build_requirements,
+)
 from mace_core.graph.requirement import (
     HOST_VIEW_KEYS,
     BatchRequirement,
@@ -60,7 +77,10 @@ from mace_core.graph.requirement_registry import (
 
 __all__ = [
     "HOST_VIEW_KEYS",
+    "NUMPY_BATCH",
     "REQUIREMENT_GROUP",
+    "BatchFramework",
+    "BatchHostView",
     "BatchRequirement",
     "BatchRequirementError",
     "DiscoveredRequirementBuilder",
@@ -69,6 +89,8 @@ __all__ = [
     "RequirementBuilderNotAvailableError",
     "StructureHostView",
     "available_requirement_builders",
+    "batch_host_view",
+    "build_requirements",
     "collect_requirements",
     "get_framework_builder",
     "get_requirement_builder",
