@@ -8,9 +8,10 @@ adapter) and never inside a forward. The model never learns where a field
 came from.
 
 **A requirement is data.** Its parameters hold plain values only: ``str``,
-``int``, ``float``, ``bool``, a ``Literal``, tuples and frozensets of those,
-and other requirements. So it pickles without code, hashes, compares,
-deduplicates, and is recorded with the :class:`~mace_core.graph.GraphLayout`.
+``int``, ``float``, ``bool``, a ``Literal`` of ``str``, ``int`` or ``bool``
+values, tuples and frozensets of those, and other requirements. So it pickles
+without code, hashes, compares, deduplicates, and is recorded with the
+:class:`~mace_core.graph.GraphLayout`.
 The batch fields its builder writes are declared by ``batch_fields()``. A
 consumer that declares nothing pays nothing.
 

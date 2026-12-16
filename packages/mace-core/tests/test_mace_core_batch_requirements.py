@@ -9,9 +9,10 @@ own dimension, and refuses a structure of more than ``max_atoms`` atoms.
 from __future__ import annotations
 
 import dataclasses
+import enum
 import pickle
 import textwrap
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, get_args
 
 import numpy as np
 import pytest
@@ -229,6 +230,31 @@ def test_a_field_typed_with_something_a_record_cannot_carry_is_refused():
 
     with pytest.raises(BatchRequirementError, match="typed tuple"):
         Loose()
+
+
+class _Mode(enum.Enum):
+    ONE = 1
+
+
+@pytest.mark.parametrize("hint", [Literal[_Mode.ONE], Literal[b"bytes"], Literal[None]])
+def test_a_literal_of_a_value_a_record_cannot_carry_is_refused(hint):
+    """A Literal holds str, int or bool values: an enum member or bytes
+    would pass construction and then fail when the layout records it. The
+    class is made at run time, since this module's annotations are strings."""
+    chosen = dataclasses.make_dataclass(
+        "Chosen",
+        [("choice", hint)],
+        bases=(BatchRequirement,),
+        frozen=True,
+        namespace={
+            "kind": "test_chosen",
+            "field_prefix": "chosen",
+            "batch_fields": lambda self: {},
+        },
+    )
+
+    with pytest.raises(BatchRequirementError, match="Literal of str, int or bool"):
+        chosen(*get_args(hint))
 
 
 def test_a_record_reads_back_through_the_registered_kind(registered):
