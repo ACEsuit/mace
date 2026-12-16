@@ -885,7 +885,7 @@ def test_embedding_readout_contributes_to_node_energy_and_ase_energies(
             data.AtomicData.from_config(
                 data.config_from_atoms(a, key_specification=keyspec),
                 z_table=z_table,
-                cutoff=cfg["r_max"],
+                cutoff=float(cfg["r_max"]),
                 heads=overrides["heads"] if multihead else None,
             )
             for a in (mol, single_atom)
