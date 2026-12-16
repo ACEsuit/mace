@@ -300,7 +300,7 @@ def test_the_torch_build_matches_the_numpy_reference():
         (STRUCTURES[:2], AutoPadding(edge_multiple=16), 16),
         (
             STRUCTURES[2:3],
-            BUDGET.model_copy(update={"extra_budgets": {"structure_pairs:count": 1}}),
+            BUDGET.model_copy(update={"extra_budgets": {"structure_pairs:count": 4}}),
             4,
         ),
     ],

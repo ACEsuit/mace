@@ -118,8 +118,9 @@ def _requirement_budgets(
     ``build`` is handed. The policy is the one the batch was padded under.
 
     ``FixedPadding`` reads ``extra_budgets``, which ``pad_batch`` checked name
-    exactly the layout's own dimensions; ``AutoPadding`` applies its edge
-    rule, headroom then a multiple. Neither goes below the floor.
+    exactly the layout's own dimensions, each at least its floor;
+    ``AutoPadding`` applies its edge rule, headroom then a multiple, and
+    raises it to the floor.
 
     Raises:
         PaddingOverflowError: naming the dimension, for a fixed budget the
@@ -134,13 +135,12 @@ def _requirement_budgets(
         if isinstance(policy, AutoPadding):
             budgets[dimension] = max(auto_padded_size(size, policy), floor)
             continue
-        budget = fixed_padded_size(
+        budgets[dimension] = fixed_padded_size(
             f"rows along {dimension!r}",
             size,
             policy.extra_budgets[dimension],
             policy,
         )
-        budgets[dimension] = max(budget, floor)
     return budgets
 
 

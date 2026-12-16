@@ -118,19 +118,21 @@ def check_padding_policy(
     policy: NoPadding | FixedPadding | AutoPadding, layout: GraphLayout
 ) -> None:
     """Before pad_batch pads the first batch: check that a fixed policy
-    budgets exactly the own dimensions of the layout's requirements.
+    budgets exactly the own dimensions of the layout's requirements, each at
+    least its floor.
     ``mace_torch.graph.pad_batch`` calls it before it
     pads, so a misspelt or missing budget is refused on the first batch,
     before any requirement is built; a caller padding by other means calls
     it itself.
 
     Raises:
-        ValueError: naming each extra budget no requirement declares and each
-            own dimension without a budget.
+        ValueError: naming each extra budget no requirement declares, each
+            own dimension without a budget and each budget below its floor.
     """
     if not isinstance(policy, FixedPadding):
         return
-    declared, budgeted = set(layout.own_dims()), set(policy.extra_budgets)
+    floors = layout.own_dims()
+    declared, budgeted = set(floors), set(policy.extra_budgets)
     problems = []
     if budgeted - declared:
         problems.append(
@@ -139,10 +141,24 @@ def check_padding_policy(
         )
     if declared - budgeted:
         problems.append(f"leaves out {sorted(declared - budgeted)}")
+    below = {
+        name: (policy.extra_budgets[name], floor)
+        for name, floor in sorted(floors.items())
+        if name in budgeted and policy.extra_budgets[name] < floor
+    }
+    if below:
+        problems.append(
+            "budgets "
+            + ", ".join(
+                f"{name!r} at {budget}, below its floor of {floor}"
+                for name, (budget, floor) in below.items()
+            )
+        )
     if problems:
         raise ValueError(
             f"FixedPadding.extra_budgets {' and '.join(problems)}. Budget exactly "
-            f"the own dimensions {sorted(declared)}."
+            f"the own dimensions {sorted(declared)}, each at least its floor "
+            f"({dict(sorted(floors.items()))})."
         )
 
 
