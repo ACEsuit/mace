@@ -955,15 +955,16 @@ def test_select_head_lists_the_heads_of_a_multihead_model(finetuned_multihead_mo
 
 
 @pytest.mark.timeout(300)
+@pytest.mark.parametrize("head_args", [("--head_name", "Default"), ()])
 def test_select_head_writes_a_single_head_model_to_the_default_name(
-    tmp_path, finetuned_multihead_model
+    tmp_path, finetuned_multihead_model, head_args
 ):
     """No ``--output_file``: the name is derived, and the derivation is the
     contract a script that post-processes the artefact depends on."""
     working = tmp_path / "multihead.model"
     working.write_bytes(finetuned_multihead_model.read_bytes())
 
-    completed = run_select_head(working, "--head_name", "Default")
+    completed = run_select_head(working, *head_args)
     assert completed.returncode == 0, completed.stderr
 
     produced = tmp_path / "multihead.model.Default"
