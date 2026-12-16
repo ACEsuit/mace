@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from mace_core.config import apply_overrides, parse_overrides
 from mace_core.config.model import ModelConfig
-from mace_core.quantities import AtomicNumberKey, Cutoff, ElementTable
+from mace_core.quantities import AtomicNumberKey, Cutoff, ElementTable, as_cutoff
 from pydantic import TypeAdapter, ValidationError
 
 CUTOFF = TypeAdapter(Cutoff)
@@ -14,15 +14,41 @@ E0_TABLE = TypeAdapter(dict[AtomicNumberKey, float])
 ELEMENTS = TypeAdapter(ElementTable)
 
 
-@pytest.mark.parametrize("value", [5, 5.0, "5.0"])
+@pytest.mark.parametrize(
+    "value", [5, 5.0, np.float32(5.0), np.int64(5), np.array(5.0), "5.0", "5", "5e0"]
+)
 def test_a_cutoff_takes_a_number_or_its_decimal_string(value):
     assert CUTOFF.validate_python(value) == 5.0
 
 
-@pytest.mark.parametrize("value", [True, False, 0, -1.0, float("inf"), "five"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        True,
+        False,
+        np.True_,
+        0,
+        -1.0,
+        float("inf"),
+        float("nan"),
+        "five",
+        "nan",
+        "1_0",
+        " 5.0",
+        b"5.0",
+        np.array([5.0, 6.0]),
+        None,
+    ],
+)
 def test_a_cutoff_that_is_not_a_positive_finite_distance_is_refused(value):
     with pytest.raises(ValidationError):
         CUTOFF.validate_python(value)
+
+
+@pytest.mark.parametrize("value", [np.True_, -1.0, float("nan"), "1_0"])
+def test_a_cutoff_outside_a_record_is_refused_naming_it(value):
+    with pytest.raises(ValueError, match="positive, finite distance"):
+        as_cutoff(value)
 
 
 def test_the_model_cutoff_takes_a_command_line_override():

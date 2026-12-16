@@ -31,6 +31,7 @@ import numpy as np
 
 from mace_core.neighbors.backends import NeighborListBackend
 from mace_core.neighbors.geometry import graph_cell, search_geometry
+from mace_core.quantities import as_cutoff
 
 __all__ = ["NeighborList", "checked_edges", "get_neighborhood"]
 
@@ -79,8 +80,10 @@ class NeighborList:
         read-only.
 
         Raises:
-            ValueError: naming ``origin``, as :func:`checked_edges` does.
+            ValueError: naming ``origin``, as :func:`checked_edges` does, or
+                if ``cutoff`` is not a positive, finite distance.
         """
+        cutoff = as_cutoff(cutoff)
         edge_index, unit_shifts = checked_edges(
             edge_index, unit_shifts, n_atoms, pbc, origin=origin
         )

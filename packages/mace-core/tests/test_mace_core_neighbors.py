@@ -286,6 +286,19 @@ def test_a_list_built_from_edges_is_checked(edge_index, unit_shifts, message):
         )
 
 
+@pytest.mark.parametrize("cutoff", [-1.0, float("nan"), np.True_])
+def test_a_list_built_from_edges_refuses_a_cutoff_that_is_no_distance(cutoff):
+    with pytest.raises(ValueError, match="positive, finite distance"):
+        NeighborList.from_edges(
+            np.array([[0], [1]]),
+            np.zeros((1, 3), dtype=np.int64),
+            n_atoms=2,
+            pbc=(False, False, False),
+            cell=None,
+            cutoff=cutoff,
+        )
+
+
 def test_the_returned_arrays_are_read_only_and_the_cutoff_is_recorded():
     positions, cutoff, pbc, cell = CASES["mixed_pbc_with_vacuum"]
     neighbors = get_neighborhood(positions, cutoff, pbc, cell, backend=MATSCIPY)

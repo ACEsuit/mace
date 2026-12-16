@@ -41,11 +41,12 @@ Neither matrix is ever written back to the
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+
+from mace_core.quantities import as_cutoff
 
 __all__ = ["SearchGeometry", "graph_cell", "periodicity", "search_geometry"]
 
@@ -101,7 +102,7 @@ def search_geometry(
         raise ValueError(
             f"positions has shape {positions.shape}. Expected [n_atoms, 3]."
         )
-    cutoff = _distance(cutoff)
+    cutoff = as_cutoff(cutoff)
     periodic = periodicity(pbc)
     lattice = _lattice(cell, periodic)
 
@@ -181,19 +182,6 @@ def graph_cell(pbc: Any = None, cell: Any = None) -> np.ndarray:
     carried = _lattice(cell, periodicity(pbc))
     carried.setflags(write=False)
     return carried
-
-
-def _distance(cutoff: Any) -> float:
-    """``cutoff`` as a float, if it is a positive finite number."""
-    try:
-        value = float(cutoff)
-    except (TypeError, ValueError):
-        value = math.nan
-    if isinstance(cutoff, bool) or not (math.isfinite(value) and value > 0):
-        raise ValueError(
-            f"cutoff is {cutoff!r}. Expected a positive, finite distance in Angstrom."
-        )
-    return value
 
 
 def periodicity(pbc: Any) -> tuple[bool, bool, bool]:
