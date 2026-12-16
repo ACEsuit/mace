@@ -272,6 +272,16 @@ def _use_edge_irreps_first(model: torch.nn.Module) -> bool:
     )
 
 
+def _keep_last_layer_irreps(model: torch.nn.Module) -> bool:
+    if hasattr(model, "keep_last_layer_irreps"):
+        return bool(model.keep_last_layer_irreps)
+    # models pickled before the flag was stored kept the full hidden irreps in
+    # the last product only when it was set
+    first_irreps = o3.Irreps(str(model.products[0].linear.irreps_out))
+    last_irreps = o3.Irreps(str(model.products[-1].linear.irreps_out))
+    return len(first_irreps) > 1 and last_irreps == first_irreps
+
+
 def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
     if model.__class__.__name__ not in [
         "ScaleShiftMACE",
@@ -301,13 +311,6 @@ def extract_config_mace_model(model: torch.nn.Module) -> Dict[str, Any]:
         if radial.distance_transform.__class__.__name__ == "SoftTransform":
             return "Soft"
         return radial.distance_transform.__class__.__name__
-
-    def _keep_last_layer_irreps(m: torch.nn.Module) -> bool:
-        if hasattr(m, "keep_last_layer_irreps"):
-            return bool(m.keep_last_layer_irreps)
-        first_irreps = o3.Irreps(str(m.products[0].linear.irreps_out))
-        last_irreps = o3.Irreps(str(m.products[-1].linear.irreps_out))
-        return len(first_irreps) > 1 and last_irreps == first_irreps
 
     if hasattr(model, "scale_shift"):
         scale = model.scale_shift.scale
