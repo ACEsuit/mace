@@ -1158,6 +1158,9 @@ def run(args) -> None:
         if stop_first_test:
             break
 
+    trainable_parameter_ids = {
+        id(param) for param in model.parameters() if param.requires_grad
+    }
     # Write every model before evaluating any of them. The evaluation below
     # runs over the whole training set and can take longer than the job has
     # left; when it ran between the two saves, a job killed while evaluating
@@ -1266,11 +1269,11 @@ def run(args) -> None:
             device=device,
         )
         model.to(device)
+        # The preceding stage's error-table pass disables parameter gradients.
+        # Restore only the selected parameters before constructing DDP again.
+        for param in model.parameters():
+            param.requires_grad_(id(param) in trainable_parameter_ids)
         if args.distributed:
-            # re-enable gradients for distributed model for evaluation of stage-two model
-            # after param.requires_grad = False was called before evaluating stage-one model
-            for param in model.parameters():
-                param.requires_grad = True
             # device_ids is only valid for single-device accelerator modules;
             # CPU (gloo) requires device_ids=None. xpu counts as an accelerator:
             # narrowing this to cuda alone silently gave XPU runs a CPU-style DDP.
