@@ -53,6 +53,11 @@ xyz = "mace_core.data.backends.xyz:XYZBackend"
 matscipy = "mace_core.neighbors.matscipy_backend:MatscipyBackend"
 all_pairs = "mace_core.neighbors.all_pairs:AllPairsBackend"
 
+[project.entry-points."mace.batch_requirements"]
+# The edge-order kind's numpy builder, found by kind the way a third-party
+# kind is, so no callable is ever pickled into a loader worker.
+edge_order = "mace_core.edges.builder:EDGE_ORDER"
+
 [project.urls]
 Homepage = "https://github.com/ACEsuit/mace"
 
