@@ -234,8 +234,9 @@ class CategoricalFeatureConfig(_EmbeddingFeature):
 
     @model_validator(mode="after")
     def _an_absent_value_finds_a_row(self) -> "CategoricalFeatureConfig":
-        """A structure without a value, a padding structure included, carries
-        the layout's absent value, and the table holds a row for it."""
+        """Raises when the rows ``num_classes`` and ``offset`` select do not
+        include the absent value, which a structure without a value, a
+        padding structure included, carries."""
         absent = absent_value(self.name)
         row = absent + self.offset
         if not 0 <= row < self.num_classes:

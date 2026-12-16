@@ -145,31 +145,32 @@ def _value_shape(name: str, irreps: str) -> tuple[int, ...]:
 
 
 def _declared(per_atom: bool, value_shape: tuple[int, ...], absent: float) -> FieldSpec:
+    """A float field with one row per atom if ``per_atom``, else one per
+    structure, each row of shape ``value_shape``."""
     level = NODE_LEVEL if per_atom else GRAPH_LEVEL
     return FieldSpec(shape=(level, *value_shape), dtype=FLOAT, absent_value=absent)
 
 
 def input_field(spec: InputSpec) -> FieldSpec:
-    """The batched field of a declared model input, one a layout accepts:
+    """Translate a declared input into the description of its batch tensor:
     its level, the shape of one value and what a structure without it
     carries. The model's embedding of the input reads the same field.
 
     Raises:
-        ValueError: for ``pos`` or ``strain``, which the derivative engine
-            creates rather than reads from a batch; for a name the graph or a
-            structure holds something else under; and for a default name
-            declared with irreps that do not fill its stored shape or at
-            another level than the data stores it.
+        ValueError: if the name is ``pos`` or ``strain``, is a key of the
+            graph core or a field of a structure, or is a default property
+            declared with another shape or level than the data stores it with.
     """
-    _check_input(spec.name)
     shape = _value_shape(spec.name, spec.irreps)
     field = _declared(spec.per_atom, shape, absent_value(spec.name))
-    _check_declared(spec.name, field, "input")
+    _check_input_field(spec.name, field)
     return field
 
 
-def _check_input(name: str) -> None:
-    """An input is batched, under a key of its own."""
+def _check_input_field(name: str, field: FieldSpec) -> None:
+    """Raises if ``name`` cannot be the batch key of an input, or ``field``
+    is not a float per atom or per structure in the shape the data stores a
+    default property with."""
     if name in ENGINE_INPUTS:
         raise ValueError(engine_input_message(name, "input"))
     check_graph_key(name, "input")
@@ -178,6 +179,7 @@ def _check_input(name: str) -> None:
             f"input {name!r} is named like a field of a structure, which holds "
             f"its own value under it. Give the input a name of its own."
         )
+    _check_declared(name, field, "input")
 
 
 def target_field(spec: ObservableSpec) -> FieldSpec:
@@ -243,7 +245,8 @@ def _check_feature(name: str, spec: FieldSpec) -> None:
 
 
 def check_graph_key(name: str, kind: str) -> None:
-    """Refuse a declared name the graph holds something else under."""
+    """Raises if ``name`` is empty or clashes with a key the graph already
+    uses."""
     if not name or not name.strip():
         raise ValueError(f"a declared {kind} has an empty name.")
     if name in GRAPH_CORE:
@@ -329,8 +332,7 @@ class GraphLayout(ConfigSection):
             for name in fields:
                 check_graph_key(name, kind)
         for name, spec in self.inputs.items():
-            _check_input(name)
-            _check_declared(name, spec, "input")
+            _check_input_field(name, spec)
         for name, spec in self.features.items():
             _check_feature(name, spec)
         for name, spec in self.targets.items():
