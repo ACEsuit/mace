@@ -214,10 +214,6 @@ def test_the_writer_refuses_lists_without_a_cutoff_to_search_at(tmp_path):
     assert not (tmp_path / "out").exists()
 
 
-def _three_rows(edges, shifts, start, stop, n_atoms):
-    return np.concatenate([edges, edges[:1]]), shifts
-
-
 def _not_integer(edges, shifts, start, stop, n_atoms):
     return edges + 0.5, shifts
 
@@ -235,13 +231,12 @@ def _aperiodic_image(edges, shifts, start, stop, n_atoms):
 @pytest.mark.parametrize(
     ("index", "corrupt"),
     [
-        (0, _three_rows),
         (0, _not_integer),
         (0, _out_of_range),
         # The slab is periodic in x and y only.
         (2, _aperiodic_image),
     ],
-    ids=["three-rows", "not-integer", "out-of-range", "aperiodic-image"],
+    ids=["not-integer", "out-of-range", "aperiodic-image"],
 )
 def test_a_malformed_stored_list_raises_rather_than_reading_as_edges(
     tmp_path, index, corrupt
@@ -264,6 +259,34 @@ def test_a_malformed_stored_list_raises_rather_than_reading_as_edges(
     with pytest.raises(DataBackendError, match="stored neighbour list") as error:
         _stored_list(_open(directory), index)
     assert error.value.index == index
+
+
+@pytest.mark.parametrize(
+    ("field", "resize", "message"),
+    [
+        ("edge_index", lambda edges: np.concatenate([edges, edges[:1]]), "edge_index"),
+        ("unit_shifts", lambda shifts: shifts[:-1], "unit_shifts"),
+        (
+            "unit_shifts",
+            lambda shifts: np.concatenate([shifts, shifts[:1]]),
+            "unit_shifts",
+        ),
+    ],
+    ids=["three-rows", "shifts-short", "shifts-long"],
+)
+def test_an_edge_column_of_the_wrong_shape_is_refused_before_any_list_is_read(
+    tmp_path, field, resize, message
+):
+    directory = _stored(tmp_path)
+    with h5py.File(directory / "shard_1.h5", "a") as handle:
+        stored = handle["neighbors"]
+        column = resize(stored[field][()])
+        del stored[field]
+        stored[field] = column
+    # The first structure of the shard is as good as any: the open refuses.
+    with pytest.raises(DataBackendError, match=f"{message} has shape") as error:
+        _stored_list(_open(directory), 2)
+    assert error.value.index == 2
 
 
 def test_edge_offsets_that_do_not_partition_the_edges_are_refused(tmp_path):

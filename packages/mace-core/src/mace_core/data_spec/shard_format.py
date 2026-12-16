@@ -45,8 +45,9 @@ in it, so a shard is a few dozen HDF5 objects whatever its length::
                             structure
         unit_shifts         the narrowest signed integer type [n_edges_total, 3]
 
-A shard is read through :class:`Shard`, which holds the offsets and the kind
-columns in memory and reads one structure's rows of the rest.
+A shard is read through :class:`Shard`, which checks every column when it is
+opened, holds the offsets, kinds and weights in memory and reads one
+structure's rows of the rest.
 
 **Absence is recorded, not spelled.** A missing value has kind 0, a missing
 cell or pbc a false ``has_cell`` or ``has_pbc``, and a declared property no
@@ -82,7 +83,7 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, cast
 
 import h5py
 import numpy as np
@@ -483,28 +484,32 @@ def _require_offsets(name: str, offsets: np.ndarray, n: int, total: int) -> None
 
 @dataclass(frozen=True)
 class _Column:
-    """One property's column of an open shard: its kinds, read when the shard
-    is opened, and handles on the rest."""
+    """One property's column of an open shard. Everything but the values and
+    the text is read when the shard is opened: a few bytes per structure."""
 
     kinds: np.ndarray
-    weight: h5py.Dataset
+    weights: np.ndarray
     sizing: str | None
     values: h5py.Dataset | None
     text: Any
-    offsets: h5py.Dataset | None
-    ndim: h5py.Dataset | None
-    shapes: h5py.Dataset | None
+    #: Ragged only: where each structure's numbers start in ``values``, and
+    #: the shape they are read back in.
+    offsets: np.ndarray | None
+    ndim: np.ndarray | None
+    shapes: np.ndarray | None
 
     @classmethod
     def of(
         cls, name: str, group: h5py.Group, n_structures: int, n_atoms: int
     ) -> _Column:
-        """The column of property ``name``, its row counts checked against a
-        shard of ``n_structures`` structures and ``n_atoms`` atoms.
+        """The column of property ``name``, checked against a shard of
+        ``n_structures`` structures and ``n_atoms`` atoms.
 
         Raises:
             ValueError: naming the property, for a sizing or a kind this
-                reader does not know, or a column of the wrong length.
+                reader does not know, a kind whose column is missing, a column
+                of the wrong length, or ragged offsets and shapes that do not
+                describe the values.
         """
         sizing = group.attrs.get("sizing")
         if sizing is not None and sizing not in ("fixed", "per_atom", "ragged"):
@@ -519,21 +524,29 @@ class _Column:
                 f"property {name!r} is stored as kinds {unknown}; this reader "
                 f"knows {_KIND_NAMES}."
             )
+        ragged = sizing == "ragged"
         column = cls(
             kinds=kinds,
-            weight=group["weight"],
+            weights=group["weight"][()],
             sizing=None if sizing is None else str(sizing),
             values=group.get("values"),
             text=group["text"].asstr() if "text" in group else None,
-            offsets=group.get("offsets"),
-            ndim=group.get("ndim"),
-            shapes=group.get("shapes"),
+            offsets=group["offsets"][()] if ragged and "offsets" in group else None,
+            ndim=group["ndim"][()] if ragged and "ndim" in group else None,
+            shapes=group["shapes"][()] if ragged and "shapes" in group else None,
         )
-        column._check_lengths(name, n_structures, n_atoms)
+        column._check(name, n_structures, n_atoms)
         return column
 
-    def _check_lengths(self, name: str, n_structures: int, n_atoms: int) -> None:
-        rows = {"kind": len(self.kinds), "weight": self.weight.shape[0]}
+    def _check(self, name: str, n_structures: int, n_atoms: int) -> None:
+        if np.any(self.kinds == _KIND_CODES["text"]) and self.text is None:
+            raise ValueError(f"property {name!r} holds text and has no text column")
+        numeric = (self.kinds == _KIND_CODES["array"]) | (
+            self.kinds == _KIND_CODES["scalar"]
+        )
+        if np.any(numeric) and self.values is None:
+            raise ValueError(f"property {name!r} holds numbers and has no values")
+        rows = {"kind": len(self.kinds), "weight": len(self.weights)}
         for field in ("text", "ndim", "shapes"):
             column = getattr(self, field)
             if column is not None:
@@ -562,18 +575,45 @@ class _Column:
                 )
             _require_offsets(
                 f"the offsets of property {name!r}",
-                self.offsets[()],
+                self.offsets,
                 n_structures,
                 self.values.shape[0],
             )
+            dims = np.arange(self.shapes.shape[1])
+            if np.any(self.ndim > len(dims)):
+                raise ValueError(
+                    f"property {name!r} has an ndim above its {len(dims)} shape columns"
+                )
+            used = dims[None, :] < self.ndim[:, None]
+            sizes = np.where(used, self.shapes, 1).prod(axis=1)
+            if np.any((sizes != np.diff(self.offsets)) & numeric):
+                raise ValueError(
+                    f"the shapes of property {name!r} do not match its offsets"
+                )
+
+    def numbers(self, local: int, atom_offsets: np.ndarray) -> np.ndarray:
+        """The numbers of structure ``local``, which holds a numeric kind."""
+        # The open checked that a numeric kind has values, and a ragged
+        # column its offsets, ndim and shapes.
+        values = cast("h5py.Dataset", self.values)
+        if self.sizing == "fixed":
+            return values[local]
+        if self.sizing == "per_atom":
+            return values[atom_offsets[local] : atom_offsets[local + 1]]
+        offsets, ndim, shapes = cast(
+            "tuple[np.ndarray, np.ndarray, np.ndarray]",
+            (self.offsets, self.ndim, self.shapes),
+        )
+        start, stop = offsets[local], offsets[local + 1]
+        return values[start:stop].reshape(shapes[local, : ndim[local]])
 
 
 class Shard:
     """An open v2 shard, read one structure at a time.
 
-    Holds the file and, read once when it is opened, the offsets and the kind
-    columns: a few bytes per structure. Every other field is read as the rows
-    of the one structure asked for.
+    Holds the file and, read once when it is opened, the offsets, the kinds
+    and the weights of every column: a few bytes per structure. The rest is
+    read as the rows of the one structure asked for.
 
     Args:
         handle: The shard file, open for reading. Closed by :meth:`close`.
@@ -587,7 +627,9 @@ class Shard:
         KeyError: if a column the layout requires is missing.
         ValueError: if it carries no v2 shard marker, a schema version this
             code does not read, another number of structures than the
-            manifest's, offsets that do not partition their columns, lists
+            manifest's, offsets that do not partition their columns, a column
+            of another length than its offsets or structures, a kind whose
+            column is missing, a config type index outside its table, lists
             searched at another cutoff than the manifest's, or a recorded
             property neither stored nor listed absent.
     """
@@ -628,6 +670,14 @@ class Shard:
                 f"{self._atomic_numbers.shape[0]} atoms"
             )
         self._config_types = list(handle["config_types"].asstr()[()])
+        indices = self._structures["config_type"]
+        outside = (indices < 0) | (indices >= len(self._config_types))
+        if np.any(outside):
+            index = int(np.argmax(outside))
+            raise ValueError(
+                f"structure {index} has config_type index {indices[index]}, "
+                f"outside the shard's {len(self._config_types)} config types"
+            )
 
         properties = handle["properties"]
         listed_absent = set(handle.attrs["absent_properties"])
@@ -660,12 +710,17 @@ class Shard:
             self._edge_index = neighbors["edge_index"]
             self._unit_shifts = neighbors["unit_shifts"]
             self._edge_offsets = neighbors["edge_offsets"][()]
-            _require_offsets(
-                "edge_offsets",
-                self._edge_offsets,
-                held,
-                neighbors["edge_index"].shape[-1],
-            )
+            n_edges = self._edge_index.shape[-1]
+            _require_offsets("edge_offsets", self._edge_offsets, held, n_edges)
+            for field, shape in (
+                ("edge_index", (2, n_edges)),
+                ("unit_shifts", (n_edges, 3)),
+            ):
+                if neighbors[field].shape != shape:
+                    raise ValueError(
+                        f"{field} has shape {neighbors[field].shape} for "
+                        f"{n_edges} edges; expected {shape}"
+                    )
 
     def close(self) -> None:
         """Close the file."""
@@ -677,26 +732,10 @@ class Shard:
         kind = column.kinds[local]
         if kind == _ABSENT:
             return None, 0.0
-        weight = float(column.weight[local])
+        weight = float(column.weights[local])
         if kind == _KIND_CODES["text"]:
-            if column.text is None:
-                raise ValueError(f"property {name!r} holds text and has no text column")
             return column.text[local], weight
-        values = column.values
-        if values is None:
-            raise ValueError(f"property {name!r} holds numbers and has no values")
-        if column.sizing == "fixed":
-            value = values[local]
-        elif column.sizing == "per_atom":
-            value = values[self._atom_offsets[local] : self._atom_offsets[local + 1]]
-        else:
-            if column.offsets is None or column.ndim is None or column.shapes is None:
-                raise ValueError(
-                    f"property {name!r} is ragged and lacks its offsets, ndim or shapes"
-                )
-            start, stop = column.offsets[local : local + 2]
-            shape = column.shapes[local, : column.ndim[local]]
-            value = values[start:stop].reshape(shape)
+        value = column.numbers(local, self._atom_offsets)
         if kind == _KIND_CODES["scalar"]:
             return np.asarray(value).item(), weight
         return np.asarray(value), weight
@@ -784,17 +823,9 @@ class Shard:
             cell=np.array(row["cell"]) if row["has_cell"] else None,
             pbc=periodicity(row["pbc"]) if row["has_pbc"] else None,
             weight=float(row["weight"]),
-            config_type=self._config_type(int(row["config_type"])),
+            config_type=self._config_types[int(row["config_type"])],
             head=head,
         )
-
-    def _config_type(self, index: int) -> str:
-        if not 0 <= index < len(self._config_types):
-            raise ValueError(
-                f"config_type index {index} is outside the shard's "
-                f"{len(self._config_types)} config types"
-            )
-        return self._config_types[index]
 
 
 def open_shard(

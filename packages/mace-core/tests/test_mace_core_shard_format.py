@@ -753,15 +753,21 @@ def test_a_manifest_listing_a_shard_twice_is_refused(tmp_path):
         read_manifest(directory)
 
 
-def _round_trip(tmp_path: Path, values: list[Any], name: str = "label") -> list[Any]:
-    """``values`` written as property ``name`` of the fixture structures and
-    read back, in order."""
+def _write_label(tmp_path: Path, values: list[Any], name: str = "label") -> Path:
+    """``values`` written as property ``name`` of the fixture structures, in
+    one shard."""
     items = configurations(len(values))
     for item, value in zip(items, values, strict=True):
         item.properties[name] = value
         item.property_weights[name] = 0.0 if value is None else 1.0
     write_dataset(items, tmp_path / "out", shard_size=len(values), key_spec=KEY_SPEC)
-    backend = HDF5Backend.open(str(tmp_path / "out"), key_spec=KEY_SPEC)
+    return tmp_path / "out"
+
+
+def _round_trip(tmp_path: Path, values: list[Any], name: str = "label") -> list[Any]:
+    """``values`` written as property ``name`` and read back, in order."""
+    directory = _write_label(tmp_path, values, name)
+    backend = HDF5Backend.open(str(directory), key_spec=KEY_SPEC)
     return [backend[index].properties[name] for index in range(len(values))]
 
 
@@ -774,8 +780,11 @@ def _round_trip(tmp_path: Path, values: list[Any], name: str = "label") -> list[
         [np.arange(3.0), np.ones((2, 2)), None, 4.5, np.zeros(0)],
         # Text and numbers in one property.
         ["a", 1.5, None, np.ones(2), ""],
+        [np.arange(3), np.arange(2), None, np.arange(3), np.arange(1)],
+        [np.ones(2, bool), np.zeros(2, bool), None, np.ones(2, bool), None],
+        [np.ones(2) * 1j, np.arange(2) + 0.5j, None, np.zeros(2, complex), None],
     ],
-    ids=["fixed", "ragged", "mixed-kinds"],
+    ids=["fixed", "ragged", "mixed-kinds", "integer", "bool", "complex"],
 )
 def test_a_property_of_any_shape_and_kind_round_trips(tmp_path, values):
     read = _round_trip(tmp_path, values)
@@ -789,6 +798,7 @@ def test_a_property_of_any_shape_and_kind_round_trips(tmp_path, values):
         else:
             assert isinstance(back, np.ndarray)
             assert back.shape == written.shape
+            assert back.dtype == written.dtype
             np.testing.assert_array_equal(back, written)
 
 
@@ -904,15 +914,79 @@ def _wrong_config_type(shard: h5py.File) -> None:
     ],
 )
 def test_a_corrupt_shard_column_is_refused_naming_it(tmp_path, change, message):
-    """Every structure of the shard is read, so a check at open and a check at
-    read both surface, each as the dataset's error with the index."""
+    """Each is refused when the shard opens, which the read of its second
+    structure does here, so the error names that structure."""
     directory = write_prepared(tmp_path)
     with h5py.File(directory / "train_0.h5", "a") as shard:
         change(shard)
     backend = HDF5Backend.open(str(directory), key_spec=KEY_SPEC)
     with pytest.raises(DataBackendError, match=message) as error:
+        list(backend.iter_range(1, 2))
+    assert error.value.index == 1
+
+
+def test_a_value_that_fails_at_read_names_its_own_structure(tmp_path):
+    """A kind that contradicts its value passes the open and fails when that
+    one structure is read, after the structures before it were read."""
+    directory = write_prepared(tmp_path)
+    with h5py.File(directory / "train_0.h5", "a") as shard:
+        kinds = shard["properties/forces/kind"][()]
+        kinds[1] = 2  # a scalar, over three numbers per atom
+        _replace(shard["properties/forces"], "kind", kinds)
+    backend = HDF5Backend.open(str(directory), key_spec=KEY_SPEC)
+    with pytest.raises(DataBackendError, match="size 1") as error:
         list(backend.iter_range(0, 2))
-    assert error.value.index in (0, 1)
+    assert error.value.index == 1
+
+
+def _with_ragged_label(tmp_path: Path) -> Path:
+    values = [np.arange(3.0), np.ones((2, 2)), None, 4.5, np.zeros(0)]
+    return _write_label(tmp_path, values)
+
+
+def _offsets_past_the_values(group: h5py.Group) -> None:
+    offsets = group["offsets"][()]
+    offsets[-1] += 1
+    _replace(group, "offsets", offsets)
+
+
+def _offsets_backwards(group: h5py.Group) -> None:
+    offsets = group["offsets"][()]
+    offsets[1], offsets[2] = offsets[2], offsets[1]
+    _replace(group, "offsets", offsets)
+
+
+def _shape_of_another_size(group: h5py.Group) -> None:
+    shapes = group["shapes"][()]
+    shapes[1, 0] = 3
+    _replace(group, "shapes", shapes)
+
+
+def _ndim_past_the_shapes(group: h5py.Group) -> None:
+    ndim = group["ndim"][()]
+    ndim[0] = 9
+    _replace(group, "ndim", ndim)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (_offsets_past_the_values, "offsets of property 'label' does not partition"),
+        (_offsets_backwards, "offsets of property 'label' does not partition"),
+        (_shape_of_another_size, "shapes of property 'label' do not match"),
+        (_ndim_past_the_shapes, "ndim above its 2 shape columns"),
+    ],
+    ids=["past the values", "backwards", "shape of another size", "ndim too large"],
+)
+def test_a_corrupt_ragged_column_is_refused_at_open(tmp_path, change, message):
+    directory = _with_ragged_label(tmp_path)
+    with h5py.File(directory / "shard_0.h5", "a") as shard:
+        assert shard["properties/label"].attrs["sizing"] == "ragged"
+        change(shard["properties/label"])
+    backend = HDF5Backend.open(str(directory), key_spec=KEY_SPEC)
+    with pytest.raises(DataBackendError, match=message) as error:
+        backend[3]
+    assert error.value.index == 3
 
 
 @pytest.mark.parametrize(
