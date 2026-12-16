@@ -67,11 +67,12 @@ class BatchRequirement:
 
     A subclass is decorated with ``@dataclass(frozen=True)``, sets the two
     class variables, and declares its parameters with plain types: ``str``,
-    ``int``, ``float``, ``bool``, a ``Literal``, tuples and frozensets of
-    those, or another requirement. Constructing one checks every parameter
-    against its declared type, strictly, and keeps the checked value: a
-    declared ``float`` holds a Python float, a declared frozenset given as a
-    tuple, list or set holds a frozenset. A float is never NaN, which equals
+    ``int``, ``float``, ``bool``, a ``Literal`` of ``str``, ``int`` or
+    ``bool`` values, tuples and frozensets of those, or another requirement.
+    Constructing one checks every parameter against its declared type,
+    strictly, and keeps the checked value: a declared ``float`` holds a
+    Python float, a declared frozenset given as a tuple, list or set holds a
+    frozenset. A float is never NaN, which equals
     nothing, so two equal requirements would not be collected once.
 
     Attributes:
@@ -160,9 +161,10 @@ def _parameter_hints(cls: type[BatchRequirement]) -> dict[str, Any]:
         if not _plain(hint):
             raise BatchRequirementError(
                 f"{cls.__name__}.{name} is typed {_type_name(hint)}. A requirement "
-                f"holds plain values only (str, int, float, bool, a Literal, "
-                f"tuples and frozensets of those, another requirement), so it "
-                f"pickles without code and is recorded with the layout."
+                f"holds plain values only (str, int, float, bool, a Literal of "
+                f"str, int or bool values, tuples and frozensets of those, "
+                f"another requirement), so it pickles without code and is "
+                f"recorded with the layout."
             )
     return parameters
 
@@ -171,7 +173,9 @@ def _plain(hint: Any) -> bool:
     origin = get_origin(hint)
     if origin in (tuple, frozenset):
         return all(_plain(a) for a in get_args(hint) if a is not Ellipsis)
-    if origin is Literal or hint in (str, int, float, bool):
+    if origin is Literal:
+        return all(type(value) in (str, int, bool) for value in get_args(hint))
+    if hint in (str, int, float, bool):
         return True
     return (
         isinstance(hint, type)
