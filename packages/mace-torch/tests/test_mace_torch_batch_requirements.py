@@ -447,3 +447,28 @@ def test_a_half_precision_batch_is_read_on_the_host_and_checked(
     assert trace.dtype == getattr(torch, float_dtype)
     expected = torch.diagonal(graph["cell"].float(), dim1=1, dim2=2).sum(-1)
     assert torch.equal(trace.float(), expected.to(trace.dtype).float())
+
+
+@pytest.mark.parametrize("edges_budget", [0, 4])
+def test_a_batch_built_without_edges_keeps_an_atom_only_for_padding_edges(
+    edges_budget,
+):
+    """A device search pads the edges it joins to the edge budget, on a padding
+    atom. A budget of zero adds no padding edge, so real nodes may fill the
+    node budget."""
+    plain = graph_layout([1], cutoff=CUTOFF)
+    samples = [graph_sample(c, None, plain)[0] for c in STRUCTURES[:2]]
+    n_real = sum(len(c.positions) for c in STRUCTURES[:2])
+    policy = FixedPadding(
+        nodes_budget=n_real,
+        edges_budget=edges_budget,
+        graphs_budget=3,
+        on_overflow="error",
+    )
+    batch = collate(samples, plain, check=False)
+    if edges_budget:
+        with pytest.raises(PaddingOverflowError, match="nodes"):
+            pad_batch(*batch, policy, plain)
+        return
+    _, info = pad_batch(*batch, policy, plain)
+    assert (info.num_nodes, info.num_graphs) == (n_real, 3)
