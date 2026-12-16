@@ -47,6 +47,7 @@ from mace_core.outputs import (
     FIELD_BY_OBSERVABLE,
     INTERACTION_ENERGY,
 )
+from mace_core.quantities import Cutoff
 from mace_core.units import dipole_unit
 
 __all__ = [
@@ -427,7 +428,7 @@ class ModelConfig(ConfigSection):
 
     #: The cutoff radius in Angstrom, shared by the radial basis, the envelope
     #: and the neighbour list.
-    r_max: float = Field(default=5.0, gt=0.0)
+    r_max: Cutoff = 5.0
     num_interactions: int = Field(default=2, ge=1)
     num_channels: int = Field(default=128, ge=1)
     #: The highest degree of the node features.

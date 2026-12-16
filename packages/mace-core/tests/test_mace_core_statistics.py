@@ -71,6 +71,7 @@ def _statistics(structures, indices=None, **options) -> DatasetStatistics:
         indices,
         cutoff=CUTOFF,
         atomic_energies=E0,
+        e0_source="table",
         **options,
     )
 
@@ -126,6 +127,7 @@ def test_an_element_without_a_reference_energy_is_refused_naming_the_structure()
             InMemoryBackend([_structure(-3.5)]),
             cutoff=CUTOFF,
             atomic_energies={8: -2.0},
+            e0_source="table",
             neighbor_backend=AllPairsBackend(),
         )
 
@@ -151,6 +153,7 @@ def test_an_isolated_atom_energy_that_is_not_finite_is_refused():
             InMemoryBackend([_structure(-3.5)]),
             cutoff=CUTOFF,
             atomic_energies={1: np.nan, 8: -2.0},
+            e0_source="table",
             neighbor_backend=AllPairsBackend(),
         )
 
@@ -159,7 +162,11 @@ def test_one_call_reads_one_head():
     mixed = InMemoryBackend([_structure(-3.5, head="a"), _structure(-3.8, head="b")])
     with pytest.raises(DataBackendError, match=r"structure 1 .*head is 'b'"):
         compute_statistics(
-            mixed, cutoff=CUTOFF, atomic_energies=E0, neighbor_backend=AllPairsBackend()
+            mixed,
+            cutoff=CUTOFF,
+            atomic_energies=E0,
+            e0_source="table",
+            neighbor_backend=AllPairsBackend(),
         )
     with pytest.raises(DataBackendError, match="head is 'b'"):
         fit_atomic_energies(mixed, atomic_numbers=(1, 8))
@@ -189,6 +196,7 @@ def test_only_the_given_indices_are_read():
         [0, 2],
         cutoff=CUTOFF,
         atomic_energies=E0,
+        e0_source="table",
         neighbor_backend=AllPairsBackend(),
     )
     assert Counting.read == [0, 2]
@@ -264,6 +272,7 @@ def test_every_neighbour_backend_gives_the_same_counts(name):
             InMemoryBackend(structures),
             cutoff=3.0,
             atomic_energies=E0,
+            e0_source="table",
             neighbor_backend=backend,
         )
         return statistics.n_edges, statistics.n_receivers
@@ -272,9 +281,11 @@ def test_every_neighbour_backend_gives_the_same_counts(name):
 
 
 def test_heads_combine_by_their_counts_not_their_averages():
-    first = DatasetStatistics(cutoff=5.0, atomic_energies={}, n_edges=10, n_receivers=2)
+    first = DatasetStatistics(
+        cutoff=5.0, atomic_energies={}, e0_source="table", n_edges=10, n_receivers=2
+    )
     second = DatasetStatistics(
-        cutoff=5.0, atomic_energies={}, n_edges=30, n_receivers=10
+        cutoff=5.0, atomic_energies={}, e0_source="table", n_edges=30, n_receivers=10
     )
     assert joint_avg_num_neighbors([first, second]) == pytest.approx(40 / 12)
     with pytest.raises(ValueError, match="cannot be combined"):
@@ -284,7 +295,9 @@ def test_heads_combine_by_their_counts_not_their_averages():
 
 
 def test_no_neighbour_at_all_has_no_average():
-    empty = DatasetStatistics(cutoff=5.0, atomic_energies={}, n_edges=0, n_receivers=0)
+    empty = DatasetStatistics(
+        cutoff=5.0, atomic_energies={}, e0_source="table", n_edges=0, n_receivers=0
+    )
     with pytest.raises(ValueError, match="no atom has a neighbour"):
         _ = empty.avg_num_neighbors
 

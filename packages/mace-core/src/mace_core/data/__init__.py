@@ -10,7 +10,7 @@ The XYZ parser is not re-exported: it loads ase's file readers, so it is importe
 package stays cheap to import.
 """
 
-from mace_core.data.backend import DataBackend, DataBackendError
+from mace_core.data.backend import DataBackend, DataBackendError, StoredNeighbors
 from mace_core.data.backends.memory import InMemoryBackend
 from mace_core.data.configuration import (
     DEFAULT_CONFIG_TYPE,
@@ -59,6 +59,7 @@ __all__ = [
     "KeySpecification",
     "ResolvedE0s",
     "ResolvedScaleShift",
+    "StoredNeighbors",
     "available_data_backends",
     "collect_atomic_numbers",
     "compute_statistics",

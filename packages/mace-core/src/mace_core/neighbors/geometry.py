@@ -41,13 +41,14 @@ Neither matrix is ever written back to the
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
-__all__ = ["SearchGeometry", "graph_cell", "search_geometry"]
+from mace_core.quantities import as_cutoff
+
+__all__ = ["SearchGeometry", "graph_cell", "periodicity", "search_geometry"]
 
 
 @dataclass(frozen=True)
@@ -101,8 +102,8 @@ def search_geometry(
         raise ValueError(
             f"positions has shape {positions.shape}. Expected [n_atoms, 3]."
         )
-    cutoff = _distance(cutoff)
-    periodic = _periodicity(pbc)
+    cutoff = as_cutoff(cutoff)
+    periodic = periodicity(pbc)
     lattice = _lattice(cell, periodic)
 
     search_cell = lattice.copy()
@@ -178,25 +179,17 @@ def graph_cell(pbc: Any = None, cell: Any = None) -> np.ndarray:
             finite, or a periodic axis has an all-zero lattice vector (see
             :func:`search_geometry`).
     """
-    carried = _lattice(cell, _periodicity(pbc))
+    carried = _lattice(cell, periodicity(pbc))
     carried.setflags(write=False)
     return carried
 
 
-def _distance(cutoff: Any) -> float:
-    """``cutoff`` as a float, if it is a positive finite number."""
-    try:
-        value = float(cutoff)
-    except (TypeError, ValueError):
-        value = math.nan
-    if isinstance(cutoff, bool) or not (math.isfinite(value) and value > 0):
-        raise ValueError(
-            f"cutoff is {cutoff!r}. Expected a positive, finite distance in Angstrom."
-        )
-    return value
+def periodicity(pbc: Any) -> tuple[bool, bool, bool]:
+    """Three periodicity flags as plain ``bool``; ``None`` is fully aperiodic.
 
-
-def _periodicity(pbc: Any) -> tuple[bool, bool, bool]:
+    Raises:
+        ValueError: unless ``pbc`` is ``None`` or three booleans.
+    """
     if pbc is None:
         return (False, False, False)
     flags = tuple(pbc)
