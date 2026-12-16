@@ -18,7 +18,11 @@ from e3nn import o3
 
 from mace import data, modules, tools
 from mace.tools import build_default_arg_parser, torch_geometric, torch_tools
-from mace.tools.finetuning_utils import load_foundations, load_foundations_elements
+from mace.tools.finetuning_utils import (
+    load_foundations,
+    load_foundations_elements,
+    load_foundations_mdp,
+)
 from mace.tools.model_script_utils import configure_model
 
 
@@ -681,7 +685,19 @@ def test_load_foundations_elements_mismatched_multihead_readout_raises():
     assert torch.isfinite(out["energy"]).all()
 
 
-def test_load_foundations_elements_att_residual_block():
+@pytest.mark.parametrize(
+    "load",
+    [
+        lambda target, foundation, table: load_foundations_elements(
+            target, foundation, table=table, load_readout=True
+        ),
+        lambda target, foundation, table: load_foundations_mdp(
+            target, foundation, table=table
+        ),
+    ],
+    ids=["elements", "mdp"],
+)
+def test_load_foundations_att_residual_block(load):
     """RealAgnosticAttResidualInteractionBlock uses skip_linear instead of skip_tp."""
     foundation, _ = build_scale_shift_mace(
         FOUNDATION_ZS,
@@ -694,7 +710,7 @@ def test_load_foundations_elements_att_residual_block():
         interaction="RealAgnosticAttResidualInteractionBlock",
     )
 
-    load_foundations_elements(target, foundation, table=target_table, load_readout=True)
+    load(target, foundation, target_table)
 
     for tgt_block, src_block in zip(target.interactions, foundation.interactions):
         torch.testing.assert_close(tgt_block.skip_linear.weight, src_block.skip_linear.weight)

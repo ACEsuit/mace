@@ -292,6 +292,10 @@ def load_foundations_elements_default(
             model.interactions[i].linear_res.weight = torch.nn.Parameter(
                 model_foundations.interactions[i].linear_res.weight.clone()
             )
+        if hasattr(model.interactions[i], "linear_down"):
+            model.interactions[i].linear_down.weight = torch.nn.Parameter(
+                model_foundations.interactions[i].linear_down.weight.clone()
+            )
         if hasattr(model.interactions[i], "source_embedding"):
             model.interactions[i].source_embedding.weight = torch.nn.Parameter(
                 model_foundations.interactions[i]
@@ -803,6 +807,10 @@ def load_foundations_mdp(
         if hasattr(model.interactions[i], "linear_res"):
             model.interactions[i].linear_res.weight = torch.nn.Parameter(
                 model_foundations.interactions[i].linear_res.weight.clone()
+            )
+        if hasattr(model.interactions[i], "linear_down"):
+            model.interactions[i].linear_down.weight = torch.nn.Parameter(
+                model_foundations.interactions[i].linear_down.weight.clone()
             )
         if hasattr(model.interactions[i], "source_embedding"):
             model.interactions[i].source_embedding.weight = torch.nn.Parameter(
