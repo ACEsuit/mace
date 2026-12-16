@@ -470,9 +470,17 @@ def test_the_stable_node_order_is_the_stable_argsort(num_nodes):
     assert np.array_equal(found, expected)
 
 
+@pytest.mark.parametrize(
+    "devices", [frozenset(), "cuda"], ids=["no device", "a string"]
+)
+def test_capabilities_without_a_set_of_devices_are_refused(devices):
+    with pytest.raises(ValueError, match="devices"):
+        NeighborListCapabilities(devices=devices)
+
+
 def test_capabilities_that_are_not_the_record_are_refused():
     class Wrong:
-        capabilities: ClassVar = {"features": ["sorted_by_sender"]}
+        capabilities: ClassVar = {"devices": ["cpu"]}
 
     with pytest.raises(ValueError, match="not a NeighborListCapabilities"):
         neighbor_capabilities(Wrong(), "registered")

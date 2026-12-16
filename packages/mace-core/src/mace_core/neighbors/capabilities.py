@@ -1,16 +1,17 @@
 """What a neighbour-list provider declares about its output.
 
 A provider declares a :class:`NeighborListCapabilities` as its optional
-``capabilities`` attribute: what its edge list guarantees before any
-adapter. One that declares none guarantees nothing, which every provider can
-do.
+``capabilities`` attribute: the device kinds its edges can live on, and what
+its edge list guarantees before any adapter. One that declares none searches
+on the host and guarantees nothing, which every provider can do.
 """
 
 from __future__ import annotations
 
 from dataclasses import field
-from typing import Any
+from typing import Annotated, Any
 
+from pydantic import Field
 from pydantic.dataclasses import dataclass
 
 from mace_core.kernels.capabilities import EDGE_FEATURES, EdgeFeature
@@ -33,10 +34,16 @@ class NeighborListCapabilities:
     as one, and a value outside its type is refused on construction.
 
     Attributes:
+        devices: Device kinds its output can live on (``"cpu"``, ``"cuda"``),
+            at least one. A provider of ``mace.neighbor_backends.torch`` lists
+            every kind it searches on; the host is the default.
         features: What its edge list guarantees before any adapter, from
             :data:`LIST_FEATURES`.
     """
 
+    devices: Annotated[frozenset[str], Field(min_length=1)] = field(
+        default_factory=lambda: frozenset({"cpu"})
+    )
     features: frozenset[EdgeFeature] = field(default_factory=frozenset)
 
     def __post_init__(self) -> None:
