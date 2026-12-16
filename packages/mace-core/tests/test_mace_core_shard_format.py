@@ -922,6 +922,11 @@ def _cut(group: h5py.Group, name: str) -> None:
     _replace(group, name, group[name][()][:1])
 
 
+def _as_group(group: h5py.Group, name: str) -> None:
+    del group[name]
+    group.create_group(name)
+
+
 def _wrong_kind(shard: h5py.File) -> None:
     kinds = shard["properties/energy/kind"][()]
     kinds[0] = 7
@@ -968,6 +973,10 @@ def _wrong_config_type(shard: h5py.File) -> None:
             "holds text and has no text column",
         ),
         (_wrong_config_type, "config_type index 7"),
+        (
+            lambda shard: _as_group(shard["properties/energy"], "weight"),
+            "a column is not a dataset",
+        ),
     ],
     ids=[
         "unknown kind",
@@ -983,6 +992,7 @@ def _wrong_config_type(shard: h5py.File) -> None:
         "no values",
         "no text",
         "config type out of range",
+        "column as a group",
     ],
 )
 def test_a_corrupt_shard_column_is_refused_naming_it(tmp_path, change, message):

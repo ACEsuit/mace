@@ -129,7 +129,7 @@ def _write_shard(source: DataBackend, task: _ShardTask) -> _ShardResult:
                 f"head, so one holds one head's structures: write each head to "
                 f"its own directory."
             )
-        elements = {int(z) for z in configuration.atomic_numbers}
+        elements = {int(number) for number in configuration.atomic_numbers}
         if task.element_table is not None and not elements <= task.element_table:
             raise ValueError(
                 f"structure {index}: it holds elements "
@@ -257,7 +257,9 @@ def write_shards(
         resolve_neighbor_backend(config.neighbor_list)
         stored_backend = config.neighbor_list.kind or DEFAULT_NEIGHBOR_BACKEND
     element_table = (
-        None if atomic_numbers is None else sorted({int(z) for z in atomic_numbers})
+        None
+        if atomic_numbers is None
+        else sorted({int(number) for number in atomic_numbers})
     )
     starts = range(0, n_structures, config.shard_size)
     shards = [

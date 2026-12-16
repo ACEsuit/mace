@@ -202,15 +202,15 @@ class HDF5Backend:
                 cannot be read.
         """
         path = self._directory / self._manifest.shards[part].name
-        at = (local_indices[0], indices[0])
+        position = (local_indices[0], indices[0])
         try:
             with OPEN_PARTS.lease(
                 self._shard_key(part), lambda: self._open_shard(part)
             ) as shard:
-                for at in zip(local_indices, indices, strict=True):
-                    yield read(shard, at[0])
-        except (KeyError, OSError, ValueError, TypeError) as failure:
-            local, index = at
+                for position in zip(local_indices, indices, strict=True):
+                    yield read(shard, position[0])
+        except (KeyError, OSError, ValueError) as failure:
+            local, index = position
             raise DataBackendError(
                 self.source,
                 index,

@@ -848,7 +848,7 @@ def open_shard(
     Raises:
         OSError: if it is not a readable HDF5 file.
         KeyError: if a column the layout requires is missing.
-        ValueError: as :class:`Shard`.
+        ValueError: as :class:`Shard`, or if a column is an HDF5 group.
     """
     # A shard is never written once its dataset is complete, and HDF5's file
     # locking fails on some parallel filesystems.
@@ -860,6 +860,10 @@ def open_shard(
             recorded_names=recorded_names,
             neighbor_cutoff=neighbor_cutoff,
         )
+    except TypeError as error:
+        handle.close()
+        # What h5py raises when a column is a group, not a dataset.
+        raise ValueError(f"a column is not a dataset: {error}") from error
     except BaseException:
         handle.close()
         raise
@@ -903,13 +907,13 @@ def write_shard_file(
             "neighbour lists are stored one per structure, with the cutoff they "
             "were searched at."
         )
-    n = len(configurations)
+    n_structures = len(configurations)
     counts = dict.fromkeys(property_names, 0)
     entries: dict[str, list[tuple[str, Any] | None]] = {
         name: [] for name in property_names
     }
-    weights = {name: np.zeros(n) for name in property_names}
-    structures = np.zeros(n, _STRUCTURE_DTYPE)
+    weights = {name: np.zeros(n_structures) for name in property_names}
+    structures = np.zeros(n_structures, _STRUCTURE_DTYPE)
     config_types: dict[str, int] = {}
     for local, configuration in enumerate(configurations):
         try:
