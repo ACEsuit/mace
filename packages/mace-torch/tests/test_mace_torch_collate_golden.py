@@ -17,9 +17,13 @@ legacy extends or patches never enter one.
 molecule and patched the slab's zero row; both are recorded differences.
 """
 
+import dataclasses
+from typing import ClassVar
+
 import numpy as np
 import pytest
 import torch
+from mace_core.batch import BatchRequirement, RequirementBuilder
 from mace_core.data import Configuration
 from mace_core.graph import (
     GraphInfo,
@@ -33,6 +37,7 @@ from mace_core.graph import (
 )
 from mace_core.graph import collate as reference_collate
 from mace_core.graph import collate_targets as reference_collate_targets
+from mace_core.graph.schema import FieldSpec
 from mace_core.neighbors import get_neighbor_backend, get_neighborhood
 from mace_core.observables import InputSpec, ObservableSpec
 from mace_torch.graph import build_batch, collate, collate_targets
@@ -400,18 +405,70 @@ def test_validate_runs_the_batch_invariants():
         collate([water, crystal], LAYOUT, validate=True)
 
 
-def test_a_sample_carrying_a_requirement_field_is_refused():
+@dataclasses.dataclass(frozen=True)
+class ReceiverCounts(BatchRequirement):
+    """A batch requirement: the edges each node receives."""
+
+    kind: ClassVar[str] = "test_receiver_counts"
+    field_prefix: ClassVar[str] = "receiver"
+
+    def batch_fields(self):
+        return {"receiver_counts": FieldSpec(shape=("n_nodes",), dtype="int64")}
+
+    def reads(self):
+        return frozenset({"edge_index"})
+
+
+def _count_receivers(requirement, view, budgets):
+    del requirement, budgets
+    counts = np.bincount(view["edge_index"][1], minlength=view.info.num_nodes)
+    return {"receiver_counts": counts.astype(np.int64)}
+
+
+def _nothing_to_measure(requirement, view):
+    del requirement, view
+    return {}
+
+
+def _any_structure(requirement, structure):
+    del requirement, structure
+
+
+def _unchecked(requirement, graph, info):
+    del requirement, graph, info
+
+
+#: The entry point ``test_receiver_counts`` names.
+RECEIVER_COUNTS = RequirementBuilder(
+    ReceiverCounts, _count_receivers, _nothing_to_measure, _any_structure, _unchecked
+)
+
+
+@pytest.fixture(name="receiver_counts")
+def fixture_receiver_counts(fresh_requirement_registry, install_distribution):
+    install_distribution(
+        "receiver_counts",
+        {
+            "mace.batch_requirements": [
+                f"test_receiver_counts = {__name__}:RECEIVER_COUNTS"
+            ]
+        },
+    )
+
+
+def test_a_sample_carrying_a_requirement_field_is_refused(receiver_counts):
+    del receiver_counts
     layout = GraphLayout.model_validate(
         {
             **LAYOUT.model_dump(),
-            "requirement_fields": {
-                "node_mark": {"shape": ["n_nodes"], "dtype": "float"}
-            },
+            "requirements": [{"kind": "test_receiver_counts"}],
         }
     )
     graphs = [graph for graph, _ in _samples(STRUCTURES[:1], layout)]
-    graphs[0]["node_mark"] = np.zeros(3)
-    with pytest.raises(ValueError, match="'node_mark', a batch-requirement field"):
+    graphs[0]["receiver_counts"] = np.zeros(3, dtype=np.int64)
+    with pytest.raises(
+        ValueError, match="'receiver_counts', a batch-requirement field"
+    ):
         collate(graphs, layout)
 
 
@@ -462,3 +519,19 @@ def test_build_batch_names_the_structure_it_refuses():
     for structure in (periodic_without_cell, unknown_element):
         with pytest.raises(SampleError, match="the structure from batch position 1"):
             build_batch([STRUCTURES[0], structure], LAYOUT, neighbor_backend=MATSCIPY)
+
+
+def test_build_batch_names_the_structure_a_backend_search_refuses():
+    class Refusing:
+        def search(self, positions, cutoff, geometry):
+            if len(positions) == 1:
+                raise ValueError("this backend takes no single atom")
+            return MATSCIPY.search(positions, cutoff, geometry)
+
+    lone = Configuration(
+        atomic_numbers=np.array([1]),
+        positions=np.zeros((1, 3)),
+        properties=_unlabelled(),
+    )
+    with pytest.raises(SampleError, match="batch position 1: this backend takes"):
+        build_batch([STRUCTURES[0], lone], LAYOUT, neighbor_backend=Refusing())

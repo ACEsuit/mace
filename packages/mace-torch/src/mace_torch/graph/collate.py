@@ -103,7 +103,7 @@ def collate(
         ValueError: as :func:`mace_core.graph.collate` does.
     """
     fields = layout.graph_fields()
-    keys = sample_keys(samples, fields, layout.requirement_fields)
+    keys = sample_keys(samples, fields, layout.requirement_fields())
     dtype = _float_dtype(layout)
     node_counts = [len(sample["positions"]) for sample in samples]
     batch: dict[str, torch.Tensor] = {}

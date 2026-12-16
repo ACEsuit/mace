@@ -17,9 +17,8 @@ providers registered there return numpy arrays and import no framework.
 is listed with the reason. Asking for it by name raises with that reason,
 because substituting another one would hide that the request was not met.
 
-**A name is registered once.** Two entry points under one name would resolve by
-install order. Two that name the same object are one registration; two that
-name different objects raise wherever discovery runs.
+**A name is registered once**, as :mod:`mace_core.entry_points` states: two
+entry points that name the same object are one registration.
 
 **Resolving a name imports one backend.** Listing imports every registered
 backend, because that is how it learns which ones fail; a backend that sets up
@@ -46,13 +45,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from importlib.metadata import entry_points
 from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 from pydantic import Field, ValidationError, field_validator, model_validator
 
 from mace_core.config.base import ConfigSection
+from mace_core.entry_points import registered
 from mace_core.neighbors.geometry import SearchGeometry
 
 __all__ = [
@@ -71,6 +70,7 @@ __all__ = [
 #: The entry point group framework-free neighbour-list providers register in.
 NEIGHBOR_BACKEND_GROUP = "mace.neighbor_backends"
 
+
 #: The backend used when the config names none and no framework passes its
 #: own default. It ships with ``mace-core`` and needs nothing beyond numpy.
 DEFAULT_NEIGHBOR_BACKEND = "all_pairs"
@@ -86,6 +86,7 @@ class NeighborListBackend(Protocol):
     the config section's ``settings`` against it and calls the factory with
     the validated section. A factory without one is called with no arguments
     and accepts no settings.
+
     """
 
     def search(
@@ -188,12 +189,6 @@ class DiscoveredNeighborBackend:
     factory: Any = field(default=None, repr=False, compare=False)
 
 
-def _describe(entry: Any) -> str:
-    distribution = getattr(entry, "dist", None)
-    origin = getattr(distribution, "name", None) or "an unknown distribution"
-    return f"{entry.name} = {getattr(entry, 'value', '?')} (from {origin})"
-
-
 def _registered() -> dict[str, Any]:
     """Every entry point in the group by name, read from metadata only.
 
@@ -201,20 +196,11 @@ def _registered() -> dict[str, Any]:
         DuplicateNeighborBackendError: if two entry points register different
             objects under one name.
     """
-    by_name: dict[str, Any] = {}
-    for entry in entry_points(group=NEIGHBOR_BACKEND_GROUP):
-        seen = by_name.get(entry.name)
-        if seen is None:
-            by_name[entry.name] = entry
-        elif getattr(seen, "value", None) != getattr(entry, "value", None):
-            raise DuplicateNeighborBackendError(
-                f"two entry points in {NEIGHBOR_BACKEND_GROUP!r} register the "
-                f"backend name {entry.name!r}: {_describe(seen)} and "
-                f"{_describe(entry)}. Neither is chosen, because the choice would "
-                f"follow install order. Uninstall one of the two distributions, "
-                f"or register one under another name."
-            )
-    return by_name
+    return registered(
+        [NEIGHBOR_BACKEND_GROUP],
+        error=DuplicateNeighborBackendError,
+        what="neighbour-list backend name",
+    )
 
 
 def _load(name: str, entry: Any) -> DiscoveredNeighborBackend:
@@ -259,14 +245,14 @@ def get_neighbor_backend(
         DuplicateNeighborBackendError: if two entry points register different
             objects under one name.
     """
-    registered = _registered()
-    if name not in registered:
+    entries_by_name = _registered()
+    if name not in entries_by_name:
         raise NeighborBackendNotAvailableError(
             f"no neighbour-list backend is registered as {name!r}. The "
-            f"registered names are {sorted(registered)}, from the entry point "
+            f"registered names are {sorted(entries_by_name)}, from the entry point "
             f"group {NEIGHBOR_BACKEND_GROUP!r}."
         )
-    discovered = _load(name, registered[name])
+    discovered = _load(name, entries_by_name[name])
     if not discovered.loaded:
         raise NeighborBackendNotAvailableError(
             f"the neighbour-list backend {name!r} is registered but did not "
