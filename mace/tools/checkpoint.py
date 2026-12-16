@@ -8,13 +8,12 @@ import dataclasses
 import logging
 import os
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import torch
+from torch_ema import ExponentialMovingAverage
 
-from .torch_tools import TensorDict
-
-Checkpoint = Dict[str, TensorDict]
+Checkpoint = Dict[str, Any]
 
 # Keys that checkpoints of older MACE / e3nn versions lack or still carry, which
 # a rebuilt model does without: symmetric-contraction flags it derives from its
@@ -61,16 +60,20 @@ class CheckpointState:
     model: torch.nn.Module
     optimizer: torch.optim.Optimizer
     lr_scheduler: torch.optim.lr_scheduler.ExponentialLR
+    ema: Optional[ExponentialMovingAverage] = None
 
 
 class CheckpointBuilder:
     @staticmethod
     def create_checkpoint(state: CheckpointState) -> Checkpoint:
-        return {
+        checkpoint: Checkpoint = {
             "model": state.model.state_dict(),
             "optimizer": state.optimizer.state_dict(),
             "lr_scheduler": state.lr_scheduler.state_dict(),
         }
+        if state.ema is not None:
+            checkpoint["ema"] = state.ema.state_dict()
+        return checkpoint
 
     @staticmethod
     def load_checkpoint(state: CheckpointState, checkpoint: Checkpoint) -> None:
@@ -85,6 +88,21 @@ class CheckpointBuilder:
                 "with a freshly initialized optimizer. This is expected if the "
                 "optimizer parameter groups changed since the checkpoint was written."
             )
+        if state.ema is not None:
+            if "ema" in checkpoint and checkpoint["ema"] is not None:
+                state.ema.load_state_dict(checkpoint["ema"])
+            else:
+                logging.warning(
+                    "Legacy checkpoint does not contain EMA state. If EMA was "
+                    "enabled when this checkpoint was written, its model weights "
+                    "may already be EMA-averaged, and the original EMA history and "
+                    "optimizer/model alignment cannot be recovered. Initializing a "
+                    "fresh EMA is a compatibility fallback, not an exact restoration."
+                )
+                fresh_ema = ExponentialMovingAverage(
+                    state.model.parameters(), decay=state.ema.decay
+                )
+                state.ema.load_state_dict(fresh_ema.state_dict())
 
 
 @dataclasses.dataclass

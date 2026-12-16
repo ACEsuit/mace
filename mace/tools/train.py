@@ -201,23 +201,25 @@ def train(
     epoch = start_epoch
 
     # log validation loss before _any_ training
-    for valid_loader_name, valid_loader in valid_loaders.items():
-        valid_loss_head, eval_metrics = evaluate(
-            model=model,
-            loss_fn=loss_fn,
-            data_loader=valid_loader,
-            output_args=output_args,
-            device=device,
-        )
-        if rank == 0:
-            valid_err_log(
-                valid_loss_head,
-                eval_metrics,
-                logger,
-                log_errors,
-                None,
-                valid_loader_name,
+    param_context = ema.average_parameters() if ema is not None else nullcontext()
+    with param_context:
+        for valid_loader_name, valid_loader in valid_loaders.items():
+            valid_loss_head, eval_metrics = evaluate(
+                model=model,
+                loss_fn=loss_fn,
+                data_loader=valid_loader,
+                output_args=output_args,
+                device=device,
             )
+            if rank == 0:
+                valid_err_log(
+                    valid_loss_head,
+                    eval_metrics,
+                    logger,
+                    log_errors,
+                    None,
+                    valid_loader_name,
+                )
     valid_loss = valid_loss_head  # consider only the last head for the checkpoint
 
     # Rank 0 alone decides on early stopping and on jumping to Stage Two, by moving
@@ -330,17 +332,13 @@ def train(
                 if valid_loss >= lowest_loss:
                     patience_counter += 1
                     if save_all_checkpoints:
-                        param_context = (
-                            ema.average_parameters()
-                            if ema is not None
-                            else nullcontext()
+                        checkpoint_handler.save(
+                            state=CheckpointState(
+                                model, optimizer, lr_scheduler, ema=ema
+                            ),
+                            epochs=epoch,
+                            keep_last=True,
                         )
-                        with param_context:
-                            checkpoint_handler.save(
-                                state=CheckpointState(model, optimizer, lr_scheduler),
-                                epochs=epoch,
-                                keep_last=True,
-                            )
                     if patience_counter >= patience:
                         if swa is not None and epoch < swa.start:
                             logging.info(
@@ -357,16 +355,12 @@ def train(
                 else:
                     lowest_loss = valid_loss
                     patience_counter = 0
-                    param_context = (
-                        ema.average_parameters() if ema is not None else nullcontext()
+                    checkpoint_handler.save(
+                        state=CheckpointState(model, optimizer, lr_scheduler, ema=ema),
+                        epochs=epoch,
+                        keep_last=keep_last,
                     )
-                    with param_context:
-                        checkpoint_handler.save(
-                            state=CheckpointState(model, optimizer, lr_scheduler),
-                            epochs=epoch,
-                            keep_last=keep_last,
-                        )
-                        keep_last = False or save_all_checkpoints
+                    keep_last = False or save_all_checkpoints
         if rank0_epoch is not None:
             rank0_epoch.fill_(epoch)
             torch.distributed.broadcast(rank0_epoch, src=0)
