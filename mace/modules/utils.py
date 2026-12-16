@@ -38,9 +38,7 @@ def select_and_scatter_node_energy(
     num_graphs: int,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Select per-head node energies and scatter-sum them per graph."""
-    node_energy = torch.atleast_1d(
-        raw_node_energy[num_atoms_arange, node_heads].squeeze(-1)
-    )
+    node_energy = raw_node_energy[num_atoms_arange, node_heads]
     graph_energy = scatter_sum(
         src=node_energy,
         index=batch,
