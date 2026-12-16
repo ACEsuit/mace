@@ -73,8 +73,9 @@ def pad_batch(
             field of a batch requirement, which is built after padding; or,
             from :func:`~mace_core.graph.check_padding_policy`, for a fixed
             policy whose extra budgets are not exactly the layout's own
-            dimensions, so a misspelt or missing budget is refused on the
-            first batch, before any requirement is built.
+            dimensions, each at least its floor, so a misspelt, missing or
+            too small budget is refused on the first batch, before any
+            requirement is built.
         GraphValidationError: for a result that breaks its layout.
     """
     if info.padding is not None:

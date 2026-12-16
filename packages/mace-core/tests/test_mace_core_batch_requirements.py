@@ -823,7 +823,7 @@ def test_an_own_dimension_never_goes_below_its_floor(registered):
             nodes_budget=2,
             edges_budget=0,
             graphs_budget=1,
-            extra_budgets={"pairs:count": 1},
+            extra_budgets={"pairs:count": 2},
         ),
     ):
         graph, info = _padded(lone, layout, policy)
@@ -997,6 +997,10 @@ def test_a_fixed_policy_budgets_exactly_the_layouts_own_dimensions():
         check_padding_policy(
             fixed.model_copy(update={"extra_budgets": {"typo:count": 4}}),
             graph_layout(ELEMENTS, cutoff=CUTOFF),
+        )
+    with pytest.raises(ValueError, match="'pairs:count' at 1, below its floor of 2"):
+        check_padding_policy(
+            fixed.model_copy(update={"extra_budgets": {"pairs:count": 1}}), layout
         )
 
 
