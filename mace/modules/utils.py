@@ -831,6 +831,7 @@ class GraphContext(NamedTuple):
     cell: torch.Tensor
     pbc: Optional[torch.Tensor]
     node_heads: torch.Tensor
+    embedding_batch: torch.Tensor
     interaction_kwargs: InteractionKwargs
 
 
@@ -853,8 +854,13 @@ def prepare_graph(
     pbc: Optional[torch.Tensor] = None
     if lammps_mliap:
         n_real, n_ghost = data["natoms"][0], data["natoms"][1]
-        num_graphs = 2
+        num_graphs = 1
         num_atoms_arange = torch.arange(n_real, device=data["node_attrs"].device)
+        embedding_batch = torch.zeros(
+            data["node_attrs"].shape[0],
+            dtype=data["batch"].dtype,
+            device=data["batch"].device,
+        )
         displacement = None
         positions = torch.zeros(
             (int(n_real), 3),
@@ -897,6 +903,7 @@ def prepare_graph(
             shifts=data["shifts"],
         )
         ikw = InteractionKwargs(None, (0, 0))
+        embedding_batch = data["batch"]
 
     return GraphContext(
         is_lammps=lammps_mliap,
@@ -909,5 +916,6 @@ def prepare_graph(
         cell=cell,
         pbc=pbc,
         node_heads=node_heads,
+        embedding_batch=embedding_batch,
         interaction_kwargs=ikw,
     )
