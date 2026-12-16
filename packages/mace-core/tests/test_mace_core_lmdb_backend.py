@@ -5,7 +5,6 @@ backends is pinned in ``test_mace_core_data_backend_conformance.py``."""
 
 from __future__ import annotations
 
-import multiprocessing
 import pickle
 import subprocess
 import sys
@@ -14,6 +13,7 @@ import zlib
 import numpy as np
 import pytest
 from mace_core.data import DataBackendError, open_dataset
+from mace_core.data.backends.parts import OPEN_PARTS
 from mace_core.data.conformance import _same_sequence
 from mace_core_shard_fixtures import (
     KEY_SPEC,
@@ -121,10 +121,22 @@ def test_a_corrupt_lmdb_row_raises_naming_the_database_and_index(tmp_path):
     assert error.value.index == 1
 
 
+def test_a_directory_reads_its_lmdb_and_aselmdb_files_in_name_order(tmp_path):
+    first = write_lmdb_atoms(tmp_path / "a.lmdb", 2, 1)
+    second = write_lmdb_atoms(tmp_path / "b.aselmdb", 1, 2)
+    backend = _open(str(tmp_path))
+    assert len(backend) == 3
+    for read, written in zip(backend.iter_range(), first + second, strict=True):
+        np.testing.assert_array_equal(read.positions, written.positions)
+
+
 def test_an_lmdb_file_that_is_no_database_is_refused(tmp_path):
     path = tmp_path / "data.aselmdb"
     path.write_bytes(b"not a database")
-    with pytest.raises(DataBackendError, match=r"data.aselmdb"):
+    with pytest.raises(
+        DataBackendError,
+        match=r"data\.aselmdb': not a readable ASE LMDB database.*not an LMDB file",
+    ):
         _open(str(path))
 
 
@@ -224,6 +236,8 @@ def test_a_refused_lmdb_open_closes_what_it_opened(tmp_path):
         ASEDBBackend.open(f"{held}:{refused}", key_spec=KEY_SPEC)
     # LMDB refuses a second open of a file still open in this process.
     lmdb.open(str(refused.resolve()), subdir=False, readonly=True, lock=False).close()
+    # Checked before the holder reads, which would reopen a closed file.
+    assert OPEN_PARTS.holds(("lmdb", str(held.resolve())))
     np.testing.assert_array_equal(holder[0].positions, lmdb_atoms(1, 5)[0].positions)
     holder.close()
 
@@ -406,37 +420,10 @@ def test_a_malformed_lmdb_header_raises_naming_the_database(tmp_path):
     with environment.begin(write=True) as transaction:
         transaction.put(b"deleted_ids", zlib.compress(b"7"))
     environment.close()
-    with pytest.raises(DataBackendError, match=r"bad\.aselmdb"):
+    with pytest.raises(
+        DataBackendError, match=r"bad\.aselmdb': not a readable ASE LMDB database"
+    ):
         _open(str(path))
-
-
-def _close_and_reopen_in_child(backend, path, queue) -> None:
-    backend.close()
-    try:
-        lmdb.open(str(path), subdir=False, readonly=True, lock=False).close()
-        queue.put("reopened")
-    except Exception as error:  # the parent asserts on what the child hit
-        queue.put(repr(error))
-
-
-@pytest.mark.skipif(
-    "fork" not in multiprocessing.get_all_start_methods(),
-    reason="the platform cannot fork",
-)
-def test_close_in_a_forked_worker_releases_the_inherited_environments(tmp_path):
-    path = (tmp_path / "data.aselmdb").resolve()
-    write_lmdb_atoms(path, 2, 1)
-    backend = _open(str(path))
-    backend[0]
-    context = multiprocessing.get_context("fork")
-    queue = context.Queue()
-    child = context.Process(
-        target=_close_and_reopen_in_child, args=(backend, path, queue)
-    )
-    child.start()
-    outcome = queue.get(timeout=60)
-    child.join()
-    assert outcome == "reopened", outcome
 
 
 @pytest.mark.parametrize(

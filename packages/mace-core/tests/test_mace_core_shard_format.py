@@ -198,8 +198,7 @@ def test_parallel_writing_gives_the_same_dataset(tmp_path):
     assert serial == parallel
     one = open_dataset(tmp_path / "s", format="hdf5", key_spec=KEY_SPEC)
     two = open_dataset(tmp_path / "p", format="hdf5", key_spec=KEY_SPEC)
-    for a, b in zip(one.iter_range(), two.iter_range(), strict=True):
-        assert (a.positions == b.positions).all()
+    assert _same_sequence(list(one.iter_range()), list(two.iter_range()))
 
 
 @pytest.mark.parametrize("processes", [1, 2])
@@ -370,16 +369,17 @@ def test_the_data_layer_neither_imports_ast_nor_evaluates(tmp_path):
 
 
 def test_the_writer_refuses_a_bad_manifest_value_before_writing_a_shard(tmp_path):
-    directory = tmp_path / "out"
+    parent = tmp_path / "parent"
     with pytest.raises(ValueError, match="isolated_atom_energies"):
         write_dataset(
             configurations(),
-            directory,
+            parent / "out",
             shard_size=2,
             key_spec=KEY_SPEC,
             isolated_atom_energies={0: 1.0},
         )
-    assert not directory.exists()
+    # The writer creates the parent before the first shard.
+    assert not parent.exists()
 
 
 def test_the_writer_stores_only_the_declared_properties(tmp_path):
@@ -459,13 +459,6 @@ def test_a_file_without_the_shard_marker_raises(tmp_path):
         backend[0]
 
 
-def test_a_property_a_shard_cannot_store_is_refused_naming_the_structure(tmp_path):
-    items = configurations()
-    items[2].properties["label"] = [object()]
-    with pytest.raises(ValueError, match="structure 2: property 'label'"):
-        write_dataset(items, tmp_path / "out", shard_size=2, key_spec=KEY_SPEC)
-
-
 def test_a_dataset_without_a_manifest_is_refused(tmp_path):
     with pytest.raises(DataBackendError, match="no manifest"):
         read_manifest(tmp_path)
@@ -505,13 +498,21 @@ def test_the_manifest_does_not_share_the_writers_key_specification(tmp_path):
 
 
 @pytest.mark.parametrize("processes", [1, 2])
-def test_a_failed_write_leaves_nothing_behind(tmp_path, processes):
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("label", [object()]), ("total_spin", 2**70)],
+    ids=["an object", "an integer no numpy type holds"],
+)
+def test_a_value_a_shard_cannot_store_fails_the_write_and_leaves_nothing(
+    tmp_path, processes, name, value
+):
     """Shards without their manifest are files no backend can open, and the
-    directory was the write's own."""
+    directory was the write's own. Structure 3 is in the second shard, so with
+    two writers the other shard is written before the failure."""
     items = configurations()
-    items[3].properties["label"] = [object()]
+    items[3].properties[name] = value
     directory = tmp_path / "out"
-    with pytest.raises(ValueError, match="structure 3"):
+    with pytest.raises(ValueError, match=f"structure 3: property '{name}'"):
         write_dataset(
             items, directory, shard_size=2, key_spec=KEY_SPEC, processes=processes
         )
@@ -538,10 +539,16 @@ def test_structures_of_two_heads_are_refused(tmp_path, processes):
 @pytest.mark.parametrize("name", ["energy/pbe", "."])
 def test_a_property_name_hdf5_reads_as_a_path_is_refused_before_writing(tmp_path, name):
     spec = KEY_SPEC.copy().add_embedding_features({name: {"per": "graph"}})
-    directory = tmp_path / "out"
-    with pytest.raises(ValueError, match=re.escape(repr(name))):
-        write_dataset(configurations(), directory, shard_size=2, key_spec=spec)
-    assert not directory.exists()
+    items = configurations()
+    for item in items:
+        item.properties[name] = 1.0
+        item.property_weights[name] = 1.0
+    parent = tmp_path / "parent"
+    with pytest.raises(
+        ValueError, match=rf"\[{re.escape(repr(name))}\] cannot be stored"
+    ):
+        write_dataset(items, parent / "out", shard_size=2, key_spec=spec)
+    assert not parent.exists()
 
 
 def test_a_shard_where_every_structure_holds_every_property_round_trips(tmp_path):
@@ -586,13 +593,6 @@ def test_a_text_subclass_and_a_numpy_table_are_written(tmp_path):
     assert manifest.atomic_numbers == (1, 8)
     backend = HDF5Backend.open(str(tmp_path / "out"), key_spec=KEY_SPEC)
     assert backend[0].properties["label"] == "numpy text"
-
-
-def test_a_value_h5py_cannot_store_names_the_structure(tmp_path):
-    items = configurations()
-    items[1].properties["total_spin"] = 2**70
-    with pytest.raises(ValueError, match="structure 1"):
-        write_dataset(items, tmp_path / "out", shard_size=5, key_spec=KEY_SPEC)
 
 
 def test_without_statistics_the_cutoff_is_the_one_given(tmp_path):
@@ -738,13 +738,21 @@ def test_iter_range_reads_each_shard_through_one_lease(tmp_path, monkeypatch):
     assert [c.weight for c in backend.iter_range(1, 5, 2)] == [2.0, 4.0]
 
 
-def test_more_shards_than_stay_open_are_read_and_reread(tmp_path):
+def test_more_shards_than_stay_open_are_read_and_reread(tmp_path, monkeypatch):
     many = [c for _ in range(14) for c in configurations()]
     write_dataset(many, tmp_path / "many", shard_size=1, key_spec=KEY_SPEC)
     backend = HDF5Backend.open(str(tmp_path / "many"), key_spec=KEY_SPEC)
+    opened = []
+    open_shard = backend._open_shard
+    monkeypatch.setattr(
+        backend, "_open_shard", lambda part: opened.append(part) or open_shard(part)
+    )
     order = list(range(len(many))) + list(reversed(range(len(many))))
     energies = [backend[index].properties["energy"] for index in order]
     assert energies == [many[index].properties["energy"] for index in order]
+    # 70 shards through a cache of 64: the first ones read were closed and
+    # are opened again on the way back.
+    assert len(opened) > len(many) and opened.count(0) == 2
 
 
 def test_orphaned_shards_are_claimed_by_no_backend(tmp_path):
@@ -825,20 +833,30 @@ def test_a_manifest_listing_a_shard_twice_is_refused(tmp_path):
         read_manifest(directory)
 
 
-def _write_label(tmp_path: Path, values: list[Any], name: str = "label") -> Path:
+def _write_label(
+    tmp_path: Path, values: list[Any], name: str = "label", processes: int = 1
+) -> Path:
     """``values`` written as property ``name`` of the fixture structures, in
-    one shard."""
+    one shard, or in shards of two with more than one writer."""
     items = configurations(len(values))
     for item, value in zip(items, values, strict=True):
         item.properties[name] = value
         item.property_weights[name] = 0.0 if value is None else 1.0
-    write_dataset(items, tmp_path / "out", shard_size=len(values), key_spec=KEY_SPEC)
+    write_dataset(
+        items,
+        tmp_path / "out",
+        shard_size=len(values) if processes == 1 else 2,
+        key_spec=KEY_SPEC,
+        processes=processes,
+    )
     return tmp_path / "out"
 
 
-def _round_trip(tmp_path: Path, values: list[Any], name: str = "label") -> list[Any]:
+def _round_trip(
+    tmp_path: Path, values: list[Any], name: str = "label", processes: int = 1
+) -> list[Any]:
     """``values`` written as property ``name`` and read back, in order."""
-    directory = _write_label(tmp_path, values, name)
+    directory = _write_label(tmp_path, values, name, processes)
     backend = HDF5Backend.open(str(directory), key_spec=KEY_SPEC)
     return [backend[index].properties[name] for index in range(len(values))]
 
@@ -858,8 +876,9 @@ def _round_trip(tmp_path: Path, values: list[Any], name: str = "label") -> list[
     ],
     ids=["fixed", "ragged", "mixed-kinds", "integer", "bool", "complex"],
 )
-def test_a_property_of_any_shape_and_kind_round_trips(tmp_path, values):
-    read = _round_trip(tmp_path, values)
+@pytest.mark.parametrize("processes", [1, 2])
+def test_a_property_of_any_shape_and_kind_round_trips(tmp_path, values, processes):
+    read = _round_trip(tmp_path, values, processes=processes)
     for written, back in zip(values, read, strict=True):
         if written is None:
             assert back is None

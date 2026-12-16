@@ -176,7 +176,9 @@ def test_a_v2_shard_that_is_not_hdf5_raises_naming_it(tmp_path):
     directory = write_prepared(tmp_path)
     (directory / "train_2.h5").write_bytes(b"not an hdf5 file")
     backend = _open(str(directory), "hdf5")
-    with pytest.raises(DataBackendError, match=r"train_2.h5") as error:
+    with pytest.raises(
+        DataBackendError, match=r"train_2\.h5' cannot be read: OSError.*signature"
+    ) as error:
         list(backend.iter_range())
     assert error.value.index == 4
 

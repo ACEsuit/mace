@@ -98,8 +98,9 @@ def _open(directory):
     return open_dataset(directory, format="hdf5", key_spec=KEY_SPEC)
 
 
-def test_a_stored_list_is_the_search_at_its_cutoff(tmp_path):
-    backend = _open(_stored(tmp_path))
+@pytest.mark.parametrize("processes", [1, 2])
+def test_a_stored_list_is_the_search_at_its_cutoff(tmp_path, processes):
+    backend = _open(_stored(tmp_path, processes=processes))
     assert isinstance(backend, StoredNeighbors)
     for index, case in enumerate(_cases()):
         searched = get_neighborhood(
@@ -302,17 +303,18 @@ def test_edge_offsets_that_do_not_partition_the_edges_are_refused(tmp_path):
 
 def test_the_writer_refuses_a_backend_that_cannot_search_before_writing(tmp_path):
     kind = "no_such_backend"
-    directory = tmp_path / "out"
+    parent = tmp_path / "parent"
     with pytest.raises(NeighborBackendNotAvailableError, match=kind):
         write_dataset(
             _cases(),
-            directory,
+            parent / "out",
             shard_size=2,
             key_spec=KEY_SPEC,
             cutoff=CUTOFF,
             neighbor_list=NeighborListConfig(kind=kind),
         )
-    assert not directory.exists()
+    # The writer creates the parent before the first shard.
+    assert not parent.exists()
 
 
 def test_a_shard_searched_at_another_cutoff_than_its_manifest_is_refused(tmp_path):
