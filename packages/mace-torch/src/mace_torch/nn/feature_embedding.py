@@ -27,6 +27,7 @@ from mace_core.config import (
     ContinuousFeatureConfig,
     EmbeddingFeatureConfig,
 )
+from mace_core.data import InputMoments
 from mace_core.graph.schema import NODE_LEVEL, FieldSpec
 from torch import Tensor, nn
 
@@ -84,10 +85,42 @@ class _CategoricalEmbedding(nn.Module):
 
 class _ContinuousEmbedding(nn.Module):
     """A real value through a linear map, a SiLU and a linear map. It is cast
-    to the weights' dtype first."""
+    to the weights' dtype first and, when the feature is standardized, has the
+    input's mean subtracted and is divided by its standard deviation.
 
-    def __init__(self, feature: ContinuousFeatureConfig, dtype: torch.dtype) -> None:
+    Raises:
+        ValueError: for a standardized feature without moments, or whose
+            input takes one value over the training data.
+    """
+
+    mean: Tensor
+    std: Tensor
+
+    def __init__(
+        self,
+        feature: ContinuousFeatureConfig,
+        moments: InputMoments | None,
+        dtype: torch.dtype,
+    ) -> None:
         super().__init__()
+        self.standardized = feature.normalization == "standard"
+        if self.standardized:
+            if moments is None:
+                raise ValueError(
+                    f"embedding feature {feature.name!r} is standardized and no "
+                    f"moments of its input were given; measure them over the "
+                    f"training data with measure_input_moments, or set its "
+                    f"normalization to 'none'."
+                )
+            if moments.std == 0:
+                raise ValueError(
+                    f"embedding feature {feature.name!r} is standardized and its "
+                    f"input takes the one value {moments.mean:g} over the training "
+                    f"data, which leaves nothing to scale by; set its "
+                    f"normalization to 'none'."
+                )
+            self.register_buffer("mean", torch.tensor(moments.mean, dtype=dtype))
+            self.register_buffer("std", torch.tensor(moments.std, dtype=dtype))
         width = feature.embedding_dim
         self.weight_in = nn.Parameter(torch.zeros(1, width, dtype=dtype))
         self.weight_out = nn.Parameter(torch.zeros(width, width, dtype=dtype))
@@ -101,6 +134,8 @@ class _ContinuousEmbedding(nn.Module):
     def forward(self, values: Tensor) -> Tensor:
         """``[rows, 1]`` values -> ``[rows, embedding_dim]``."""
         values = values.to(self.weight_in.dtype)
+        if self.standardized:
+            values = (values - self.mean) / self.std
         hidden_activations = nn.functional.silu(
             _dense(values, self.weight_in, self.bias_in)
         )
@@ -119,26 +154,37 @@ class _ContinuousEmbedding(nn.Module):
     def to_canonical(self) -> dict[str, Tensor]:
         """CanonicalState: ``weight_in``, ``weight_out`` and, with biases,
         ``bias_in`` and ``bias_out``, each map a dense map
-        ``[fan_in, fan_out]``."""
+        ``[fan_in, fan_out]``; standardized, also the scalars ``mean`` and
+        ``std``."""
         return {
             name: tensor.detach()
-            for name, tensor in self.named_parameters(recurse=False)
+            for name, tensor in (
+                *self.named_parameters(recurse=False),
+                *self.named_buffers(recurse=False),
+            )
         }
 
     def load_canonical(self, state: Mapping[str, Tensor]) -> None:
         """The inverse, cast to this module's dtype."""
         with torch.no_grad():
-            for name, tensor in self.named_parameters(recurse=False):
+            for name, tensor in (
+                *self.named_parameters(recurse=False),
+                *self.named_buffers(recurse=False),
+            ):
                 tensor.copy_(state[name])
 
 
-def _embedder(feature: EmbeddingFeatureConfig, dtype: torch.dtype) -> nn.Module:
+def _embedder(
+    feature: EmbeddingFeatureConfig,
+    moments: Mapping[str, InputMoments],
+    dtype: torch.dtype,
+) -> nn.Module:
     """The embedding of one feature, by its kind."""
     match feature:
         case CategoricalFeatureConfig():
             return _CategoricalEmbedding(feature, dtype)
         case ContinuousFeatureConfig():
-            return _ContinuousEmbedding(feature, dtype)
+            return _ContinuousEmbedding(feature, moments.get(feature.name), dtype)
         case _:
             assert_never(feature)
 
@@ -156,6 +202,8 @@ class JointFeatureEmbedding(nn.Module):
             a model without embedding features builds none.
         num_channels: The width of the element embedding it is added to.
         dtype: The dtype of the weights and of what it returns.
+        moments: The moments of each standardized feature's input over the
+            training data, by input name.
     """
 
     def __init__(
@@ -163,6 +211,7 @@ class JointFeatureEmbedding(nn.Module):
         declarations: Sequence[tuple[EmbeddingFeatureConfig, FieldSpec]],
         num_channels: int,
         dtype: torch.dtype,
+        moments: Mapping[str, InputMoments] | None = None,
     ) -> None:
         super().__init__()
         assert declarations, "built only for a model with embedding features"
@@ -176,7 +225,7 @@ class JointFeatureEmbedding(nn.Module):
         self.per_structure = not any(per_atom for _, per_atom in self.reads)
         #: Each feature's embedding, in the order of ``declarations``.
         self.embeddings = nn.ModuleList(
-            _embedder(feature, dtype) for feature, _ in declarations
+            _embedder(feature, moments or {}, dtype) for feature, _ in declarations
         )
         total_embedding_dim = sum(feature.embedding_dim for feature, _ in declarations)
         self.projection = nn.Parameter(

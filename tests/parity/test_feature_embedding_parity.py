@@ -26,9 +26,9 @@ from mace_core.config import (
     ModelConfig,
     ReadoutConfig,
 )
-from mace_core.data import KeySpecification
+from mace_core.data import Configuration, InputMoments, KeySpecification
 from mace_core.data.xyz import configuration_from_atoms
-from mace_core.graph import graph_layout
+from mace_core.graph import SampleError, graph_layout
 from mace_core.graph.layout import input_field
 from mace_core.neighbors import get_neighbor_backend
 from mace_core.observables import DEFAULT_CATALOGUE, InputSpec, ObservableCatalogue
@@ -96,7 +96,9 @@ def _v1_features(specs):
             )
         else:
             features.append(
-                ContinuousFeatureConfig(bias=spec.get("use_bias", True), **common)
+                ContinuousFeatureConfig(
+                    bias=spec.get("use_bias", True), normalization="none", **common
+                )
             )
     return tuple(features)
 
@@ -131,7 +133,9 @@ def test_a_feature_of_several_components_has_no_v1_form():
                 observables=DEFAULT_CATALOGUE.observables,
             ),
             embedding_features=(
-                ContinuousFeatureConfig(name="external_field", embedding_dim=8),
+                ContinuousFeatureConfig(
+                    name="external_field", embedding_dim=8, normalization="none"
+                ),
             ),
         )
 
@@ -174,6 +178,70 @@ def test_the_joint_embedding_is_reproduced(fp64, specs):
         atol=CLOSED_FORM.atol,
         rtol=CLOSED_FORM.rtol,
     )
+
+
+def test_a_standardized_feature_reads_the_frozen_trees_scaled_value():
+    """The frozen tree feeds a continuous feature to its first map as it is;
+    a standardized v1 feature reads ``(value - mean) / std`` through the same
+    weights, so it is the frozen tree fed the scaled value."""
+    torch.manual_seed(43)
+    specs = {"elec_temp": GRAPH_SPECS["elec_temp"]}
+    legacy = GenericJointEmbedding(base_dim=16, embedding_specs=specs).double()
+    feature = ContinuousFeatureConfig(name="elec_temp", embedding_dim=8)
+    moments = InputMoments(count=40, mean=300.0, std=50.0)
+    ours = JointFeatureEmbedding(
+        [(feature, input_field(_v1_inputs(specs)[0]))],
+        16,
+        torch.float64,
+        {"elec_temp": moments},
+    )
+    carry_joint_embedding(legacy, ours)
+    batch = torch.tensor([0, 0, 1, 1, 1])
+    kelvin = torch.tensor([250.0, 410.0], dtype=torch.float64)
+    scaled = (kelvin - moments.mean) / moments.std
+    torch.testing.assert_close(
+        ours({"elec_temp": kelvin, "batch": batch}),
+        legacy(batch, {"elec_temp": scaled}),
+        atol=CLOSED_FORM.atol,
+        rtol=CLOSED_FORM.rtol,
+    )
+
+
+def test_a_fractional_class_the_frozen_tree_truncates_is_refused():
+    """The frozen tree reads a total charge of -0.5 with offset 100 as row
+    ``int(99.5)``, the row of -1. A layout built with the model's classes
+    refuses the structure instead, naming the input."""
+    torch.manual_seed(44)
+    specs = {"total_charge": GRAPH_SPECS["total_charge"]}
+    legacy = GenericJointEmbedding(base_dim=16, embedding_specs=specs).double()
+    batch = torch.tensor([0])
+    half = torch.tensor([-0.5], dtype=torch.float64)
+    torch.testing.assert_close(
+        legacy(batch, {"total_charge": half}),
+        legacy(batch, {"total_charge": torch.tensor([-1.0], dtype=torch.float64)}),
+        atol=0.0,
+        rtol=0.0,
+    )
+    config = ModelConfig(
+        observables=ObservableCatalogue(
+            inputs=(*DEFAULT_CATALOGUE.inputs, *_v1_inputs(specs)),
+            observables=DEFAULT_CATALOGUE.observables,
+        ),
+        embedding_features=_v1_features(specs),
+    )
+    layout = graph_layout(
+        [1, 8],
+        cutoff=3.0,
+        inputs=_v1_inputs(specs),
+        classes=config.input_classes(),
+    )
+    water = Configuration(
+        atomic_numbers=[8, 1, 1],
+        positions=[[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]],
+        properties={"total_charge": -0.5},
+    )
+    with pytest.raises(SampleError, match=r"'total_charge' = \[-0.5\]"):
+        build_batch([water], layout, neighbor_backend=get_neighbor_backend("matscipy"))
 
 
 def _v1(legacy) -> V1Model:

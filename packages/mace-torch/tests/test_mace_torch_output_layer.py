@@ -98,6 +98,7 @@ def _model(
     num_heads=1,
     readout=None,
     seed=0,
+    input_moments=None,
     **config,
 ):
     model_config = _config(observables, num_heads, readout, **config)
@@ -107,6 +108,7 @@ def _model(
         ELEMENTS,
         avg_num_neighbors=3.0,
         precision=precision(),
+        input_moments=input_moments,
     )
     names = [spec.name for spec in observables.observables]
     outputs = MACEOutputs(

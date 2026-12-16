@@ -243,6 +243,14 @@ class ContinuousFeatureConfig(_EmbeddingFeature):
     kind: Literal["continuous"] = "continuous"
     #: Whether the two maps carry biases.
     bias: bool = True
+    #: How the value is scaled before the first map. ``standard`` subtracts
+    #: the input's mean over the training data and divides by its standard
+    #: deviation, both measured by
+    #: :func:`~mace_core.data.statistics.measure_input_moments` before the
+    #: model is built and saved with its weights, so a temperature of 300 K
+    #: reaches the map at the size of a temperature of 0.03 eV. ``none``
+    #: reads the value as it is, as the frozen joint embedding does.
+    normalization: Literal["none", "standard"] = "standard"
 
 
 EmbeddingFeatureConfig = Annotated[

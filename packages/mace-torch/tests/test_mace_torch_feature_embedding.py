@@ -21,7 +21,7 @@ from mace_core.config import (
     ModelConfig,
     ReadoutConfig,
 )
-from mace_core.data import KeySpecification
+from mace_core.data import InputMoments, KeySpecification
 from mace_core.data.xyz import read_configurations
 from mace_core.graph import graph_layout
 from mace_core.graph.layout import ENGINE_INPUTS, input_field
@@ -64,6 +64,19 @@ TEMPERATURE = ContinuousFeatureConfig(name="elec_temp", embedding_dim=3)
 LABEL = CategoricalFeatureConfig(name="label", num_classes=2, embedding_dim=3)
 QUANTITY = ContinuousFeatureConfig(name="field", embedding_dim=3)
 
+#: The moments every standardized feature of these tests is scaled by.
+MOMENTS = {
+    name: InputMoments(count=10, mean=0.5, std=0.25)
+    for name in (
+        "elec_temp",
+        "field",
+        "type",
+        "fermi_level",
+        "electrode_potential",
+        "site_occupancy",
+    )
+}
+
 #: The inputs the features above embed.
 INPUTS = {
     spec.name: spec
@@ -85,6 +98,7 @@ def _embedding(features, seed=0, inputs=None):
         [(feature, input_field(inputs[feature.name])) for feature in features],
         4,
         torch.get_default_dtype(),
+        MOMENTS,
     )
     initialize_model_weights(embedding, seed)
     return embedding
@@ -117,8 +131,9 @@ def test_a_structure_input_is_each_of_its_atoms_input():
     batch = torch.tensor([0, 0, 1, 1, 1])
     weight_in = structure.embeddings[0].weight_in
     weight_out = structure.embeddings[0].weight_out
+    standardized = (value[batch] - MOMENTS["field"].mean) / MOMENTS["field"].std
     hidden = torch.nn.functional.silu(
-        value[batch].unsqueeze(-1) @ weight_in + structure.embeddings[0].bias_in
+        standardized.unsqueeze(-1) @ weight_in + structure.embeddings[0].bias_in
     )
     own = hidden @ weight_out + structure.embeddings[0].bias_out
     expected = torch.nn.functional.silu(own @ structure.projection)
@@ -171,7 +186,7 @@ def test_a_feature_may_be_named_like_an_attribute_of_a_module():
 def test_it_saves_every_table_map_and_bias():
     embedding = _embedding([CHARGE, TEMPERATURE, LABEL, QUANTITY], seed=3)
     state = canonical_state(embedding)
-    continuous = {"weight_in", "bias_in", "weight_out", "bias_out"}
+    continuous = {"weight_in", "bias_in", "weight_out", "bias_out", "mean", "std"}
     assert {path: set(tensors) for path, tensors in state.items()} == {
         "": {"projection"},
         "embeddings.0": {"table"},
@@ -180,6 +195,8 @@ def test_it_saves_every_table_map_and_bias():
         "embeddings.3": continuous,
     }
     assert state["embeddings.3"]["weight_in"].shape == (1, 3)
+    assert state["embeddings.3"]["mean"].item() == MOMENTS["field"].mean
+    assert state["embeddings.3"]["std"].item() == MOMENTS["field"].std
     assert state[""]["projection"].shape == (12, 4)
 
 
@@ -192,6 +209,7 @@ def _drawn(seed):
         [(feature, input_field(INPUTS[feature.name])) for feature in (label, quantity)],
         16,
         torch.get_default_dtype(),
+        MOMENTS,
     )
     initialize_model_weights(embedding, seed)
     return canonical_state(embedding)
@@ -226,13 +244,69 @@ def test_it_draws_torchs_starting_points_from_its_seed():
     for path, tensors in state.items():
         for name, tensor in tensors.items():
             assert torch.equal(_drawn(3)[path][name], tensor), (path, name)
-            assert not torch.equal(other[path][name], tensor), (path, name)
+            if name not in ("mean", "std"):
+                assert not torch.equal(other[path][name], tensor), (path, name)
 
 
 def test_a_map_without_bias_saves_none():
     unbiased = ContinuousFeatureConfig(name="elec_temp", embedding_dim=3, bias=False)
     state = canonical_state(_embedding([unbiased]))
-    assert set(state["embeddings.0"]) == {"weight_in", "weight_out"}
+    assert set(state["embeddings.0"]) == {"weight_in", "weight_out", "mean", "std"}
+
+
+def test_a_standardized_value_is_the_raw_value_scaled_by_its_moments():
+    """``standard`` reads ``(value - mean) / std`` where ``none`` reads the
+    value, with the same weights, and the moments load with them."""
+    raw = ContinuousFeatureConfig(
+        name="elec_temp", embedding_dim=3, normalization="none"
+    )
+    standard = _embedding([TEMPERATURE], seed=2)
+    plain = _embedding([raw], seed=5)
+    state = canonical_state(standard)
+    load_canonical_state(
+        plain,
+        {
+            path: {k: v for k, v in tensors.items() if k not in ("mean", "std")}
+            for path, tensors in state.items()
+        },
+    )
+    batch = torch.tensor([0, 0, 1])
+    value = torch.tensor([300.0, 900.0])
+    moments = InputMoments(count=2, mean=600.0, std=300.0)
+    rebuilt = _embedding([TEMPERATURE], seed=7)
+    load_canonical_state(
+        rebuilt,
+        state
+        | {
+            "embeddings.0": state["embeddings.0"]
+            | {
+                "mean": torch.tensor(moments.mean),
+                "std": torch.tensor(moments.std),
+            }
+        },
+    )
+    expected = plain({"elec_temp": torch.tensor([-1.0, 1.0]), "batch": batch})
+    assert_close(rebuilt({"elec_temp": value, "batch": batch}), expected, "standard")
+
+
+@pytest.mark.parametrize(
+    ("moments", "message"),
+    [
+        ({}, "no moments of its input were given"),
+        (
+            {"elec_temp": InputMoments(count=3, mean=300.0, std=0.0)},
+            "takes the one value 300",
+        ),
+    ],
+)
+def test_a_standardized_feature_without_a_spread_is_refused(moments, message):
+    with pytest.raises(ValueError, match=message):
+        JointFeatureEmbedding(
+            [(TEMPERATURE, input_field(INPUTS["elec_temp"]))],
+            4,
+            torch.get_default_dtype(),
+            moments,
+        )
 
 
 #: The structure inputs the features read, declared as the data carries them.
@@ -254,6 +328,7 @@ def _featured_model(from_embedding=False, num_heads=1):
         num_heads=num_heads,
         embedding_features=(CHARGE, TEMPERATURE),
         readout=ReadoutConfig(mlp_irreps="8x0e", from_embedding=from_embedding),
+        input_moments=MOMENTS,
     )
 
 
@@ -315,6 +390,7 @@ def test_a_domain_with_ghosts_reads_its_local_atoms_embedding_energy():
         avg_num_neighbors=3.0,
         precision=precision(),
         ghost_exchange=hook,
+        input_moments=MOMENTS,
     )
     domain.load_state_dict(backbone.state_dict())
     local = dict(graph)
@@ -340,6 +416,7 @@ def test_an_energy_read_out_with_others_reads_the_embedding_too():
         readout=ReadoutConfig(
             mlp_irreps="8x0e", from_embedding=True, groups=(("energy", "dipole"),)
         ),
+        input_moments=MOMENTS,
     )
     graph = _with_features(_two_structures())
     output = _run(model, graph)
@@ -413,7 +490,9 @@ def _read(tmp_path, structures, name):
 def test_an_embedded_input_reads_from_a_file_to_the_model(tmp_path):
     """A structure without a value carries the input's absent value, as
     one given 0 does."""
-    backbone, _ = _model(FIELD_CATALOGUE, embedding_features=FIELD_FEATURES)
+    backbone, _ = _model(
+        FIELD_CATALOGUE, embedding_features=FIELD_FEATURES, input_moments=MOMENTS
+    )
     layout = graph_layout(
         backbone.element_embedding.atomic_numbers,
         cutoff=3.0,
@@ -440,6 +519,7 @@ def _featured_backbone(config, seed=None):
         ELEMENTS,
         avg_num_neighbors=3.0,
         precision=precision(),
+        input_moments=MOMENTS,
     )
     if seed is not None:
         initialize_model_weights(backbone, seed)

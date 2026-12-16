@@ -853,3 +853,13 @@ def test_a_total_spin_table_may_start_at_the_closed_shell():
         )
     )
     assert config.input_classes() == {"total_spin": (1, 3)}
+
+
+def test_a_continuous_feature_is_standardized_unless_it_says_none():
+    assert ContinuousFeatureConfig(name="elec_temp", embedding_dim=4).normalization == (
+        "standard"
+    )
+    with pytest.raises(ValidationError, match="normalization"):
+        ContinuousFeatureConfig.model_validate(
+            {"name": "elec_temp", "embedding_dim": 4, "normalization": "minmax"}
+        )

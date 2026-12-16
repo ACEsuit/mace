@@ -45,6 +45,7 @@ from mace_core.config.model import (
     ModelConfig,
     NoDistanceTransformConfig,
 )
+from mace_core.data import InputMoments
 from mace_core.graph.layout import input_field
 from mace_core.kernels.precision import Precision
 from mace_core.kernels.specs import (
@@ -235,6 +236,11 @@ class MACEBackbone(nn.Module):
             layers of a decomposed run. Absent by default, and when absent a
             forward without a :class:`LocalityInfo` is exactly the hook-free
             one.
+        input_moments: The moments over the training data of the input of
+            every standardized embedding feature, by name, as
+            :func:`~mace_core.data.measure_input_moments` gives them. The
+            embedding saves them, so a model built from a saved state reads
+            them from there, as it does its isolated-atom energies.
     """
 
     def __init__(
@@ -245,6 +251,7 @@ class MACEBackbone(nn.Module):
         avg_num_neighbors: float = 1.0,
         precision: Precision = "float64",
         ghost_exchange: GhostExchange | None = None,
+        input_moments: Mapping[str, InputMoments] | None = None,
     ) -> None:
         super().__init__()
         self.config = config
@@ -287,6 +294,7 @@ class MACEBackbone(nn.Module):
                 ],
                 self.num_features,
                 TORCH_DTYPES[precision],
+                input_moments,
             )
             if config.embedding_features
             else None
