@@ -10,6 +10,7 @@ padding atom, and a structure it refuses.
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import multiprocessing
 import pickle
@@ -30,6 +31,7 @@ from mace_core.graph import (
     FixedPadding,
     NoPadding,
     PaddingOverflowError,
+    check_batch_invariants,
     check_layout,
     graph_layout,
     graph_sample,
@@ -124,7 +126,7 @@ class DummyModelConfig:
 
 @pytest.fixture(autouse=True)
 def _registered(register_requirement_kinds):
-    register_requirement_kinds(StructurePairs, EdgePairs)
+    register_requirement_kinds(StructurePairs, EdgePairs, CellTrace)
 
 
 def _structure(n_atoms, seed):
@@ -383,3 +385,41 @@ def test_pad_batch_refuses_extra_budgets_that_are_not_the_own_dimensions(
     samples = [graph_sample(c, None, layout)[0] for c in STRUCTURES[:2]]
     with pytest.raises(ValueError, match=message):
         pad_batch(*collate(samples, layout, check=False), policy, layout)
+
+
+class CellTrace(BatchRequirement):
+    """The trace of each structure's cell: a floating field read off ``cell``."""
+
+    kind = "test_cell_trace"
+    field_prefix = "cell_trace"
+
+    def batch_fields(self):
+        return {"cell_trace_value": FieldSpec(shape=("n_graphs",), dtype="float")}
+
+    def reads(self):
+        return frozenset({"cell"})
+
+    def build(self, view, budgets):
+        del budgets
+        return {"cell_trace_value": np.trace(view["cell"], axis1=1, axis2=2)}
+
+    def check_fields(self, graph, info):
+        del graph, info
+
+
+@pytest.mark.parametrize("float_dtype", ["float16", "bfloat16", "float32"])
+def test_a_half_precision_batch_is_read_on_the_host_and_checked(float_dtype):
+    """numpy has no bfloat16: the host view and the batch checks read a
+    two-byte float as float32, and the field lands in the batch's dtype."""
+    periodic = dataclasses.replace(
+        STRUCTURES[0], cell=np.eye(3) * 3.0, pbc=(True, True, True)
+    )
+    layout = graph_layout(
+        [1], cutoff=CUTOFF, float_dtype=float_dtype, requirements=[CellTrace()]
+    )
+    graph, info = BatchBuilder(layout, NoPadding())([periodic, STRUCTURES[1]])
+    check_batch_invariants(graph, info)
+    trace = graph["cell_trace_value"]
+    assert trace.dtype == getattr(torch, float_dtype)
+    expected = torch.diagonal(graph["cell"].float(), dim1=1, dim2=2).sum(-1)
+    assert torch.equal(trace.float(), expected.to(trace.dtype).float())

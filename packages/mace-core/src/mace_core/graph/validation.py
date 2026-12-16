@@ -234,11 +234,15 @@ def host_array(value: Any) -> np.ndarray:
     """A host numpy array of an array of any framework, for reading only.
 
     It shares memory with a numpy or CPU torch input and is copied only from
-    a device, so never write into it. The batch checks read their values
-    through it; a requirement is handed a copy instead
+    a device or from a two-byte float tensor, which it widens to float32:
+    numpy has no bfloat16, and float32 holds either half precision exactly.
+    So never write into it. The batch checks read their values through it;
+    a requirement is handed a copy instead
     (:func:`~mace_core.batch.batch_host_view`)."""
     if hasattr(value, "detach"):
         value = value.detach().cpu()
+        if value.is_floating_point() and value.element_size() == 2:
+            value = value.float()
     return np.asarray(value)
 
 
