@@ -33,7 +33,7 @@ from mace_torch.kernels import (
     load_canonical_state,
 )
 from mace_torch.nn.backbone import LocalityInfo, MACEBackbone
-from mace_torch.nn.feature_embedding import FeatureEmbedding
+from mace_torch.nn.feature_embedding import JointFeatureEmbedding
 from test_mace_torch_backbone import _exchange
 from test_mace_torch_output_layer import (
     BACKEND,
@@ -75,7 +75,7 @@ pytestmark = pytest.mark.usefixtures("no_gradients")
 
 def _embedding(features, seed=0, inputs=None):
     inputs = INPUTS if inputs is None else inputs
-    embedding = FeatureEmbedding(
+    embedding = JointFeatureEmbedding(
         [(feature, input_field(inputs[feature.name])) for feature in features],
         4,
         torch.get_default_dtype(),
@@ -182,7 +182,7 @@ def _drawn(seed):
     so a law read off the wrong axis shows."""
     label = CategoricalFeatureConfig(name="label", num_classes=64, embedding_dim=64)
     quantity = ContinuousFeatureConfig(name="field", embedding_dim=128)
-    embedding = FeatureEmbedding(
+    embedding = JointFeatureEmbedding(
         [(feature, input_field(INPUTS[feature.name])) for feature in (label, quantity)],
         16,
         torch.get_default_dtype(),

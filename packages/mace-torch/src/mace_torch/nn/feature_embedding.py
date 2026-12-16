@@ -32,7 +32,7 @@ from torch import Tensor, nn
 
 from mace_torch.kernels.initialization import linear_uniform_, standard_normal_like
 
-__all__ = ["FeatureEmbedding"]
+__all__ = ["JointFeatureEmbedding"]
 
 
 def _dense(values: Tensor, weight: Tensor, bias: Tensor | None) -> Tensor:
@@ -142,8 +142,8 @@ def _embedder(feature: EmbeddingFeatureConfig, dtype: torch.dtype) -> nn.Module:
             assert_never(feature)
 
 
-class FeatureEmbedding(nn.Module):
-    """The joint embedding of a model's embedding features.
+class JointFeatureEmbedding(nn.Module):
+    """The joint embedding of all embedding features of a model.
 
     A feature of a structure is embedded once per structure. When every
     feature is, the join and the projection are too, and the result is given

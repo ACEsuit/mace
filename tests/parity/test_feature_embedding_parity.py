@@ -33,7 +33,7 @@ from mace_core.graph.layout import input_field
 from mace_core.neighbors import get_neighbor_backend
 from mace_core.observables import DEFAULT_CATALOGUE, InputSpec, ObservableCatalogue
 from mace_torch.graph import build_batch
-from mace_torch.nn.feature_embedding import FeatureEmbedding
+from mace_torch.nn.feature_embedding import JointFeatureEmbedding
 from pydantic import ValidationError
 
 from tests.golden import anchors, harness
@@ -145,7 +145,7 @@ def fixture_fixtures():
 def test_the_joint_embedding_is_reproduced(fp64, specs):
     torch.manual_seed(41)
     legacy = GenericJointEmbedding(base_dim=16, embedding_specs=specs).double()
-    ours = FeatureEmbedding(
+    ours = JointFeatureEmbedding(
         [
             (feature, input_field(spec))
             for feature, spec in zip(

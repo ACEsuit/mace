@@ -332,7 +332,7 @@ def carry_embedding_readout(legacy, readout) -> None:
 
 def carry_joint_embedding(legacy, embedding) -> None:
     """The frozen tree's ``GenericJointEmbedding`` into a v1
-    ``FeatureEmbedding`` of the same features: each feature's table or
+    ``JointFeatureEmbedding`` of the same features: each feature's table or
     two maps, and the projection. A ``torch.nn.Linear`` holds the transpose of
     a canonical dense map."""
     ours = {

@@ -64,7 +64,7 @@ from mace_torch.nn.embedding import (
     build_distance_transform,
     radial_basis_spec,
 )
-from mace_torch.nn.feature_embedding import FeatureEmbedding
+from mace_torch.nn.feature_embedding import JointFeatureEmbedding
 from mace_torch.nn.interaction import (
     InteractionBlock,
     NonLinearInteractionBlock,
@@ -280,7 +280,7 @@ class MACEBackbone(nn.Module):
             atomic_numbers, self.num_features, precision
         )
         self.feature_embedding = (
-            FeatureEmbedding(
+            JointFeatureEmbedding(
                 [
                     (feature, input_field(config.observables.input(feature.name)))
                     for feature in config.embedding_features
