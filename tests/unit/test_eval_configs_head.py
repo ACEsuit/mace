@@ -12,6 +12,7 @@ from mace.cli.eval_configs import _resolve_head_name
         (["default"], None, "default"),
         (["pt_head", "Default"], None, "Default"),
         (["pt_head", "default"], None, "default"),
+        (["default", "omat"], None, "default"),
         (["pt_head", "omat"], "omat", "omat"),
     ],
 )
