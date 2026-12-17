@@ -24,6 +24,39 @@ def _copy_radial_weights(
     getattr(dst, attr).data.copy_(getattr(src, attr).data)
 
 
+def _head_repeat_factor(model_foundations: torch.nn.Module, model_heads: list) -> int:
+    num_heads_foundation = len(getattr(model_foundations, "heads", ["Default"]))
+    if num_heads_foundation not in (1, len(model_heads)):
+        raise ValueError(
+            f"Cannot map {num_heads_foundation} foundation heads onto {len(model_heads)} target heads"
+        )
+    return len(model_heads) // num_heads_foundation
+
+
+def _copy_scale_shift(
+    model: torch.nn.Module,
+    model_foundations: torch.nn.Module,
+    model_heads: list,
+    use_scale: bool,
+    use_shift: bool,
+) -> None:
+    if getattr(model_foundations, "scale_shift", None) is None or not hasattr(
+        model, "scale_shift"
+    ):
+        return
+    if not (use_scale or use_shift):
+        return
+    repeats = _head_repeat_factor(model_foundations, model_heads)
+    if use_scale:
+        model.scale_shift.scale = model_foundations.scale_shift.scale.repeat(
+            repeats
+        ).clone()
+    if use_shift:
+        model.scale_shift.shift = model_foundations.scale_shift.shift.repeat(
+            repeats
+        ).clone()
+
+
 def _same_embedding_spec(spec: dict, other: dict) -> bool:
     """Whether two joint-embedding specs build the same embedder.
 
@@ -185,13 +218,14 @@ def load_foundations_elements_default(
                 ]
 
     if hasattr(model, "embedding_readout"):
+        repeats = _head_repeat_factor(model_foundations, model_heads)
         for (_, param_1), (_, param_2) in zip(
             model.embedding_readout.named_parameters(),
             model_foundations.embedding_readout.named_parameters(),
         ):
             param_1.data.copy_(
-                param_2.data.reshape(-1, 1)
-                .repeat(1, len(model_heads))
+                param_2.data.reshape(num_channels_foundation, -1)
+                .repeat(1, repeats)
                 .flatten()
                 .clone()
             )
@@ -304,14 +338,14 @@ def load_foundations_elements_default(
         )
 
     if load_readout:
+        repeats = _head_repeat_factor(model_foundations, model_heads)
         # Transferring readouts
         for i, readout in enumerate(model.readouts):
             if readout.__class__.__name__ == "LinearReadoutBlock":
-                model_readouts_zero_linear_weight = readout.linear.weight.clone()
                 model_readouts_zero_linear_weight = (
                     model_foundations.readouts[i]
                     .linear.weight.view(num_channels_foundation, -1)
-                    .repeat(1, len(model_heads))
+                    .repeat(1, repeats)
                     .flatten()
                     .clone()
                 )
@@ -335,11 +369,10 @@ def load_foundations_elements_default(
                 else:
                     raise ValueError("Readout block must have linear_1")
                 if hasattr(readout, "linear_1"):
-                    model_readouts_one_linear_1_weight = readout.linear_1.weight.clone()
                     model_readouts_one_linear_1_weight = (
                         model_foundations.readouts[i]
                         .linear_1.weight.view(num_channels_foundation, -1)
-                        .repeat(1, len(model_heads))
+                        .repeat(1, repeats)
                         .flatten()
                         .clone()
                     )
@@ -353,7 +386,7 @@ def load_foundations_elements_default(
                         model_readouts_one_linear_1_bias = (
                             model_foundations.readouts[i]
                             .linear_1.bias.view(-1)
-                            .repeat(len(model_heads))
+                            .repeat(repeats)
                             .clone()
                         )
                         readout.linear_1.bias = torch.nn.Parameter(
@@ -366,7 +399,7 @@ def load_foundations_elements_default(
                             shape_input_1,
                             shape_input_1,
                         )
-                        .repeat(len(model_heads), len(model_heads))
+                        .repeat(repeats, repeats)
                         .flatten()
                         .clone()
                         / ((shape_input_1) / (shape_output_1)) ** 0.5
@@ -378,15 +411,14 @@ def load_foundations_elements_default(
                     ):
                         readout.linear_mid.bias = torch.nn.Parameter(
                             model_foundations.readouts[i]
-                            .linear_mid.bias.repeat(len(model_heads))
+                            .linear_mid.bias.repeat(repeats)
                             .clone()
                         )
                 if hasattr(readout, "linear_2"):
-                    model_readouts_one_linear_2_weight = readout.linear_2.weight.clone()
                     model_readouts_one_linear_2_weight = model_foundations.readouts[
                         i
                     ].linear_2.weight.view(shape_input_1, -1).repeat(
-                        len(model_heads), len(model_heads)
+                        repeats, repeats
                     ).flatten().clone() / (
                         ((shape_input_1) / (shape_output_1)) ** 0.5
                     )
@@ -400,7 +432,7 @@ def load_foundations_elements_default(
                         model_readouts_one_linear_2_bias = (
                             model_foundations.readouts[i]
                             .linear_2.bias.view(-1)
-                            .repeat(len(model_heads))
+                            .repeat(repeats)
                             .flatten()
                             .clone()
                         )
@@ -439,17 +471,7 @@ def load_foundations_elements_default(
                         / (num_species_foundations / num_species) ** 0.5
                     )
 
-    if getattr(model_foundations, "scale_shift", None) is not None and hasattr(
-        model, "scale_shift"
-    ):
-        if use_scale:
-            model.scale_shift.scale = model_foundations.scale_shift.scale.repeat(
-                len(model_heads)
-            ).clone()
-        if use_shift:
-            model.scale_shift.shift = model_foundations.scale_shift.shift.repeat(
-                len(model_heads)
-            ).clone()
+    _copy_scale_shift(model, model_foundations, model_heads, use_scale, use_shift)
 
     model.to(target_dtype)
 
@@ -617,12 +639,12 @@ def load_foundations_elements_magnetic(
         product.linear.weight = torch.nn.Parameter(product_found.linear.weight.clone())
 
     if load_readout:
+        repeats = _head_repeat_factor(model_foundations, model_heads)
         # Transferring readouts
-        model_readouts_zero_linear_weight = model.readouts[0].linear.weight.clone()
         model_readouts_zero_linear_weight = (
             model_foundations.readouts[0]
             .linear.weight.view(num_channels_foundation, -1)
-            .repeat(1, len(model_heads))
+            .repeat(1, repeats)
             .flatten()
             .clone()
         )
@@ -634,49 +656,33 @@ def load_foundations_elements_magnetic(
             model_foundations.readouts[1].linear_1.__dict__["irreps_out"].num_irreps
         )
         shape_output_1 = model.readouts[1].linear_1.__dict__["irreps_out"].num_irreps
-        model_readouts_one_linear_1_weight = model.readouts[1].linear_1.weight.clone()
         model_readouts_one_linear_1_weight = (
             model_foundations.readouts[1]
             .linear_1.weight.view(num_channels_foundation, -1)
-            .repeat(1, len(model_heads))
+            .repeat(1, repeats)
             .flatten()
             .clone()
         )
         model.readouts[1].linear_1.weight = torch.nn.Parameter(
             model_readouts_one_linear_1_weight
         )
-        model_readouts_one_linear_2_weight = model.readouts[1].linear_2.weight.clone()
         model_readouts_one_linear_2_weight = model_foundations.readouts[
             1
         ].linear_2.weight.view(shape_input_1, -1).repeat(
-            len(model_heads), len(model_heads)
+            repeats, repeats
         ).flatten().clone() / (
             ((shape_input_1) / (shape_output_1)) ** 0.5
         )
         model.readouts[1].linear_2.weight = torch.nn.Parameter(
             model_readouts_one_linear_2_weight
         )
-    if model_foundations.scale_shift is not None:
-        if use_scale:
-            model.scale_shift.scale = model_foundations.scale_shift.scale.repeat(
-                len(model_heads)
-            ).clone()
-        if use_shift:
-            model.scale_shift.shift = model_foundations.scale_shift.shift.repeat(
-                len(model_heads)
-            ).clone()
+    _copy_scale_shift(model, model_foundations, model_heads, use_scale, use_shift)
     if hasattr(model, "onebody_magmombasis_coeffs") and hasattr(
         model_foundations, "onebody_magmombasis_coeffs"
     ):
         # per element and head, like the readouts: reorder the elements and share
         # a single-head foundation's values across the target heads
-        num_heads_foundation = model_foundations.onebody_magmombasis_coeffs.shape[-1]
-        if num_heads_foundation not in (1, len(model_heads)):
-            raise ValueError(
-                f"Cannot map the one-body magmom terms of {num_heads_foundation} "
-                f"foundation heads onto {len(model_heads)} target heads"
-            )
-        repeats = len(model_heads) // num_heads_foundation
+        repeats = _head_repeat_factor(model_foundations, model_heads)
         model.onebody_magmombasis_coeffs = torch.nn.Parameter(
             model_foundations.onebody_magmombasis_coeffs[indices_weights]
             .repeat(1, 1, repeats)

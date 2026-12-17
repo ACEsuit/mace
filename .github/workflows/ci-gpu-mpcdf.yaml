@@ -102,10 +102,13 @@ jobs:
       && (github.event_name != 'pull_request_target'
           || github.event.pull_request.head.repo.full_name != github.repository)
     # Human-in-the-loop gate for third-party code on GPU hardware, which here
-    # also gates the push credentials. PRs authored by the team (OWNER/MEMBER/
-    # COLLABORATOR — GitHub-computed, so it travels with the author even on
-    # fork PRs) deploy to `gpu-internal`, which has no protection rules and
-    # runs immediately. Anyone else lands on `gpu-external`, whose required
+    # also gates the push credentials. It sits on this job alone: `run` and
+    # `cleanup` start only after it, so one approval covers the whole run, and
+    # nothing reaches MPCDF before it is given.
+    #
+    # PRs authored by the team (OWNER/MEMBER/COLLABORATOR — GitHub-computed,
+    # so it travels with the author even on fork PRs) deploy to
+    # `gpu-internal`, which has no protection rules and runs immediately. Anyone else lands on `gpu-external`, whose required
     # reviewers must approve the run first. Both environments are created in
     # Settings -> Environments; only gpu-external needs reviewers.
     #
@@ -206,8 +209,11 @@ jobs:
           echo "branch=${branch}" >> "$GITHUB_OUTPUT"
 
   run:
+    # No environment of its own. `needs: push` already holds this job behind
+    # the reviewer gate, and a second gate here would ask for a second approval
+    # once the push finishes. The credentials are repository secrets, so the
+    # job reaches them without one.
     needs: push
-    environment: ${{ (github.event_name != 'pull_request_target' || contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)) && 'gpu-internal' || 'gpu-external' }}
     strategy:
       fail-fast: false
       matrix:
@@ -363,11 +369,11 @@ jobs:
   # Separate from `run` so the branch survives until BOTH vendors are done,
   # and is still removed when one of them fails or is cancelled.
   #
-  # Deliberately NOT gated on an environment, unlike the jobs above. It deletes
-  # a branch and runs no code from the pull request, so the reviewer gate buys
-  # nothing here — and an approval nobody gets around to giving would leave the
-  # throwaway branch behind in the mirror forever. The token is a repository
-  # secret rather than an environment one, so it is reachable without the gate.
+  # Not gated on an environment, like `run`. It deletes a branch and runs no
+  # code from the pull request, so a gate would buy nothing here, and an
+  # approval nobody gets around to giving would leave the throwaway branch
+  # behind in the mirror forever. The token is a repository secret rather than
+  # an environment one, so it is reachable without the gate.
   cleanup:
     needs: [ push, run ]
     if: always() && needs.push.outputs.branch != ''

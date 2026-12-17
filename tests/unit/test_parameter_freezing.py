@@ -149,7 +149,7 @@ def test_freeze_yaml_does_not_require_a_finetuning_method(tmp_path):
     path.write_text("name: selection\nfreeze: readouts\n")
     args = build_default_arg_parser().parse_args(["--config", str(path)])
     assert args.freeze == "readouts"
-    assert not args.l2sp and not args.lora and args.foundation_model is None
+    assert not args.lora and args.foundation_model is None
 
 
 @pytest.mark.parametrize("level", [-7, -1, 0, 1, 2, 4, 5, 6, 7, 8])

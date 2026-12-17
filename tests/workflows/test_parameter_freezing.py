@@ -1,4 +1,4 @@
-"""The named-module freeze option works without enabling L2-SP."""
+"""The named-module freeze option works with ordinary training and LoRA."""
 
 import pytest
 import torch
@@ -48,7 +48,6 @@ def test_trainable_layers_survive_training_and_plotting(
     assert all(
         name.startswith(("node_embedding.", "interactions.0.")) for name in changed
     )
-    assert all("l2sp" not in checkpoint["optimizer"] for checkpoint in checkpoints)
     if method == "lora":
         assert all("lora_" in name for name in changed)
     else:
