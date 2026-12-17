@@ -31,7 +31,7 @@ from mace.modules.blocks import (
     NonLinearReadoutBlock,
 )
 from mace.modules.embeddings import GenericJointEmbedding
-from mace.modules.models import ScaleShiftMACE
+from mace.modules.models import ScaleShiftMACE, _initial_readouts
 from mace.modules.utils import compute_polarizability as _compute_polarizability
 from mace.modules.utils import (
     compute_total_charge_dipole_permuted,
@@ -1839,16 +1839,17 @@ class MagneticMACE(torch.nn.Module):
 
         self.products = torch.nn.ModuleList([prod])
 
-        self.readouts = torch.nn.ModuleList()
-        if not use_last_readout_only:
-            self.readouts.append(
-                LinearReadoutBlock(
-                    hidden_irreps_out,
-                    o3.Irreps(f"{len(heads)}x0e"),
-                    cueq_config,
-                    oeq_config,
-                )
-            )
+        self.readouts = _initial_readouts(
+            num_interactions,
+            use_last_readout_only,
+            readout_cls,
+            hidden_irreps_out,
+            MLP_irreps,
+            gate,
+            heads,
+            cueq_config,
+            oeq_config,
+        )
 
         for i in range(num_interactions - 1):
             if i == num_interactions - 2:

@@ -1167,3 +1167,59 @@ def test_committee_stress_follows_the_first_member_not_the_last():
     assert stress_of([good, partial]) is True
     # first member has none -> not published, even though the last one had it
     assert stress_of([partial, good]) is False
+
+
+# ----------------------------------------------------------
+# Single interaction with use_last_readout_only
+# ----------------------------------------------------------
+@pytest.mark.parametrize(
+    "use_last_readout_only,expected_cls",
+    [(False, "LinearReadoutBlock"), (True, "NonLinearReadoutBlock")],
+)
+def test_single_interaction_magnetic_readout(use_last_readout_only, expected_cls):
+    """With a single layer, use_last_readout_only=True attaches the nonlinear readout instead of none."""
+    table = utils.AtomicNumberTable([26])
+    with default_dtype(torch.float64):
+        torch.manual_seed(0)
+        model = MagneticScaleShiftMACE(
+            r_max=3.5,
+            num_bessel=4,
+            num_polynomial_cutoff=4,
+            max_ell=2,
+            interaction_cls=interaction_classes[
+                "MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"
+            ],
+            interaction_cls_first=interaction_classes[
+                "MagneticRealAgnosticSpinOrbitCoupledDensityInteractionBlock"
+            ],
+            num_interactions=1,
+            num_elements=1,
+            hidden_irreps=o3.Irreps("8x0e+8x1o"),
+            MLP_irreps=o3.Irreps("4x0e"),
+            atomic_energies=np.zeros(1),
+            avg_num_neighbors=1.0,
+            atomic_numbers=table.zs,
+            correlation=[2],
+            gate=torch.nn.functional.silu,
+            atomic_inter_shift=0.0,
+            atomic_inter_scale=1.0,
+            m_max=[3.0],
+            num_mag_radial_basis=8,
+            max_m_ell=1,
+            use_last_readout_only=use_last_readout_only,
+        )
+        atoms = Atoms("Fe2", positions=[[0.0, 0.0, 0.0], [2.2, 0.0, 0.0]])
+        atoms.set_array("magmom", np.array([[0.0, 0.0, 2.2], [0.0, 0.0, -2.2]]))
+        config = config_from_atoms(
+            atoms, key_specification=KeySpecification(arrays_keys={"magmom": "magmom"})
+        )
+        atomic_data = AtomicData.from_config(config, z_table=table, cutoff=3.5)
+        batch = next(iter(torch_geometric.dataloader.DataLoader([atomic_data]))).to_dict()
+
+        assert len(model.readouts) == 1
+        assert type(model.readouts[0]).__name__ == expected_cls
+        out = model(batch, training=False, compute_force=True)
+    assert out["energy"].shape == (1,)
+    assert torch.isfinite(out["energy"]).all()
+    assert out["forces"].shape == (2, 3)
+    assert torch.isfinite(out["forces"]).all()
