@@ -13,7 +13,7 @@ from pathlib import Path
 
 from ase.io.formats import UnknownFileTypeError
 
-from mace_core.data.backend import DataBackendError
+from mace_core.data.backend import DataBackendError, required_labels
 from mace_core.data.backends.memory import InMemoryBackend
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
@@ -40,15 +40,14 @@ def _require_labels(
     isolated-atom references that are taken out, and a key that ase reserves,
     which holds ``None`` on every structure once rewritten.
     """
-    keys = key_spec.graph_keys | key_spec.atom_keys
-    names = [name for name in ("energy", "forces", "dipole") if name in keys]
+    labels = required_labels(key_spec, source)
     if any(
         configuration.is_labelled(name)
         for configuration in configurations
-        for name in names
+        for name in labels
     ):
         return
-    searched = [keys[name] for name in names]
+    searched = list(labels.values())
     if not configurations:
         what = "it holds no structure besides the isolated-atom references"
     elif references_taken_out:
