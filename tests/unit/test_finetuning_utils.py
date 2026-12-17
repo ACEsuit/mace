@@ -17,11 +17,20 @@ import torch.nn.functional
 from e3nn import o3
 
 from mace import data, modules, tools
-from mace.tools import build_default_arg_parser, torch_geometric
+from mace.tools import build_default_arg_parser, torch_geometric, torch_tools
 from mace.tools.finetuning_utils import load_foundations, load_foundations_elements
 from mace.tools.model_script_utils import configure_model
 
-torch.set_default_dtype(torch.float64)
+
+@pytest.fixture(scope="module", autouse=True)
+def fixture_float64_default():
+    """Build every model here in float64, whatever earlier tests left as default.
+
+    Module-scoped so it is in place before the module-scoped models are built.
+    """
+    with torch_tools.default_dtype("float64"):
+        yield
+
 
 FOUNDATION_ZS = [1, 6, 8]
 TARGET_ZS = [1, 8]
