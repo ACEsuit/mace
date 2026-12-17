@@ -47,5 +47,8 @@ target=".oracle"
 if [ "$#" -gt 0 ] && [ -n "$1" ]; then
     target=".oracle[$1]"
 fi
-${PIP_INSTALL:-python -m pip install} -e "$target"
+# The oracle's setup.cfg does not cap torch, and torch 2.16 has no
+# torch.jit.script, which e3nn 0.4.4 calls at import. Without the cap every
+# test that loads the oracle fails before it is collected.
+${PIP_INSTALL:-python -m pip install} -e "$target" "torch<2.16"
 ${PIP_INSTALL:-python -m pip install} --force-reinstall --no-deps -e packages/mace-launcher
