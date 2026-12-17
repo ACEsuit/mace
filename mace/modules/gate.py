@@ -36,6 +36,75 @@ def _normalize2mom_cst(fn: Callable) -> float:
     return result
 
 
+def _scalar_parity(act: Callable) -> int:
+    """Determine scalar activation parity (+1 even, -1 odd, 0 neither)."""
+    x = torch.linspace(0, 10, 256)
+    a1, a2 = act(x), act(-x)
+    if (a1 - a2).abs().max() < 1e-5:
+        return 1
+    if (a1 + a2).abs().max() < 1e-5:
+        return -1
+    return 0
+
+
+class _SliceActivation(torch.nn.Module):
+    """Narrow a contiguous feature slice and apply an optional normalized activation."""
+
+    __constants__ = ["start", "length", "cst", "_has_act"]
+
+    def __init__(
+        self,
+        start: int,
+        length: int,
+        act: Optional[Callable],
+        cst: float = 1.0,
+    ):
+        super().__init__()
+        self.start = start
+        self.length = length
+        self.act = act
+        self.cst = cst
+        self._has_act = act is not None
+
+    def forward(self, features: torch.Tensor) -> torch.Tensor:
+        chunk = features.narrow(-1, self.start, self.length)
+        if self._has_act:
+            return self.act(chunk) * self.cst
+        return chunk
+
+
+def _build_scalar_ops(
+    irreps: o3.Irreps,
+    acts: Sequence[Optional[Callable]],
+    orig_base: int,
+    orig_to_sorted: Sequence[int],
+    group_offsets: Sequence[int],
+    irreps_in_sorted: o3.Irreps,
+) -> Tuple[torch.nn.ModuleList, List[Tuple[int, Tuple[int, int]]]]:
+    """Build per-group _SliceActivation ops and output irreps in original group order."""
+    ops = torch.nn.ModuleList()
+    out_irreps: List[Tuple[int, Tuple[int, int]]] = []
+    for idx, ((mul, (l_in, p_in)), act) in enumerate(zip(irreps, acts)):
+        sorted_idx = int(orig_to_sorted[orig_base + idx])
+        start = group_offsets[sorted_idx]
+        length = irreps_in_sorted[sorted_idx].dim
+        cst = 1.0
+        if act is not None:
+            p_act = _scalar_parity(act)
+            p_out = p_act if p_in == -1 else p_in
+            if p_out == 0:
+                raise ValueError(
+                    "Parity violated: odd scalar input (0o) requires an even or "
+                    "odd activation function"
+                )
+            cst = _normalize2mom_cst(act)
+            out_irreps.append((mul, (0, p_out)))
+        else:
+            out_irreps.append((mul, (l_in, p_in)))
+        ops.append(_SliceActivation(start, length, act, cst))
+    return ops, out_irreps
+
+
 class GatedEquivariantBlock(torch.nn.Module):
     """Graph-break-free gated equivariant nonlinearity.
 
@@ -88,40 +157,25 @@ class GatedEquivariantBlock(torch.nn.Module):
         if layout not in ("mul_ir", "ir_mul"):
             raise ValueError(f"layout must be 'mul_ir' or 'ir_mul', got '{layout}'")
 
+        if len(act_scalars) == 1 and len(irreps_scalars) > 1:
+            act_scalars = list(act_scalars) * len(irreps_scalars)
+        if len(act_gates) == 1 and len(irreps_gates) > 1:
+            act_gates = list(act_gates) * len(irreps_gates)
+        if len(act_scalars) != len(irreps_scalars):
+            raise ValueError(
+                f"Expected {len(irreps_scalars)} scalar activations, got {len(act_scalars)}"
+            )
+        if len(act_gates) != len(irreps_gates):
+            raise ValueError(
+                f"Expected {len(irreps_gates)} gate activations, got {len(act_gates)}"
+            )
+
         self._layout_is_ir_mul: bool = layout == "ir_mul"
 
         irreps_in_unsorted = irreps_scalars + irreps_gates + irreps_gated
-        irreps_in_sorted, sort_perm, _ = irreps_in_unsorted.sort()
+        # e3nn.Irreps.sort() returns (irreps_sorted, p, inv) where sorted_idx = p[orig]
+        irreps_in_sorted, orig_to_sorted, _ = irreps_in_unsorted.sort()
         self._irreps_in = irreps_in_sorted.simplify()
-
-        irreps_scalars_out = self._compute_scalar_output_irreps(
-            irreps_scalars, act_scalars
-        )
-        self._irreps_out = irreps_scalars_out + irreps_gated
-
-        self.irreps_scalars = irreps_scalars
-        self.irreps_gates = irreps_gates
-        self.irreps_gated = irreps_gated
-
-        # ---------------------------------------------------------------
-        # Build slice indices as plain Python ints (compile-friendly,
-        # correct autograd through torch.narrow with int args).
-        # ---------------------------------------------------------------
-        n_scalar_groups = len(irreps_scalars)
-        n_gate_groups = len(irreps_gates)
-
-        scalar_sorted_indices: List[int] = []
-        gate_sorted_indices: List[int] = []
-        gated_sorted_indices: List[int] = []
-
-        for sorted_idx in range(len(irreps_in_unsorted)):
-            orig = int(sort_perm[sorted_idx])
-            if orig < n_scalar_groups:
-                scalar_sorted_indices.append(sorted_idx)
-            elif orig < n_scalar_groups + n_gate_groups:
-                gate_sorted_indices.append(sorted_idx)
-            else:
-                gated_sorted_indices.append(sorted_idx)
 
         group_offsets: List[int] = []
         offset = 0
@@ -129,92 +183,113 @@ class GatedEquivariantBlock(torch.nn.Module):
             group_offsets.append(offset)
             offset += mul_ir.dim
 
-        if scalar_sorted_indices:
-            self._s_start: int = group_offsets[scalar_sorted_indices[0]]
-            self._s_len: int = sum(
-                irreps_in_sorted[i].dim for i in scalar_sorted_indices
-            )
-        else:
-            self._s_start = 0
-            self._s_len = 0
+        n_scalar_groups = len(irreps_scalars)
+        n_gate_groups = len(irreps_gates)
 
-        if gate_sorted_indices:
-            self._g_start: int = group_offsets[gate_sorted_indices[0]]
-            self._g_len: int = sum(irreps_in_sorted[i].dim for i in gate_sorted_indices)
-        else:
-            self._g_start = 0
-            self._g_len = 0
+        self._scalar_ops, scalar_out = _build_scalar_ops(
+            irreps_scalars,
+            act_scalars,
+            orig_base=0,
+            orig_to_sorted=orig_to_sorted,
+            group_offsets=group_offsets,
+            irreps_in_sorted=irreps_in_sorted,
+        )
+        self._gate_ops, gate_out = _build_scalar_ops(
+            irreps_gates,
+            act_gates,
+            orig_base=n_scalar_groups,
+            orig_to_sorted=orig_to_sorted,
+            group_offsets=group_offsets,
+            irreps_in_sorted=irreps_in_sorted,
+        )
 
-        # Gated groups: (start, total_len, ir_dim, mul, gate_offset_in_gate_slice)
-        gate_offset_by_gated_orig: List[int] = []
-        cum = 0
-        for mul_ir in irreps_gated:
-            gate_offset_by_gated_orig.append(cum)
-            cum += mul_ir.mul
-
+        # Gated groups in caller order: (start, total_len, ir_dim, mul, gate_offset)
         gated_info: List[Tuple[int, int, int, int, int]] = []
-        for si in gated_sorted_indices:
-            mul_ir = irreps_in_sorted[si]
-            gd_start = group_offsets[si]
-            gd_len = mul_ir.dim
-            ir_dim = mul_ir.ir.dim
-            mul = mul_ir.mul
-            gated_orig_idx = int(sort_perm[si]) - n_scalar_groups - n_gate_groups
-            g_off = gate_offset_by_gated_orig[gated_orig_idx]
-            gated_info.append((gd_start, gd_len, ir_dim, mul, g_off))
+        g_off = 0
+        for gd_idx, mul_ir in enumerate(irreps_gated):
+            sorted_idx = int(orig_to_sorted[n_scalar_groups + n_gate_groups + gd_idx])
+            gd_start = group_offsets[sorted_idx]
+            gated_info.append((gd_start, mul_ir.dim, mul_ir.ir.dim, mul_ir.mul, g_off))
+            g_off += mul_ir.mul
 
         self._gated_info = gated_info
+        gated_out = self._compute_gated_output_irreps(irreps_gated, o3.Irreps(gate_out))
+        self._irreps_out = o3.Irreps(scalar_out) + gated_out
 
-        if len(act_scalars) == 1 and len(irreps_scalars) > 1:
-            act_scalars = list(act_scalars) * len(irreps_scalars)
-        if len(act_gates) == 1 and len(irreps_gates) > 1:
-            act_gates = list(act_gates) * len(irreps_gates)
+        self.irreps_scalars = irreps_scalars
+        self.irreps_gates = irreps_gates
+        self.irreps_gated = irreps_gated
 
-        self._act_scalar: Optional[Callable] = None
-        self._scalar_cst: float = 1.0
-        if len(act_scalars) > 0 and act_scalars[0] is not None:
-            self._act_scalar = act_scalars[0]
-            self._scalar_cst = _normalize2mom_cst(act_scalars[0])
+        # Legacy flags kept for compatibility with pickled <= 0.3.17 checkpoints/tests.
+        self._act_scalar: Optional[Callable] = (
+            act_scalars[0] if len(act_scalars) > 0 else None
+        )
+        self._scalar_cst: float = (
+            _normalize2mom_cst(self._act_scalar)
+            if self._act_scalar is not None
+            else 1.0
+        )
+        self._act_gate: Optional[Callable] = (
+            act_gates[0] if len(act_gates) > 0 else None
+        )
+        self._gate_cst: float = (
+            _normalize2mom_cst(self._act_gate) if self._act_gate is not None else 1.0
+        )
+        self._has_act_scalar = any(act is not None for act in act_scalars)
+        self._has_act_gate = any(act is not None for act in act_gates)
 
-        self._act_gate: Optional[Callable] = None
-        self._gate_cst: float = 1.0
-        if len(act_gates) > 0 and act_gates[0] is not None:
-            self._act_gate = act_gates[0]
-            self._gate_cst = _normalize2mom_cst(act_gates[0])
-
-        self._has_act_scalar = self._act_scalar is not None
-        self._has_act_gate = self._act_gate is not None
+    @staticmethod
+    def _compute_gated_output_irreps(
+        irreps_gated: o3.Irreps, irreps_gates_out: o3.Irreps
+    ) -> o3.Irreps:
+        """Compute elementwise tensor-product output irreps of gated * activated gates."""
+        out: List[Tuple[int, Tuple[int, int]]] = []
+        gates_iter = iter(irreps_gates_out)
+        gate_rem = 0
+        gate_p = 1
+        for mul_gated, (l_gated, p_gated) in irreps_gated:
+            rem = mul_gated
+            while rem > 0:
+                if gate_rem == 0:
+                    gate_rem, (_, gate_p) = next(gates_iter)
+                step = min(rem, gate_rem)
+                out.append((step, (l_gated, p_gated * gate_p)))
+                rem -= step
+                gate_rem -= step
+        return o3.Irreps(out)
 
     def __setstate__(self, state):
         super().__setstate__(state)
-        # Models pickled by mace-torch <= 0.3.17 lack these flags.
-        self._has_act_scalar = self._act_scalar is not None
-        self._has_act_gate = self._act_gate is not None
-
-    @staticmethod
-    def _compute_scalar_output_irreps(
-        irreps_scalars: o3.Irreps, act_scalars: Sequence[Optional[Callable]]
-    ) -> o3.Irreps:
-        """Determine output parity of scalar irreps after activation."""
-        if len(act_scalars) == 1 and len(irreps_scalars) > 1:
-            act_scalars = list(act_scalars) * len(irreps_scalars)
-
-        out = []
-        for (mul, (l_in, p_in)), act in zip(irreps_scalars, act_scalars):
-            if act is not None:
-                x = torch.linspace(0, 10, 256)
-                a1, a2 = act(x), act(-x)
-                if (a1 - a2).abs().max() < 1e-5:
-                    p_act = 1
-                elif (a1 + a2).abs().max() < 1e-5:
-                    p_act = -1
-                else:
-                    p_act = 0
-                p_out = p_act if p_in == -1 else p_in
-                out.append((mul, (0, p_out)))
-            else:
-                out.append((mul, (l_in, p_in)))
-        return o3.Irreps(out)
+        # Models pickled before per-group ops / constant flags lack these fields.
+        if not hasattr(self, "_has_act_scalar"):
+            self._has_act_scalar = getattr(self, "_act_scalar", None) is not None
+        if not hasattr(self, "_has_act_gate"):
+            self._has_act_gate = getattr(self, "_act_gate", None) is not None
+        modules_dict = self.__dict__.get("_modules", {})
+        if "_scalar_ops" not in modules_dict:
+            scalar_ops = torch.nn.ModuleList()
+            if getattr(self, "_s_len", 0) > 0:
+                scalar_ops.append(
+                    _SliceActivation(
+                        self._s_start,
+                        self._s_len,
+                        getattr(self, "_act_scalar", None),
+                        getattr(self, "_scalar_cst", 1.0),
+                    )
+                )
+            self._scalar_ops = scalar_ops
+        if "_gate_ops" not in modules_dict:
+            gate_ops = torch.nn.ModuleList()
+            if getattr(self, "_g_len", 0) > 0:
+                gate_ops.append(
+                    _SliceActivation(
+                        self._g_start,
+                        self._g_len,
+                        getattr(self, "_act_gate", None),
+                        getattr(self, "_gate_cst", 1.0),
+                    )
+                )
+            self._gate_ops = gate_ops
 
     @property
     @torch.jit.unused
@@ -227,16 +302,26 @@ class GatedEquivariantBlock(torch.nn.Module):
         return self._irreps_out
 
     def forward(self, features: torch.Tensor) -> torch.Tensor:
-        scalars = features.narrow(-1, self._s_start, self._s_len)
-        if self._has_act_scalar:
-            scalars = self._act_scalar(scalars) * self._scalar_cst
+        scalar_parts: List[torch.Tensor] = []
+        for op in self._scalar_ops:
+            scalar_parts.append(op(features))
+        if len(scalar_parts) == 0:
+            scalars = features.narrow(-1, 0, 0)
+        elif len(scalar_parts) == 1:
+            scalars = scalar_parts[0]
+        else:
+            scalars = torch.cat(scalar_parts, dim=-1)
 
         if not self._gated_info:
             return scalars
 
-        gates = features.narrow(-1, self._g_start, self._g_len)
-        if self._has_act_gate:
-            gates = self._act_gate(gates) * self._gate_cst
+        gate_parts: List[torch.Tensor] = []
+        for op in self._gate_ops:
+            gate_parts.append(op(features))
+        if len(gate_parts) == 1:
+            gates = gate_parts[0]
+        else:
+            gates = torch.cat(gate_parts, dim=-1)
 
         ir_mul = self._layout_is_ir_mul
         gated_parts: List[torch.Tensor] = []
