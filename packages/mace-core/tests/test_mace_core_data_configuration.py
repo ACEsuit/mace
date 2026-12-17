@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 from ase import Atoms
 from ase.calculators.singlepoint import SinglePointCalculator
+from ase.constraints import FixAtoms, Hookean
 from ase.stress import voigt_6_to_full_3x3_stress
 from mace_core.data import (
     Configuration,
@@ -838,6 +839,32 @@ def test_a_reserved_key_is_rewritten_and_recovered_from_the_calculator(tmp_path)
         config.properties["stress"],
         voigt_6_to_full_3x3_stress(np.linspace(0.1, 0.6, 6)),
     )
+
+
+@pytest.mark.parametrize(
+    "constraint, name",
+    [
+        # zeroes the forces on the fixed atom
+        (FixAtoms([1]), "fixed.xyz"),
+        # adds a spring to the energy and the forces; extended XYZ cannot store it
+        (Hookean(a1=0, a2=1, rt=0.5, k=10.0), "spring.traj"),
+    ],
+    ids=["fixed-atom", "spring"],
+)
+def test_a_constraint_does_not_change_the_recovered_labels(tmp_path, constraint, name):
+    """Legacy fixed this for the forces in #1448, after the pinned oracle."""
+    atoms = calculator_labelled_water()
+    atoms.set_constraint(constraint)
+    path = tmp_path / name
+    ase.io.write(path, atoms)
+    key_spec = KeySpecification.from_defaults().update(
+        graph_keys={"energy": "energy"}, atom_keys={"forces": "forces"}
+    )
+
+    (config,) = read_configurations(path, key_spec).configurations
+
+    assert config.properties["energy"] == pytest.approx(-14.5)
+    assert np.allclose(config.properties["forces"], np.arange(9.0).reshape(3, 3) / 10.0)
 
 
 def test_the_callers_key_specification_is_never_touched(tmp_path):
