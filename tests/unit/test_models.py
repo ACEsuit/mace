@@ -715,20 +715,21 @@ def test_use_edge_irreps_first_narrows_the_first_interaction_block():
 
 
 @pytest.mark.parametrize(
-    "radial_type, edge_irreps, use_edge_irreps_first, stores_flag",
+    "radial_type, edge_irreps, use_edge_irreps_first, keep_last_layer_irreps, stores_flag",
     [
-        ("bessel", "8x0e + 8x1o", True, True),
-        ("gaussian", "8x0e + 8x1o", True, True),
-        ("chebyshev", "8x0e + 8x1o", True, True),
-        ("bessel", "8x0e + 8x1o", True, False),
-        ("bessel", "8x0e + 8x1o", False, False),
+        ("bessel", "8x0e + 8x1o", True, False, True),
+        ("gaussian", "8x0e + 8x1o", True, False, True),
+        ("chebyshev", "8x0e + 8x1o", True, False, True),
+        ("bessel", "8x0e + 8x1o", True, True, True),
+        ("bessel", "8x0e + 8x1o", True, True, False),
+        ("bessel", "8x0e + 8x1o", False, False, False),
         # as many edge scalars as channels: the flag changes nothing in the
         # weights, so only the stored attribute knows it
-        ("bessel", "16x0e + 16x1o", True, True),
+        ("bessel", "16x0e + 16x1o", True, False, True),
     ],
 )
 def test_model_survives_the_checkpoint_config_round_trip(
-    radial_type, edge_irreps, use_edge_irreps_first, stores_flag
+    radial_type, edge_irreps, use_edge_irreps_first, keep_last_layer_irreps, stores_flag
 ):
     """Every conversion CLI rebuilds from `extract_config_mace_model`, so the
     rebuilt model must take the original weights."""
@@ -736,16 +737,19 @@ def test_model_survives_the_checkpoint_config_round_trip(
         **_energy_model_config(
             edge_irreps=o3.Irreps(edge_irreps),
             use_edge_irreps_first=use_edge_irreps_first,
+            keep_last_layer_irreps=keep_last_layer_irreps,
             radial_type=radial_type,
             num_bessel=11,
         )
     )
     if not stores_flag:  # pickled before models stored it, like the HF mace-mh-1
         del model.use_edge_irreps_first
+        del model.keep_last_layer_irreps
     config = tools.scripts_utils.extract_config_mace_model(model)
     assert config["use_edge_irreps_first"] == use_edge_irreps_first
+    assert config["keep_last_layer_irreps"] == keep_last_layer_irreps
     # strict loading fails on a dropped use_edge_irreps_first (wider first
-    # layer), the wrong radial basis or the wrong number of basis functions
+    # layer), keep_last_layer_irreps, the wrong radial basis or the wrong number of basis functions
     modules.ScaleShiftMACE(**config).load_state_dict(model.state_dict())
 
 
