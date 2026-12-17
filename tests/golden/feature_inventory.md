@@ -727,6 +727,7 @@ used to pass the gate in silence.
 | `block.EquivariantProductBasisBlock` | `EquivariantProductBasisBlock` | `mace/modules/blocks.py:440` | KEEP — the many-body product basis | `tests/golden/test_tiny_dipoles.py::test_the_committed_anchor_carries_the_plain_e3nn_basis` |
 | `block.InteractionBlock` | `InteractionBlock` | `mace/modules/blocks.py:639` | KEEP — the abstract base every interaction subclasses | `tests/unit/test_models.py::test_mace` |
 | `block.GatedEquivariantBlock` | `GatedEquivariantBlock` | `mace/modules/gate.py:39` | KEEP — the gate the nonlinear readouts apply | `tests/unit/test_gate.py::test_forward_matches_e3nn` |
+| `block._SliceActivation` | `_SliceActivation` | `mace/modules/gate.py:50` | MERGE — per-group scalar activation wrapper inside `GatedEquivariantBlock`, not a standalone block | `tests/unit/test_gate.py::test_odd_parity_and_mixed_activations_match_e3nn` |
 | `block.LinearReadoutBlock` | `LinearReadoutBlock` | `mace/modules/blocks.py:65` | KEEP — the per-layer site-energy readout | `tests/unit/test_models.py::test_mace` |
 | `block.NonLinearReadoutBlock` | `NonLinearReadoutBlock` | `mace/modules/blocks.py:87` | KEEP — the last-layer readout when `--MLP_irreps` is set | `tests/unit/test_models.py::test_mace` |
 | `block.LinearDipoleReadoutBlock` | `LinearDipoleReadoutBlock` | `mace/modules/blocks.py:163` | KEEP — the dipole family's readout | `tests/unit/test_models.py::test_dipole_mace` |
