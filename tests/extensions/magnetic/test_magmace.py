@@ -520,15 +520,17 @@ def test_magnetic_mace_applies_embeddings(use_embedding_readout):
         },
         use_embedding_readout=use_embedding_readout,
     ).eval()
-    energies = []
+    outputs = []
     for temp in (1.0, 2.0):
         data = _make_magnetic_cluster_data()
         data["temp"] = torch.tensor([temp])
-        energies.append(model(data, compute_force=False)["energy"])
-    assert energies[0].item() != energies[1].item()
+        out = model(data, compute_force=False)
+        torch.testing.assert_close(out["node_energy"].sum(), out["energy"].squeeze())
+        outputs.append(out["energy"])
+    assert outputs[0].item() != outputs[1].item()
     assert hasattr(model, "embedding_readout") == use_embedding_readout
     if use_embedding_readout:
-        energies[1].sum().backward()
+        outputs[1].sum().backward()
         for param in model.embedding_readout.parameters():
             assert param.grad is not None and param.grad.abs().sum() > 0
 

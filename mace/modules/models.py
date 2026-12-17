@@ -42,6 +42,7 @@ from .utils import (
     get_symmetric_displacement,
     prepare_graph,
     safe_double,
+    select_and_scatter_node_energy,
 )
 
 
@@ -413,16 +414,17 @@ class MACE(torch.nn.Module):
                 num_graphs,
             )
             if hasattr(self, "embedding_readout"):
-                embedding_node_energy = self.embedding_readout(
-                    node_feats, node_heads
-                ).squeeze(-1)
-                embedding_energy = scatter_sum(
-                    src=embedding_node_energy,
-                    index=data["batch"],
-                    dim=0,
-                    dim_size=num_graphs,
+                embedding_node_energy, embedding_energy = (
+                    select_and_scatter_node_energy(
+                        self.embedding_readout(node_feats, node_heads),
+                        num_atoms_arange,
+                        node_heads,
+                        data["batch"],
+                        num_graphs,
+                    )
                 )
                 e0 += embedding_energy
+                node_e0 = node_e0 + embedding_node_energy
 
         # Interactions
         energies = [e0, pair_energy]
@@ -614,16 +616,14 @@ class ScaleShiftMACE(MACE):
                 num_graphs,
             )
             if hasattr(self, "embedding_readout"):
-                embedding_node_energy = torch.atleast_1d(
-                    self.embedding_readout(node_feats, node_heads)[
-                        num_atoms_arange, node_heads
-                    ].squeeze(-1)
-                )
-                embedding_energy = scatter_sum(
-                    src=embedding_node_energy,
-                    index=data["batch"],
-                    dim=0,
-                    dim_size=num_graphs,
+                embedding_node_energy, embedding_energy = (
+                    select_and_scatter_node_energy(
+                        self.embedding_readout(node_feats, node_heads),
+                        num_atoms_arange,
+                        node_heads,
+                        data["batch"],
+                        num_graphs,
+                    )
                 )
                 e0 += embedding_energy
                 if use_float64_accumulation:
@@ -633,6 +633,7 @@ class ScaleShiftMACE(MACE):
                         dim=0,
                         dim_size=num_graphs,
                     )
+                node_e0 = safe_double(node_e0) + safe_double(embedding_node_energy)
 
         # Interactions
         node_es_list = [pair_node_energy]

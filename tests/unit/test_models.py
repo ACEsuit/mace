@@ -814,6 +814,161 @@ def test_rebuild_loads_every_key_in_the_model_dtype(rebuild, overrides, monkeypa
 
 
 @pytest.mark.parametrize(
+    ("model_cls", "multihead"),
+    [
+        (modules.MACE, False),
+        (modules.MACE, True),
+        (modules.ScaleShiftMACE, False),
+        (modules.ScaleShiftMACE, True),
+    ],
+)
+def test_embedding_readout_contributes_to_node_energy_and_ase_energies(
+    model_cls, multihead
+):
+    from mace.calculators import MACECalculator  # noqa: PLC0415
+
+    specs = {
+        "total_charge": {
+            "type": "categorical",
+            "per": "graph",
+            "num_classes": 5,
+            "emb_dim": 4,
+            "offset": 2,
+        },
+        "total_spin": {
+            "type": "categorical",
+            "per": "graph",
+            "num_classes": 5,
+            "emb_dim": 4,
+            "offset": 0,
+        },
+    }
+    overrides = dict(MULTIHEAD_OVERRIDES) if multihead else {}
+    if model_cls is modules.MACE and not multihead:
+        cfg = _energy_model_config(embedding_specs=specs, use_embedding_readout=True)
+        del cfg["atomic_inter_scale"], cfg["atomic_inter_shift"]
+    elif model_cls is modules.MACE:
+        cfg = _energy_model_config(
+            embedding_specs=specs,
+            use_embedding_readout=True,
+            heads=overrides["heads"],
+            atomic_energies=overrides["atomic_energies"],
+        )
+        del cfg["atomic_inter_scale"], cfg["atomic_inter_shift"]
+    else:
+        cfg = _energy_model_config(
+            embedding_specs=specs, use_embedding_readout=True, **overrides
+        )
+
+    torch.manual_seed(0)
+    with tools.torch_tools.default_dtype(torch.float64):
+        model = model_cls(**cfg).eval()
+        with torch.no_grad():
+            for param in model.embedding_readout.parameters():
+                param.fill_(0.25)
+
+        mol = build.molecule("H2O")
+        mol.info.update({"total_charge": 1.0, "total_spin": 2.0, "head": "pt_head"})
+        single_atom = build.molecule("H")
+        single_atom.info.update(
+            {
+                "total_charge": -1.0,
+                "total_spin": 1.0,
+                "head": "ft" if multihead else "pt_head",
+            }
+        )
+        keyspec = data.KeySpecification(
+            info_keys={
+                "total_charge": "total_charge",
+                "total_spin": "total_spin",
+                "head": "head",
+            }
+        )
+        z_table = tools.AtomicNumberTable([1, 8])
+        ads = [
+            data.AtomicData.from_config(
+                data.config_from_atoms(a, key_specification=keyspec),
+                z_table=z_table,
+                cutoff=float(cfg["r_max"]),
+                heads=overrides["heads"] if multihead else None,
+            )
+            for a in (mol, single_atom)
+        ]
+        batch = torch_geometric.Batch.from_data_list(ads).to_dict()
+        out = model(batch, training=False, compute_force=False)
+        ptr = batch["ptr"]
+        for i in range(len(ads)):
+            torch.testing.assert_close(
+                out["node_energy"][ptr[i] : ptr[i + 1]].sum(),
+                out["energy"][i],
+                atol=1e-12,
+                rtol=1e-12,
+            )
+
+        # Helper must stay TorchScript-compatible for scripted models.
+        scripted_helper = torch.jit.script(modules.utils.select_and_scatter_node_energy)
+        raw = model.embedding_readout(
+            model.node_embedding(batch["node_attrs"]),
+            batch["head"][batch["batch"]],
+        )
+        eager_emb = modules.utils.select_and_scatter_node_energy(
+            raw,
+            torch.arange(batch["positions"].shape[0]),
+            batch["head"][batch["batch"]],
+            batch["batch"],
+            len(ads),
+        )
+        scripted_emb = scripted_helper(
+            raw,
+            torch.arange(batch["positions"].shape[0]),
+            batch["head"][batch["batch"]],
+            batch["batch"],
+            len(ads),
+        )
+        torch.testing.assert_close(scripted_emb[0], eager_emb[0])
+        torch.testing.assert_close(scripted_emb[1], eager_emb[1])
+
+        # Zeroing the embedding readout shifts total and summed node energy identically.
+        with torch.no_grad():
+            for param in model.embedding_readout.parameters():
+                param.zero_()
+        zero_out = model(
+            {k: v.clone() for k, v in batch.items()},
+            training=False,
+            compute_force=False,
+        )
+        for i in range(len(ads)):
+            delta_e = out["energy"][i] - zero_out["energy"][i]
+            delta_node = (
+                out["node_energy"][ptr[i] : ptr[i + 1]].sum()
+                - zero_out["node_energy"][ptr[i] : ptr[i + 1]].sum()
+            )
+            assert abs(delta_e.item()) > 1e-3
+            torch.testing.assert_close(delta_node, delta_e, atol=1e-12, rtol=1e-12)
+
+        # Re-enable readout weight and verify ASE MACECalculator per-atom sum matches.
+        with torch.no_grad():
+            for param in model.embedding_readout.parameters():
+                param.fill_(0.25)
+        calc = MACECalculator(
+            models=model,
+            device="cpu",
+            default_dtype="float64",
+            head="ft" if multihead else None,
+        )
+        mol_copy = mol.copy()
+        mol_copy.info["charge"] = 1
+        mol_copy.info["spin"] = 2
+        mol_copy.calc = calc
+        assert np.isclose(
+            mol_copy.get_potential_energies().sum(),
+            mol_copy.get_potential_energy(),
+            atol=1e-12,
+            rtol=1e-12,
+        )
+
+
+@pytest.mark.parametrize(
     "dropped, added, match",
     [
         # flags newer models derive from their config, buffers older MACE / e3nn

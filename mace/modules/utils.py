@@ -30,6 +30,24 @@ def safe_double(t: torch.Tensor) -> torch.Tensor:
     return t.double()
 
 
+def select_and_scatter_node_energy(
+    raw_node_energy: torch.Tensor,
+    num_atoms_arange: torch.Tensor,
+    node_heads: torch.Tensor,
+    batch: torch.Tensor,
+    num_graphs: int,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Select per-head node energies and scatter-sum them per graph."""
+    node_energy = raw_node_energy[num_atoms_arange, node_heads]
+    graph_energy = scatter_sum(
+        src=node_energy,
+        index=batch,
+        dim=0,
+        dim_size=num_graphs,
+    )
+    return node_energy, graph_energy
+
+
 def compute_forces(
     energy: torch.Tensor, positions: torch.Tensor, training: bool = True
 ) -> torch.Tensor:

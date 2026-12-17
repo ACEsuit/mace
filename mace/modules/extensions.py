@@ -39,6 +39,7 @@ from mace.modules.utils import (
     get_outputs,
     prepare_graph,
     safe_double,
+    select_and_scatter_node_energy,
 )
 from mace.modules.wrapper_ops import (
     CuEquivarianceConfig,
@@ -413,16 +414,17 @@ class MACELES(ScaleShiftMACE):
                 num_graphs,
             )
             if hasattr(self, "embedding_readout"):
-                embedding_node_energy = self.embedding_readout(
-                    node_feats, node_heads
-                ).squeeze(-1)
-                embedding_energy = scatter_sum(
-                    src=embedding_node_energy,
-                    index=data["batch"],
-                    dim=0,
-                    dim_size=num_graphs,
+                embedding_node_energy, embedding_energy = (
+                    select_and_scatter_node_energy(
+                        self.embedding_readout(node_feats, node_heads),
+                        num_atoms_arange,
+                        node_heads,
+                        data["batch"],
+                        num_graphs,
+                    )
                 )
                 e0 += embedding_energy
+                node_e0 = safe_double(node_e0) + safe_double(embedding_node_energy)
 
         # Interactions
         node_es_list = [pair_node_energy]
@@ -2036,15 +2038,17 @@ class MagneticScaleShiftMACE(MagneticMACE):
                 num_graphs,
             )
             if hasattr(self, "embedding_readout"):
-                embedding_node_energy = self.embedding_readout(node_feats, node_heads)[
-                    num_atoms_arange, node_heads
-                ]
-                e0 += scatter_sum(
-                    src=embedding_node_energy,
-                    index=data["batch"],
-                    dim=0,
-                    dim_size=num_graphs,
+                embedding_node_energy, embedding_energy = (
+                    select_and_scatter_node_energy(
+                        self.embedding_readout(node_feats, node_heads),
+                        num_atoms_arange,
+                        node_heads,
+                        data["batch"],
+                        num_graphs,
+                    )
                 )
+                e0 += embedding_energy
+                node_e0 = node_e0 + embedding_node_energy
 
         # prepare the Rnl and Ylm
         vectors, lengths = get_edge_vectors_and_lengths(
