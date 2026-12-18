@@ -1475,12 +1475,21 @@ class MagneticMACECalculator(Calculator):
         :param num_models: int, number of models in the committee
         :return: tuple of torch tensors
         """
+        dtype = (
+            torch_tools.dtype_dict[self.default_dtype]
+            if isinstance(self.default_dtype, str)
+            else self.default_dtype
+        )
         dict_of_tensors = {}
         if model_type in ["MACE", "EnergyDipoleMACE"]:
-            energies = torch.zeros(num_models, device=self.device)
-            node_energy = torch.zeros(num_models, num_atoms, device=self.device)
-            forces = torch.zeros(num_models, num_atoms, 3, device=self.device)
-            stress = torch.zeros(num_models, 3, 3, device=self.device)
+            energies = torch.zeros(num_models, device=self.device, dtype=dtype)
+            node_energy = torch.zeros(
+                num_models, num_atoms, device=self.device, dtype=dtype
+            )
+            forces = torch.zeros(
+                num_models, num_atoms, 3, device=self.device, dtype=dtype
+            )
+            stress = torch.zeros(num_models, 3, 3, device=self.device, dtype=dtype)
             dict_of_tensors.update(
                 {
                     "energies": energies,
@@ -1490,7 +1499,7 @@ class MagneticMACECalculator(Calculator):
                 }
             )
         if model_type in ["EnergyDipoleMACE", "DipoleMACE"]:
-            dipole = torch.zeros(num_models, 3, device=self.device)
+            dipole = torch.zeros(num_models, 3, device=self.device, dtype=dtype)
             dict_of_tensors.update({"dipole": dipole})
         return dict_of_tensors
 
