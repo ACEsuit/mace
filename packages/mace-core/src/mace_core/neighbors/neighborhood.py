@@ -24,7 +24,7 @@ directly:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -148,10 +148,15 @@ def search_all(
     cutoff: float,
     geometries: Sequence[SearchGeometry],
     check: Callable[[Any, Any, int], Edges],
-) -> list[Edges]:
-    """Search every structure, in one ``search_batch`` call when the backend
-    has one, and check what each search returned: the one dispatch every
-    caller of a provider goes through, whatever array type it returns.
+) -> Iterator[Edges]:
+    """Search every structure and yield what ``check`` keeps of each, in
+    order: the one dispatch every caller of a provider goes through, whatever
+    array type it returns.
+
+    A backend with ``search_batch`` searches them all in one call. Any other
+    searches one structure per ``search``, and each result is checked before
+    the next search, so a caller that consumes the edges as they come holds
+    one structure's search beside what it built from the others.
 
     Args:
         backend: The resolved provider.
@@ -176,21 +181,24 @@ def search_all(
                 f"the neighbour backend's search_batch returned {len(found)} "
                 f"results for {len(positions)} structures."
             )
-    else:
-        found = []
-        for index, (p, geometry) in enumerate(zip(positions, geometries, strict=True)):
-            try:
-                found.append(backend.search(p, float(cutoff), geometry))
-            except ValueError as error:
-                raise StructureSearchError(str(error), index) from error
-    checked = []
-    for index, result in enumerate(found):
+        found.reverse()
+        for index in range(len(positions)):
+            yield _checked(check, found.pop(), index)
+        return
+    for index, (p, geometry) in enumerate(zip(positions, geometries, strict=True)):
         try:
-            edge_index, unit_shifts = result
-            checked.append(check(edge_index, unit_shifts, index))
-        except (TypeError, ValueError) as error:
+            result = backend.search(p, float(cutoff), geometry)
+        except ValueError as error:
             raise StructureSearchError(str(error), index) from error
-    return checked
+        yield _checked(check, result, index)
+
+
+def _checked(check: Callable[[Any, Any, int], Edges], result: Any, index: int) -> Edges:
+    try:
+        edge_index, unit_shifts = result
+        return check(edge_index, unit_shifts, index)
+    except (TypeError, ValueError) as error:
+        raise StructureSearchError(str(error), index) from error
 
 
 def get_neighborhoods(
@@ -198,9 +206,9 @@ def get_neighborhoods(
     cutoff: float,
     *,
     backend: NeighborListBackend,
-) -> list[NeighborList]:
+) -> Iterator[NeighborList]:
     """The neighbour list of each structure, as :func:`get_neighborhood` gives
-    it, in one ``search_batch`` call when the backend has one.
+    it, in order and as :func:`search_all` searches them.
 
     Args:
         structures: ``(positions, pbc, cell)`` per structure.
@@ -226,7 +234,7 @@ def get_neighborhoods(
             edge_index, unit_shifts, positions, geometry, cell, cutoff
         )
 
-    return search_all(
+    yield from search_all(
         backend,
         [p for p, _ in search_inputs],
         cutoff,

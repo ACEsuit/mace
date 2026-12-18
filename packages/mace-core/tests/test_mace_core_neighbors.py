@@ -588,6 +588,25 @@ class _FailsOnSecond(AllPairsBackend):
         return edge_index + len(positions), unit_shifts
 
 
+def test_each_structure_is_checked_before_the_next_search():
+    """A list is searched and copied as it is consumed, so a caller holds one
+    structure's search at a time, and a provider refilling one buffer does not
+    reach a list already handed out."""
+    structures = [
+        (np.array([[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [4.0, 0.0, 0.0]]), None, None),
+        (np.array([[0.0, 0.0, 0.0], [3.5, 0.0, 0.0], [4.0, 0.0, 0.0]]), None, None),
+    ]
+    counting = _FailsOnSecond("none")
+    searched = get_neighborhoods(structures, 1.0, backend=counting)
+    next(searched)
+    assert counting.calls == 1
+    reused = list(get_neighborhoods(structures, 1.0, backend=_ReusesItsBuffer()))
+    assert [n.edge_index.tolist() for n in reused] == [
+        [[0, 1], [1, 0]],
+        [[1, 2], [2, 1]],
+    ]
+
+
 @pytest.mark.parametrize("failure", ["input", "refused", "malformed"])
 def test_a_failed_structure_is_named_and_the_error_crosses_processes(failure):
     second = (
@@ -601,7 +620,7 @@ def test_a_failed_structure_is_named_and_the_error_crosses_processes(failure):
     )
     structures = [(_cluster(3), None, None), second, (_cluster(2), None, None)]
     with pytest.raises(StructureSearchError) as raised:
-        get_neighborhoods(structures, 2.0, backend=_FailsOnSecond(failure))
+        list(get_neighborhoods(structures, 2.0, backend=_FailsOnSecond(failure)))
     error = raised.value
     assert error.index == 1 and str(error).startswith("structure 1: ")
     assert isinstance(error.__cause__, ValueError)
@@ -616,8 +635,8 @@ def test_a_batched_search_returning_too_few_lists_is_refused():
 
     structures = [(_cluster(3), None, None), (_cluster(4), None, None)]
     with pytest.raises(ValueError, match="1 results for 2 structures"):
-        get_neighborhoods(structures, 2.0, backend=Short())
-    found = get_neighborhoods(structures, 2.0, backend=AllPairsBackend())
+        list(get_neighborhoods(structures, 2.0, backend=Short()))
+    found = list(get_neighborhoods(structures, 2.0, backend=AllPairsBackend()))
     assert [n.edge_index.shape[1] for n in found] == [
         get_neighborhood(p, 2.0, backend=AllPairsBackend()).edge_index.shape[1]
         for p, _, _ in structures
@@ -653,6 +672,21 @@ class _KeepsItsFirstAnswer(AllPairsBackend):
         return self.first
 
 
+class _ReusesItsBuffer(AllPairsBackend):
+    """Returns views of one buffer that every search fills again."""
+
+    def __init__(self):
+        self.edge_index = np.empty((2, 256), dtype=np.int64)
+        self.unit_shifts = np.empty((256, 3), dtype=np.int64)
+
+    def search(self, positions, cutoff, geometry):
+        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
+        n_edges = edge_index.shape[1]
+        self.edge_index[:, :n_edges] = edge_index
+        self.unit_shifts[:n_edges] = unit_shifts
+        return self.edge_index[:, :n_edges], self.unit_shifts[:n_edges]
+
+
 class _BatchesInAnotherOrder(AllPairsBackend):
     def search_batch(self, positions, cutoff, geometries):
         return [
@@ -669,10 +703,11 @@ class _BatchesInAnotherOrder(AllPairsBackend):
     [
         (_DropsAnEdge, "not the all-pairs edge set"),
         (_ReversesWhileSorted, "declares sorted_by_sender and its senders decrease"),
-        (_KeepsItsFirstAnswer, "step 1: not the all-pairs edge set"),
+        (_KeepsItsFirstAnswer, "step [1-9]: not the all-pairs edge set"),
         (_BatchesInAnotherOrder, "search_batch gives structure"),
+        (_ReusesItsBuffer, "changed when it searched other structures"),
     ],
-    ids=["drops_an_edge", "reverses_while_sorted", "stale", "batch_order"],
+    ids=["drops_an_edge", "reverses_while_sorted", "stale", "batch_order", "reuse"],
 )
 def test_the_neighbour_contract_check_catches_each_broken_part(broken, message):
     with pytest.raises(AssertionError, match=message):

@@ -20,11 +20,17 @@ none calls another to break a tie.
 
 Edges are compared as sets of integer ``(sender, receiver, n0, n1, n2)``
 rows, since a provider's order is its own unless it declares one.
+
+**One instance takes every case**, as a graph builder hands its one provider
+every structure, so state a provider keeps between calls is checked across
+structures as well as along each case's trajectory. The edges each call
+returned are compared again once the instance has searched every other case,
+which catches a provider that hands out views of a buffer it fills again.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import numpy as np
@@ -35,6 +41,7 @@ from mace_core.neighbors.backends import (
     get_neighbor_backend,
 )
 from mace_core.neighbors.capabilities import neighbor_capabilities
+from mace_core.neighbors.geometry import search_geometry
 from mace_core.neighbors.neighborhood import get_neighborhood, get_neighborhoods
 
 __all__ = [
@@ -42,6 +49,7 @@ __all__ = [
     "canonical_edges",
     "check_neighbor_backend",
     "check_neighbor_search",
+    "check_returned_edges_kept",
     "displaced_positions",
 ]
 
@@ -121,12 +129,18 @@ def canonical_edges(edge_index: Any, unit_shifts: Any) -> list[tuple[int, ...]]:
 
 def displaced_positions(positions: np.ndarray, steps: int = 4) -> list[np.ndarray]:
     """``positions`` moved by up to 0.02 Angstrom per atom and axis, ``steps``
-    times in a row: what an MD step does to a system between two searches."""
+    times in a row, as an MD step moves a system between two searches; then
+    every atom moved 1 Angstrom in a random direction, past half the skin of
+    any provider that reuses a search with a skin under 2 Angstrom, so such a
+    provider searches again."""
     generator = np.random.default_rng(20261126)
     moved, sequence = np.array(positions, dtype=np.float64), []
     for _ in range(steps):
         moved = moved + generator.uniform(-0.02, 0.02, size=moved.shape)
         sequence.append(moved.copy())
+    directions = generator.normal(size=moved.shape)
+    directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+    sequence.append(moved + directions)
     return sequence
 
 
@@ -147,19 +161,20 @@ def check_neighbor_search(name: str, make_backend: Callable[[], Any]) -> None:
     contract. A framework's harness passes its provider seen through the host
     protocol.
 
-    Each case gets a fresh instance, since a provider that keeps state holds
-    one system. On each: the all-pairs edge set; the features it declares hold
-    on its output; and a sequence of small displacements on the same instance
-    matches a fresh search at every step. A provider with ``search_batch``
-    returns, per structure, the edges of ``search`` in the same order.
+    One instance takes every case in turn, each along a sequence of
+    displacements, and every search must give the all-pairs edge set and the
+    features it declares. A provider with ``search_batch`` returns, per
+    structure, the edges of ``search`` in the same order. What each call
+    returned must be unchanged once the instance has searched the others, as
+    :func:`check_returned_edges_kept` states it.
 
     Raises:
         AssertionError: naming the case and the part of the contract broken.
     """
     reference = AllPairsBackend()
+    backend = make_backend()
+    capabilities = neighbor_capabilities(backend, name)
     for case, (positions, cutoff, pbc, cell) in CONFORMANCE_CASES.items():
-        backend = make_backend()
-        capabilities = neighbor_capabilities(backend, name)
         for step, moved in enumerate([positions, *displaced_positions(positions)]):
             found = get_neighborhood(moved, cutoff, pbc, cell, backend=backend)
             expected = get_neighborhood(moved, cutoff, pbc, cell, backend=reference)
@@ -171,17 +186,77 @@ def check_neighbor_search(name: str, make_backend: Callable[[], Any]) -> None:
                     f"{name!r} declares sorted_by_sender and its senders decrease "
                     f"on {case!r}"
                 )
-    backend = make_backend()
     if isinstance(backend, BatchedNeighborListBackend):
-        _check_search_batch(name, backend, list(CONFORMANCE_CASES.values()))
+        _check_search_batch(name, backend)
+    check_returned_edges_kept(name, make_backend())
 
 
-def _check_search_batch(name: str, backend: Any, cases: Sequence[tuple]) -> None:
-    by_cutoff: dict[float, list[tuple]] = {}
-    for positions, cutoff, pbc, cell in cases:
-        by_cutoff.setdefault(cutoff, []).append((positions, pbc, cell))
-    for cutoff, structures in by_cutoff.items():
-        batched = get_neighborhoods(structures, cutoff, backend=backend)
+def check_returned_edges_kept(
+    name: str,
+    backend: Any,
+    *,
+    as_input: Callable[[np.ndarray], Any] = lambda positions: positions,
+    as_host: Callable[[Any], np.ndarray] = np.array,
+) -> None:
+    """Assert that the edges ``backend`` returned for each case are still what
+    it returned once it has searched every case, through ``search`` and, when
+    it has one, ``search_batch``: what a call returns is the caller's.
+
+    Args:
+        name: The provider's registered name, for the message.
+        backend: The provider, called directly.
+        as_input: A case's read-only float64 positions as the provider searches
+            them; the positions themselves by default.
+        as_host: One array it returned, as a numpy copy.
+
+    Raises:
+        AssertionError: naming the first case whose edges changed.
+    """
+    held: list[tuple[str, Any, tuple[np.ndarray, ...]]] = []
+
+    def hold(case: str, found: Any) -> None:
+        held.append((case, found, tuple(as_host(array) for array in found)))
+
+    for cutoff, cases in _by_cutoff().items():
+        inputs = [as_input(positions) for _, positions, _ in cases]
+        geometries = [geometry for _, _, geometry in cases]
+        for (case, _, _), positions, geometry in zip(
+            cases, inputs, geometries, strict=True
+        ):
+            hold(repr(case), backend.search(positions, cutoff, geometry))
+        if isinstance(backend, BatchedNeighborListBackend):
+            batched = backend.search_batch(inputs, cutoff, geometries)
+            for (case, _, _), found in zip(cases, batched, strict=True):
+                hold(f"{case!r} through search_batch", found)
+    for case, found, kept in held:
+        assert all(
+            np.array_equal(as_host(array), copy)
+            for array, copy in zip(found, kept, strict=True)
+        ), (
+            f"{name!r}: the edges it returned for {case} changed when it searched "
+            f"other structures. What a search returns is the caller's; a "
+            f"provider never writes it again."
+        )
+
+
+def _by_cutoff() -> dict[float, list[tuple[str, np.ndarray, Any]]]:
+    """The cases by cutoff, each as ``(name, positions, geometry)``: a
+    ``search_batch`` call takes one cutoff."""
+    grouped: dict[float, list[tuple[str, np.ndarray, Any]]] = {}
+    for case, (positions, cutoff, pbc, cell) in CONFORMANCE_CASES.items():
+        positions = np.array(positions, dtype=np.float64)
+        positions.setflags(write=False)
+        geometry = search_geometry(positions, cutoff, pbc, cell)
+        grouped.setdefault(cutoff, []).append((case, positions, geometry))
+    return grouped
+
+
+def _check_search_batch(name: str, backend: Any) -> None:
+    for cutoff, cases in _by_cutoff().items():
+        structures = [
+            (positions, *CONFORMANCE_CASES[case][2:]) for case, positions, _ in cases
+        ]
+        batched = list(get_neighborhoods(structures, cutoff, backend=backend))
         for index, (positions, pbc, cell) in enumerate(structures):
             single = get_neighborhood(positions, cutoff, pbc, cell, backend=backend)
             assert np.array_equal(batched[index].edge_index, single.edge_index) and (
