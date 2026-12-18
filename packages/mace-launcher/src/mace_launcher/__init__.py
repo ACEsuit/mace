@@ -106,16 +106,16 @@ def _load_main(script: str, engine: str) -> Callable[[], object]:
         try:
             module = importlib.import_module(target_module)
         except ModuleNotFoundError as error:
-            # The target absent is the migration state, and its packages
-            # absent is an install without the v1 engine. A target that
-            # exists and fails its own imports is a bug, and is raised.
+            # The target absent is the migration state, and its packages or
+            # mace-core absent is an install without the v1 engine. A target
+            # that exists and fails its own imports is a bug, and is raised.
             if error.name == target_module:
                 raise SystemExit(
                     f"capability {script} not yet available on v1 engine "
                     f"(run it with --engine legacy, or MACE_ENGINE=legacy). "
                     f"Underlying import error: {error}"
                 ) from error
-            if error.name in _parents_and_self(target_module):
+            if error.name in {"mace_core", *_parents_and_self(target_module)}:
                 raise SystemExit(
                     f"--engine v1 needs mace-core and mace-torch-v1 installed "
                     f"(or run {script} with --engine legacy). Underlying "
