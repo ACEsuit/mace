@@ -855,6 +855,28 @@ def test_a_total_spin_table_may_start_at_the_closed_shell():
     assert config.input_classes() == {"total_spin": (1, 3)}
 
 
+def test_the_standardized_inputs_are_the_continuous_ones_scaled_by_their_moments():
+    def continuous(name, normalization):
+        return {
+            "kind": "continuous",
+            "name": name,
+            "embedding_dim": 4,
+            "normalization": normalization,
+        }
+
+    config = ModelConfig.model_validate(
+        _featured(
+            [_input("total_spin", absent_value=1.0), _input("hot"), _input("raw")],
+            [
+                _label("total_spin", 2, -1),
+                continuous("hot", "standard"),
+                continuous("raw", "none"),
+            ],
+        )
+    )
+    assert config.standardized_inputs() == ("hot",)
+
+
 def test_a_continuous_feature_is_standardized_unless_it_says_none():
     assert ContinuousFeatureConfig(name="elec_temp", embedding_dim=4).normalization == (
         "standard"
