@@ -294,7 +294,7 @@ class MaceTorchSimModel(ModelInterface):
         n_atoms: int,
     ) -> Dict[str, torch.Tensor]:
         """Compute PolarMACE-specific data_dict entries."""
-        volume = torch.linalg.det(cell_3x3)
+        volume = torch.linalg.det(cell_3x3).abs()
         # Guard against zero-volume cells (non-periodic / molecular systems).
         # AtomicData.from_config() falls back to zeros(3, 3) for rcell here.
         has_volume = volume.abs() > 1e-10

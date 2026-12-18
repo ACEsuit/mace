@@ -236,7 +236,7 @@ class PotentialInterpolator:
         batch = torch.zeros(
             node_positions.shape[0], dtype=torch.long, device=self.device
         )
-        volume = torch.det(cell)
+        volume = torch.det(cell).abs()
         multipoles = torch.tensor(
             atomic_multipoles, dtype=self.dtype, device=self.device
         ).reshape(node_positions.size(0), -1)
