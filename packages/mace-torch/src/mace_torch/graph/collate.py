@@ -190,7 +190,9 @@ def build_batch(
     """Parsed structures to one batched graph dict, its targets and its info.
 
     ``neighbor_backend`` searches every structure at the layout's cutoff, in
-    one ``search_batch`` call when it has one. The caller resolves it once, with
+    one ``search_batch`` call when it has one. Each structure's sample is built
+    from its neighbour list as the search yields it, so a backend searching one
+    structure per call holds one list at a time. The caller resolves it once, with
     :func:`~mace_torch.neighbors.resolve_neighbor_backend` from its
     ``neighbor_list`` section, and passes the same object to every batch.
     ``check`` is :func:`collate`'s: a caller that pads next turns it off.
@@ -200,22 +202,22 @@ def build_batch(
             the structure the neighbour search refuses.
         ValueError: as :func:`collate` does.
     """
+    searched = get_neighborhoods(
+        [(c.positions, c.pbc, c.cell) for c in configurations],
+        layout.cutoff,
+        backend=neighbor_backend,
+    )
+    pairs = []
     try:
-        found = get_neighborhoods(
-            [(c.positions, c.pbc, c.cell) for c in configurations],
-            layout.cutoff,
-            backend=neighbor_backend,
-        )
+        for index, (configuration, neighbors) in enumerate(
+            zip(configurations, searched, strict=True)
+        ):
+            source = f"batch position {index}"
+            pairs.append(graph_sample(configuration, neighbors, layout, source=source))
     except StructureSearchError as error:
         raise SampleError(
             f"the structure from batch position {error.index}: {error.reason}"
         ) from error
-    pairs = [
-        graph_sample(configuration, neighbors, layout, source=f"batch position {index}")
-        for index, (configuration, neighbors) in enumerate(
-            zip(configurations, found, strict=True)
-        )
-    ]
     graph, info = collate(
         [graph for graph, _ in pairs], layout, device=device, check=check
     )

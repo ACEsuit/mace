@@ -12,7 +12,11 @@ from typing import ClassVar
 
 import numpy as np
 import pytest
-from mace_core.neighbors import AllPairsBackend, available_neighbor_backends
+from mace_core.neighbors import (
+    AllPairsBackend,
+    available_neighbor_backends,
+    get_neighborhood,
+)
 from mace_core.neighbors.conformance import check_neighbor_backend
 
 
@@ -24,8 +28,8 @@ def _all_pairs(positions: np.ndarray, cutoff: float, geometry):
 
 class VerletPairs:
     """A stateful host provider: it searches at ``cutoff + skin`` and reuses
-    the candidates while no atom has moved half the skin since. It belongs to
-    one system, so it offers no batched search."""
+    the candidates while the same structure has no atom moved half the skin
+    since, by Euclidean distance. It searches one structure per call."""
 
     skin: ClassVar[float] = 0.3
 
@@ -38,7 +42,7 @@ class VerletPairs:
             self._key != key
             or self._origin is None
             or self._candidates is None
-            or np.abs(positions - self._origin).max() >= self.skin / 2
+            or np.linalg.norm(positions - self._origin, axis=1).max() >= self.skin / 2
         ):
             self._key, self._origin = key, positions.copy()
             self._candidates = _all_pairs(positions, cutoff + self.skin, geometry)
@@ -60,6 +64,21 @@ ENTRY_POINTS = {
 @pytest.fixture(autouse=True)
 def _registered(install_distribution):
     install_distribution("test_providers", ENTRY_POINTS)
+
+
+def test_the_verlet_provider_searches_again_once_an_atom_moves_half_its_skin():
+    """Each atom moves 0.125 Angstrom along every axis: 0.217 Angstrom, past
+    half the skin while no component is. The pair closes from beyond the
+    candidate radius to inside the cutoff, in a cell that stays the same."""
+    cutoff, cell, pbc = 3.0, np.eye(3) * 20.0, (True, True, True)
+    diagonal = np.ones(3) / np.sqrt(3)
+    start = np.array([[5.0, 5.0, 5.0], [5.0, 5.0, 5.0] + (cutoff + 0.35) * diagonal])
+    moved = start + np.array([[0.125] * 3, [-0.125] * 3])
+    verlet = VerletPairs()
+    before = get_neighborhood(start, cutoff, pbc, cell, backend=verlet)
+    assert before.edge_index.size == 0
+    found = get_neighborhood(moved, cutoff, pbc, cell, backend=verlet)
+    assert found.edge_index.tolist() == [[0, 1], [1, 0]]
 
 
 def test_every_framework_free_provider_passes_conformance():

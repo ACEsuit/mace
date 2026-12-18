@@ -15,8 +15,7 @@ providers registered there return numpy arrays and import no framework.
 
 A provider may also implement :class:`BatchedNeighborListBackend`, which
 searches several structures in one call and returns, for each, the edges of
-``search`` in the same order. It is optional, and a provider that keeps state
-between calls on one system offers none.
+``search`` in the same order. It is optional.
 
 **Discovery records failures; resolution raises.** A backend whose import fails
 is listed with the reason. Asking for it by name raises with that reason,
@@ -45,6 +44,13 @@ backend returns the same edge set, so it is not part of a model's state.
 hands the object to every
 :func:`~mace_core.neighbors.neighborhood.get_neighborhoods` or
 ``build_batch`` call.
+
+**One instance searches every structure.** The builder hands its one backend
+every structure it builds, in any order. A provider that keeps state between
+calls, to reuse a search while atoms move little, tells the structures apart
+itself: whatever it searched before, each call returns the edges a fresh
+instance would. What a call returns is the caller's and the provider never
+writes it again, so it cannot hand out views of a buffer a later call fills.
 """
 
 from __future__ import annotations
@@ -121,7 +127,8 @@ class NeighborListBackend(Protocol):
             n @ cell`` is the edge vector. Every pair appears once per
             direction. The zero-shift self pair may be included or not;
             :func:`~mace_core.neighbors.neighborhood.get_neighborhood` drops
-            it either way. Edge order is unspecified.
+            it either way. Edge order is unspecified. Both arrays are the
+            caller's: the backend never writes them again.
         """
         ...
 
