@@ -1114,7 +1114,7 @@ class PolarMACE(ScaleShiftMACE):
         long_range_positions = data["positions"]
         long_range_cell = cell.view(-1, 3, 3)
         long_range_rcell = data["rcell"].view(-1, 3, 3)
-        long_range_volume = data["volume"]
+        long_range_volume = data["volume"].abs()
         if compute_virials or compute_stress or compute_displacement:
             assert displacement is not None
             strain = 0.5 * (displacement + displacement.transpose(-1, -2))

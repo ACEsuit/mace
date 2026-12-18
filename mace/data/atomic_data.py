@@ -407,7 +407,7 @@ class AtomicData(torch_geometric.data.Data):
             else torch.tensor([[False, False, False]], dtype=torch.bool)
         )
         positions = torch.tensor(config.positions, dtype=torch.get_default_dtype())
-        volume = torch.linalg.det(cell)
+        volume = torch.linalg.det(cell).abs()
         if torch.abs(volume) > 0:
             rcell = 2 * torch.pi * torch.linalg.inv(cell.mT)
         else:
