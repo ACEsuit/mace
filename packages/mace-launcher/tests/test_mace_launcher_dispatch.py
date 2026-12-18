@@ -116,10 +116,20 @@ def test_an_unmigrated_capability_names_itself_rather_than_a_module(monkeypatch)
             ModuleNotFoundError("absent", name="mace_torch"),
             "needs mace-core and mace-torch-v1 installed",
         ),
+        (
+            ModuleNotFoundError("absent", name="mace_core"),
+            "needs mace-core and mace-torch-v1 installed",
+        ),
         (ModuleNotFoundError("absent", name="mace_torch_missing_module"), None),
         (ImportError("cannot import name 'x'", name="mace_torch.cli.fake"), None),
     ],
-    ids=["target-absent", "package-absent", "target-imports-absent", "missing-name"],
+    ids=[
+        "target-absent",
+        "package-absent",
+        "core-absent",
+        "target-imports-absent",
+        "missing-name",
+    ],
 )
 def test_an_import_error_is_classified_by_what_is_missing(monkeypatch, error, message):
     """Only the target or its packages being absent is a routine state; a
