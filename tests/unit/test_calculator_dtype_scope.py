@@ -21,8 +21,9 @@ import pytest
 import torch
 from ase.io import read
 
-from mace.calculators import MACECalculator
+from mace.calculators import MACECalculator, MagneticMACECalculator
 from mace.calculators import mace as mace_calc_module
+from mace.tools import torch_tools
 from tests.golden.anchors import load_anchor
 from tests.golden.harness import FIXTURES_DIR
 from tests.unit.test_optimizer_param_groups import build_atomic_dielectric_mace
@@ -144,3 +145,103 @@ def test_a_padding_graph_never_reaches_a_getter_result(model_type, entry_point):
         # Measured up to 4 eps * max|value|: padding only reorders scatter sums
         atol = 1e2 * np.finfo(plain.dtype).eps * np.abs(plain).max()
         np.testing.assert_allclose(padded, plain, rtol=0, atol=atol)
+
+
+def test_magnetic_calculator_preserves_model_dtype_under_ambient_default():
+    """MagneticMACECalculator allocates result buffers in its own dtype, not the global one."""
+    atoms = read(FIXTURES_DIR / "triclinic_bulk.xyz")
+    atoms.arrays["REF_magmom"] = np.tile([[0.0, 0.0, 1.0]], (len(atoms), 1))
+    models = [
+        load_anchor(name, dtype=torch.float64)
+        for name in ("tiny_mace", "tiny_scaleshift")
+    ]
+    calc = MagneticMACECalculator(
+        models=models, device="cpu", default_dtype="float64"
+    )
+
+    with torch_tools.default_dtype(torch.float64):
+        calc.calculate(atoms.copy())
+        expected = {k: np.array(v, copy=True) for k, v in calc.results.items()}
+
+    with torch_tools.default_dtype(torch.float32):
+        calc.calculate(atoms.copy())
+        actual = {k: v for k, v in calc.results.items()}
+        assert torch.get_default_dtype() is torch.float32
+
+    array_keys = (
+        "node_energy",
+        "forces",
+        "stress",
+        "energies",
+        "forces_comm",
+        "stress_var",
+    )
+    for key in array_keys:
+        assert actual[key].dtype == np.float64, (key, actual[key].dtype)
+    for key in (*array_keys, "energy", "free_energy", "energy_var"):
+        atol = 1e-13 * max(1.0, float(np.abs(expected[key]).max()))
+        np.testing.assert_allclose(actual[key], expected[key], rtol=0, atol=atol, err_msg=key)
+
+    # Reverse direction: a float32 calculator must not be silently promoted to float64.
+    calc32 = MagneticMACECalculator(
+        models=[load_anchor("tiny_mace", dtype=torch.float32)],
+        device="cpu",
+        default_dtype="float32",
+    )
+    with torch_tools.default_dtype(torch.float64):
+        calc32.calculate(atoms.copy())
+    for key in ("node_energy", "forces", "stress"):
+        assert calc32.results[key].dtype == np.float32, (key, calc32.results[key].dtype)
+
+
+def test_magnetic_calculator_dipole_buffer_preserves_float64():
+    """EnergyDipoleMACE/DipoleMACE dipole accumulators also follow self.default_dtype."""
+
+    class _DipoleWrapper(torch.nn.Module):
+        def __init__(self, inner, dipole_val):
+            super().__init__()
+            self.inner = inner
+            self.r_max = inner.r_max
+            self.atomic_numbers = inner.atomic_numbers
+            self.heads = inner.heads
+            self.atomic_energies_fn = inner.atomic_energies_fn
+            self.register_buffer(
+                "dipole_val", torch.tensor(dipole_val, dtype=torch.float64)
+            )
+
+        def forward(self, data, compute_stress=False, training=False):
+            out = self.inner(data, compute_stress=compute_stress, training=training)
+            out["dipole"] = self.dipole_val.to(
+                device=data["positions"].device, dtype=data["positions"].dtype
+            )
+            return out
+
+    atoms = read(FIXTURES_DIR / "triclinic_bulk.xyz")
+    atoms.arrays["REF_magmom"] = np.tile([[0.0, 0.0, 1.0]], (len(atoms), 1))
+    d0 = np.array([1.0 + 1e-12, -2.0 + 3e-12, 0.5 - 5e-12], dtype=np.float64)
+    d1 = np.array([1.0 + 2e-12, -2.0 + 1e-12, 0.5 - 1e-12], dtype=np.float64)
+    models = [
+        _DipoleWrapper(load_anchor("tiny_mace", dtype=torch.float64), d0),
+        _DipoleWrapper(load_anchor("tiny_mace", dtype=torch.float64), d1),
+    ]
+    calc = MagneticMACECalculator(
+        models=models,
+        device="cpu",
+        default_dtype="float64",
+        model_type="EnergyDipoleMACE",
+    )
+    with torch_tools.default_dtype(torch.float32):
+        calc.calculate(atoms.copy())
+    assert calc.results["dipole"].dtype == np.float64
+    assert calc.results["dipole_var"].dtype == np.float64
+    stacked = torch.tensor(np.stack([d0, d1]), dtype=torch.float64)
+    np.testing.assert_allclose(
+        calc.results["dipole"], stacked.mean(dim=0).numpy(), rtol=0, atol=0
+    )
+    assert np.all(calc.results["dipole_var"] > 0)
+    np.testing.assert_allclose(
+        calc.results["dipole_var"],
+        torch.var(stacked, dim=0, unbiased=False).numpy(),
+        rtol=0,
+        atol=0,
+    )
