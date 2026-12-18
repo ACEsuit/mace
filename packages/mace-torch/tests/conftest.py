@@ -4,8 +4,14 @@ import numpy as np
 import pytest
 import torch
 from mace_core.clebsch_gordan.irreps import Irreps
+from mace_core.config import ModelConfig
+from mace_core.data import DatasetStatistics, ResolvedE0s
 from mace_core.kernels.precision import Precision
 from mace_torch.backends.harmonics import spherical_harmonics
+from mace_torch.backends.reference import ReferenceBackend
+from mace_torch.kernels import initialize_model_weights
+from mace_torch.kernels.dtypes import model_dtypes
+from mace_torch.models.build import build
 
 #: Tolerance per dtype, `(atol, rtol)`. Each mirrors a row of
 #: `tests/golden/harness.py`, which this package cannot import: the packages
@@ -100,6 +106,9 @@ ELEMENTS = (1, 6, 8)
 #: The cutoff the test graphs are built at.
 R_MAX = 3.0
 
+#: The isolated-atom energies of :data:`ELEMENTS`, in eV.
+E0S = {1: -13.6, 6: -1030.0, 8: -2041.3}
+
 
 def graph_of(structures) -> dict[str, torch.Tensor]:
     """Aperiodic structures batched into the flat graph dict.
@@ -186,3 +195,51 @@ def rotation_matrix(seed: int) -> torch.Tensor:
         torch.randn(3, 3, generator=generator, dtype=torch.float64)
     )
     return rotation if torch.det(rotation) > 0 else -rotation
+
+
+def tiny_statistics(n_edges: int = 40, n_receivers: int = 10, **values):
+    """One head's statistics, as the data stage would measure them."""
+    return DatasetStatistics(
+        cutoff=R_MAX,
+        atomic_energies=dict(E0S),
+        e0_source="table",
+        n_edges=n_edges,
+        n_receivers=n_receivers,
+        energy_mean=0.1,
+        energy_std=0.2,
+        rms_forces=0.5,
+        **values,
+    )
+
+
+def tiny_model(seed: int = 0, statistics=None, device="cpu"):
+    """A two-layer energy model built the way a training run builds one."""
+
+    statistics = statistics or {"Default": tiny_statistics()}
+    float64 = torch.get_default_dtype() == torch.float64
+    model = build(
+        ModelConfig(
+            r_max=R_MAX,
+            num_interactions=2,
+            num_channels=4,
+            max_L=1,
+            max_ell=2,
+            correlation=2,
+            radial_mlp=(8,),
+            scale_shift={head: {} for head in statistics},
+        ),
+        frozenset(ELEMENTS),
+        statistics,
+        ResolvedE0s(
+            values={head: dict(E0S) for head in statistics},
+            provenance=dict.fromkeys(statistics, "table"),
+        ),
+        backend=ReferenceBackend(),
+        dtypes=model_dtypes(
+            "float64" if float64 else "float32",
+            node_energy_dtype="float64",
+            device=device,
+        ),
+    )
+    initialize_model_weights(model, seed)
+    return model

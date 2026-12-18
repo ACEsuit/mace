@@ -32,7 +32,11 @@ from mace_core.data.registry import (
     open_dataset,
 )
 from mace_core.data.scale_shift import ResolvedScaleShift, resolve_scale_shift
-from mace_core.data.splitting import group_by_config_type, random_train_valid_split
+from mace_core.data.splitting import (
+    HeadSplit,
+    group_by_config_type,
+    random_train_valid_split,
+)
 from mace_core.data.statistics import (
     DatasetStatistics,
     InputMoments,
@@ -58,6 +62,7 @@ __all__ = [
     "DuplicateDataBackendError",
     "E0Source",
     "EmbeddingFeatureSpec",
+    "HeadSplit",
     "InMemoryBackend",
     "InputMoments",
     "KeySpecification",

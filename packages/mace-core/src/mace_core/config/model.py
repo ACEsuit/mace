@@ -253,6 +253,12 @@ class ContinuousFeatureConfig(_EmbeddingFeature):
     #: reads the value as it is, as the frozen joint embedding does.
     normalization: Literal["none", "standard"] = "standard"
 
+    @property
+    def standardized(self) -> bool:
+        """Whether the value is standardized by moments measured over the
+        training data."""
+        return self.normalization == "standard"
+
 
 EmbeddingFeatureConfig = Annotated[
     CategoricalFeatureConfig | ContinuousFeatureConfig,
@@ -653,9 +659,8 @@ class ModelConfig(ConfigSection):
         """Each declared input other than the engine's is one a batch can
         carry: a name of its own, and a default name at the level and shape
         the data stores it with."""
-        for spec in self.observables.inputs:
-            if spec.name not in ENGINE_INPUTS:
-                _batched_field(spec)
+        for spec in self.batched_inputs():
+            _batched_field(spec)
         return self
 
     @model_validator(mode="after")
@@ -707,6 +712,22 @@ class ModelConfig(ConfigSection):
             for feature in self.embedding_features
             if isinstance(feature, CategoricalFeatureConfig)
         }
+
+    def batched_inputs(self) -> tuple[InputSpec, ...]:
+        """The declared inputs a batch carries as data, every one but the
+        engine's own."""
+        return tuple(
+            spec for spec in self.observables.inputs if spec.name not in ENGINE_INPUTS
+        )
+
+    def standardized_inputs(self) -> tuple[str, ...]:
+        """The inputs embedded as standardized continuous features, whose
+        moments over the training data the model is built with."""
+        return tuple(
+            feature.name
+            for feature in self.embedding_features
+            if isinstance(feature, ContinuousFeatureConfig) and feature.standardized
+        )
 
     @model_validator(mode="after")
     def _a_label_is_not_differentiated(self) -> "ModelConfig":

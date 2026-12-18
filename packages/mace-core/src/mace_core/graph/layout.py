@@ -46,7 +46,7 @@ from mace_core.graph.schema import (
     weight_key,
 )
 from mace_core.heads import DEFAULT_HEAD, HeadName
-from mace_core.observables import InputSpec, ObservableSpec
+from mace_core.observables import DerivativeSpec, InputSpec, ObservableSpec
 from mace_core.observables.defaults import DEFAULT_CATALOGUE
 from mace_core.observables.grammar import irreps_dimension, parse_irreps
 from mace_core.quantities import Cutoff, ElementTable
@@ -187,13 +187,26 @@ def _check_input_field(name: str, field: FieldSpec) -> None:
         )
 
 
-def target_field(spec: ObservableSpec) -> FieldSpec:
-    """The batched label of a declared observable.
+def target_field(declaration: ObservableSpec | DerivativeSpec) -> FieldSpec:
+    """The batched label of a declared observable or of a derivative the
+    catalogue resolved.
 
     Raises:
-        ValueError: for irreps that do not fill a default name's shape.
+        ValueError: for irreps that do not fill a default name's shape, or a
+            derivative whose irreps the catalogue does not know, which is one
+            of a quantity that is not a single scalar.
     """
-    return _declared(spec.per_atom, _value_shape(spec.name, spec.irreps), 0.0)
+    if declaration.irreps is None:
+        raise ValueError(
+            f"{declaration.name!r} is the derivative of a quantity that is not "
+            f"a single scalar, so its label has no known shape and cannot be "
+            f"batched."
+        )
+    return _declared(
+        declaration.per_atom,
+        _value_shape(declaration.name, declaration.irreps),
+        0.0,
+    )
 
 
 def feature_field(name: str, storage: Storage, value_shape: Sequence[int]) -> FieldSpec:
@@ -400,7 +413,7 @@ def graph_layout(
     float_dtype: FloatDtype = "float64",
     inputs: Iterable[InputSpec] = (),
     features: Mapping[str, tuple[Storage, Sequence[int]]] | None = None,
-    targets: Iterable[ObservableSpec] = (),
+    targets: Iterable[ObservableSpec | DerivativeSpec] = (),
     requirement_fields: Mapping[str, FieldSpec] | None = None,
     classes: Mapping[str, tuple[int, int]] | None = None,
 ) -> GraphLayout:
@@ -419,7 +432,7 @@ def graph_layout(
             stored, ``atom`` or ``graph``, and the shape of one value, such as
             ``("atom", ())`` for a class label per atom. A model's embedded
             features are among ``inputs``, not here.
-        targets: The observables the trainer fits.
+        targets: The observables and derivatives the trainer fits.
         requirement_fields: The fields the model's batch requirements build.
         classes: For each input the model embeds as a class, the whole
             numbers it may take, as

@@ -21,6 +21,7 @@ from mace_core.observables.spec import (
     ObservableSpec,
     check_observable_name,
     declared_as,
+    uncomputable_reason,
 )
 
 __all__ = [
@@ -40,4 +41,5 @@ __all__ = [
     "irreps_dimension",
     "is_default_shaped_name",
     "parse_irreps",
+    "uncomputable_reason",
 ]

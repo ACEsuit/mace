@@ -68,6 +68,7 @@ __all__ = [
     "ObservableSpec",
     "check_observable_name",
     "declared_as",
+    "uncomputable_reason",
 ]
 
 _SCALAR = (IrrepTerm(multiplicity=1, degree=0, parity="e"),)
@@ -230,6 +231,11 @@ class DerivativeRequest(ConfigSection):
                     f"use it. Drop `name` to get the generated one."
                 )
         return self
+
+
+#: The inputs the derivative engine differentiates with respect to today, a
+#: subset of the graph's engine inputs, read by :func:`uncomputable_reason`.
+_DIFFERENTIATED_INPUTS: frozenset[str] = frozenset({"pos"})
 
 
 class DerivativeSpec(BaseModel):
@@ -466,3 +472,27 @@ def _derivative_per_atom(observable: ObservableSpec, input_spec: InputSpec) -> b
             f"{observable.name!r} against a per-graph input such as the strain."
         )
     return observable.per_atom or input_spec.per_atom
+
+
+def uncomputable_reason(derivative: DerivativeSpec) -> str | None:
+    """Why the derivative engine cannot compute ``derivative`` yet, or
+    ``None`` when it can.
+
+    The training config refuses a weight on such a derivative with this
+    reason, before any data is read, and the engine refuses to compute one
+    with it too.
+    """
+    if derivative.wrt not in _DIFFERENTIATED_INPUTS:
+        return (
+            f"{derivative.name!r} is the derivative of {derivative.of!r} with "
+            f"respect to {derivative.wrt!r}, and the derivative engine "
+            f"differentiates only with respect to "
+            f"{sorted(_DIFFERENTIATED_INPUTS)} so far."
+        )
+    if derivative.irreps is None:
+        return (
+            f"{derivative.name!r} differentiates {derivative.of!r}, which is not "
+            f"a single scalar per structure, and the derivative engine "
+            f"differentiates only such scalars so far."
+        )
+    return None

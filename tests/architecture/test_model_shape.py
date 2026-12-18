@@ -227,6 +227,62 @@ def test_the_config_detector_rejects_ad_hoc_construction(init, expected):
     assert expected in problems[0]
 
 
+ASSEMBLED_MODEL = """
+class MACEModel(Module):
+    def __init__(self, backbone, outputs) -> None:
+        self.backbone = backbone
+
+    def forward(self, graph){returns}:
+        return self.outputs(graph, self.backbone(graph))
+"""
+
+MODEL_MODULE_PATH = "packages/mace-torch/src/mace_torch/models/model.py"
+BUILDER_PATH = "packages/mace-torch/src/mace_torch/models/build.py"
+
+
+def test_a_class_of_the_model_module_is_a_model_whatever_its_name():
+    """The model a run builds is assembled from parts and is not named like a
+    legacy model, so the detector finds it by where it is defined."""
+    untyped = ASSEMBLED_MODEL.format(returns="")
+    problems = v1_surface.typed_output_violations(untyped, MODEL_MODULE_PATH)
+    assert len(problems) == 1, problems
+    assert "MACEModel" in problems[0]
+    typed = ASSEMBLED_MODEL.format(returns=" -> MACEOutput[Tensor]")
+    assert not v1_surface.typed_output_violations(typed, MODEL_MODULE_PATH)
+    assert not v1_surface.config_construction_violations(typed, MODEL_MODULE_PATH)
+
+
+def test_only_the_assembled_model_of_the_model_module_skips_the_one_config_rule():
+    typed = ASSEMBLED_MODEL.format(returns=" -> MACEOutput[Tensor]")
+    second = typed + (
+        "\n\nclass LegacyMACE(nn.Module):\n"
+        "    def __init__(self, r_max, num_channels):\n"
+        "        super().__init__()\n"
+    )
+    problems = v1_surface.config_construction_violations(second, MODEL_MODULE_PATH)
+    assert len(problems) == 1, problems
+    assert "LegacyMACE.__init__ takes 2 parameters" in problems[0]
+
+
+@pytest.mark.parametrize(
+    "signature, expected",
+    [
+        ("def build(config: ModelConfig, elements, *, backend):", None),
+        ("def build(elements, config: ModelConfig):", "first parameter"),
+        ("def make(config: ModelConfig):", "defines no `build`"),
+    ],
+    ids=["config-first", "config-second", "no-build"],
+)
+def test_the_builder_takes_the_config_first(signature, expected):
+    source = f"{signature}\n    pass\n"
+    problems = v1_surface.config_construction_violations(source, BUILDER_PATH)
+    if expected is None:
+        assert not problems, problems
+    else:
+        assert len(problems) == 1, problems
+        assert expected in problems[0]
+
+
 @pytest.mark.parametrize(
     "source",
     [

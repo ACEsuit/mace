@@ -1,11 +1,13 @@
 """A model's dtypes, resolved once for the device it is built for."""
 
 import warnings
+from typing import get_args
 
 import pytest
 import torch
 from conftest import PRECISIONS, fp32_only, fp64_only
-from mace_torch.kernels.dtypes import ModelDtypes, model_dtypes
+from mace_core.kernels.precision import ModelPrecision
+from mace_torch.kernels.dtypes import TORCH_DTYPES, ModelDtypes, model_dtypes
 
 
 @pytest.mark.parametrize("node_energy_dtype", ["model", "float64"])
@@ -19,6 +21,7 @@ def test_the_e0_table_is_float64_on_a_device_that_holds_it(dtype, node_energy_dt
         compute=dtype,
         node_energies=getattr(torch, node_energy_dtype),
         isolated_atom_energies=torch.float64,
+        device=torch.device("cpu"),
     )
 
 
@@ -43,7 +46,7 @@ def test_per_atom_energies_narrower_than_the_model_are_refused(dtype):
 )
 def test_dtypes_built_directly_are_held_to_the_same_rules(dtypes, message):
     with pytest.raises(ValueError, match=message):
-        ModelDtypes(*dtypes)
+        ModelDtypes(*dtypes, device=torch.device("cpu"))
 
 
 @pytest.mark.parametrize(
@@ -65,22 +68,43 @@ def test_a_device_without_float64_holds_everything_in_the_model_dtype_and_says_s
 ):
     with pytest.warns(UserWarning, match="mps has no float64"):
         dtypes = model_dtypes("float32", "float64", "mps")
-    assert dtypes == ModelDtypes(dtype, dtype, dtype)
+    assert dtypes == ModelDtypes(dtype, dtype, dtype, device=torch.device("mps"))
 
 
 @fp32_only
 def test_a_float32_model_on_a_device_without_float64_warns_about_the_table(dtype):
     with pytest.warns(UserWarning, match="isolated-atom energies are held in"):
         assert model_dtypes("float32", "float32", "mps") == ModelDtypes(
-            dtype, dtype, dtype
+            dtype, dtype, dtype, device=torch.device("mps")
         )
 
 
 def test_a_float64_model_on_a_device_without_float64_is_refused():
-    with pytest.raises(ValueError, match="precision='float64' on mps"):
+    with pytest.raises(ValueError, match=r"compute=torch\.float64 on mps"):
         model_dtypes("float64", "float64", "mps")
+
+
+@pytest.mark.parametrize(
+    "dtypes",
+    [
+        (torch.float64, torch.float64, torch.float64),
+        (torch.float32, torch.float32, torch.float64),
+    ],
+    ids=["compute", "table"],
+)
+def test_dtypes_built_directly_are_refused_float64_on_a_device_without_it(dtypes):
+    with pytest.raises(ValueError, match=r"on mps, which has no float64"):
+        ModelDtypes(*dtypes, device=torch.device("mps"))
 
 
 @pytest.mark.parametrize("name", ["float64", "float32"])
 def test_the_dtypes_name_the_precision_they_compute_in(name):
     assert model_dtypes(name, "float64", "cpu").precision == name
+
+
+def test_every_model_precision_has_a_torch_dtype_and_nothing_else_does():
+    assert set(TORCH_DTYPES) == set(get_args(ModelPrecision))
+
+
+def test_the_dtypes_carry_the_device_they_were_resolved_for():
+    assert model_dtypes("float32", "float64", "cpu").device == torch.device("cpu")

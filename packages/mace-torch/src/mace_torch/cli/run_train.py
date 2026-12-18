@@ -1,0 +1,95 @@
+"""``mace_run_train`` on the v1 engine: one training run from a config file.
+
+The config file is read first, then ``--section.key value`` overrides are
+written into it, then it is validated as a :class:`TrainingConfig`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+import torch
+from mace_core.config import (
+    TrainingConfig,
+    apply_overrides,
+    parse_overrides,
+    read_config_file,
+)
+from mace_core.kernels.registry import get_backend
+from mace_core.stages import load_data_bundle
+
+from mace_torch.kernels import initialize_model_weights
+from mace_torch.kernels.dtypes import model_dtypes
+from mace_torch.models.build import build, model_layout
+from mace_torch.neighbors import resolve_neighbor_backend
+from mace_torch.train import WeightedLoss, train, training_loaders
+
+__all__ = ["main"]
+
+logger = logging.getLogger(__name__)
+
+
+def main(argv: Sequence[str] | None = None) -> Path:
+    """Train one model and return its checkpoint.
+
+    Everything that follows from the config alone (the kernel backend, the
+    model's dtypes) is resolved before any structure is read. The per-atom
+    energies are added up in float64, and in the model's precision with a
+    warning on a device without float64.
+
+    Args:
+        argv: The command line after the program name; ``sys.argv`` when
+            ``None``.
+    """
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr)
+    parser = argparse.ArgumentParser(
+        prog="mace_run_train",
+        description="Train a model from a TOML, YAML or JSON config file. "
+        "Any setting can be overridden as --section.key value.",
+    )
+    parser.add_argument("--config", type=Path, required=True)
+    args, overrides = parser.parse_known_args(argv)
+    config = TrainingConfig.from_dict(
+        apply_overrides(read_config_file(args.config), parse_overrides(overrides))
+    )
+    runtime = config.runtime
+    dtypes = model_dtypes(
+        runtime.precision, node_energy_dtype="float64", device=runtime.device
+    )
+    backend = get_backend(runtime.backend)
+    bundle = load_data_bundle(
+        config,
+        neighbor_backend=resolve_neighbor_backend(config.data.neighbor_list),
+    )
+    model = build(
+        config.model,
+        bundle.atomic_numbers,
+        bundle.statistics(),
+        bundle.e0s,
+        input_moments=bundle.input_moments,
+        backend=backend,
+        dtypes=dtypes,
+    )
+    initialize_model_weights(model, runtime.seed)
+    loss = WeightedLoss.from_config(config)
+    layout = model_layout(
+        config.model, model, targets=[declaration for declaration, _ in loss.terms]
+    )
+    train_loader, valid_loader = training_loaders(config, bundle, layout)
+    checkpoint = train(
+        config,
+        bundle,
+        model,
+        train_loader=train_loader,
+        valid_loader=valid_loader,
+        loss=loss,
+        optimizer=torch.optim.Adam(
+            model.parameters(), lr=config.optimizer.learning_rate
+        ),
+    )
+    logger.info("Model written to %s", checkpoint)
+    return checkpoint

@@ -46,30 +46,37 @@ smeared across the whole function instead of isolated.
 
 Roadmap Ch. 6 / TRN-1. `run()` becomes an **orchestrator of ~40 lines** that wires three stages;
 the argparse namespace never crosses a stage boundary. Each stage takes and returns a typed object
-(Pydantic / dataclass, defined in `mace_core`):
+(Pydantic / dataclass, defined in `mace_core` where it holds no framework object):
 
 ```
-ResolvedConfig ──▶ DataStage ──▶ DataBundle ──▶ ModelStage ──▶ BuiltModel ──▶ TrainStage ──▶ TrainedModel
-   (CFG-1)          (TRN-1)      (typed)        (TRN-1)        (typed)         (TRN-1)         (+ metadata)
+TrainingConfig ──▶ load_data_bundle ──▶ DataBundle ──▶ build ──▶ MACEModel ──▶ train ──▶ checkpoint path
+ mace_core.config   mace_core.stages    mace_core.stages  mace_torch.models          mace_torch.train
 ```
 
-- **`ResolvedConfig` (CFG-1, CORE-2).** One Pydantic object with `data / model / loss / optimizer /
-  schedule / runtime / finetune` sections; config-file-first (TOML/YAML/JSON) with dotted CLI
+The data stage lives in `mace_core` (it reads files and measures statistics, framework-free); `build`
+and `train` live in `mace_torch`.
+
+- **`TrainingConfig` (CFG-1, CORE-2).** One Pydantic object with `model / data / loss /
+  optimizer / loop / runtime` sections; config-file-first (TOML/YAML/JSON) with dotted CLI
   overrides; unknown keys are hard errors. All defaults filled and **saved into model metadata**
-  (mandatory for every model, plan flag #10). A `from_namespace(args)` shim maps the legacy flag
-  surface onto it so the legacy CLI keeps working during coexistence.
-- **`DataStage` → `DataBundle`.** Owns everything from §1's data block: backends yield
-  `Configuration`s (RFC-05), graph building/collation once above the backend (RFC-03), z-table,
-  **E0 resolution as a typed `E0Spec` union** (RFC-07, replacing the six stringly-typed `--E0s`
-  paths and their silent fallbacks), statistics (avg neighbors, mean/std) via the single
-  `mace_core` implementation. Pseudolabel generation is a **callable stage** here (RFC-06), not
-  `requires_grad` juggling welded into training.
-- **`ModelStage` → `BuiltModel`.** The successor to `configure_model`: `ResolvedConfig` +
-  statistics → a two-layer `BaseMACE` + `MACEOutputs`. **Observables are declared, not
-  hand-set** — the `args.compute_*` ladder (§1) disappears; declaring `energy, forces, dipole`
-  in config creates the heads (ARCH-3, CORE-1). Backend dispatch resolves here, once, at build
-  time (RFC-01); the in-place cueq/oeq conversion goes away.
-- **`TrainStage` → `TrainedModel`.** An **explicit train/validate/checkpoint/EMA/stage-two loop**
+  (mandatory for every model, plan flag #10). The schedule and fine-tuning sections arrive with
+  their tickets. A `from_namespace(args)` shim maps the legacy flag surface onto it so the
+  legacy CLI keeps working during coexistence.
+- **`load_data_bundle` → `DataBundle`.** Owns everything from §1's data block: backends yield
+  `Configuration`s (RFC-05), the split, the element table, **E0 resolution as a typed union** (`E0sTable`, `E0sAverage`; RFC-07, replacing
+  the six stringly-typed `--E0s` paths and their silent fallbacks), statistics (avg neighbors,
+  mean/std) via the single `mace_core` implementation. It builds no graphs: graph building and
+  collation sit in the training loop's loaders, once above the backend (RFC-03), since their
+  layout comes from the built model's element table. Later, pseudolabel generation is a
+  **callable stage** here (RFC-06, FT-2), not `requires_grad` juggling welded into training.
+- **`build` → `MACEModel`.** The successor to `configure_model`: the model section, the
+  bundle's statistics and isolated-atom energies → a `MACEBackbone` + `MACEOutputs`.
+  **Observables are declared, not hand-set**: the `args.compute_*` ladder (§1) disappears;
+  declaring `energy, forces, dipole` in config creates the heads (ARCH-3, CORE-1). Backend
+  dispatch resolves once, before the build (RFC-01); the in-place cueq/oeq conversion goes away.
+- **`train` → checkpoint path.** It takes the loaders, the loss and the optimizer its caller
+  assembles, so a later ticket replaces an argument rather than the signature. Today an explicit
+  train/validate/checkpoint loop; later an **explicit train/validate/checkpoint/EMA/stage-two loop**
   (a few hundred readable lines, no Lightning, reproducible by a power user), losses composed from
   observable specs (TRN-2), multi-dataloader balancing (TRN-3), checkpoint/resume on
   **safetensors** + DDP (TRN-4). Fine-tuning is not a special case: replay vs real head differ
@@ -79,16 +86,16 @@ ResolvedConfig ──▶ DataStage ──▶ DataBundle ──▶ ModelStage ─
 
 | Current `run()` responsibility (frozen `mace/`) | v1 home | Ticket |
 |---|---|---|
-| Parse + mutate `args` namespace | `ResolvedConfig` (immutable, validated) + `from_namespace` shim | CFG-1, CORE-2 |
-| Foundation-model resolution + preset overrides (`:187-210`) | `finetune` config section + `ModelStage`; presets are declared defaults, never silent mutations | CFG-1, FT-1 |
+| Parse + mutate `args` namespace | `TrainingConfig` (immutable, validated) + `from_namespace` shim | CFG-1, CORE-2 |
+| Foundation-model resolution + preset overrides (`:187-210`) | a fine-tuning config section + `build`; presets are declared defaults, never silent mutations | CFG-1, FT-1 |
 | Head prep / multihead / `pt_head` (`:226-237`) | typed head configs; replay head = same interface, different source | FT-1 |
-| Data loading, xyz/h5/aselmdb + ASE-file splitting (`:248-660`) | `DataStage`; backends yield `Configuration` (RFC-05), graph build once (RFC-03) | DATA-1/2/3 |
-| z-table + atomic energies + E0s + padding (`:329-495`) | `E0Spec` typed union + resolver; silent fallbacks become hard errors | RFC-07, CFG-1 |
+| Data loading, xyz/h5/aselmdb + ASE-file splitting (`:248-660`) | `load_data_bundle`; backends yield `Configuration` (RFC-05), graph build once (RFC-03) | DATA-1/2/3 |
+| z-table + atomic energies + E0s + padding (`:329-495`) | `E0sTable` / `E0sAverage` + `resolve_e0s`; silent fallbacks become hard errors | RFC-07, CFG-1 |
 | Pseudolabels (`:595`) | callable `generate_pseudolabels` stage, rank-0, persisted artifact | RFC-06, FT-2 |
 | `args.compute_*` set by model-class string (`:536-573`) | declarative observables → automatic heads | CORE-1, ARCH-3 |
-| `configure_model` (`:755`) | `ModelStage` (`ResolvedConfig` + stats → model) | TRN-1, ARCH-2/3 |
-| cueq/oeq in-place conversion (`:806`) | backend resolved once at build time; no conversion CLIs | RFC-01, BKD-1/3 |
-| optimizer / LRScheduler / SWA / EMA / resume (`:780-890`) | `TrainStage` setup, per-stage schedules | TRN-1/2 |
+| `configure_model` (`:755`) | `build` (model section + statistics → `MACEModel`) | TRN-1, ARCH-2/3 |
+| cueq/oeq in-place conversion (`:806`) | backend resolved once before the build; no conversion CLIs | RFC-01, BKD-1/3 |
+| optimizer / LRScheduler / SWA / EMA / resume (`:780-890`) | `train` setup, per-stage schedules | TRN-1/2 |
 | `tools.train(...)` + checkpoint + save (`:942…`) | explicit loop, safetensors checkpoint, resolved-config metadata | TRN-1/4 |
 
 ## 4. Coexistence and how it ships
@@ -109,5 +116,8 @@ ResolvedConfig ──▶ DataStage ──▶ DataBundle ──▶ ModelStage ─
   inventory), the derivative engine seam (ARCH-4), the loss algebra (P0-6/TRN-2).
 - **CLI surface reduction** (eval/plot/active-learning, marked REVIEW in the inventory) is decided
   in the broader CLI redesign, not here — this note only covers the training driver.
-- **Open:** exact stage-boundary object schemas (TRN-1 first PR), and whether `DataStage` and
-  `ModelStage` share a single `Statistics` object or recompute — settled when TRN-1 is written.
+- **Open:** the stage-boundary object schemas this first TRN-1 PR proposes (`DataBundle`,
+  `MACEModel` from `build`, a checkpoint path from `train`, against the `BuiltModel` and
+  `TrainedModel` the plan named), and whether `load_data_bundle` and `build` share one statistics
+  object or recompute. The data stage measures each head's statistics once per run and `build`
+  reads them from the `DataBundle`; the PR description carries both as open questions.
