@@ -87,6 +87,13 @@ concurrency:
 
 env:
   GITLAB_URL: https://gitlab.mpcdf.mpg.de
+  # Base branches whose own pipeline definition runs their fork pull requests.
+  # A fork PR against any other base runs the default branch's definition.
+  # Each one listed must be protected and its .github/gitlab/ci.yml must honour
+  # CACHE_POLICY and ONLY_VENDOR as the default branch's does: `main` is
+  # protected but its definition predates CACHE_POLICY, so a fork PR against it
+  # would write the shared cache.
+  FORK_DEFINITION_BRANCHES: mace-reforge
 
 jobs:
   push:
@@ -153,6 +160,7 @@ jobs:
           # pushes, dispatches, the schedule) HEAD is already the commit under
           # test and carries the definition that should run it.
           FORK_PR_NUMBER: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.number || '' }}
+          FORK_BASE_REF: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.base.ref || '' }}
         run: |
           set -euo pipefail
           # Resolve the path from the id so the project is never configured
@@ -163,16 +171,19 @@ jobs:
 
           # `tested` is the commit to mirror, `definition` the commit to take the
           # pipeline definition from. For a fork the code is the fork's and the
-          # definition is HEAD, which under `pull_request_target` is the default
-          # branch: the same ref this workflow file was read from, so the two
-          # always agree, and a fork can change what gets tested but never what
-          # runs it. Everywhere else HEAD is also the commit under test, which
-          # is what lets a same-repo PR editing the GPU pipeline exercise its
-          # own change.
+          # definition is the current tip of its base branch when that branch
+          # is listed in FORK_DEFINITION_BRANCHES, and HEAD otherwise, which
+          # under `pull_request_target` is the default branch. Either way it is
+          # a protected branch of this repository, so a fork can change what
+          # gets tested but never what runs it, and the base's own definition
+          # matches the tree the fork branched from. Everywhere else HEAD is
+          # also the commit under test, which is what lets a same-repo PR
+          # editing the GPU pipeline exercise its own change.
           #
           # Not `pull_request.base.sha`: that is the base tip as of the pull
           # request's last sync, so on an older pull request it is a commit
-          # whose pipeline predates fixes the default branch already has.
+          # whose pipeline predates fixes the base branch already has. The
+          # branch is fetched here instead, at its tip.
           #
           # No --depth on the fetch: a shallow marker cannot be pushed to a
           # mirror that lacks the history.
@@ -181,6 +192,13 @@ jobs:
             # refs/pull/N/head is how a fork's commits are reachable here.
             git fetch --no-tags origin "refs/pull/${FORK_PR_NUMBER}/head"
             tested=$(git rev-parse FETCH_HEAD)
+            case " ${FORK_DEFINITION_BRANCHES} " in
+              *" ${FORK_BASE_REF} "*)
+                git fetch --no-tags origin "refs/heads/${FORK_BASE_REF}"
+                definition=$(git rev-parse FETCH_HEAD)
+                ;;
+            esac
+            echo "fork PR against ${FORK_BASE_REF}: pipeline definition from $(git rev-parse --short "${definition}")"
           else
             tested=$(git rev-parse HEAD)
           fi
