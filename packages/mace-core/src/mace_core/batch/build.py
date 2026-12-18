@@ -305,6 +305,12 @@ def build_requirements(
     is not modified. A batch without requirements comes back as a copy and no
     builder is imported.
 
+    The edge order is the kernel backend's, fixed when the provider is
+    resolved, so a run permutes a batch's edges once: in the call that builds
+    every requirement reading them. A permutation reorders the core edge keys
+    only, so a later call that permuted again would leave the edge-level
+    fields of an earlier one in the old order.
+
     Args:
         graph: A padded batch.
         info: Its ``GraphInfo``, as ``pad_batch`` returned it.
