@@ -87,6 +87,13 @@ concurrency:
 
 env:
   GITLAB_URL: https://gitlab.mpcdf.mpg.de
+  # Base branches whose own pipeline definition runs their fork pull requests.
+  # A fork PR against any other base runs the default branch's definition.
+  # Each one listed must be protected and its .github/gitlab/ci.yml must honour
+  # CACHE_POLICY and ONLY_VENDOR as the default branch's does: `main` is
+  # protected but its definition predates CACHE_POLICY, so a fork PR against it
+  # would write the shared cache.
+  FORK_DEFINITION_BRANCHES: mace-reforge
 
 jobs:
   push:
@@ -102,10 +109,13 @@ jobs:
       && (github.event_name != 'pull_request_target'
           || github.event.pull_request.head.repo.full_name != github.repository)
     # Human-in-the-loop gate for third-party code on GPU hardware, which here
-    # also gates the push credentials. PRs authored by the team (OWNER/MEMBER/
-    # COLLABORATOR — GitHub-computed, so it travels with the author even on
-    # fork PRs) deploy to `gpu-internal`, which has no protection rules and
-    # runs immediately. Anyone else lands on `gpu-external`, whose required
+    # also gates the push credentials. It sits on this job alone: `run` and
+    # `cleanup` start only after it, so one approval covers the whole run, and
+    # nothing reaches MPCDF before it is given.
+    #
+    # PRs authored by the team (OWNER/MEMBER/COLLABORATOR — GitHub-computed,
+    # so it travels with the author even on fork PRs) deploy to
+    # `gpu-internal`, which has no protection rules and runs immediately. Anyone else lands on `gpu-external`, whose required
     # reviewers must approve the run first. Both environments are created in
     # Settings -> Environments; only gpu-external needs reviewers.
     #
@@ -150,6 +160,7 @@ jobs:
           # pushes, dispatches, the schedule) HEAD is already the commit under
           # test and carries the definition that should run it.
           FORK_PR_NUMBER: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.number || '' }}
+          FORK_BASE_REF: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.base.ref || '' }}
         run: |
           set -euo pipefail
           # Resolve the path from the id so the project is never configured
@@ -160,16 +171,19 @@ jobs:
 
           # `tested` is the commit to mirror, `definition` the commit to take the
           # pipeline definition from. For a fork the code is the fork's and the
-          # definition is HEAD, which under `pull_request_target` is the default
-          # branch: the same ref this workflow file was read from, so the two
-          # always agree, and a fork can change what gets tested but never what
-          # runs it. Everywhere else HEAD is also the commit under test, which
-          # is what lets a same-repo PR editing the GPU pipeline exercise its
-          # own change.
+          # definition is the current tip of its base branch when that branch
+          # is listed in FORK_DEFINITION_BRANCHES, and HEAD otherwise, which
+          # under `pull_request_target` is the default branch. Either way it is
+          # a protected branch of this repository, so a fork can change what
+          # gets tested but never what runs it, and the base's own definition
+          # matches the tree the fork branched from. Everywhere else HEAD is
+          # also the commit under test, which is what lets a same-repo PR
+          # editing the GPU pipeline exercise its own change.
           #
           # Not `pull_request.base.sha`: that is the base tip as of the pull
           # request's last sync, so on an older pull request it is a commit
-          # whose pipeline predates fixes the default branch already has.
+          # whose pipeline predates fixes the base branch already has. The
+          # branch is fetched here instead, at its tip.
           #
           # No --depth on the fetch: a shallow marker cannot be pushed to a
           # mirror that lacks the history.
@@ -178,6 +192,13 @@ jobs:
             # refs/pull/N/head is how a fork's commits are reachable here.
             git fetch --no-tags origin "refs/pull/${FORK_PR_NUMBER}/head"
             tested=$(git rev-parse FETCH_HEAD)
+            case " ${FORK_DEFINITION_BRANCHES} " in
+              *" ${FORK_BASE_REF} "*)
+                git fetch --no-tags origin "refs/heads/${FORK_BASE_REF}"
+                definition=$(git rev-parse FETCH_HEAD)
+                ;;
+            esac
+            echo "fork PR against ${FORK_BASE_REF}: pipeline definition from $(git rev-parse --short "${definition}")"
           else
             tested=$(git rev-parse HEAD)
           fi
@@ -206,8 +227,11 @@ jobs:
           echo "branch=${branch}" >> "$GITHUB_OUTPUT"
 
   run:
+    # No environment of its own. `needs: push` already holds this job behind
+    # the reviewer gate, and a second gate here would ask for a second approval
+    # once the push finishes. The credentials are repository secrets, so the
+    # job reaches them without one.
     needs: push
-    environment: ${{ (github.event_name != 'pull_request_target' || contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)) && 'gpu-internal' || 'gpu-external' }}
     strategy:
       fail-fast: false
       matrix:
@@ -363,11 +387,11 @@ jobs:
   # Separate from `run` so the branch survives until BOTH vendors are done,
   # and is still removed when one of them fails or is cancelled.
   #
-  # Deliberately NOT gated on an environment, unlike the jobs above. It deletes
-  # a branch and runs no code from the pull request, so the reviewer gate buys
-  # nothing here — and an approval nobody gets around to giving would leave the
-  # throwaway branch behind in the mirror forever. The token is a repository
-  # secret rather than an environment one, so it is reachable without the gate.
+  # Not gated on an environment, like `run`. It deletes a branch and runs no
+  # code from the pull request, so a gate would buy nothing here, and an
+  # approval nobody gets around to giving would leave the throwaway branch
+  # behind in the mirror forever. The token is a repository secret rather than
+  # an environment one, so it is reachable without the gate.
   cleanup:
     needs: [ push, run ]
     if: always() && needs.push.outputs.branch != ''
