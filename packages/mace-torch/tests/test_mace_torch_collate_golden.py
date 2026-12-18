@@ -480,3 +480,25 @@ def test_build_batch_names_the_structure_a_backend_search_refuses():
     )
     with pytest.raises(SampleError, match="batch position 1: this backend takes"):
         build_batch([STRUCTURES[0], lone], LAYOUT, neighbor_backend=Refusing())
+    periodic_without_cell = Configuration(
+        atomic_numbers=np.array([1]),
+        positions=np.zeros((1, 3)),
+        pbc=(True, False, False),
+        properties=_unlabelled(),
+    )
+    with pytest.raises(SampleError, match="batch position 0: this backend takes"):
+        build_batch([lone, periodic_without_cell], LAYOUT, neighbor_backend=Refusing())
+
+
+def test_build_batch_names_the_batch_when_a_batched_search_fails():
+    class RefusingTheBatch:
+        def search(self, positions, cutoff, geometry):
+            return MATSCIPY.search(positions, cutoff, geometry)
+
+        def search_batch(self, positions, cutoff, geometries):
+            raise ValueError("the batch is too large")
+
+    with pytest.raises(
+        SampleError, match="the batch's neighbour search: search_batch: the batch"
+    ):
+        build_batch(STRUCTURES, LAYOUT, neighbor_backend=RefusingTheBatch())

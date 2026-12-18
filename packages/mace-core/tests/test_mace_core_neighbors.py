@@ -629,16 +629,18 @@ def test_a_missing_matscipy_names_the_extra_to_install(monkeypatch):
 
 
 class _FailsOnSecond(AllPairsBackend):
-    """Refuses, or returns a malformed list for, the second structure."""
+    """Refuses, or returns a malformed list for, the second structure, or the
+    call numbered ``failing_call``."""
 
-    def __init__(self, failure):
+    def __init__(self, failure, failing_call=2):
         self.failure = failure
+        self.failing_call = failing_call
         self.calls = 0
 
     def search(self, positions, cutoff, geometry):
         self.calls += 1
         edge_index, unit_shifts = super().search(positions, cutoff, geometry)
-        if self.calls != 2:
+        if self.calls != self.failing_call:
             return edge_index, unit_shifts
         if self.failure == "refused":
             raise ValueError("the search refused this structure")
@@ -685,19 +687,43 @@ def test_a_failed_structure_is_named_and_the_error_crosses_processes(failure):
     assert (type(back), back.index, str(back)) == (type(error), 1, str(error))
 
 
-def test_a_batched_search_returning_too_few_lists_is_refused():
-    class Short(AllPairsBackend):
-        def search_batch(self, positions, cutoff, geometries):
-            return [self.search(positions[0], cutoff, geometries[0])]
+class _RefusesTheBatch(AllPairsBackend):
+    def search_batch(self, positions, cutoff, geometries):
+        raise ValueError("the batch is too large")
 
+
+class _ReturnsOneList(AllPairsBackend):
+    def search_batch(self, positions, cutoff, geometries):
+        return [self.search(positions[0], cutoff, geometries[0])]
+
+
+@pytest.mark.parametrize(
+    ("backend", "message"),
+    [
+        (_RefusesTheBatch, "search_batch: the batch is too large"),
+        (_ReturnsOneList, "1 results for 2 structures"),
+    ],
+)
+def test_a_failed_batched_search_names_no_structure(backend, message):
     structures = [(_cluster(3), None, None), (_cluster(4), None, None)]
-    with pytest.raises(ValueError, match="1 results for 2 structures"):
-        list(get_neighborhoods(structures, 2.0, backend=Short()))
+    with pytest.raises(StructureSearchError, match=message) as raised:
+        list(get_neighborhoods(structures, 2.0, backend=backend()))
+    assert raised.value.index is None
     found = list(get_neighborhoods(structures, 2.0, backend=AllPairsBackend()))
     assert [n.edge_index.shape[1] for n in found] == [
         get_neighborhood(p, 2.0, backend=AllPairsBackend()).edge_index.shape[1]
         for p, _, _ in structures
     ]
+
+
+def test_the_first_structure_that_fails_is_the_one_named():
+    """A structure the search refuses is reported before an invalid input
+    that comes after it, as searching them one by one finds them."""
+    invalid = (_cluster(4), (True, True, True), None)
+    structures = [(_cluster(3), None, None), invalid]
+    with pytest.raises(StructureSearchError) as raised:
+        list(get_neighborhoods(structures, 2.0, backend=_FailsOnSecond("refused", 1)))
+    assert raised.value.index == 0
 
 
 # --- the neighbour contract check ---------------------------------------------------

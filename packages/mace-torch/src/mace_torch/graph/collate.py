@@ -198,8 +198,12 @@ def build_batch(
     ``check`` is :func:`collate`'s: a caller that pads next turns it off.
 
     Raises:
-        SampleError: as :func:`~mace_core.graph.graph_sample` does, or naming
-            the structure the neighbour search refuses.
+        SampleError: for the first structure that cannot be built, as
+            :func:`~mace_core.graph.graph_sample` does or naming the structure
+            the neighbour search refuses; for the batch, when a
+            ``search_batch`` fails. A backend with ``search_batch`` reads
+            every structure before searching, so an invalid input stops the
+            batch before any search.
         ValueError: as :func:`collate` does.
     """
     searched = get_neighborhoods(
@@ -215,9 +219,12 @@ def build_batch(
             source = f"batch position {index}"
             pairs.append(graph_sample(configuration, neighbors, layout, source=source))
     except StructureSearchError as error:
-        raise SampleError(
-            f"the structure from batch position {error.index}: {error.reason}"
-        ) from error
+        where = (
+            "the batch's neighbour search"
+            if error.index is None
+            else f"the structure from batch position {error.index}"
+        )
+        raise SampleError(f"{where}: {error.reason}") from error
     graph, info = collate(
         [graph for graph, _ in pairs], layout, device=device, check=check
     )
