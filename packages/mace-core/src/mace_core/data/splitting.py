@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
 
 import numpy as np
 
+from mace_core.data.backend import DataBackend
 from mace_core.data.configuration import Configuration
 
-__all__ = ["group_by_config_type", "random_train_valid_split"]
+__all__ = ["HeadSplit", "group_by_config_type", "random_train_valid_split"]
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +102,21 @@ def random_train_valid_split(
         )
 
     return [items[i] for i in indices[:train_size]], [items[i] for i in valid_indices]
+
+
+@dataclass(frozen=True, eq=False)
+class HeadSplit:
+    """One head's training and validation structures.
+
+    Each side is a backend and the indices of its structures in it. Both
+    backends are the same object when the validation structures are held out
+    of the training file.
+    """
+
+    train_backend: DataBackend
+    train_indices: Sequence[int]
+    valid_backend: DataBackend
+    valid_indices: Sequence[int]
 
 
 def group_by_config_type(

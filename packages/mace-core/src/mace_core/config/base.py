@@ -11,12 +11,22 @@ import tomllib
 from collections.abc import Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import Any, Self, get_args, get_origin
+from typing import Annotated, Any, Self, get_args, get_origin
 
 import yaml
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
-__all__ = ["BaseConfig", "ConfigError", "ConfigSection", "read_config_file"]
+__all__ = [
+    "BaseConfig",
+    "ConfigError",
+    "ConfigSection",
+    "PositiveFiniteFloat",
+    "read_config_file",
+]
+
+#: A setting that scales something and must be a usable number: greater than
+#: zero and neither infinite nor NaN, which would train a NaN model.
+PositiveFiniteFloat = Annotated[FiniteFloat, Field(gt=0)]
 
 
 class ConfigError(ValueError):

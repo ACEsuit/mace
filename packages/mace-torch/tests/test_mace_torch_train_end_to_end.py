@@ -1,0 +1,348 @@
+"""Tiny training runs, through `mace_run_train --engine v1` and through the
+stages it wires, from a config file to a checkpoint that rebuilds the model it
+was trained as."""
+
+import logging
+import os
+import re
+import stat
+import sys
+
+import ase
+import ase.io
+import mace_launcher
+import numpy as np
+import pytest
+import torch
+import yaml
+from conftest import E0S, precision
+from mace_core.config import TrainingConfig
+from mace_core.metadata import ModelMetadata
+from mace_core.stages import data as data_stage
+from mace_core.stages import load_data_bundle
+from mace_torch.backends.reference import ReferenceBackend
+from mace_torch.cli import run_train
+from mace_torch.graph.collate import build_batch
+from mace_torch.kernels import initialize_model_weights, load_canonical_state
+from mace_torch.kernels.dtypes import model_dtypes
+from mace_torch.models.build import build, model_layout
+from mace_torch.neighbors import resolve_neighbor_backend
+from mace_torch.train import CHECKPOINT_NAME, WeightedLoss, train, training_loaders
+
+#: Two embedded inputs, one read as a class and one standardized.
+FEATURES = {
+    "observables": {
+        "inputs": [
+            {"name": "pos", "irreps": "1o", "per_atom": True, "units": "Å"},
+            {"name": "total_charge", "irreps": "0e", "per_atom": False, "units": "e"},
+            {"name": "elec_temp", "irreps": "0e", "per_atom": False, "units": "K"},
+        ],
+        "observables": [
+            {
+                "name": "energy",
+                "irreps": "0e",
+                "per_atom": False,
+                "units": "eV",
+                "derivatives": [{"wrt": "pos", "name": "forces", "sign": -1}],
+            }
+        ],
+    },
+    "embedding_features": [
+        {
+            "kind": "categorical",
+            "name": "total_charge",
+            "num_classes": 3,
+            "offset": 1,
+            "embedding_dim": 4,
+        },
+        {"kind": "continuous", "name": "elec_temp", "embedding_dim": 4},
+    ],
+}
+
+
+#: An energy model that also reads out a dipole per structure.
+DIPOLE = {
+    "last_layer_irreps": "0e+1o",
+    "observables": {
+        "inputs": [{"name": "pos", "irreps": "1o", "per_atom": True, "units": "Å"}],
+        "observables": [
+            FEATURES["observables"]["observables"][0],
+            {"name": "dipole", "irreps": "1o", "per_atom": False, "units": "e*Å"},
+        ],
+    },
+}
+
+
+def _molecules(count, seed, periodic=False):
+    """Molecules labelled by a pair repulsion on top of fixed isolated-atom
+    energies, with its forces; ``periodic`` puts each in a 3.5 Angstrom cubic
+    cell, close enough for the cutoff to reach the images."""
+    rng = np.random.default_rng(seed)
+    molecules = []
+    for _ in range(count):
+        numbers = rng.choice(list(E0S), size=int(rng.integers(3, 6)))
+        positions = rng.uniform(0.0, 2.5, (len(numbers), 3))
+        energy = sum(E0S[z] for z in numbers)
+        forces = np.zeros_like(positions)
+        for i in range(len(numbers)):
+            for j in range(i + 1, len(numbers)):
+                separation = positions[i] - positions[j]
+                distance = np.linalg.norm(separation)
+                energy += np.exp(-distance)
+                pull = np.exp(-distance) * separation / distance
+                forces[i] += pull
+                forces[j] -= pull
+        atoms = ase.Atoms(numbers=numbers, positions=positions)
+        if periodic:
+            atoms.cell = np.eye(3) * 3.5
+            atoms.pbc = True
+        atoms.info["REF_energy"] = energy
+        atoms.info["total_charge"] = int(rng.integers(-1, 2))
+        atoms.info["elec_temp"] = float(rng.uniform(100.0, 1000.0))
+        atoms.arrays["REF_forces"] = forces
+        atoms.info["dipole"] = 0.1 * positions.sum(axis=0)
+        molecules.append(atoms)
+    return molecules
+
+
+def _document(
+    tmp_path, work_dir, *, count=24, model=None, heads=None, periodic=False, **sections
+):
+    """A run's config: one head of ``count`` molecules unless ``heads`` names
+    several, each ``{name: seed}``."""
+    head_files = {}
+    for name, seed in (heads or {"water": 0}).items():
+        path = tmp_path / f"{name}.xyz"
+        ase.io.write(path, _molecules(count, seed, periodic), format="extxyz")
+        head_files[name] = {"train_file": str(path), "e0s": {"kind": "average"}}
+    document = {
+        "model": {
+            "r_max": 3.0,
+            "num_interactions": 2,
+            "num_channels": 8,
+            "max_L": 1,
+            "max_ell": 2,
+            "correlation": 2,
+            "radial_mlp": [8],
+            **(model or {}),
+        },
+        "data": {"heads": head_files},
+        "loss": {"weights": {"energy": 1.0, "forces": 10.0}},
+        "loop": {"max_num_epochs": 4, "batch_size": 8},
+        "optimizer": {"learning_rate": 0.01},
+        "runtime": {"work_dir": str(work_dir), "precision": precision()},
+    }
+    for section, values in sections.items():
+        document[section] = {**document.get(section, {}), **values}
+    return document
+
+
+def _config_file(tmp_path, document):
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    return path
+
+
+def _stages(config):
+    """The data stage and a model built and seeded as the entry point does."""
+    bundle = load_data_bundle(
+        config,
+        neighbor_backend=resolve_neighbor_backend(config.data.neighbor_list),
+    )
+    return bundle, _model(config, bundle, bundle.statistics(), bundle.e0s)
+
+
+def _model(config, bundle, statistics, e0s):
+    model = build(
+        config.model,
+        bundle.atomic_numbers,
+        statistics,
+        e0s,
+        input_moments=bundle.input_moments,
+        backend=ReferenceBackend(),
+        dtypes=model_dtypes(
+            config.runtime.precision, node_energy_dtype="float64", device="cpu"
+        ),
+    )
+    initialize_model_weights(model, config.runtime.seed)
+    return model
+
+
+def _train(config, bundle, model, **parts):
+    """:func:`train` with the loaders, loss and optimizer the entry point
+    assembles, any of them replaced by ``parts``."""
+    loss = parts.get("loss", WeightedLoss.from_config(config))
+    layout = model_layout(config.model, model, targets=[d for d, _ in loss.terms])
+    train_loader, valid_loader = training_loaders(config, bundle, layout)
+    return train(
+        config,
+        bundle,
+        model,
+        train_loader=parts.get("train_loader", train_loader),
+        valid_loader=parts.get("valid_loader", valid_loader),
+        loss=loss,
+        optimizer=parts.get(
+            "optimizer",
+            torch.optim.Adam(model.parameters(), lr=config.optimizer.learning_rate),
+        ),
+    )
+
+
+def _train_through_the_launcher(monkeypatch, path, *overrides):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["mace_run_train", "--engine", "v1", "--config", str(path), *overrides],
+    )
+    mace_launcher.run_train()
+
+
+def _losses(text, role):
+    return [float(x) for x in re.findall(rf"{role} loss ([0-9.e+-]+)", text)]
+
+
+@pytest.fixture
+def umask():
+    previous = os.umask(0o022)
+    yield
+    os.umask(previous)
+
+
+@pytest.mark.parametrize(
+    ("model", "periodic", "weights"),
+    [
+        ({}, False, None),
+        (FEATURES, False, None),
+        ({}, True, None),
+        (DIPOLE, False, {"energy": 1.0, "forces": 10.0, "dipole": 1.0}),
+    ],
+    ids=["energy", "embedded-inputs", "periodic", "dipole"],
+)
+def test_a_run_trains_and_writes_a_checkpoint_that_holds_its_config(
+    tmp_path, monkeypatch, caplog, umask, model, periodic, weights
+):
+    work_dir = tmp_path / "new" / "run"
+    sections = {"loss": {"weights": weights}} if weights else {}
+    path = _config_file(
+        tmp_path,
+        _document(tmp_path, work_dir, model=model, periodic=periodic, **sections),
+    )
+    calls = []
+    resolve = data_stage.resolve_e0s
+    monkeypatch.setattr(
+        data_stage, "resolve_e0s", lambda heads: calls.append(heads) or resolve(heads)
+    )
+    with caplog.at_level(logging.INFO, logger="mace_torch.train.loop"):
+        _train_through_the_launcher(monkeypatch, path, "--loop.max_num_epochs", "3")
+    assert len(calls) == 1
+
+    losses = _losses(caplog.text, "train")
+    assert len(losses) == 3
+    assert losses[-1] < losses[0]
+
+    checkpoint = work_dir / CHECKPOINT_NAME
+    assert stat.S_IMODE(checkpoint.stat().st_mode) == 0o644
+    saved = torch.load(checkpoint, weights_only=True)
+    metadata = ModelMetadata.from_json(saved["metadata"])
+    resolved = TrainingConfig.from_dict(metadata.config.resolved)
+    assert resolved.loop.max_num_epochs == 3
+    assert resolved.model_copy(update={"loop": TrainingConfig.load(path).loop}) == (
+        TrainingConfig.load(path)
+    )
+    assert list(metadata.heads) == ["water"]
+    assert metadata.heads["water"].sources == [str(tmp_path / "water.xyz")]
+    assert [source.name for source in metadata.data.sources] == [
+        str(tmp_path / "water.xyz")
+    ]
+
+
+def test_the_entry_point_trains_the_model_built_and_seeded_from_the_config(
+    tmp_path, monkeypatch
+):
+    document = _document(tmp_path, tmp_path / "run", runtime={"seed": 7})
+    path = _config_file(tmp_path, document)
+    received = []
+    monkeypatch.setattr(
+        run_train,
+        "train",
+        lambda config, bundle, model, **parts: received.append(model) or tmp_path,
+    )
+    run_train.main(["--config", str(path)])
+    config = TrainingConfig.load(path)
+    _, expected = _stages(config)
+    (model,) = received
+    assert model.state_dict().keys() == expected.state_dict().keys()
+    for name, value in expected.state_dict().items():
+        assert torch.equal(model.state_dict()[name], value), name
+
+
+def test_a_loss_that_is_not_finite_stops_the_run_without_a_checkpoint(tmp_path):
+    config = TrainingConfig.from_dict(
+        _document(tmp_path, tmp_path / "run", loop={"max_num_epochs": 2})
+    )
+    bundle, model = _stages(config)
+    loss = _NotFinite(WeightedLoss.from_config(config).terms)
+    with pytest.raises(FloatingPointError, match="epoch 0: the training loss is nan"):
+        _train(config, bundle, model, loss=loss)
+    assert not (config.runtime.work_dir / CHECKPOINT_NAME).exists()
+
+
+class _NotFinite(WeightedLoss):
+    def __call__(self, output, graph, targets):
+        return super().__call__(output, graph, targets) * float("nan")
+
+
+@pytest.fixture
+def trained(tmp_path):
+    """A model trained for one epoch, its config, data and saved state."""
+    config = TrainingConfig.from_dict(
+        _document(tmp_path, tmp_path / "run", loop={"max_num_epochs": 1})
+    )
+    bundle, model = _stages(config)
+    saved = torch.load(_train(config, bundle, model), weights_only=True)
+    return config, bundle, saved["state"]
+
+
+@pytest.mark.parametrize(
+    "fitted", ["scale_shift", "avg_num_neighbors", "e0s"], ids=lambda name: name
+)
+def test_a_fitted_value_travels_in_the_state(trained, fitted):
+    """Two models drawn from one seed, one built from another fitted value:
+    they compute different energies until the trained state is loaded."""
+    config, bundle, state = trained
+    statistics, e0s = bundle.statistics(), bundle.e0s
+    if fitted == "scale_shift":
+        statistics = {
+            head: value.model_copy(update={"energy_mean": 5.0, "rms_forces": 9.0})
+            for head, value in statistics.items()
+        }
+    elif fitted == "avg_num_neighbors":
+        statistics = {
+            head: value.model_copy(update={"n_edges": value.n_edges * 2})
+            for head, value in statistics.items()
+        }
+    else:
+        e0s = e0s.model_copy(
+            update={"values": {h: dict.fromkeys(v, 0.0) for h, v in e0s.values.items()}}
+        )
+    models = [
+        _model(config, bundle, bundle.statistics(), bundle.e0s),
+        _model(config, bundle, statistics, e0s),
+    ]
+    before = [_energies(model, config, bundle) for model in models]
+    assert not torch.equal(before[0], before[1])
+    for model in models:
+        load_canonical_state(model, state)
+    after = [_energies(model, config, bundle) for model in models]
+    torch.testing.assert_close(after[0], after[1], rtol=0, atol=0)
+
+
+def _energies(model, config, bundle):
+    split = bundle.heads[0].split
+    graph, _, _ = build_batch(
+        [split.valid_backend[int(index)] for index in split.valid_indices],
+        model_layout(config.model, model),
+        neighbor_backend=bundle.neighbor_backend,
+    )
+    with torch.no_grad():
+        return model(graph).total_energy

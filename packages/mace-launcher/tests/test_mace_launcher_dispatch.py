@@ -1,5 +1,7 @@
 """Engine selection, argv handling and the not-yet-migrated error."""
 
+import importlib
+import importlib.util
 import sys
 
 import mace_launcher
@@ -80,12 +82,59 @@ def test_engine_flag_without_a_value_is_refused(monkeypatch):
     assert "needs a value" in str(excinfo.value)
 
 
+def _unmigrated_scripts():
+    return [
+        script
+        for script, module in mace_launcher.TARGETS.items()
+        if importlib.util.find_spec(f"mace_torch.cli.{module}") is None
+    ]
+
+
 def test_an_unmigrated_capability_names_itself_rather_than_a_module(monkeypatch):
     """A missing v1 CLI is a routine migration state, not an ImportError."""
-    monkeypatch.setattr(sys, "argv", ["mace_run_train", "--engine", "v1"])
+    unmigrated = _unmigrated_scripts()
+    if not unmigrated:
+        pytest.skip("every script has a v1 module")
+    script = unmigrated[0]
+    monkeypatch.setattr(sys, "argv", [script, "--engine", "v1"])
     with pytest.raises(SystemExit) as excinfo:
-        mace_launcher.run_train()
+        mace_launcher._dispatch(script)
     message = str(excinfo.value)
-    assert "mace_run_train" in message
+    assert script in message
     assert "not yet available on v1 engine" in message
     assert "--engine legacy" in message
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            ModuleNotFoundError("absent", name="mace_torch.cli.fake"),
+            "not yet available on v1 engine",
+        ),
+        (
+            ModuleNotFoundError("absent", name="mace_torch"),
+            "needs mace-core and mace-torch-v1 installed",
+        ),
+        (ModuleNotFoundError("absent", name="mace_torch_missing_module"), None),
+        (ImportError("cannot import name 'x'", name="mace_torch.cli.fake"), None),
+    ],
+    ids=["target-absent", "package-absent", "target-imports-absent", "missing-name"],
+)
+def test_an_import_error_is_classified_by_what_is_missing(monkeypatch, error, message):
+    """Only the target or its packages being absent is a routine state; a
+    target that exists and fails its own imports is a bug, and is raised."""
+
+    def import_module(name):
+        raise error
+
+    monkeypatch.setitem(mace_launcher.TARGETS, "mace_fake", "fake")
+    monkeypatch.setattr(mace_launcher.importlib, "import_module", import_module)
+    if message is None:
+        with pytest.raises(type(error)) as raised:
+            mace_launcher._load_main("mace_fake", "v1")
+        assert raised.value is error
+    else:
+        with pytest.raises(SystemExit, match=message) as excinfo:
+            mace_launcher._load_main("mace_fake", "v1")
+        assert excinfo.value.__cause__ is error

@@ -182,7 +182,9 @@ def test_the_total_is_in_the_model_dtype_and_the_atoms_in_the_accumulation_dtype
 def test_an_energy_handed_no_float64_runs_without_it(dtype):
     """What a device without float64 is handed: every value in the model's
     dtype, on that device when there is one."""
-    head = _head(dtype, dtypes=ModelDtypes(dtype, dtype, dtype))
+    head = _head(
+        dtype, dtypes=ModelDtypes(dtype, dtype, dtype, device=torch.device("cpu"))
+    )
     assert head.e0_table.dtype == dtype
     assert head.node_energy_dtype == dtype
     device = "mps" if torch.backends.mps.is_available() else "cpu"
@@ -294,7 +296,9 @@ def test_the_saved_state_is_the_table_and_the_scale_and_shift(dtype):
 def test_a_table_saved_without_float64_loads_into_an_energy_with_it(dtype):
     """A model built where there is no float64 saves its table in float32, and
     a head that holds float64 loads it converted, as every module does."""
-    narrow = _head(dtype, dtypes=ModelDtypes(dtype, dtype, dtype))
+    narrow = _head(
+        dtype, dtypes=ModelDtypes(dtype, dtype, dtype, device=torch.device("cpu"))
+    )
     wide = _head(dtype)
     load_canonical_state(wide, canonical_state(narrow))
     assert wide.e0_table.dtype == torch.float64

@@ -32,7 +32,12 @@ from mace_core.graph import (
 )
 from mace_core.graph.layout import input_field, target_field
 from mace_core.neighbors import AllPairsBackend, NeighborList, get_neighborhood
-from mace_core.observables import InputSpec, ObservableSpec
+from mace_core.observables import (
+    DEFAULT_CATALOGUE,
+    InputSpec,
+    ObservableCatalogue,
+    ObservableSpec,
+)
 
 ELEMENTS = (1, 8, 14)
 CUTOFF = 2.5
@@ -598,6 +603,30 @@ def test_a_class_outside_the_models_classes_is_refused(value):
 def test_classes_are_given_only_for_a_declared_input():
     with pytest.raises(ValueError, match="not declared inputs"):
         graph_layout(ELEMENTS, cutoff=CUTOFF, classes={"total_charge": (0, 2)})
+
+
+def test_a_derivative_is_batched_as_the_catalogue_resolves_it():
+    forces, stress = DEFAULT_CATALOGUE.requested_derivatives()
+    assert target_field(forces).shape == ("n_nodes", 3)
+    assert target_field(stress).shape == ("n_graphs", 3, 3)
+
+
+def test_a_derivative_of_a_quantity_that_is_not_a_scalar_is_not_batched():
+    catalogue = ObservableCatalogue(
+        inputs=(InputSpec(name="pos", irreps="1o", per_atom=True, units="Å"),),
+        observables=(
+            ObservableSpec(
+                name="moment",
+                irreps="1o",
+                per_atom=False,
+                units="1",
+                derivatives=({"wrt": "pos"},),
+            ),
+        ),
+    )
+    (derivative,) = catalogue.requested_derivatives()
+    with pytest.raises(ValueError, match="not a single scalar"):
+        target_field(derivative)
 
 
 # --- from a Configuration to a sample -------------------------------------------------

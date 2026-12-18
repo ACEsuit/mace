@@ -10,9 +10,14 @@ from __future__ import annotations
 
 from typing import Literal, get_args
 
-__all__ = ["PRECISIONS", "Precision"]
+__all__ = ["PRECISIONS", "ModelPrecision", "Precision"]
 
 Precision = Literal["float64", "float32", "bfloat16"]
 
 #: The accepted names, for error messages and for callers that enumerate them.
 PRECISIONS: tuple[str, ...] = get_args(Precision)
+
+#: The dtype a whole model computes in. Narrower than :data:`Precision`, which
+#: is one op's: an op may run in bfloat16 inside a float32 model, but no model
+#: is built in bfloat16.
+ModelPrecision = Literal["float64", "float32"]
