@@ -241,7 +241,7 @@ def padding_sample(
         sample["unit_shifts"] = unit_shifts
         sample["shifts"] = unit_shifts * length
     for name, spec in {**layout.inputs, **layout.features}.items():
-        sample[name] = np.full(spec.sample_shape(n_atoms), spec.absent_value)
+        sample[name] = np.full(spec.sample_shape(n_atoms), spec.padding_value())
     return sample
 
 

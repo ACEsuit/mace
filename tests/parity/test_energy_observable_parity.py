@@ -88,7 +88,10 @@ def _v1(observable: EnergyObservable, graph, layers):
     v1_graph = dict(graph)
     v1_graph["node_atomic_numbers"] = torch.tensor(ELEMENTS)[element_index]
     features = NodeFeatures(
-        layers=(), node_attrs=graph["node_attrs"], element_index=element_index
+        layers=(),
+        node_attrs=graph["node_attrs"],
+        element_index=element_index,
+        embedding=torch.empty(0),
     )
     return observable(v1_graph, features, graph["head"][graph["batch"]])
 

@@ -172,6 +172,13 @@ def _input_value(
 ) -> np.ndarray:
     shape = spec.sample_shape(n_atoms)
     if value is None:
+        if spec.absent_value is None:
+            raise SampleError(
+                f"{where} has no value for input {name!r}, which the model "
+                f"declares without an absent value, so every structure must "
+                f"carry one. Add it to the file, or declare the input's "
+                f"absent_value."
+            )
         return np.full(shape, spec.absent_value, dtype=np.float64)
     array = np.array(value, dtype=np.float64)
     if array.shape != shape:
@@ -181,6 +188,14 @@ def _input_value(
         )
     if not np.isfinite(array).all():
         raise SampleError(f"{where} has a non-finite value in input {name!r}.")
+    if spec.classes is not None:
+        low, high = spec.classes
+        if not ((array == np.round(array)) & (array >= low) & (array < high)).all():
+            outside = sorted({float(v) for v in array.ravel()} - set(range(low, high)))
+            raise SampleError(
+                f"{where} has input {name!r} = {outside}; the model embeds it as "
+                f"a class, one of the whole numbers {low} to {high - 1}."
+            )
     return array
 
 
@@ -190,7 +205,7 @@ def _feature_value(
     if value is None:
         raise SampleError(
             f"{where} has no value for the embedding feature {name!r}, which the "
-            f"model declares. A feature cannot be made up; add it to the file."
+            f"layout declares. A feature cannot be made up; add it to the file."
         )
     array = np.asarray(value)
     if not np.issubdtype(array.dtype, np.number) or np.issubdtype(

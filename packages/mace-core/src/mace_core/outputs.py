@@ -232,7 +232,8 @@ RETIRED_NAMES: dict[str, str] = {"node_energy": "node_energies"}
 ENERGY = "energy"
 
 #: The entry of ``extras`` the energy writes besides its two fields: the
-#: total without the isolated-atom energies.
+#: total without the isolated-atom energies and the energy read out of the
+#: node embedding.
 INTERACTION_ENERGY = "interaction_energy"
 
 #: The one place an observable's name and its storage field differ. The field

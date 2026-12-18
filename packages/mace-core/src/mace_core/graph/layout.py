@@ -1,12 +1,11 @@
 """What a run batches, declared once: the :class:`GraphLayout`.
 
 The graph is the structural core of :mod:`mace_core.graph.schema` plus what
-the layout declares, and nothing else: the inputs and embedding features the
-model reads, and the fields its batch requirements build. The targets beside
-it are the observables the trainer declares, each with a label, a presence
-flag and a loss weight. A model that reads no magnetic moment gets none in its
-batch. An embedding feature's width is the model's, since its embedder is
-built for it.
+the layout declares, and nothing else: the inputs the model reads, among them
+the ones it embeds, the fields its batch requirements build, and the embedding
+features of the data side. The targets beside it are the observables the
+trainer declares, each with a label, a presence flag and a loss weight. A
+model that reads no magnetic moment gets none in its batch.
 
 An input's or a target's level comes from ``per_atom`` and its trailing shape
 from the irreps, so a property declared in config becomes a batched, padded
@@ -15,7 +14,9 @@ keeps the shape its row of :class:`~mace_core.data.default_keys.DefaultKeys` giv
 its irreps must fill that shape: three components for a vector, nine for a 3x3
 tensor, or ``0e+2e`` for a symmetric one. An embedding feature is declared with
 where it is stored and the shape of one value, and never takes a default
-name.
+name. No model declares one: a model embeds declared inputs, which are
+optional and carry an absent value, so the group has no producer left and is
+kept only until the data side reads its file keys by the declared inputs.
 
 The layout is resolved once per run and is plain data. It is not recorded
 with the model: its configured parts are in the config, and its element table
@@ -31,6 +32,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from mace_core.config.base import ConfigSection
+from mace_core.data.configuration import RESERVED_PROPERTY_NAMES
 from mace_core.data.default_keys import STORAGES, DefaultKeys, Storage
 from mace_core.graph.schema import (
     FLOAT,
@@ -53,6 +55,8 @@ __all__ = [
     "ENGINE_INPUTS",
     "FloatDtype",
     "GraphLayout",
+    "check_graph_key",
+    "engine_input_message",
     "feature_field",
     "graph_layout",
     "input_field",
@@ -67,12 +71,18 @@ ENGINE_INPUTS: frozenset[str] = frozenset(
     spec.name for spec in DEFAULT_CATALOGUE.inputs
 )
 
+
+def engine_input_message(name: str, kind: str) -> str:
+    """Why ``name``, one of :data:`ENGINE_INPUTS`, is refused as a ``kind``."""
+    return (
+        f"{kind} {name!r} is created by the derivative engine around the model "
+        f"call and never read from a batch, so it can be neither batched nor "
+        f"embedded."
+    )
+
+
 #: The structure-level loss weight every target set carries.
 STRUCTURE_WEIGHT = "weight"
-
-#: What a structure without a value for an input carries, where it is not 0.
-#: A total spin is a multiplicity, and 1 is the closed shell.
-_ABSENT_VALUES: dict[str, float] = {DefaultKeys.TOTAL_SPIN.convention_name: 1.0}
 
 #: Weights with one entry per component of their label, as develop stores them.
 _WEIGHT_SHAPES: dict[str, tuple[int, ...]] = {
@@ -122,26 +132,59 @@ def _value_shape(name: str, irreps: str) -> tuple[int, ...]:
     return () if scalar else (dimension,)
 
 
-def _declared(per_atom: bool, value_shape: tuple[int, ...], absent: float) -> FieldSpec:
+def _declared(
+    per_atom: bool,
+    value_shape: tuple[int, ...],
+    absent: float | None,
+    classes: tuple[int, int] | None = None,
+) -> FieldSpec:
+    """A float field with one row per atom if ``per_atom``, else one per
+    structure, each row of shape ``value_shape``."""
     level = NODE_LEVEL if per_atom else GRAPH_LEVEL
-    return FieldSpec(shape=(level, *value_shape), dtype=FLOAT, absent_value=absent)
+    return FieldSpec(
+        shape=(level, *value_shape),
+        dtype=FLOAT,
+        absent_value=absent,
+        classes=classes,
+    )
 
 
-def input_field(spec: InputSpec) -> FieldSpec:
-    """The batched field of a declared model input.
+def input_field(spec: InputSpec, classes: tuple[int, int] | None = None) -> FieldSpec:
+    """Translate a declared input into the description of its batch tensor:
+    its level, the shape of one value and what a structure without it
+    carries. The model's embedding of the input reads the same field.
+    ``classes`` are the whole numbers it may take, for an input the model
+    embeds as a class.
 
     Raises:
-        ValueError: for ``pos`` or ``strain``, which the derivative engine
-            creates rather than reads from a batch, or for irreps that do not
-            fill a default name's shape.
+        ValueError: if the name is ``pos`` or ``strain``, is a key of the
+            graph core or a field of a structure, or is a default property
+            declared with another shape or level than the data stores it with.
     """
-    if spec.name in ENGINE_INPUTS:
-        raise ValueError(
-            f"input {spec.name!r} is created by the derivative engine, not "
-            f"batched. Leave it out of the layout."
-        )
     shape = _value_shape(spec.name, spec.irreps)
-    return _declared(spec.per_atom, shape, _ABSENT_VALUES.get(spec.name, 0.0))
+    field = _declared(spec.per_atom, shape, spec.absent_value, classes)
+    _check_input_field(spec.name, field)
+    return field
+
+
+def _check_input_field(name: str, field: FieldSpec) -> None:
+    """Raises if ``name`` cannot be the batch key of an input, or ``field``
+    is not a float per atom or per structure in the shape the data stores a
+    default property with."""
+    if name in ENGINE_INPUTS:
+        raise ValueError(engine_input_message(name, "input"))
+    check_graph_key(name, "input")
+    if name in RESERVED_PROPERTY_NAMES:
+        raise ValueError(
+            f"input {name!r} is named like a field of a structure, which holds "
+            f"its own value under it. Give the input a name of its own."
+        )
+    _check_declared(name, field, "input")
+    if field.classes is not None and len(field.shape) != 1:
+        raise ValueError(
+            f"input {name!r} is given classes and has shape {field.shape}; a "
+            f"class is one number per atom or per structure."
+        )
 
 
 def target_field(spec: ObservableSpec) -> FieldSpec:
@@ -155,9 +198,9 @@ def target_field(spec: ObservableSpec) -> FieldSpec:
 
 def feature_field(name: str, storage: Storage, value_shape: Sequence[int]) -> FieldSpec:
     """The batched field of embedding feature ``name``, stored per ``atom`` or
-    per ``graph``, with the shape of one value the model's embedder reads:
-    ``()`` for one number, such as a class label, ``(width,)`` for a vector.
-    It is floating.
+    per ``graph``, with the shape of one value: ``()`` for one number, such as
+    a class label, ``(width,)`` for a vector. It is floating. A model embeds
+    declared inputs instead, whose field is :func:`input_field`'s.
 
     Raises:
         ValueError: for a storage other than ``atom`` or ``graph``, or a size
@@ -177,7 +220,7 @@ def _check_feature_width(name: str, value_shape: tuple[object, ...]) -> None:
     if not all(type(size) is int and size > 0 for size in value_shape):
         raise ValueError(
             f"feature {name!r} is declared with value shape {value_shape}; each "
-            f"size is a positive integer, the width the model's embedder reads."
+            f"size is a positive integer."
         )
 
 
@@ -186,10 +229,7 @@ def _check_feature(name: str, spec: FieldSpec) -> None:
     or per structure, of a positive width, and carried by every structure with
     nothing to stand in for it."""
     if name in ENGINE_INPUTS:
-        raise ValueError(
-            f"feature {name!r} is created by the derivative engine, not "
-            f"batched. Leave it out of the layout."
-        )
+        raise ValueError(engine_input_message(name, "feature"))
     if name in _CONVENTION_FIELDS:
         raise ValueError(
             f"feature {name!r} is named like a default property. Give the "
@@ -209,7 +249,9 @@ def _check_feature(name: str, spec: FieldSpec) -> None:
         )
 
 
-def _check_name(name: str, kind: str) -> None:
+def check_graph_key(name: str, kind: str) -> None:
+    """Raises if ``name`` is empty or clashes with a key the graph already
+    uses."""
     if not name or not name.strip():
         raise ValueError(f"a declared {kind} has an empty name.")
     if name in GRAPH_CORE:
@@ -259,8 +301,9 @@ class GraphLayout(ConfigSection):
         float_dtype: The floating dtype every ``"float"`` field carries.
         inputs: The model's declared inputs, by name. A structure without a
             value for one carries its absent value.
-        features: The model's embedding features, by name. Every structure
-            carries a value for each.
+        features: The data side's embedding features, by name. Every
+            structure carries a value for each. A model embeds declared
+            inputs, never these.
         targets: The trainer's declared labels, by name. Each carries a
             presence flag and a loss weight beside it.
         requirement_fields: The fields the model's batch requirements build
@@ -285,20 +328,14 @@ class GraphLayout(ConfigSection):
                 f"each head has one name and one index."
             )
         for kind, fields in (
-            ("input", self.inputs),
             ("feature", self.features),
             ("target", self.targets),
             ("batch-requirement field", self.requirement_fields),
         ):
             for name in fields:
-                _check_name(name, kind)
+                check_graph_key(name, kind)
         for name, spec in self.inputs.items():
-            if name in ENGINE_INPUTS:
-                raise ValueError(
-                    f"input {name!r} is created by the derivative engine, not "
-                    f"batched. Leave it out of the layout."
-                )
-            _check_declared(name, spec, "input")
+            _check_input_field(name, spec)
         for name, spec in self.features.items():
             _check_feature(name, spec)
         for name, spec in self.targets.items():
@@ -365,6 +402,7 @@ def graph_layout(
     features: Mapping[str, tuple[Storage, Sequence[int]]] | None = None,
     targets: Iterable[ObservableSpec] = (),
     requirement_fields: Mapping[str, FieldSpec] | None = None,
+    classes: Mapping[str, tuple[int, int]] | None = None,
 ) -> GraphLayout:
     """The layout of a run, from what the model and the trainer declare.
 
@@ -377,11 +415,16 @@ def graph_layout(
         heads: The model's head names, in order.
         float_dtype: The run's floating dtype.
         inputs: The inputs the model reads.
-        features: Embedding features, by name: where each is stored, ``atom``
-            or ``graph``, and the shape of one value its embedder reads, such
-            as ``("atom", ())`` for a class label per atom.
+        features: The data side's embedding features, by name: where each is
+            stored, ``atom`` or ``graph``, and the shape of one value, such as
+            ``("atom", ())`` for a class label per atom. A model's embedded
+            features are among ``inputs``, not here.
         targets: The observables the trainer fits.
         requirement_fields: The fields the model's batch requirements build.
+        classes: For each input the model embeds as a class, the whole
+            numbers it may take, as
+            :meth:`~mace_core.config.model.ModelConfig.input_classes` gives
+            them. A structure with another value is refused when it is built.
 
     Raises:
         ValueError: if a name is declared twice, a feature has the name of an
@@ -389,6 +432,13 @@ def graph_layout(
     """
     inputs, targets = tuple(inputs), tuple(targets)
     features = dict(features or {})
+    classes = dict(classes or {})
+    undeclared = sorted(set(classes) - {spec.name for spec in inputs})
+    if undeclared:
+        raise ValueError(
+            f"classes are given for {undeclared}, which are not declared "
+            f"inputs; a class is read from a declared input."
+        )
     _unique([spec.name for spec in inputs], "input")
     _unique([spec.name for spec in targets], "target")
     tolist = getattr(atomic_numbers, "tolist", None)
@@ -397,7 +447,9 @@ def graph_layout(
         heads=tuple(heads),
         cutoff=cutoff,
         float_dtype=float_dtype,
-        inputs={spec.name: input_field(spec) for spec in inputs},
+        inputs={
+            spec.name: input_field(spec, classes.get(spec.name)) for spec in inputs
+        },
         features={
             name: feature_field(name, storage, value_shape)
             for name, (storage, value_shape) in features.items()

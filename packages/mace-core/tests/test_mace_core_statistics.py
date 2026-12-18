@@ -18,10 +18,13 @@ from mace_core.data import (
     DataBackendError,
     DatasetStatistics,
     InMemoryBackend,
+    InputMoments,
     collect_atomic_numbers,
     compute_statistics,
     fit_atomic_energies,
     joint_avg_num_neighbors,
+    joint_input_moments,
+    measure_input_moments,
 )
 from mace_core.neighbors import (
     AllPairsBackend,
@@ -384,3 +387,62 @@ def test_one_composition_gives_the_minimum_norm_fit_and_says_so(caplog):
     assert fit[1] + fit[8] == pytest.approx(-2.9)
     assert fit[1] == pytest.approx(fit[8])
     assert "determine only 1 of the 2" in caplog.text
+
+
+def _with_inputs(
+    temperature: float | None, occupancy: list[float] | None, head: str = "Default"
+) -> Configuration:
+    """Water carrying an electronic temperature and a per-atom occupancy."""
+    return Configuration(
+        atomic_numbers=np.array([8, 1, 1]),
+        positions=np.array([[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]]),
+        properties={
+            "elec_temp": temperature,
+            "site_occupancy": None if occupancy is None else np.array(occupancy),
+        },
+        head=head,
+    )
+
+
+def test_input_moments_are_measured_over_the_structures_labelled_with_it():
+    """A structure without the input adds nothing, and a per-atom input
+    counts each atom."""
+    structures = [
+        _with_inputs(300.0, [1.0, 0.0, 0.5]),
+        _with_inputs(None, None),
+        _with_inputs(900.0, [0.25, 0.75, 1.0]),
+    ]
+    moments = measure_input_moments(
+        InMemoryBackend(structures), names=["elec_temp", "site_occupancy"]
+    )
+    assert moments["elec_temp"] == InputMoments(count=2, mean=600.0, std=300.0)
+    occupancy = np.array([1.0, 0.0, 0.5, 0.25, 0.75, 1.0])
+    assert moments["site_occupancy"].count == 6
+    assert moments["site_occupancy"].mean == pytest.approx(occupancy.mean())
+    assert moments["site_occupancy"].std == pytest.approx(occupancy.std())
+    only = measure_input_moments(InMemoryBackend(structures), [1], names=["elec_temp"])
+    assert only == {}
+
+
+def test_joint_input_moments_are_those_of_every_heads_values_together():
+    values = [300.0, 310.0, 900.0, 1500.0, 20.0]
+    structures = [
+        _with_inputs(value, None, head="a" if i < 2 else "b")
+        for i, value in enumerate(values)
+    ]
+    backend = InMemoryBackend(structures)
+    per_head = [
+        measure_input_moments(backend, indices, names=["elec_temp"])
+        for indices in ([0, 1], [2, 3, 4])
+    ]
+    joint = joint_input_moments(per_head)["elec_temp"]
+    assert joint.count == len(values)
+    assert joint.mean == pytest.approx(np.mean(values))
+    assert joint.std == pytest.approx(np.std(values))
+
+
+def test_input_moments_refuse_a_non_finite_value():
+    with pytest.raises(DataBackendError, match="elec_temp is not finite"):
+        measure_input_moments(
+            InMemoryBackend([_with_inputs(float("nan"), None)]), names=["elec_temp"]
+        )

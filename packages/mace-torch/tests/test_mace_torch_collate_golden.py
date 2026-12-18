@@ -39,7 +39,9 @@ from mace_torch.graph import build_batch, collate, collate_targets
 
 CUTOFF = 2.9
 ELEMENTS = [1, 6, 8, 14]
-INPUTS = [InputSpec(name="magmom", irreps="1e", per_atom=True, units="μB")]
+INPUTS = [
+    InputSpec(name="magmom", irreps="1e", per_atom=True, units="μB", absent_value=0.0)
+]
 TARGETS = [
     ObservableSpec(name="energy", irreps="0e", per_atom=False, units="eV"),
     ObservableSpec(name="forces", irreps="1o", per_atom=True, units="eV/Å"),

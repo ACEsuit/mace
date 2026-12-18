@@ -35,10 +35,13 @@ from mace_core.data.scale_shift import ResolvedScaleShift, resolve_scale_shift
 from mace_core.data.splitting import group_by_config_type, random_train_valid_split
 from mace_core.data.statistics import (
     DatasetStatistics,
+    InputMoments,
     collect_atomic_numbers,
     compute_statistics,
     fit_atomic_energies,
     joint_avg_num_neighbors,
+    joint_input_moments,
+    measure_input_moments,
 )
 
 __all__ = [
@@ -56,6 +59,7 @@ __all__ = [
     "E0Source",
     "EmbeddingFeatureSpec",
     "InMemoryBackend",
+    "InputMoments",
     "KeySpecification",
     "ResolvedE0s",
     "ResolvedScaleShift",
@@ -66,6 +70,8 @@ __all__ = [
     "fit_atomic_energies",
     "group_by_config_type",
     "joint_avg_num_neighbors",
+    "joint_input_moments",
+    "measure_input_moments",
     "open_dataset",
     "random_train_valid_split",
     "resolve_scale_shift",

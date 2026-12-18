@@ -24,7 +24,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Annotated
 
 import numpy as np
-from pydantic import Field, FiniteFloat, NonNegativeInt, model_validator
+from pydantic import Field, FiniteFloat, NonNegativeInt, PositiveInt, model_validator
 
 from mace_core.config.base import ConfigSection
 from mace_core.data.backend import DataBackend, DataBackendError
@@ -40,10 +40,13 @@ _Spread = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 __all__ = [
     "DatasetStatistics",
+    "InputMoments",
     "collect_atomic_numbers",
     "compute_statistics",
     "fit_atomic_energies",
     "joint_avg_num_neighbors",
+    "joint_input_moments",
+    "measure_input_moments",
 ]
 
 
@@ -320,6 +323,80 @@ def compute_statistics(
             else None
         ),
     )
+
+
+class InputMoments(ConfigSection):
+    """The mean and the standard deviation of one input over the structures
+    labelled with it, which a standardized embedding feature is scaled by.
+
+    Args:
+        count: The values measured: one per structure for an input of a
+            structure, one per atom for an input of each atom.
+        mean: Their mean.
+        std: Their standard deviation (``ddof=0``).
+    """
+
+    count: PositiveInt
+    mean: FiniteFloat
+    std: _Spread
+
+
+def _merged(first: InputMoments, second: InputMoments) -> InputMoments:
+    """The moments of two sets of values from the moments of each."""
+    count = first.count + second.count
+    delta = second.mean - first.mean
+    mean = first.mean + delta * second.count / count
+    squares = (
+        first.std**2 * first.count
+        + second.std**2 * second.count
+        + delta**2 * first.count * second.count / count
+    )
+    return InputMoments(count=count, mean=mean, std=float(np.sqrt(squares / count)))
+
+
+def measure_input_moments(
+    backend: DataBackend,
+    indices: Sequence[int] | None = None,
+    *,
+    names: Iterable[str],
+) -> dict[str, InputMoments]:
+    """Measure the moments of each input in ``names`` over one head's
+    structures, those at ``indices`` or every one when ``None``.
+
+    A structure counts towards an input only when it is labelled with it, so
+    the absent value a structure without one carries is never averaged in. An
+    input no structure is labelled with has no entry.
+
+    Raises:
+        DataBackendError: naming the structure, if the structures carry more
+            than one head or a value is not finite.
+    """
+    moments: dict[str, InputMoments] = {}
+    names = tuple(names)
+    for index, structure in _one_head(backend, indices):
+        for name in names:
+            value = _label(backend, index, structure, name)
+            if value is None:
+                continue
+            values = value.ravel()
+            measured = InputMoments(
+                count=values.size, mean=float(values.mean()), std=float(values.std())
+            )
+            known = moments.get(name)
+            moments[name] = measured if known is None else _merged(known, measured)
+    return moments
+
+
+def joint_input_moments(
+    heads: Sequence[Mapping[str, InputMoments]],
+) -> dict[str, InputMoments]:
+    """The model-wide moments of each input, from those of several heads."""
+    joint: dict[str, InputMoments] = {}
+    for moments in heads:
+        for name, measured in moments.items():
+            known = joint.get(name)
+            joint[name] = measured if known is None else _merged(known, measured)
+    return joint
 
 
 def fit_atomic_energies(

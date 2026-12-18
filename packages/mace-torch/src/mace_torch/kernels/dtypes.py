@@ -55,7 +55,7 @@ class ModelDtypes:
         compute: The dtype of the inputs, the weights and every sum over a
             structure.
         node_energies: The dtype the per-atom energies are added up and
-            returned in, and the two sums of a structure's total energy are
+            returned in, and the sums of a structure's total energy are
             taken in, never narrower than ``compute``.
         isolated_atom_energies: The dtype of the E0 table: float64 on a device
             that holds it, whatever the model computes in, since an

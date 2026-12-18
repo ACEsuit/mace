@@ -24,7 +24,12 @@ from mace_torch.nn.backbone import MACEBackbone
 from mace_torch.nn.radial import ZBLBasis
 from torch import nn
 
-from tests.parity.legacy_weights import carry_readout, carry_weights
+from tests.parity.legacy_weights import (
+    carry_embedding_readout,
+    carry_joint_embedding,
+    carry_readout,
+    carry_weights,
+)
 
 #: The elements of the fixtures the parity suites run on.
 ELEMENTS = (1, 6, 8)
@@ -174,8 +179,19 @@ def v1_graph(legacy, graph: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     return ours
 
 
+def _energy_observable(outputs: MACEOutputs) -> EnergyObservable | None:
+    """The energy observable of ``outputs``, read out alone or in a group."""
+    for module in outputs.observables.values():
+        members = getattr(module, "members", {"": module})
+        for member in members.values():
+            if isinstance(member, EnergyObservable):
+                return member
+    return None
+
+
 class V1Model:
-    """A v1 backbone and output layer holding a legacy model's weights.
+    """A v1 backbone and output layer holding a legacy model's weights, its
+    feature embedding and embedding readout included.
 
     Args:
         legacy: The legacy model.
@@ -208,6 +224,15 @@ class V1Model:
         )
         for observable in self.outputs.observables.values():
             carry_readout(legacy, observable.readout)
+        if self.backbone.feature_embedding is not None:
+            carry_joint_embedding(
+                legacy.joint_embedding, self.backbone.feature_embedding
+            )
+        energy = _energy_observable(self.outputs)
+        if energy is not None and energy.embedding_readout is not None:
+            carry_embedding_readout(
+                legacy.embedding_readout.linear, energy.embedding_readout
+            )
         self.legacy = legacy
 
     def __call__(self, legacy_graph):

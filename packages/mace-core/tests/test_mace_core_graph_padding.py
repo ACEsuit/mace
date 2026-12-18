@@ -82,8 +82,12 @@ def test_a_fixed_budget_can_refuse_to_grow():
         padding_budget(policy, n_nodes=5, n_edges=7, n_graphs=2)
 
 
-TOTAL_CHARGE = InputSpec(name="total_charge", irreps="0e", per_atom=False, units="e")
-TOTAL_SPIN = InputSpec(name="total_spin", irreps="0e", per_atom=False, units="1")
+TOTAL_CHARGE = InputSpec(
+    name="total_charge", irreps="0e", per_atom=False, units="e", absent_value=0.0
+)
+TOTAL_SPIN = InputSpec(
+    name="total_spin", irreps="0e", per_atom=False, units="1", absent_value=1.0
+)
 LAYOUT = graph_layout([1, 8], cutoff=2.5, inputs=[TOTAL_CHARGE, TOTAL_SPIN])
 
 
@@ -167,7 +171,9 @@ def test_an_embedding_feature_pads_with_zeros_at_its_declared_width():
 
 
 def test_a_declared_input_pads_with_its_absent_value():
-    site_field = InputSpec(name="site_field", irreps="1o", per_atom=True, units="V/Å")
+    site_field = InputSpec(
+        name="site_field", irreps="1o", per_atom=True, units="V/Å", absent_value=0.0
+    )
     layout = graph_layout([1, 8], cutoff=2.5, inputs=[site_field])
     real = [_water_sample(layout, site_field=np.full((3, 3), 0.5))]
     _, info = collate(real, layout)
