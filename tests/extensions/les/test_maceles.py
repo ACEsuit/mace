@@ -649,3 +649,41 @@ def test_maceles_embedding_readout_multihead_node_energy_sum():
             atol=1e-12,
             rtol=1e-12,
         )
+
+
+@pytest.mark.les
+@pytest.mark.skipif(not LES_AVAILABLE, reason="LES library is not available")
+def test_maceles_atomic_virials_stresses_without_edge_forces_flag():
+    """MACELES.forward computes atomic virials/stresses without compute_edge_forces=True."""
+    atoms = harness.load_fixtures(["triclinic_bulk"])["triclinic_bulk"]
+    with default_dtype(torch.float64):
+        model = maceles_surfaces.load_anchor().eval()
+        out = model(
+            maceles_surfaces.graph_for(model, atoms),
+            compute_force=True,
+            compute_virials=True,
+            compute_stress=True,
+            compute_atomic_stresses=True,
+        )
+        ref = model(
+            maceles_surfaces.graph_for(model, atoms),
+            compute_force=True,
+            compute_virials=True,
+            compute_stress=True,
+            compute_edge_forces=True,
+            compute_atomic_stresses=True,
+        )
+
+    assert out["atomic_virials"] is not None
+    assert out["atomic_stresses"] is not None
+    assert out["atomic_virials"].shape == (len(atoms), 3, 3)
+    assert out["atomic_stresses"].shape == (len(atoms), 3, 3)
+    assert torch.isfinite(out["atomic_virials"]).all()
+    assert torch.isfinite(out["atomic_stresses"]).all()
+    assert out["atomic_stresses"].abs().max() > 0
+    torch.testing.assert_close(
+        out["atomic_virials"], ref["atomic_virials"], rtol=0, atol=1e-12
+    )
+    torch.testing.assert_close(
+        out["atomic_stresses"], ref["atomic_stresses"], rtol=0, atol=1e-12
+    )
