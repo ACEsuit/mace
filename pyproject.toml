@@ -16,4 +16,5 @@ markers = [
     "polar: requires graph_longrange",
     "les: requires the LES library",
     "magnetic: requires sphericart-torch (import name sphericart)",
+    "bin_symmetrix: requires the Symmetrix package with its MACE v1 extraction",
 ]

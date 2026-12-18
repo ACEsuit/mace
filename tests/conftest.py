@@ -51,6 +51,7 @@ CAPABILITY_PROBES = {
     "polar": lambda: _module_available("graph_longrange"),
     "les": lambda: _module_available("les"),
     "magnetic": lambda: _module_available("sphericart"),
+    "bin_symmetrix": lambda: _module_available("symmetrix.extract_mace_v1"),
     # Never autodetected: network access is an explicit opt-in so that PR jobs
     # stay deterministic and downloads live only in jobs that chose them.
     "network": lambda: os.environ.get("MACE_CI_ALLOW_NETWORK", "") == "1",
