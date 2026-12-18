@@ -84,9 +84,11 @@ stages:
     - . .venv/bin/activate
     - retry python -m pip install -U pip
   script:
+    # Capped as install_oracle.sh caps it, or the oracle install would replace
+    # this vendor build with a PyPI one.
     - |
       if [ -n "$TORCH_INDEX" ]; then
-        retry python -m pip install --retries 5 torch --index-url "$TORCH_INDEX"
+        retry python -m pip install --retries 5 "torch<2.16" --index-url "$TORCH_INDEX"
       fi
     # The legacy oracle (develop at ORACLE_COMMIT), editable, then the launcher.
     - PIP_INSTALL="python -m pip install --retries 5" retry .github/scripts/install_oracle.sh "$EXTRAS"
