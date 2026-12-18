@@ -39,6 +39,8 @@ from mace.data import KeySpecification, update_keyspec_from_kwargs
 from mace.modules.lora import inject_LoRAs, merge_lora_weights
 from mace.tools import deprecation, torch_geometric
 from mace.tools.distributed_tools import init_distributed, xpu_device_index
+from mace.tools.l2sp import L2SPCheckpointError
+from mace.tools.l2sp import validate_args as validate_l2sp_args
 from mace.tools.model_script_utils import configure_model
 from mace.tools.multihead_tools import (
     HeadConfig,
@@ -106,6 +108,7 @@ def run(args) -> None:
     """
     tag = tools.get_tag(name=args.name, seed=args.seed)
     args, input_log_messages = tools.check_args(args)
+    validate_l2sp_args(args)
 
     # default keyspec to update using heads dictionary
     args.key_specification = KeySpecification()
@@ -965,6 +968,8 @@ def run(args) -> None:
                     f"rank 0 could not load the checkpoint: {error}"
                 ) from load_error
         if latest is None:
+            if getattr(args, "l2sp", False):
+                raise L2SPCheckpointError("--restart_latest found no L2-SP checkpoint")
             logging.warning(
                 "--restart_latest was requested but no checkpoint was found; "
                 "training starts from scratch"
@@ -994,7 +999,7 @@ def run(args) -> None:
     if args.ema:
         ema = ExponentialMovingAverage(model.parameters(), decay=args.ema_decay)
 
-    if args.lbfgs:
+    if args.lbfgs and not getattr(args, "l2sp", False):
         logging.info("Switching optimizer to LBFGS")
         optimizer = LBFGS(model.parameters(),
                           history_size=200,

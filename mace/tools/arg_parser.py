@@ -9,6 +9,7 @@ import os
 from typing import Dict, Optional
 
 from .default_keys import DefaultKeys
+from .l2sp import add_arguments as add_l2sp_arguments
 from .parameter_freezing import parse_freeze
 
 
@@ -655,6 +656,8 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
         default=1.0,
     )
 
+    add_l2sp_arguments(parser, str2bool)
+
     # Keys
     parser.add_argument(
         "--energy_key",
@@ -932,7 +935,13 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
         dest="swa_lr",
     )
     parser.add_argument(
-        "--weight_decay", help="weight decay (L2 penalty)", type=float, default=5e-7
+        "--weight_decay",
+        help=(
+            "Weight-decay coefficient; with --l2sp=True, regularize towards "
+            "the pretrained starting weights instead of zero"
+        ),
+        type=float,
+        default=5e-7,
     )
     parser.add_argument(
         "--lr_params_factors",
