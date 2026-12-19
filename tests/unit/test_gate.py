@@ -401,3 +401,177 @@ def test_normalize2mom_caching():
     c2 = _normalize2mom_cst(fn)
     assert c1 == c2
     assert id(fn) in _NORM_CACHE
+
+
+# ---------------------------------------------------------------------------
+# Test: mixed parity (0e + 0o), non-contiguous spans, and O(3) equivariance
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("irreps_scalars", "act_scalars", "irreps_gates", "act_gates", "irreps_gated"),
+    [
+        (
+            "4x0e + 4x0o",
+            [torch.nn.functional.silu, torch.tanh],
+            "4x0e",
+            [torch.sigmoid],
+            "4x1o",
+        ),
+        (
+            "4x0e + 4x0o",
+            [torch.nn.functional.silu, torch.tanh],
+            "4x0e + 4x0o",
+            [torch.sigmoid, torch.tanh],
+            "4x1o + 4x1e",
+        ),
+        (
+            "4x0o + 4x0e",
+            [torch.tanh, None],
+            "4x0o",
+            [torch.tanh],
+            "4x1e",
+        ),
+    ],
+)
+def test_odd_parity_and_mixed_activations_match_e3nn(
+    irreps_scalars, act_scalars, irreps_gates, act_gates, irreps_gated
+):
+    """Non-contiguous sorted scalar/gate slices and mixed 0e/0o activations match e3nn."""
+    ref = e3nn_nn.Gate(
+        irreps_scalars=o3.Irreps(irreps_scalars),
+        act_scalars=act_scalars,
+        irreps_gates=o3.Irreps(irreps_gates),
+        act_gates=act_gates,
+        irreps_gated=o3.Irreps(irreps_gated),
+    ).double()
+    ours_mul = GatedEquivariantBlock(
+        irreps_scalars=o3.Irreps(irreps_scalars),
+        act_scalars=act_scalars,
+        irreps_gates=o3.Irreps(irreps_gates),
+        act_gates=act_gates,
+        irreps_gated=o3.Irreps(irreps_gated),
+        layout="mul_ir",
+    ).double()
+    ours_ir = GatedEquivariantBlock(
+        irreps_scalars=o3.Irreps(irreps_scalars),
+        act_scalars=act_scalars,
+        irreps_gates=o3.Irreps(irreps_gates),
+        act_gates=act_gates,
+        irreps_gated=o3.Irreps(irreps_gated),
+        layout="ir_mul",
+    ).double()
+
+    assert ours_mul.irreps_in == ref.irreps_in
+    assert ours_mul.irreps_out == ref.irreps_out
+
+    torch.manual_seed(0)
+    x_ref = torch.randn(6, ref.irreps_in.dim, dtype=torch.float64, requires_grad=True)
+    x_ours = x_ref.detach().clone().requires_grad_(True)
+
+    y_ref = ref(x_ref)
+    y_ours = ours_mul(x_ours)
+    assert torch.allclose(y_ours, y_ref, atol=1e-12, rtol=0)
+
+    grad_out = torch.randn_like(y_ref)
+    y_ref.backward(grad_out)
+    y_ours.backward(grad_out)
+    assert torch.allclose(x_ours.grad, x_ref.grad, atol=1e-12, rtol=0)
+
+    # ir_mul parity with mul_ir
+    x_ir = _transpose_irreps(x_ref.detach(), ours_mul.irreps_in, to_ir_mul=True)
+    y_ir_as_mul = _transpose_irreps(ours_ir(x_ir), ours_ir.irreps_out, to_ir_mul=False)
+    assert torch.allclose(y_ir_as_mul, y_ours.detach(), atol=1e-12, rtol=0)
+
+    # O(3) inversion equivariance
+    zero = torch.tensor(0.0, dtype=torch.float64)
+    inv = torch.tensor(-1, dtype=torch.float64)
+    d_in = ours_mul.irreps_in.D_from_angles(zero, zero, zero, inv)
+    d_out = ours_mul.irreps_out.D_from_angles(zero, zero, zero, inv)
+    assert torch.allclose(
+        ours_mul(x_ref.detach() @ d_in.T), y_ours.detach() @ d_out.T, atol=1e-12, rtol=0
+    )
+
+    # TorchScript parity
+    scripted = torch.jit.script(ours_mul)
+    torch.testing.assert_close(
+        scripted(x_ref.detach()), y_ours.detach(), rtol=0, atol=0
+    )
+
+
+def test_odd_scalar_with_non_equivariant_activation_raises():
+    with pytest.raises(ValueError, match="Parity violated"):
+        GatedEquivariantBlock(
+            irreps_scalars=o3.Irreps("4x0o"),
+            act_scalars=[torch.nn.functional.silu],
+            irreps_gates=o3.Irreps("4x0e"),
+            act_gates=[torch.sigmoid],
+            irreps_gated=o3.Irreps("4x1o"),
+        )
+
+
+def test_mace_nonlinear_interaction_supports_odd_scalars():
+    """RealAgnosticResidualNonLinearInteractionBlock handles 0o hidden irreps with O(3) parity."""
+    import numpy as np  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    from mace import (  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+        data,
+        modules,
+    )
+    from mace.tools import (  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+        AtomicNumberTable,
+        torch_geometric,
+    )
+
+    prev_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        table = AtomicNumberTable([1, 8])
+        torch.manual_seed(0)
+        nl_block = modules.interaction_classes[
+            "RealAgnosticResidualNonLinearInteractionBlock"
+        ]
+        model = modules.MACE(
+            r_max=5.0,
+            num_bessel=4,
+            num_polynomial_cutoff=4,
+            max_ell=2,
+            interaction_cls=nl_block,
+            interaction_cls_first=nl_block,
+            num_interactions=2,
+            num_elements=2,
+            hidden_irreps=o3.Irreps("4x0e + 4x0o + 4x1o"),
+            MLP_irreps=o3.Irreps("4x0e"),
+            avg_num_neighbors=2.0,
+            atomic_numbers=table.zs,
+            correlation=2,
+            gate=torch.nn.functional.silu,
+            atomic_energies=np.zeros(2),
+        )
+        pos = np.array([[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]])
+        cfg_orig = data.Configuration(
+            atomic_numbers=np.array([8, 1, 1]),
+            positions=pos,
+            properties={},
+            property_weights={},
+        )
+        cfg_inv = data.Configuration(
+            atomic_numbers=np.array([8, 1, 1]),
+            positions=-pos,
+            properties={},
+            property_weights={},
+        )
+        batches = list(
+            torch_geometric.dataloader.DataLoader(
+                [
+                    data.AtomicData.from_config(cfg_orig, z_table=table, cutoff=5.0),
+                    data.AtomicData.from_config(cfg_inv, z_table=table, cutoff=5.0),
+                ],
+                batch_size=1,
+                shuffle=False,
+            )
+        )
+        out_orig = model(batches[0].to_dict(), training=False, compute_force=True)
+        out_inv = model(batches[1].to_dict(), training=False, compute_force=True)
+        assert torch.allclose(out_orig["energy"], out_inv["energy"], atol=1e-12)
+        assert torch.allclose(out_orig["forces"], -out_inv["forces"], atol=1e-12)
+    finally:
+        torch.set_default_dtype(prev_dtype)
