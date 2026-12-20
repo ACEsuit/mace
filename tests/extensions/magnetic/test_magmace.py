@@ -1,7 +1,4 @@
 import argparse
-import importlib.util
-import os
-from pathlib import Path
 
 import ase.io
 import numpy as np
@@ -10,7 +7,7 @@ import torch
 from ase.atoms import Atoms
 from e3nn import o3
 
-from mace.calculators import MACECalculator, MagneticMACECalculator
+from mace.calculators import MagneticMACECalculator
 from mace.cli.eval_configs import run as mace_eval_configs_run
 from mace.cli.run_train import run as mace_run
 from mace.data import AtomicData, KeySpecification, config_from_atoms

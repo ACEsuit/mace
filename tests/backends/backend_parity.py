@@ -13,10 +13,6 @@ import torch.nn.functional as F
 from e3nn import o3
 
 from mace import data, modules, tools
-from mace.cli.convert_cueq_e3nn import run as run_cueq_to_e3nn
-from mace.cli.convert_e3nn_cueq import run as run_e3nn_to_cueq
-from mace.cli.convert_e3nn_oeq import run as run_e3nn_to_oeq
-from mace.cli.convert_oeq_e3nn import run as run_oeq_to_e3nn
 from mace.tools import torch_geometric
 
 try:
@@ -25,8 +21,6 @@ try:
     CUET_AVAILABLE = True
 except ImportError:
     CUET_AVAILABLE = False
-
-from mace.modules.wrapper_ops import OEQ_AVAILABLE
 
 CUDA_AVAILABLE = torch.cuda.is_available()
 

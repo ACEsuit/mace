@@ -2,7 +2,6 @@ from tests.helpers import REPO_ROOT
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import numpy as np
 from ase import Atoms

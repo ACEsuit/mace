@@ -16,7 +16,6 @@ is for.
 import logging
 
 import numpy as np
-import pytest
 import torch
 from ase import Atoms
 from e3nn import o3

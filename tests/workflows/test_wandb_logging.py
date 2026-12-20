@@ -17,7 +17,6 @@ so the smoke exercises the same code an account would, minus the upload.
 
 import argparse
 import json
-from pathlib import Path
 
 import ase.io
 import pytest

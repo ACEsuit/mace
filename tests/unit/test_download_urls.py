@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 import mace.calculators.foundations_models as foundations_models
-from mace.calculators import mace_off
 
 
 @pytest.mark.parametrize(

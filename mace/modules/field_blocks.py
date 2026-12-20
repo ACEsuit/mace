@@ -73,16 +73,6 @@ class EnvironmentDependentSpinSourceBlock(torch.nn.Module):
         return mp.unsqueeze(-2)  # [n_nodes, 1, (max_l+1)^2 * 2]
 
 
-def _sparse_dot_instructions(
-    feat_in1: o3.Irreps, feat_in2: o3.Irreps, feat_out: o3.Irreps
-):
-    _, instructions = tp_out_irreps_with_instructions(feat_in1, feat_in2, feat_out)
-    new = []
-    for i, j, _k, mode, trainable in instructions:
-        new.append((i, j, 0, mode, trainable))
-    return new
-
-
 class PotentialEmbeddingBlock(torch.nn.Module):
     def __init__(
         self,

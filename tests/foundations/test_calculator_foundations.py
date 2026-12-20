@@ -10,7 +10,6 @@ import pytest
 import torch
 from ase import build
 from ase.atoms import Atoms
-from ase.filters import FrechetCellFilter
 
 import ase.io
 
@@ -18,7 +17,6 @@ from mace.calculators import mace_mp, mace_off
 from mace.calculators.foundations_models import mace_omol, mace_polar
 from mace.calculators.mace import MACECalculator
 from mace.modules.models import ScaleShiftMACE
-from mace.tools.torch_tools import default_dtype
 from tests.helpers import CUET_AVAILABLE
 
 

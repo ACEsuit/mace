@@ -19,7 +19,6 @@ means something here.
 
 import ast
 import inspect
-from pathlib import Path
 
 import ase.io
 import numpy as np

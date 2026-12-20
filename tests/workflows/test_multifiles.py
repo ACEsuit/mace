@@ -5,7 +5,6 @@ import subprocess
 import sys
 import tempfile
 import zlib
-from pathlib import Path
 
 import lmdb
 import numpy as np
