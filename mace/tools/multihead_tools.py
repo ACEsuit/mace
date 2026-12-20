@@ -106,21 +106,20 @@ def prepare_pt_head(
     foundation_model_num_neighbours: float,
 ) -> Dict[str, Any]:
     """Prepare a pretraining head from args."""
-    if args.foundation_model in ["small", "medium", "large"] or args.pt_train_file in [
-        "mp",
-        "omat",
-        "matpes_pbe",
-        "matpes_r2scan",
-    ]:
+    pt_train_file = args.pt_train_file
+    if pt_train_file is None and args.foundation_model in ["small", "medium", "large"]:
+        # these were trained on Materials Project data, so it is their default
+        pt_train_file = "mp"
+    if pt_train_file in ["mp", "omat", "matpes_pbe", "matpes_r2scan"]:
         logging.info(
-            "Using foundation model for multiheads finetuning with Materials Project data"
+            f"Using foundation model for multiheads finetuning with {pt_train_file} replay data"
         )
         pt_keyspec.update(
             info_keys={"energy": "energy", "stress": "stress"},
             arrays_keys={"forces": "forces"},
         )
         pt_head = {
-            "train_file": "mp",
+            "train_file": pt_train_file,
             "E0s": "foundation",
             "statistics_file": None,
             "key_specification": pt_keyspec,
@@ -129,7 +128,7 @@ def prepare_pt_head(
         }
     else:
         pt_head = {
-            "train_file": args.pt_train_file,
+            "train_file": pt_train_file,
             "valid_file": args.pt_valid_file,
             "E0s": "foundation",
             "statistics_file": args.statistics_file,
