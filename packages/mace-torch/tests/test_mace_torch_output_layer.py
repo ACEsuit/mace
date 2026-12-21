@@ -44,8 +44,8 @@ from mace_torch.kernels import (
 )
 from mace_torch.kernels.dtypes import model_dtypes
 from mace_torch.models import MACEOutputs, ObservableReadout
+from mace_torch.models.build import build_backbone
 from mace_torch.models.readouts import group_irreps
-from mace_torch.nn.backbone import MACEBackbone
 from pydantic import ValidationError
 
 #: The comparisons read values; the head tests ask for their gradients.
@@ -108,13 +108,13 @@ def _model(
     **config,
 ):
     model_config = _config(observables, num_heads, readout, **config)
-    backbone = MACEBackbone(
-        BACKEND,
+    backbone = build_backbone(
         model_config,
         ELEMENTS,
         avg_num_neighbors=3.0,
         precision=precision(),
         input_moments=input_moments,
+        backend=BACKEND,
     )
     names = [spec.name for spec in observables.observables]
     outputs = MACEOutputs(

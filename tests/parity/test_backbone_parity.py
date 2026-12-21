@@ -32,6 +32,7 @@ from mace_core.config import (
 )
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.descriptors import aggregate_atomic_descriptors
+from mace_torch.models.build import build_backbone
 from mace_torch.nn.backbone import MACEBackbone
 
 from tests.golden import anchors, harness
@@ -194,11 +195,12 @@ def test_the_backbone_reproduces_an_anchor_layer_by_layer(fp64, fixtures, anchor
     assert type(legacy.interactions[0]).__name__ == LEGACY_CLASS["plain"]
     config = ModelConfig(**ANCHOR_CONFIG)
     table = utils.AtomicNumberTable([int(z) for z in legacy.atomic_numbers])
-    backbone = MACEBackbone(
-        BACKEND,
+    backbone = build_backbone(
         config,
         table.zs,
         avg_num_neighbors=float(legacy.interactions[0].avg_num_neighbors),
+        precision="float64",
+        backend=BACKEND,
     )
     carry_weights(legacy, backbone)
     _compare(legacy, backbone, fixtures)
@@ -209,7 +211,9 @@ def test_the_two_first_layer_spellings_are_two_models(fp64):
     one skip reads the message, the other the element embedding."""
     legacy = anchors.load_anchor("tiny_mace")
     config = ModelConfig(**ANCHOR_CONFIG | {"layers": layers(RESIDUAL, RESIDUAL)})
-    backbone = MACEBackbone(BACKEND, config, list(ELEMENTS))
+    backbone = build_backbone(
+        config, list(ELEMENTS), precision="float64", backend=BACKEND
+    )
     with pytest.raises(AssertionError):
         carry_weights(legacy, backbone)
 
@@ -276,7 +280,13 @@ def test_the_backbone_reproduces_each_kept_variant(fp64, fixtures, case):
     options = {**ANCHOR_CONFIG, "radial_mlp": (16, 16), **LIVE_CASES[case]}
     config = ModelConfig(**options)
     legacy = _legacy_model(config, avg_num_neighbors=3.0, seed=7)
-    backbone = MACEBackbone(BACKEND, config, list(ELEMENTS), avg_num_neighbors=3.0)
+    backbone = build_backbone(
+        config,
+        list(ELEMENTS),
+        avg_num_neighbors=3.0,
+        precision="float64",
+        backend=BACKEND,
+    )
     carry_weights(legacy, backbone)
     _compare(legacy, backbone, fixtures)
 
@@ -287,7 +297,13 @@ def test_either_basis_reproduces_the_anchor(fp64, fixtures, basis):
     a legacy model carries into either."""
     legacy = anchors.load_anchor("tiny_mace")
     config = ModelConfig(clebsch_gordan_basis=basis, **ANCHOR_CONFIG)
-    backbone = MACEBackbone(BACKEND, config, list(ELEMENTS), avg_num_neighbors=8.0)
+    backbone = build_backbone(
+        config,
+        list(ELEMENTS),
+        avg_num_neighbors=8.0,
+        precision="float64",
+        backend=BACKEND,
+    )
     assert {p.contraction.kernel_spec.basis for p in backbone.products} == {basis}
     carry_weights(legacy, backbone)
     _compare(legacy, backbone, fixtures)
@@ -310,7 +326,13 @@ def test_the_descriptors_are_the_legacy_calculators(
     legacy = anchors.load_anchor("tiny_mace")
     calculator = MACECalculator(models=legacy, device="cpu", default_dtype="float64")
     config = ModelConfig(**ANCHOR_CONFIG)
-    backbone = MACEBackbone(BACKEND, config, list(ELEMENTS), avg_num_neighbors=8.0)
+    backbone = build_backbone(
+        config,
+        list(ELEMENTS),
+        avg_num_neighbors=8.0,
+        precision="float64",
+        backend=BACKEND,
+    )
     carry_weights(legacy, backbone)
     for name in FIXTURES:
         atoms = fixtures[name]
@@ -338,7 +360,13 @@ def test_the_aggregations_are_the_eval_command_lines(fp64, fixtures):
     computes them from the per-atom descriptors, one structure at a time."""
     legacy = anchors.load_anchor("tiny_mace")
     config = ModelConfig(**ANCHOR_CONFIG)
-    backbone = MACEBackbone(BACKEND, config, list(ELEMENTS), avg_num_neighbors=8.0)
+    backbone = build_backbone(
+        config,
+        list(ELEMENTS),
+        avg_num_neighbors=8.0,
+        precision="float64",
+        backend=BACKEND,
+    )
     carry_weights(legacy, backbone)
     structures = [fixtures[name] for name in FIXTURES]
     batch = anchors.anchor_batch(legacy, structures).to_dict()

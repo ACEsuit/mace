@@ -32,7 +32,7 @@ from mace_torch.kernels import (
     initialize_model_weights,
     load_canonical_state,
 )
-from mace_torch.nn.backbone import MACEBackbone
+from mace_torch.models.build import build_backbone
 from mace_torch.nn.feature_embedding import JointFeatureEmbedding
 from mace_torch.physics import compute_outputs
 from test_mace_torch_backbone import (
@@ -102,7 +102,7 @@ def _embedding(features, seed=0, inputs=None):
     embedding = JointFeatureEmbedding(
         [(feature, input_field(inputs[feature.name])) for feature in features],
         4,
-        torch.get_default_dtype(),
+        precision(),
         MOMENTS,
     )
     initialize_model_weights(embedding, seed)
@@ -213,7 +213,7 @@ def _drawn(seed):
     embedding = JointFeatureEmbedding(
         [(feature, input_field(INPUTS[feature.name])) for feature in (label, quantity)],
         16,
-        torch.get_default_dtype(),
+        precision(),
         MOMENTS,
     )
     initialize_model_weights(embedding, seed)
@@ -309,7 +309,7 @@ def test_a_standardized_feature_without_a_spread_is_refused(moments, message):
         JointFeatureEmbedding(
             [(TEMPERATURE, input_field(INPUTS["elec_temp"]))],
             4,
-            torch.get_default_dtype(),
+            precision(),
             moments,
         )
 
@@ -536,13 +536,13 @@ def test_an_embedded_input_reads_from_a_file_to_the_model(tmp_path):
 
 
 def _featured_backbone(config, seed=None):
-    backbone = MACEBackbone(
-        BACKEND,
+    backbone = build_backbone(
         config,
         ELEMENTS,
         avg_num_neighbors=3.0,
         precision=precision(),
         input_moments=MOMENTS,
+        backend=BACKEND,
     )
     if seed is not None:
         initialize_model_weights(backbone, seed)

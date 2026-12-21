@@ -31,11 +31,10 @@ from mace_torch.backends.radial import (
     PolynomialCutoff,
 )
 from mace_torch.backends.reference import ReferenceBackend
+from mace_torch.models.build import build_distance_transform, radial_basis_spec
 from mace_torch.nn.embedding import (
     ElementEmbedding,
     RadialEmbeddingBlock,
-    build_distance_transform,
-    radial_basis_spec,
 )
 from mace_torch.nn.radial import (
     AgnesiTransform,
@@ -114,7 +113,7 @@ def test_the_table_is_the_elements_ascending_each_once(atomic_numbers):
 
 
 def test_the_table_reaches_the_last_element():
-    assert ElementEmbedding([118, 1], 5).atomic_numbers.tolist() == [1, 118]
+    assert ElementEmbedding([118, 1], 5, "float64").atomic_numbers.tolist() == [1, 118]
 
 
 @pytest.mark.parametrize(
@@ -152,7 +151,7 @@ def test_the_table_reaches_the_last_element():
 )
 def test_a_table_that_names_no_elements_is_refused_at_build(atomic_numbers, message):
     with pytest.raises(ValueError, match=f"^atomic_numbers: .*{message}"):
-        ElementEmbedding(atomic_numbers, 5)
+        ElementEmbedding(atomic_numbers, 5, "float64")
 
 
 def test_each_node_takes_its_elements_column_and_row():
@@ -277,7 +276,6 @@ def test_the_block_returns_the_bare_basis_and_the_envelope_apart(
     assert features.shape == (3, 4)
     assert envelope.shape == (3, 1)
     assert features.dtype == envelope.dtype == dtype
-    assert block.num_basis == 4
     reference = PolynomialCutoff(dtype=dtype, r_max=EMBEDDING_R_MAX, polynomial_order=6)
     assert torch.equal(envelope, reference(lengths))
     # The envelope is not all ones inside the cutoff, and the features do

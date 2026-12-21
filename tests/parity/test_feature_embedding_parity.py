@@ -160,7 +160,7 @@ def test_the_joint_embedding_is_reproduced(fp64, specs):
             )
         ],
         16,
-        torch.float64,
+        "float64",
     )
     carry_joint_embedding(legacy, ours)
 
@@ -195,7 +195,7 @@ def test_a_standardized_feature_reads_the_frozen_trees_scaled_value():
     ours = JointFeatureEmbedding(
         [(feature, input_field(_v1_inputs(specs)[0]))],
         16,
-        torch.float64,
+        "float64",
         {"elec_temp": moments},
     )
     carry_joint_embedding(legacy, ours)

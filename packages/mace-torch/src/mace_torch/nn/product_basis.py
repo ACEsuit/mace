@@ -8,6 +8,7 @@ TorchScript.
 
 from __future__ import annotations
 
+import torch
 from mace_core.clebsch_gordan.irreps import Irreps
 from mace_core.kernels.precision import Precision
 from mace_core.kernels.specs import (
@@ -42,16 +43,24 @@ class EquivariantProductBasisBlock(nn.Module):
     def __init__(
         self,
         backend,
+        *,
         irreps_in: str,
         irreps_out: str,
         correlation: int,
         num_elements: int,
         num_features: int,
-        basis: ClebschGordanBasis = "reduced",
-        precision: Precision = "float64",
+        basis: ClebschGordanBasis,
+        precision: Precision,
     ) -> None:
         super().__init__()
-        out_flat = str(Irreps.parse(irreps_out).with_channels(num_features))
+        self.precision: Precision = precision
+        #: The message it reads and the node features it returns, with their
+        #: channel count.
+        self.irreps_in = Irreps.parse(irreps_in).with_channels(num_features)
+        self.irreps_out = Irreps.parse(irreps_out).with_channels(num_features)
+        #: Whether one set of contraction weights is shared by every element.
+        self.shares_weights = num_elements == 1
+        out_flat = str(self.irreps_out)
         self.contraction = backend.make_symmetric_contraction(
             SymmetricContractionSpec(
                 irreps_in=irreps_in,
@@ -74,11 +83,14 @@ class EquivariantProductBasisBlock(nn.Module):
 
         Args:
             message: ``[n_nodes, num_features * dim_in]``.
-            element: ``[n_nodes]``, int64, each node's row of contraction
-                weights.
+            element: ``[n_nodes]``, int64, each node's column of the element
+                table, its row of contraction weights. A block that shares
+                its weights across elements reads the one row for every node.
             skip: The carried skip at this block's output declaration, or
                 ``None`` when the interaction applied its own.
         """
+        if self.shares_weights:
+            element = torch.zeros_like(element)
         features = self.linear(self.contraction(message, element))
         if skip is None:
             return features

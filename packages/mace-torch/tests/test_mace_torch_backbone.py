@@ -47,6 +47,7 @@ from mace_core.config import (
 )
 from mace_core.kernels import (
     BackendCapabilities,
+    BesselBasisSpec,
     ChannelwiseTPConvSpec,
     DistanceTransformSpec,
     EnvelopePlacement,
@@ -64,6 +65,7 @@ from mace_torch.kernels import (
     load_canonical_state,
 )
 from mace_torch.kernels.ops import equivariant_linear
+from mace_torch.models.build import build_backbone
 from mace_torch.nn import backbone as backbone_module
 from mace_torch.nn.backbone import (
     LayerInputs,
@@ -131,12 +133,12 @@ def _backbone(
     avg_num_neighbors: float = 3.0,
     **overrides: Any,
 ) -> MACEBackbone:
-    model = MACEBackbone(
-        backend or ReferenceBackend(),
+    model = build_backbone(
         _config(**overrides),
         ELEMENTS,
         avg_num_neighbors=avg_num_neighbors,
         precision=precision(),
+        backend=backend or ReferenceBackend(),
     )
     initialize_model_weights(model, seed)
     return model
@@ -444,12 +446,12 @@ def test_a_model_is_the_same_under_any_process_default(distance_transform, dtype
     built_in = precision()
     other = torch.float32 if dtype == torch.float64 else torch.float64
     torch.set_default_dtype(other)  # the fixture restores it
-    built = MACEBackbone(
-        ReferenceBackend(),
+    built = build_backbone(
         _config(distance_transform=distance_transform),
         ELEMENTS,
         avg_num_neighbors=3.0,
         precision=built_in,
+        backend=ReferenceBackend(),
     )
     initialize_model_weights(built, 0)
     held = {
@@ -500,7 +502,9 @@ def test_the_one_hot_is_in_the_models_precision():
 def test_the_element_table_is_checked_at_build(atomic_numbers, message):
     """The check itself is the element embedding's, tested there."""
     with pytest.raises(ValueError, match=message):
-        MACEBackbone(ReferenceBackend(), _config(), atomic_numbers)
+        build_backbone(
+            _config(), atomic_numbers, precision="float64", backend=ReferenceBackend()
+        )
 
 
 def test_nothing_the_backbone_keeps_beyond_its_saved_state_depends_on_the_table():
@@ -513,8 +517,12 @@ def test_nothing_the_backbone_keeps_beyond_its_saved_state_depends_on_the_table(
             name: tensor for name, tensor in model.named_buffers() if name not in saved
         }
 
-    first = MACEBackbone(ReferenceBackend(), _config(), (1, 6, 8))
-    second = MACEBackbone(ReferenceBackend(), _config(), (3, 29, 79))
+    first = build_backbone(
+        _config(), (1, 6, 8), precision="float64", backend=ReferenceBackend()
+    )
+    second = build_backbone(
+        _config(), (3, 29, 79), precision="float64", backend=ReferenceBackend()
+    )
     first_kept, second_kept = kept(first), kept(second)
     assert first_kept.keys() == second_kept.keys()
     for name, tensor in first_kept.items():
@@ -531,12 +539,12 @@ def test_a_backbone_built_at_one_table_computes_at_the_table_it_loads():
         **state["element_embedding"],
         "atomic_numbers": torch.tensor(other),
     }
-    built_at_other = MACEBackbone(
-        ReferenceBackend(),
+    built_at_other = build_backbone(
         _config(**VARIANTS["residual"]),
         other,
         avg_num_neighbors=3.7,
         precision=precision(),
+        backend=ReferenceBackend(),
     )
     loaded_into_original = _backbone(**VARIANTS["residual"])
     load_canonical_state(built_at_other, state)
@@ -561,11 +569,11 @@ def test_a_backbone_built_from_a_saved_table_loads_its_state():
     the model is built."""
     source = _trained("residual")
     state = canonical_state(source)
-    target = MACEBackbone(
-        ReferenceBackend(),
+    target = build_backbone(
         _config(**VARIANTS["residual"]),
         state["element_embedding"]["atomic_numbers"],
         precision=precision(),
+        backend=ReferenceBackend(),
     )
     load_canonical_state(target, state)
     graph = cluster()
@@ -695,11 +703,11 @@ def test_one_saved_state_builds_with_any_backend():
     the config, and what is saved is the canonical layout, not the layout a
     backend holds."""
     source = _trained("residual")
-    target = MACEBackbone(
-        _DerivedBackend(),
+    target = build_backbone(
         _config(**VARIANTS["residual"]),
         ELEMENTS,
         precision=precision(),
+        backend=_DerivedBackend(),
     )
     load_canonical_state(target, canonical_state(source))
     assert any(isinstance(module, _ReversedLinear) for module in target.modules())
@@ -709,7 +717,9 @@ def test_one_saved_state_builds_with_any_backend():
 
 
 def test_the_element_embedding_draws_its_weights_with_the_ops():
-    model = MACEBackbone(ReferenceBackend(), _config(), ELEMENTS)
+    model = build_backbone(
+        _config(), ELEMENTS, precision="float64", backend=ReferenceBackend()
+    )
     assert "element_embedding" in initialize_model_weights(model, 0)
     assert float(model.element_embedding.weight.abs().max()) > 0.0
 
@@ -718,7 +728,9 @@ def test_the_neighbour_count_is_saved_where_it_is_read():
     """A block that normalizes by a learned density has no neighbour count."""
     plain = canonical_state(_backbone(avg_num_neighbors=3.7))
     density = canonical_state(_backbone(**VARIANTS["density"]))
-    assert float(plain["interactions.1.body"]["neighbours"]) == pytest.approx(3.7)
+    assert float(
+        plain["interactions.1.body.normalization"]["neighbours"]
+    ) == pytest.approx(3.7)
     assert not [path for path in density if path.endswith(".body")]
 
 
@@ -753,8 +765,10 @@ def _state_without(state, path, name):
     ("change", "message"),
     [
         (
-            lambda state: _state_without(state, "interactions.0.body", "neighbours"),
-            "interactions.0.body: missing 'neighbours'",
+            lambda state: _state_without(
+                state, "interactions.0.body.normalization", "neighbours"
+            ),
+            "interactions.0.body.normalization: missing 'neighbours'",
         ),
         (
             lambda state: {**state, "extra": {"weight": torch.zeros(1)}},
@@ -771,12 +785,12 @@ def _state_without(state, path, name):
         (
             lambda state: {
                 **state,
-                "interactions.0.body": {
-                    **state["interactions.0.body"],
+                "interactions.0.body.normalization": {
+                    **state["interactions.0.body.normalization"],
                     "extra": torch.zeros(1),
                 },
             },
-            "interactions.0.body: unexpected 'extra'",
+            "interactions.0.body.normalization: unexpected 'extra'",
         ),
         (
             lambda state: {
@@ -919,8 +933,8 @@ class _Counting(torch.nn.Module):
 def test_an_edge_quantity_nobody_reads_is_never_computed():
     model = _backbone()
     graph = cluster()
-    harmonics = _Counting(model.spherical_harmonics)
-    radial = _Counting(model.radial_embedding)
+    harmonics = _Counting(model.edge_embedding.spherical_harmonics)
+    radial = _Counting(model.edge_embedding.radial_embedding)
     vectors = (
         graph["positions"][graph["edge_index"][1]]
         - graph["positions"][graph["edge_index"][0]]
@@ -993,7 +1007,7 @@ def test_each_layer_records_its_envelope_placement_on_its_radial_network():
         for members in backend.spans
     ]
     assert placements == [{"basis"}, {"output"}, set()]
-    assert not hasattr(model.radial_embedding.kernel_spec, "apply_cutoff")
+    assert not hasattr(model.edge_embedding.kernel_specs[0], "apply_cutoff")
     for block in model.interactions:
         assert not hasattr(block, "envelope_outside")
 
@@ -1018,7 +1032,7 @@ def test_the_span_request_states_every_option_of_the_radial_basis(options):
         for member in members
         if isinstance(member, RadialBasisSpec)
     }
-    assert asked == {model.radial_embedding.kernel_spec}
+    assert asked == {model.edge_embedding.kernel_specs[0]}
     (spec,) = asked
     basis = options["radial_basis"]
     for option in ("include_constant", "trainable"):
@@ -1030,7 +1044,9 @@ def test_the_radial_embedding_is_the_backends_op():
     model = _backbone(backend)
     assert "make_radial_basis" in backend.calls
     assert "make_spherical_harmonics" in backend.calls
-    assert model.radial_embedding.kernel_spec.cutoff == model.config.r_max
+    radial = model.edge_embedding.kernel_specs[0]
+    assert isinstance(radial, BesselBasisSpec)
+    assert radial.cutoff == R_MAX
 
 
 def test_an_accepted_span_changes_nothing_the_reference_computes():
@@ -1055,7 +1071,9 @@ def test_a_span_holding_state_is_refused():
 def test_the_basis_reaches_every_contraction_unchanged(basis):
     config = _config(clebsch_gordan_basis=basis)
     assert ModelConfig.model_validate(config.model_dump(mode="json")) == config
-    model = MACEBackbone(ReferenceBackend(), config, ELEMENTS, precision=precision())
+    model = build_backbone(
+        config, ELEMENTS, precision=precision(), backend=ReferenceBackend()
+    )
     products = cast(list[EquivariantProductBasisBlock], list(model.products))
     assert [product.contraction.kernel_spec.basis for product in products] == [
         basis,
@@ -1177,9 +1195,6 @@ def test_embed_returns_what_the_first_layer_reads_and_every_layer_shares():
     assert inputs.num_nodes == 6
     assert torch.equal(inputs.sender, graph["edge_index"][0])
     assert torch.equal(inputs.receiver, graph["edge_index"][1])
-    assert torch.equal(inputs.product_element_index, inputs.element_index)
-    agnostic = _backbone(use_agnostic_product=True).embed(graph)[1]
-    assert not agnostic.product_element_index.any()
     with pytest.raises(dataclasses.FrozenInstanceError):
         inputs.num_nodes = 3  # ty: ignore[invalid-assignment]
 

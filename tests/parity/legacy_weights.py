@@ -227,10 +227,10 @@ def _carry_interaction(legacy, block) -> None:
     carry_linear(legacy.linear, body.linear)
     _carry_skip(legacy.skip_tp, block.skip)
     if hasattr(legacy, "density_fn"):
-        _carry_fully_connected_net(legacy.density_fn, body.density_mlp)
-    if body.neighbours is not None:
+        _carry_fully_connected_net(legacy.density_fn, body.normalization.density_mlp)
+    else:
         with torch.no_grad():
-            body.neighbours.fill_(float(legacy.avg_num_neighbors))
+            body.normalization.neighbours.fill_(float(legacy.avg_num_neighbors))
 
 
 def _carry_element_embedding(legacy: o3.Linear, embedding) -> None:

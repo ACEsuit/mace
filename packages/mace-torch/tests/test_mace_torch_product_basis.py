@@ -26,6 +26,7 @@ def _block(**options: Any) -> EquivariantProductBasisBlock:
         "correlation": 3,
         "num_elements": 2,
         "num_features": 4,
+        "basis": "reduced",
         "precision": precision,
     }
     common.update(options)
@@ -69,3 +70,12 @@ def test_one_element_row_serves_every_element():
 @pytest.mark.parametrize("basis", ["reduced", "full"])
 def test_the_basis_is_handed_to_the_contraction_unchanged(basis):
     assert _block(basis=basis).contraction.kernel_spec.basis == basis
+
+
+def test_a_block_that_shares_its_weights_reads_no_element():
+    """One row of contraction weights serves every element, so the element
+    index it is handed changes nothing."""
+    block = _block(num_elements=1)
+    message = torch.randn(3, 4 * 9, generator=torch.Generator().manual_seed(0))
+    first = block(message, torch.tensor([0, 0, 0]))
+    assert torch.equal(block(message, torch.tensor([0, 1, 2])), first)

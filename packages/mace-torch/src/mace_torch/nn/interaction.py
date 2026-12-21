@@ -13,9 +13,9 @@ a trained model depends on:
   which replaces it. It is the plain first layer.
 * :class:`ResidualInteractionBlock` takes its skip from the **input** and
   hands it onward, for the product basis to add after its contraction.
-* Either divides its messages by the average neighbour count, or, with a
-  learned density, by ``1 + sum over the edges of tanh(f(r)^2)``, ``f`` one
-  linear map of the radial embedding: each atom's own count, softened.
+* Either divides its messages by what it is built with, one of
+  :mod:`mace_torch.nn.normalization`'s two: the average neighbour count, or
+  a density learned per atom.
 * :class:`NonLinearInteractionBlock` is a convolution conditioned on both
   elements, normalized by a learned density and two trained scalars, and
   gated. Its docstring says how.
@@ -28,6 +28,12 @@ the average itself, not its square root.
 
 Features are grouped by irrep between ops, the canonical ``mul_ir`` over the
 declaration expanded to the channel count.
+
+**What every block says about itself**, for the backbone to check that its
+parts fit: ``irreps_in``, the node features it reads, and ``irreps_out``, the
+message it returns, both whole :class:`~mace_core.clebsch_gordan.irreps.Irreps`
+with their channel count; ``edge_attribute_irreps`` and ``num_radial``, the
+harmonics and the radial embedding it reads off the edges; and ``precision``.
 """
 
 from __future__ import annotations
@@ -52,22 +58,22 @@ from mace_torch.kernels.dtypes import TORCH_DTYPES
 from mace_torch.kernels.initialization import uniform_like
 from mace_torch.nn.edges import EdgeInputs
 from mace_torch.nn.gate import Gate, gate_input_irreps
+from mace_torch.nn.normalization import Normalization
 
 __all__ = [
-    "DEFAULT_RADIAL_HIDDEN",
+    "Interaction",
     "InteractionBlock",
     "NonLinearInteractionBlock",
     "ResidualInteractionBlock",
 ]
 
-#: The hidden widths of the radial network, the legacy command-line default.
-DEFAULT_RADIAL_HIDDEN = (64, 64, 64)
-
-#: The hidden width of the nonlinear block's density network.
+#: The hidden width of the nonlinear block's density network, a fixed part of
+#: the block: a trained model's weights have this shape.
 _NONLINEAR_DENSITY_HIDDEN = (64,)
 
-#: The nonlinear block's normalization ``alpha + beta * density`` starts at
-#: ``alpha``, a softened constant neighbour count.
+#: Where the nonlinear block's weights start. Its normalization
+#: ``alpha + beta * density`` starts at ``alpha``, a softened constant
+#: neighbour count.
 _INITIAL_ALPHA = 20.0
 
 #: The spread of the nonlinear block's element embeddings at the start, so that
@@ -75,7 +81,7 @@ _INITIAL_ALPHA = 20.0
 _ELEMENT_EMBEDDING_BOUND = 1e-3
 
 
-def _ask_for_span(backend, members: tuple[KernelSpec, ...] | None) -> object | None:
+def _ask_for_span(backend, members: tuple[KernelSpec, ...]) -> object | None:
     """The backend's answer for a whole edge convolution, asked once at build.
 
     ``None``, the normal answer and the reference's, builds the block op by
@@ -83,8 +89,6 @@ def _ask_for_span(backend, members: tuple[KernelSpec, ...] | None) -> object | N
     span contract's. It must hold no state, so that a block's checkpoint is the
     same whatever the backend answered.
     """
-    if members is None:
-        return None
     span = backend.make_interaction_layer(members)
     if isinstance(span, nn.Module) and (held := list(span.state_dict())):
         raise ValueError(
@@ -102,27 +106,22 @@ class _Convolution(nn.Module):
     skip goes, is visible as the one thing it is.
     """
 
-    #: The dataset's average neighbour count, ``None`` in a block that
-    #: normalizes by a learned density instead.
-    neighbours: Tensor | None
-
     def __init__(
         self,
         backend,
+        *,
         irreps_node: str,
         irreps_edge: str,
         irreps_target: str,
         num_radial: int,
         num_features: int,
-        avg_num_neighbors: float,
         radial_hidden: tuple[int, ...],
-        precision: Precision,
-        learned_density: bool,
         envelope: EnvelopePlacement,
-        edge_members: tuple[KernelSpec, ...] | None,
+        normalization: Normalization,
+        edge_members: tuple[KernelSpec, ...],
+        precision: Precision,
     ) -> None:
         super().__init__()
-        node_flat = str(Irreps.parse(irreps_node).with_channels(num_features))
         convolution = ChannelwiseTPConvSpec(
             irreps_node=irreps_node,
             irreps_edge=irreps_edge,
@@ -130,10 +129,15 @@ class _Convolution(nn.Module):
             num_features=num_features,
             precision=precision,
         )
+        self.precision: Precision = precision
         self.num_features = num_features
         self.num_paths = len(convolution.paths)
-        self.irreps_out = str(Irreps.parse(irreps_target).with_channels(num_features))
+        self.irreps_in = Irreps.parse(irreps_node).with_channels(num_features)
+        self.irreps_out = Irreps.parse(irreps_target).with_channels(num_features)
+        self.edge_attribute_irreps = Irreps.parse(irreps_edge)
+        self.num_radial = num_radial
 
+        node_flat = str(self.irreps_in)
         self.linear_up = backend.make_linear(
             LinearSpec(irreps_in=node_flat, irreps_out=node_flat, precision=precision)
         )
@@ -152,36 +156,18 @@ class _Convolution(nn.Module):
                 irreps_in=str(
                     Irreps.parse(convolution.irreps_paths).with_channels(num_features)
                 ),
-                irreps_out=self.irreps_out,
+                irreps_out=str(self.irreps_out),
                 precision=precision,
             )
         )
-        self.register_buffer(
-            "neighbours",
-            None
-            if learned_density
-            else torch.tensor(float(avg_num_neighbors), dtype=TORCH_DTYPES[precision]),
+        self.normalization = normalization
+        self.span_members = (
+            *edge_members,
+            weights,
+            convolution,
+            *normalization.kernel_specs,
         )
-        # One linear map of the radial embedding to one number per edge.
-        density = (
-            NormalizedSiluMLPSpec(
-                channels=(num_radial, 1), envelope=envelope, precision=precision
-            )
-            if learned_density
-            else None
-        )
-        self.density_mlp = None if density is None else require_built(backend, density)
-        self.reduce = backend.make_segment_reduce(
-            SegmentReduceSpec(reduction="sum", num_features=1, precision=precision)
-        )
-        members = (
-            None
-            if edge_members is None
-            else (*edge_members, weights, convolution)
-            + (() if density is None else (density,))
-        )
-        self.span_members = members
-        self.span = _ask_for_span(backend, members)
+        self.span = _ask_for_span(backend, self.span_members)
 
     def forward(
         self,
@@ -193,11 +179,10 @@ class _Convolution(nn.Module):
     ) -> Tensor:
         """Grouped node features in, the grouped normalized message out."""
         mapped = self.linear_up(node_features)
-        on_output = self.envelope == "output"
-        radial = edges.radial if on_output else edges.enveloped_radial
-        weights = self.radial_mlp(radial)
-        if on_output:
-            weights = weights * edges.envelope
+        if self.envelope == "output":
+            weights = self.radial_mlp(edges.radial) * edges.envelope
+        else:
+            weights = self.radial_mlp(edges.enveloped_radial)
         message = self.convolution(
             mapped,
             edges.attributes,
@@ -206,29 +191,37 @@ class _Convolution(nn.Module):
             receiver,
             num_nodes,
         )
-        if self.neighbours is not None:
-            return self.linear(message) / self.neighbours
-        assert self.density_mlp is not None
-        edge_density = torch.tanh(self.density_mlp(radial) ** 2)
-        if on_output:
-            edge_density = edge_density * edges.envelope
-        density = self.reduce(edge_density, receiver, num_nodes)
-        return self.linear(message) / (density + 1.0)
-
-    def to_canonical(self) -> dict[str, Tensor]:
-        """The average neighbour count, which comes from the data and not
-        from the config, so it is saved with the weights."""
-        if self.neighbours is None:
-            return {}
-        return {"neighbours": self.neighbours.detach()}
-
-    def load_canonical(self, state: dict[str, Tensor]) -> None:
-        if self.neighbours is not None:
-            with torch.no_grad():
-                self.neighbours.copy_(state["neighbours"])
+        return self.normalization(self.linear(message), edges, receiver, num_nodes)
 
 
-class InteractionBlock(nn.Module):
+class _ConvolutionProperties(nn.Module):
+    """What a block built around one :class:`_Convolution` says about
+    itself, read off that convolution. It holds nothing of its own."""
+
+    body: _Convolution
+
+    @property
+    def precision(self) -> Precision:
+        return self.body.precision
+
+    @property
+    def irreps_in(self) -> Irreps:
+        return self.body.irreps_in
+
+    @property
+    def irreps_out(self) -> Irreps:
+        return self.body.irreps_out
+
+    @property
+    def edge_attribute_irreps(self) -> Irreps:
+        return self.body.edge_attribute_irreps
+
+    @property
+    def num_radial(self) -> int:
+        return self.body.num_radial
+
+
+class InteractionBlock(_ConvolutionProperties):
     """The plain block: the skip is applied to the message and replaces it.
 
     Args:
@@ -239,55 +232,54 @@ class InteractionBlock(nn.Module):
         num_radial: The radial embedding's width.
         num_features: The channel count.
         num_elements: How many elements, the skip's second input.
-        avg_num_neighbors: The normalization without a learned density.
         radial_hidden: The radial network's hidden widths.
-        precision: The dtype name every op is built at.
-        learned_density: Normalize by a density learned per atom.
         envelope: Where the cutoff envelope is multiplied in: ``"basis"``,
-            into the radial basis the radial networks read, or ``"output"``,
-            into what they return. Recorded on the radial network's
+            into the radial basis the radial network reads, or ``"output"``,
+            into what it returns. Recorded on the radial network's
             specification, where a fused span reads it.
-        edge_members: The kernel specifications of the radial basis, the harmonics and
-            the distance transform this block's edge convolution starts from,
-            or ``None`` when one of them has none.
+        normalization: What divides the message, built for this block.
+        edge_members: The kernel specifications of the radial basis, the
+            harmonics and the distance transform this block's edge
+            convolution starts from.
+        precision: The dtype name every op is built at.
     """
 
     def __init__(
         self,
         backend,
+        *,
         irreps_node: str,
         irreps_edge: str,
         irreps_target: str,
         num_radial: int,
         num_features: int,
         num_elements: int,
-        avg_num_neighbors: float = 1.0,
-        radial_hidden: tuple[int, ...] = DEFAULT_RADIAL_HIDDEN,
-        precision: Precision = "float64",
-        learned_density: bool = False,
-        envelope: EnvelopePlacement = "basis",
-        edge_members: tuple[KernelSpec, ...] | None = None,
+        radial_hidden: tuple[int, ...],
+        envelope: EnvelopePlacement,
+        normalization: Normalization,
+        edge_members: tuple[KernelSpec, ...],
+        precision: Precision,
     ) -> None:
         super().__init__()
         self.body = _Convolution(
             backend,
-            irreps_node,
-            irreps_edge,
-            irreps_target,
-            num_radial,
-            num_features,
-            avg_num_neighbors,
-            tuple(radial_hidden),
-            precision,
-            learned_density,
-            envelope,
-            edge_members,
+            irreps_node=irreps_node,
+            irreps_edge=irreps_edge,
+            irreps_target=irreps_target,
+            num_radial=num_radial,
+            num_features=num_features,
+            radial_hidden=radial_hidden,
+            envelope=envelope,
+            normalization=normalization,
+            edge_members=edge_members,
+            precision=precision,
         )
+        message_irreps = str(self.body.irreps_out)
         self.skip = backend.make_fully_connected_tp(
             FullyConnectedTPSpec(
-                irreps_in1=self.body.irreps_out,
+                irreps_in1=message_irreps,
                 irreps_in2=f"{num_elements}x0e",
-                irreps_out=self.body.irreps_out,
+                irreps_out=message_irreps,
                 precision=precision,
             )
         )
@@ -306,7 +298,7 @@ class InteractionBlock(nn.Module):
         return self.skip(message, node_attrs), None
 
 
-class ResidualInteractionBlock(nn.Module):
+class ResidualInteractionBlock(_ConvolutionProperties):
     """The residual block: the skip is taken from the input and carried onward.
 
     The product basis adds it after its contraction, which is where a trained
@@ -321,6 +313,7 @@ class ResidualInteractionBlock(nn.Module):
     def __init__(
         self,
         backend,
+        *,
         irreps_node: str,
         irreps_edge: str,
         irreps_target: str,
@@ -328,31 +321,29 @@ class ResidualInteractionBlock(nn.Module):
         num_radial: int,
         num_features: int,
         num_elements: int,
-        avg_num_neighbors: float = 1.0,
-        radial_hidden: tuple[int, ...] = DEFAULT_RADIAL_HIDDEN,
-        precision: Precision = "float64",
-        learned_density: bool = False,
-        envelope: EnvelopePlacement = "basis",
-        edge_members: tuple[KernelSpec, ...] | None = None,
+        radial_hidden: tuple[int, ...],
+        envelope: EnvelopePlacement,
+        normalization: Normalization,
+        edge_members: tuple[KernelSpec, ...],
+        precision: Precision,
     ) -> None:
         super().__init__()
         self.body = _Convolution(
             backend,
-            irreps_node,
-            irreps_edge,
-            irreps_target,
-            num_radial,
-            num_features,
-            avg_num_neighbors,
-            tuple(radial_hidden),
-            precision,
-            learned_density,
-            envelope,
-            edge_members,
+            irreps_node=irreps_node,
+            irreps_edge=irreps_edge,
+            irreps_target=irreps_target,
+            num_radial=num_radial,
+            num_features=num_features,
+            radial_hidden=radial_hidden,
+            envelope=envelope,
+            normalization=normalization,
+            edge_members=edge_members,
+            precision=precision,
         )
         self.skip = backend.make_fully_connected_tp(
             FullyConnectedTPSpec(
-                irreps_in1=str(Irreps.parse(irreps_node).with_channels(num_features)),
+                irreps_in1=str(self.body.irreps_in),
                 irreps_in2=f"{num_elements}x0e",
                 irreps_out=str(
                     Irreps.parse(irreps_skip_out).with_channels(num_features)
@@ -411,8 +402,8 @@ class NonLinearInteractionBlock(nn.Module):
         num_up_features: The channel count of what is convolved.
         num_elements: How many elements.
         radial_hidden: The radial network's hidden widths.
-        precision: The dtype name every op is built at.
         edge_members: As :class:`InteractionBlock`'s.
+        precision: The dtype name every op is built at.
     """
 
     alpha: nn.Parameter
@@ -421,6 +412,7 @@ class NonLinearInteractionBlock(nn.Module):
     def __init__(
         self,
         backend,
+        *,
         irreps_node: str,
         irreps_up: str,
         irreps_edge: str,
@@ -430,9 +422,9 @@ class NonLinearInteractionBlock(nn.Module):
         num_features: int,
         num_up_features: int,
         num_elements: int,
-        radial_hidden: tuple[int, ...] = DEFAULT_RADIAL_HIDDEN,
-        precision: Precision = "float64",
-        edge_members: tuple[KernelSpec, ...] | None = None,
+        radial_hidden: tuple[int, ...],
+        edge_members: tuple[KernelSpec, ...],
+        precision: Precision,
     ) -> None:
         super().__init__()
         node_flat = str(Irreps.parse(irreps_node).with_channels(num_features))
@@ -447,9 +439,13 @@ class NonLinearInteractionBlock(nn.Module):
             num_features=num_up_features,
             precision=precision,
         )
+        self.precision: Precision = precision
         self.num_up_features = num_up_features
         self.num_paths = len(convolution.paths)
-        self.irreps_out = target_flat
+        self.irreps_in = Irreps.parse(node_flat)
+        self.irreps_out = Irreps.parse(target_flat)
+        self.edge_attribute_irreps = Irreps.parse(irreps_edge)
+        self.num_radial = num_radial
 
         def linear(irreps_in: str, irreps_out: str) -> LinearSpec:
             return LinearSpec(
@@ -500,13 +496,15 @@ class NonLinearInteractionBlock(nn.Module):
         dtype = TORCH_DTYPES[precision]
         self.alpha = nn.Parameter(torch.tensor(_INITIAL_ALPHA, dtype=dtype))
         self.beta = nn.Parameter(torch.tensor(0.0, dtype=dtype))
-        members = (
-            None
-            if edge_members is None
-            else (*edge_members, embedding, embedding, weights, density, convolution)
+        self.span_members = (
+            *edge_members,
+            embedding,
+            embedding,
+            weights,
+            density,
+            convolution,
         )
-        self.span_members = members
-        self.span = _ask_for_span(backend, members)
+        self.span = _ask_for_span(backend, self.span_members)
 
     def forward(
         self,
@@ -570,3 +568,8 @@ class NonLinearInteractionBlock(nn.Module):
         with torch.no_grad():
             self.alpha.copy_(state["alpha"])
             self.beta.copy_(state["beta"])
+
+
+#: Any interaction block. They share one forward signature and the
+#: properties the module docstring lists.
+Interaction = InteractionBlock | ResidualInteractionBlock | NonLinearInteractionBlock

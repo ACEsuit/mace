@@ -5,11 +5,18 @@ normalizes, and how the nonlinear block starts. The whole-backbone properties,
 equivariance among them, are in the backbone's suite.
 """
 
+import inspect
+
 import pytest
 import torch
 from conftest import assert_close, precision
 from mace_core.clebsch_gordan.irreps import Irreps
-from mace_core.kernels import UnsupportedKernelSpecError
+from mace_core.kernels import (
+    BesselBasisSpec,
+    DistanceTransformSpec,
+    SphericalHarmonicsSpec,
+    UnsupportedKernelSpecError,
+)
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.kernels import initialize_model_weights
 from mace_torch.nn.edges import EdgeInputs
@@ -18,6 +25,10 @@ from mace_torch.nn.interaction import (
     InteractionBlock,
     NonLinearInteractionBlock,
     ResidualInteractionBlock,
+)
+from mace_torch.nn.normalization import (
+    AverageNeighbourNormalization,
+    LearnedDensityNormalization,
 )
 
 BACKEND = ReferenceBackend()
@@ -71,7 +82,23 @@ def _inputs(
     )
 
 
-def _block(kind, backend=BACKEND, **options):
+#: The edge convolution every block here starts from, as an edge embedding
+#: names it.
+EDGE_MEMBERS = (
+    BesselBasisSpec(num_basis=5, cutoff=3.0),
+    SphericalHarmonicsSpec(lmax=2),
+    DistanceTransformSpec(),
+)
+
+
+def _block(
+    kind,
+    backend=BACKEND,
+    learned_density=False,
+    avg_num_neighbors=1.0,
+    envelope="basis",
+    **options,
+):
     common = {
         "irreps_node": "0e+1o",
         "irreps_edge": "0e+1o+2e",
@@ -80,12 +107,20 @@ def _block(kind, backend=BACKEND, **options):
         "num_features": 3,
         "num_elements": 2,
         "radial_hidden": (8,),
+        "edge_members": EDGE_MEMBERS,
         "precision": precision(),
     }
     common.update(options)
     if kind is NonLinearInteractionBlock:
         common.setdefault("irreps_up", "0e+1o")
         common.setdefault("num_up_features", 2)
+    else:
+        common["envelope"] = envelope
+        common["normalization"] = (
+            LearnedDensityNormalization(backend, 5, envelope, precision())
+            if learned_density
+            else AverageNeighbourNormalization(avg_num_neighbors, precision())
+        )
     block = kind(backend, **common)
     initialize_model_weights(block, 1)
     return block
@@ -148,15 +183,14 @@ def test_the_average_normalization_divides_after_the_linear():
     )
     inputs = _inputs(3, "0e+1o")
     once, _ = block(*inputs)
-    block.body.neighbours.fill_(4.0)
+    block.body.normalization.neighbours.fill_(4.0)
     quartered, _ = block(*inputs)
     assert_close(quartered, once / 4.0, "divided by the average")
 
 
 def test_a_learned_density_replaces_the_average():
     block = _block(ResidualInteractionBlock, irreps_skip_out="0e", learned_density=True)
-    assert block.body.density_mlp is not None
-    assert block.body.neighbours is None
+    assert isinstance(block.body.normalization, LearnedDensityNormalization)
     assert not [key for key in block.state_dict() if key.endswith("neighbours")]
 
 
@@ -188,8 +222,7 @@ def test_the_two_envelope_placements_are_two_functions():
 def test_the_nonlinear_block_puts_the_envelope_on_its_networks_output():
     """It has no choice to make: its networks read the element embeddings,
     which do not vanish at the cutoff."""
-    with pytest.raises(TypeError, match="envelope"):
-        _block(NonLinearInteractionBlock, irreps_skip_out="0e+1o", envelope="basis")
+    assert "envelope" not in inspect.signature(NonLinearInteractionBlock).parameters
 
 
 def test_the_nonlinear_block_starts_where_the_frozen_tree_does():

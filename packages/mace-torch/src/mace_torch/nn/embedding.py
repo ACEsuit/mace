@@ -1,9 +1,10 @@
-"""Node and edge embeddings: the element embedding and the radial embedding.
+"""Node and edge embeddings: the element embedding and the edge embedding.
 
 Both are the first thing a MACE model does with a graph. The element embedding
-maps each atom's element to a vector of scalar channels; the radial embedding
-maps each edge's length to a vector of radial features and the smooth cutoff
-envelope that goes with them.
+maps each atom's element to a vector of scalar channels. The edge embedding
+holds what every layer reads off an edge: the spherical harmonics of its
+direction, and the radial embedding, which maps its length to a vector of
+radial features and the smooth cutoff envelope that goes with them.
 """
 
 from __future__ import annotations
@@ -12,41 +13,32 @@ import math
 import operator
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import SupportsIndex, assert_never, cast
+from typing import SupportsIndex
 
 import torch
-from mace_core.config import (
-    AgnesiTransformConfig,
-    BesselBasisConfig,
-    ChebyshevBasisConfig,
-    DistanceTransformConfig,
-    GaussianBasisConfig,
-    NoDistanceTransformConfig,
-    PolynomialCutoffConfig,
-    RadialBasisConfig,
-    SoftTransformConfig,
-)
+from mace_core.clebsch_gordan.irreps import Irreps
 from mace_core.kernels.precision import Precision
 from mace_core.kernels.specs import (
-    BesselBasisSpec,
-    ChebyshevBasisSpec,
-    GaussianBasisSpec,
+    DistanceTransformSpec,
+    KernelSpec,
     RadialBasisSpec,
+    SphericalHarmonicsSpec,
 )
 from torch import Tensor
 
+from mace_torch.backends import require_built
 from mace_torch.kernels.dtypes import TORCH_DTYPES
 from mace_torch.kernels.initialization import standard_normal_like
+from mace_torch.nn.edges import EdgeInputs, edge_vectors
 from mace_torch.nn.radial import AgnesiTransform, IdentityTransform, SoftTransform
 
 __all__ = [
     "DistanceTransform",
+    "EdgeEmbedding",
     "ElementEmbedding",
     "ElementEncoding",
     "RadialEmbeddingBlock",
-    "build_distance_transform",
     "element_table",
-    "radial_basis_spec",
 ]
 
 DistanceTransform = IdentityTransform | AgnesiTransform | SoftTransform
@@ -101,11 +93,14 @@ class ElementEmbedding(torch.nn.Module):
         self,
         atomic_numbers: Iterable[SupportsIndex],
         num_channels: int,
-        precision: Precision = "float64",
+        precision: Precision,
     ) -> None:
         super().__init__()
         table = element_table(atomic_numbers)
+        self.precision: Precision = precision
         self.num_elements = len(table)
+        #: What the first layer reads: ``num_channels`` scalars.
+        self.irreps_out = Irreps.parse(f"{num_channels}x0e")
         self.normalization = 1.0 / math.sqrt(self.num_elements)
         self.register_buffer("atomic_numbers", torch.tensor(table, dtype=torch.int64))
         self.weight = torch.nn.Parameter(
@@ -265,11 +260,6 @@ class RadialEmbeddingBlock(torch.nn.Module):
         super().__init__()
         self.radial = radial_basis
         self.distance_transform = distance_transform
-        self.kernel_spec = cast(RadialBasisSpec, radial_basis.kernel_spec)
-
-    @property
-    def num_basis(self) -> int:
-        return self.kernel_spec.num_basis
 
     def forward(
         self,
@@ -289,75 +279,62 @@ class RadialEmbeddingBlock(torch.nn.Module):
         return self.radial(transformed, edge_lengths)
 
 
-# ---------------------------------------------------------------------------
-# Config section -> specification or module
-# ---------------------------------------------------------------------------
+class EdgeEmbedding(torch.nn.Module):
+    """What every layer reads off the edges: the spherical harmonics and the
+    radial embedding.
 
+    It builds its two ops from their kernel specifications and owns them, as
+    an interaction block owns its own. One forward gives one
+    :class:`~mace_torch.nn.edges.EdgeInputs`, which computes each quantity
+    the first time a layer reads it.
 
-def radial_basis_spec(
-    radial_basis: RadialBasisConfig,
-    cutoff: PolynomialCutoffConfig,
-    r_max: float,
-    *,
-    precision: Precision = "float64",
-) -> RadialBasisSpec:
-    """The kernel specification of the basis and envelope the sections describe.
-
-    ``r_max`` is in Angstrom and sets both; the Chebyshev basis does not use it.
-    Every option of the basis section reaches the specification, so a backend
-    sees the whole radial embedding it is asked to build.
+    Args:
+        backend: The kernel backend. Consulted at construction only.
+        harmonics: The spherical harmonics of the edge directions.
+        radial: The radial basis with its cutoff envelope.
+        distance_transform: The transform of the lengths the basis is
+            evaluated on, which the model holds.
     """
-    num_basis, order = radial_basis.num_basis, cutoff.polynomial_order
-    match radial_basis:
-        case BesselBasisConfig():
-            return BesselBasisSpec(
-                num_basis=num_basis,
-                cutoff=r_max,
-                cutoff_order=order,
-                trainable=radial_basis.trainable,
-                precision=precision,
-            )
-        case GaussianBasisConfig():
-            return GaussianBasisSpec(
-                num_basis=num_basis,
-                cutoff=r_max,
-                cutoff_order=order,
-                trainable=radial_basis.trainable,
-                precision=precision,
-            )
-        case ChebyshevBasisConfig():
-            return ChebyshevBasisSpec(
-                num_basis=num_basis,
-                cutoff=r_max,
-                cutoff_order=order,
-                include_constant=radial_basis.include_constant,
-                precision=precision,
-            )
-        case _ as unreachable:
-            assert_never(unreachable)
 
+    def __init__(
+        self,
+        backend,
+        harmonics: SphericalHarmonicsSpec,
+        radial: RadialBasisSpec,
+        distance_transform: DistanceTransform,
+    ) -> None:
+        super().__init__()
+        self.precision: Precision = radial.precision
+        #: One copy of each degree of the edge attributes.
+        self.edge_attribute_irreps = Irreps.spherical_harmonics(harmonics.lmax)
+        #: The radial embedding's width.
+        self.num_radial = radial.num_basis
+        #: The kernel specifications of what every edge convolution starts
+        #: from: the radial basis with its envelope, the harmonics and the
+        #: distance transform, which is the kind ``none`` when the lengths
+        #: are left as they are. An interaction hands them to the span
+        #: factory with its own.
+        self.kernel_specs: tuple[KernelSpec, ...] = (
+            radial,
+            harmonics,
+            DistanceTransformSpec(
+                kind=distance_transform.kind, precision=radial.precision
+            ),
+        )
+        self.spherical_harmonics = require_built(backend, harmonics)
+        self.radial_embedding = RadialEmbeddingBlock(
+            require_built(backend, radial), distance_transform
+        )
 
-def build_distance_transform(
-    config: DistanceTransformConfig, precision: Precision
-) -> DistanceTransform:
-    """The transform a config section describes, holding its constants in
-    ``precision``. The kind ``none`` is the transform that changes nothing."""
-    match config:
-        case NoDistanceTransformConfig():
-            return IdentityTransform()
-        case AgnesiTransformConfig():
-            return AgnesiTransform(
-                exponent_q=config.exponent_q,
-                exponent_p=config.exponent_p,
-                amplitude=config.amplitude,
-                trainable=config.trainable,
-                precision=precision,
-            )
-        case SoftTransformConfig():
-            return SoftTransform(
-                steepness=config.steepness,
-                trainable=config.trainable,
-                precision=precision,
-            )
-        case _ as unreachable:
-            assert_never(unreachable)
+    def forward(
+        self, graph: Mapping[str, Tensor], sender: Tensor, receiver: Tensor
+    ) -> EdgeInputs:
+        """The edge vectors of ``graph``, with what every layer derives from
+        them. ``sender`` and ``receiver`` are the rows of its edge index."""
+        return EdgeInputs(
+            edge_vectors(graph, sender, receiver),
+            graph["node_atomic_numbers"],
+            graph["edge_index"],
+            self.spherical_harmonics,
+            self.radial_embedding,
+        )
