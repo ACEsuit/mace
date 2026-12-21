@@ -458,6 +458,47 @@ def test_an_observable_beyond_max_L_is_refused_with_the_max_L_it_needs():
     assert "needs max_L=2 or higher" in message
 
 
+@pytest.mark.parametrize("layers", ["last", "all_gated"])
+def test_an_irrep_only_gated_layers_read_and_the_middle_drops_is_refused(layers):
+    """A dipole read only through a scalar middle would be zero."""
+    document = _document([_DIPOLE], mlp_irreps="16x0e", layers=layers)
+    with pytest.raises(ValidationError) as refused:
+        ModelConfig.model_validate({"max_L": 1, **document})
+    message = str(refused.value)
+    assert "'dipole' declares '1o'" in message
+    assert "no layer read out gives ['1o']" in message
+    assert "'nothing' kept of mlp_irreps='16x0e'" in message
+
+
+def test_an_irrep_a_linear_layer_reads_or_the_middle_keeps_is_accepted():
+    """The gate needs scalars beside the dipole in the last layer."""
+    ModelConfig.model_validate({"max_L": 1, **_document([_DIPOLE], mlp_irreps="16x0e")})
+    ModelConfig.model_validate(
+        {
+            "max_L": 1,
+            **_document([_ENERGY, _DIPOLE], mlp_irreps="16x0e+16x1o", layers="last"),
+        }
+    )
+
+
+def test_a_group_is_refused_by_the_irreps_of_all_its_members():
+    document = _document(
+        [_CHARGES, _DIPOLE],
+        mlp_irreps="16x0e",
+        layers="last",
+        groups=[["charges", "dipole"]],
+    )
+    with pytest.raises(
+        ValidationError, match="read out together, 'charges' '0e', 'dipole' '1o'"
+    ):
+        ModelConfig.model_validate({"max_L": 1, **document})
+
+
+def test_each_layer_returns_every_irrep_of_max_L_and_the_last_what_is_read():
+    config = ModelConfig.model_validate({"max_L": 2, **_document([_DIPOLE])})
+    assert config.layer_irreps == ("1x0e+1x1o+1x2e", "1x1o")
+
+
 def test_an_observable_of_a_parity_no_node_feature_has_is_refused():
     axial = {"name": "moment", "irreps": "1e", "per_atom": True, "units": "1"}
     with pytest.raises(ValidationError) as refused:

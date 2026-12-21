@@ -37,6 +37,7 @@ from mace_core.kernels.canonical import gate_order
 from mace_core.kernels.precision import Precision
 from mace_core.kernels.specs import LinearSpec
 from mace_core.observables import ObservableSpec
+from mace_core.readout_irreps import gated_middle, reachable_irreps
 from torch import Tensor, nn
 
 from mace_torch.kernels import segment_sum
@@ -47,7 +48,6 @@ __all__ = [
     "ObservableGroup",
     "ObservableModule",
     "ObservableReadout",
-    "gated_middle",
     "group_irreps",
 ]
 
@@ -87,17 +87,6 @@ def group_irreps(
             next_column[irrep] += width
         columns[declaration.name] = own
     return "+".join(f"{copies[irrep]}x{irrep}" for irrep in order), columns
-
-
-def gated_middle(mlp_irreps: str, irreps_out: str) -> str:
-    """The terms of ``mlp_irreps`` whose irrep ``irreps_out`` has, as the
-    frozen tree's gated readouts keep them; ``""`` when none is left."""
-    produced = {irrep for _, irrep in Irreps.parse(irreps_out).terms}
-    return "+".join(
-        f"{multiplicity}x{irrep}"
-        for multiplicity, irrep in Irreps.parse(mlp_irreps).terms
-        if irrep in produced
-    )
 
 
 class _GatedReadout(nn.Module):
@@ -164,10 +153,6 @@ class ObservableReadout(nn.Module):
     not read out: a gated middle that keeps none of the output's irreps, or a
     gate without scalars in its input.
 
-    Raises:
-        ValueError: If a declared irrep is given by none of the layers read. A
-            readout connects an irrep only to the same irrep, so it would be
-            exactly zero there, and a loss on it could never go down.
     """
 
     component_order: Tensor
@@ -184,36 +169,14 @@ class ObservableReadout(nn.Module):
         super().__init__()
         irreps, components = group_irreps(declarations)
         middle = gated_middle(readout.mlp_irreps, irreps)
-        last_layer_index = len(layer_irreps) - 1
-        wanted_layers = (
-            (last_layer_index,)
-            if readout.layers == "last"
-            else tuple(range(last_layer_index + 1))
-        )
-        if readout.layers == "all_gated":
-            gated_layers = set(wanted_layers)
-        else:
-            gated_layers = {last_layer_index} if last_layer_index > 0 else set()
-        reachable_irreps = {
-            layer: _reachable_irreps(
-                layer_irreps[layer], irreps, middle, gated=layer in gated_layers
-            )
-            for layer in wanted_layers
-        }
+        wanted_layers, gated_layers = readout.read_layers(len(layer_irreps))
         #: The layers read out, in order: those whose readout is not zero.
         self.used_layer_indices = tuple(
-            layer for layer in wanted_layers if reachable_irreps[layer]
-        )
-        _check_reachable(
-            declarations,
-            irreps,
-            set().union(*reachable_irreps.values()),
-            [layer_irreps[layer] for layer in wanted_layers],
-            (
-                f"{middle or 'nothing'!r} kept of mlp_irreps={readout.mlp_irreps!r}"
-                if gated_layers & set(wanted_layers)
-                else None
-            ),
+            layer
+            for layer in wanted_layers
+            if reachable_irreps(
+                layer_irreps[layer], irreps, middle, gated=layer in gated_layers
+            )
         )
         self.dimension = Irreps.parse(irreps).dimension
         #: How many components each observable has, in the order of
@@ -405,66 +368,3 @@ class ObservableGroup(nn.Module):
 def _squeezed(value: Tensor) -> Tensor:
     """A single scalar component without its component axis."""
     return value.squeeze(-1) if value.shape[-1] == 1 else value
-
-
-def _reachable_irreps(
-    irreps_in: str, irreps_out: str, middle: str, gated: bool
-) -> set[Irrep]:
-    """The irreps of ``irreps_out`` a readout of ``irreps_in`` gives: those it
-    has, by a linear map; through the gate, only those ``middle`` keeps too,
-    and none without scalars to activate."""
-    available = {irrep for _, irrep in Irreps.parse(irreps_in).terms}
-    reachable = available & {irrep for _, irrep in Irreps.parse(irreps_out).terms}
-    if not gated:
-        return reachable
-    if not middle or Irrep(0, 1) not in available:
-        return set()
-    return reachable & {irrep for _, irrep in Irreps.parse(middle).terms}
-
-
-def _check_reachable(
-    declarations: Sequence[ObservableSpec],
-    irreps: str,
-    reachable_irreps: set[Irrep],
-    read_irreps: Sequence[str],
-    gated_through: str | None,
-) -> None:
-    """Refuse observables some irrep of which no layer read out gives.
-
-    ``gated_through`` says, for the error, what the gated layers are read
-    through: the middle kept and the ``mlp_irreps`` it was kept of. ``None``
-    when no layer read is gated.
-    """
-    missing = [
-        f"{irrep}"
-        for _, irrep in Irreps.parse(irreps).terms
-        if irrep not in reachable_irreps
-    ]
-    if not missing:
-        return
-    if len(declarations) == 1:
-        subject = (
-            f"the observable {declarations[0].name!r} declares "
-            f"{declarations[0].irreps!r},"
-        )
-    else:
-        declared = ", ".join(
-            f"{declaration.name!r} {declaration.irreps!r}"
-            for declaration in declarations
-        )
-        subject = f"the observables read out together, {declared},"
-    through = (
-        f", the gated ones through the middle {gated_through}" if gated_through else ""
-    )
-    fix = (
-        "Widen the node features or the middle, or read more layers linearly "
-        "(readout.layers='all')"
-        if gated_through
-        else "Widen the node features"
-    )
-    raise ValueError(
-        f"{subject} and no layer read out gives {missing}: the layers read "
-        f"carry {list(read_irreps)}{through}. A readout cannot create an irrep "
-        f"its input lacks, so those components would be zero. {fix}, or change "
-        f"the declaration."
-    )
