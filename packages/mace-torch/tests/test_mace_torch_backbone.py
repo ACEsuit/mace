@@ -288,28 +288,36 @@ def test_no_module_of_the_model_reads_the_process_default_dtype():
     assert readers == []
 
 
-@fp64_only
 @pytest.mark.parametrize(
     "distance_transform",
     [AgnesiTransformConfig(trainable=True), SoftTransformConfig()],
     ids=["agnesi", "soft"],
 )
-def test_a_model_is_the_same_under_any_process_default(distance_transform):
-    """A float64 model built under a float32 default is the float64 model."""
+def test_a_model_is_the_same_under_any_process_default(distance_transform, dtype):
+    """A model built in one precision under the other process default is the
+    model built under its own: float64 under float32, and float32 under
+    float64."""
     graph = cluster()
-    expected = _backbone(distance_transform=distance_transform)
-    torch.set_default_dtype(torch.float32)  # the fixture restores it
+    expected = _backbone(distance_transform=distance_transform)(graph).layers
+    built_in = precision()
+    other = torch.float32 if dtype == torch.float64 else torch.float64
+    torch.set_default_dtype(other)  # the fixture restores it
     built = MACEBackbone(
         ReferenceBackend(),
         _config(distance_transform=distance_transform),
         ELEMENTS,
         avg_num_neighbors=3.0,
-        precision="float64",
+        precision=built_in,
     )
     initialize_model_weights(built, 0)
-    assert all(tensor.dtype != torch.float32 for tensor in built.state_dict().values())
-    for ours, theirs in zip(built(graph).layers, expected(graph).layers, strict=True):
-        assert ours.dtype == torch.float64
+    held = {
+        name: tensor.dtype
+        for name, tensor in built.state_dict().items()
+        if tensor.is_floating_point()
+    }
+    assert set(held.values()) == {dtype}, held
+    for ours, theirs in zip(built(graph).layers, expected, strict=True):
+        assert ours.dtype == dtype
         assert torch.equal(ours, theirs)
 
 
