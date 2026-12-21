@@ -81,9 +81,7 @@ VARIANTS: dict[str, dict[str, Any]] = {
     "density": {"layers": layers(DENSITY, DENSITY_RESIDUAL, correlation=2)},
     "nonlinear": {
         "layers": layers(
-            NonlinearInteractionConfig(
-                edge_irreps="4x0e+4x1o", use_edge_irreps_first=True
-            ),
+            NonlinearInteractionConfig(edge_irreps="4x0e"),
             NonlinearInteractionConfig(edge_irreps="4x0e+4x1o"),
             correlation=2,
         )

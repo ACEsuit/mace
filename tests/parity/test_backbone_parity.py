@@ -21,6 +21,7 @@ from ase.data import chemical_symbols
 from e3nn import o3
 from mace import modules
 from mace.tools import utils
+from mace_core.clebsch_gordan.irreps import Irrep, Irreps
 from mace_core.config import (
     AgnesiTransformConfig,
     InteractionConfig,
@@ -68,18 +69,28 @@ def _legacy_model(config: ModelConfig, avg_num_neighbors: float, seed: int):
     """A live legacy model of ``config``'s architecture, weights perturbed.
 
     The legacy constructor names the first layer's block and one block for
-    every later layer, and one ``edge_irreps`` for the nonlinear ones.
+    every later layer, and one ``edge_irreps`` for the later nonlinear ones;
+    a first layer with ``edge_irreps`` convolves their scalars.
     """
     first, *later = [_legacy_block(layer.interaction) for layer in config.layers]
     (later_block,) = set(later) or {first}
-    nonlinear = [
-        layer.interaction
-        for layer in config.layers
-        if isinstance(layer.interaction, NonlinearInteractionConfig)
-    ]
+    first_interaction = config.layers[0].interaction
+    first_edge_irreps = (
+        first_interaction.edge_irreps
+        if isinstance(first_interaction, NonlinearInteractionConfig)
+        else None
+    )
     (edge_irreps,) = {
-        section.edge_irreps for section in nonlinear if section.edge_irreps
+        layer.interaction.edge_irreps
+        for layer in config.layers[1:]
+        if isinstance(layer.interaction, NonlinearInteractionConfig)
+        and layer.interaction.edge_irreps
     } or {None}
+    if first_edge_irreps is not None:
+        assert edge_irreps is not None
+        assert Irreps.parse(first_edge_irreps) == Irreps.parse(
+            f"{Irreps.parse(edge_irreps).multiplicity(Irrep(0, 1))}x0e"
+        ), "legacy convolves the scalars of the later layers' edge_irreps first"
     torch.manual_seed(seed)
     hidden = o3.Irreps(
         " + ".join(
@@ -109,9 +120,7 @@ def _legacy_model(config: ModelConfig, avg_num_neighbors: float, seed: int):
         apply_cutoff=config.apply_cutoff,
         radial_MLP=list(config.radial_mlp),
         edge_irreps=None if edge_irreps is None else o3.Irreps(edge_irreps),
-        use_edge_irreps_first=any(
-            section.use_edge_irreps_first for section in nonlinear
-        ),
+        use_edge_irreps_first=first_edge_irreps is not None,
         use_agnostic_product=config.use_agnostic_product,
         use_reduced_cg=False,
     )
@@ -213,9 +222,7 @@ LIVE_CASES = {
     },
     "nonlinear_edge_irreps_first": {
         "layers": layers(
-            NonlinearInteractionConfig(
-                edge_irreps="8x0e+8x1o", use_edge_irreps_first=True
-            ),
+            NonlinearInteractionConfig(edge_irreps="8x0e"),
             NonlinearInteractionConfig(edge_irreps="8x0e+8x1o"),
         )
     },

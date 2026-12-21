@@ -270,7 +270,6 @@ class MACEBackbone(nn.Module):
                 self._build_interaction(
                     backend,
                     layer,
-                    index == 0,
                     irreps_in,
                     irreps_out,
                     target_irreps,
@@ -298,7 +297,6 @@ class MACEBackbone(nn.Module):
         self,
         backend,
         layer: LayerConfig,
-        first: bool,
         irreps_in: str,
         irreps_out: str,
         target_irreps: str,
@@ -308,7 +306,6 @@ class MACEBackbone(nn.Module):
         """The interaction block ``layer`` names.
 
         Args:
-            first: Whether it is the model's first layer.
             irreps_in: One channel of the node features the layer reads.
             irreps_out: One channel of the features the layer returns, which
                 is what a skip connection carries to the product basis.
@@ -330,7 +327,7 @@ class MACEBackbone(nn.Module):
         match layer.interaction:
             case NonlinearInteractionConfig() as nonlinear:
                 irreps_up, num_up_features = nonlinear.convolved(
-                    first=first, irreps_node=irreps_in, num_features=self.num_features
+                    irreps_node=irreps_in, num_features=self.num_features
                 )
                 return NonLinearInteractionBlock(
                     backend,

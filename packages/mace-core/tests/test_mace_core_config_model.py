@@ -207,22 +207,12 @@ def _nonlinear_layers(*sections: dict) -> ModelConfig:
     )
 
 
-@pytest.mark.parametrize(
-    ("sections", "message"),
-    [
-        # The first layer reads scalars, and edge_irreps only when told to.
-        (({"edge_irreps": "8x0e+8x1o"},), r"layers\.0\.interaction sets edge_irreps"),
-        # Only the first layer reads use_edge_irreps_first.
-        (
-            ({}, {"edge_irreps": "8x0e+8x1o", "use_edge_irreps_first": True}),
-            r"layers\.1\.interaction sets use_edge_irreps_first",
-        ),
-        (({"use_edge_irreps_first": True},), "edge_irreps is not set"),
-    ],
-)
-def test_a_nonlinear_setting_its_layer_does_not_read_is_refused(sections, message):
-    with pytest.raises(ValidationError, match=message):
-        _nonlinear_layers(*sections)
+@pytest.mark.parametrize("edge_irreps", ["8x0e+8x1o", "8x1o"])
+def test_a_nonlinear_first_layer_convolving_more_than_scalars_is_refused(
+    edge_irreps,
+):
+    with pytest.raises(ValidationError, match=r"layers\.0\.interaction\.edge_irreps"):
+        _nonlinear_layers({"edge_irreps": edge_irreps})
 
 
 @pytest.mark.parametrize("edge_irreps", ["8x0e+4x1o", "8x0e+8x1o+4x2e"])
@@ -239,33 +229,19 @@ def test_edge_irreps_that_do_not_parse_are_refused_by_name(edge_irreps):
         NonlinearInteractionConfig(edge_irreps=edge_irreps)
 
 
-def test_a_first_layer_convolving_scalars_needs_a_scalar_term():
-    with pytest.raises(ValidationError, match="no '0e' term"):
-        NonlinearInteractionConfig(edge_irreps="8x1o", use_edge_irreps_first=True)
-    NonlinearInteractionConfig(edge_irreps="8x1o")
-
-
 def test_edge_irreps_are_accepted_where_a_nonlinear_layer_reads_them():
     _nonlinear_layers({}, {"edge_irreps": "8x0e+8x1o"})
-    _nonlinear_layers(
-        {"edge_irreps": "8x0e+8x1o", "use_edge_irreps_first": True},
-        {"edge_irreps": "8x0e+8x1o"},
-    )
-    _nonlinear_layers({"edge_irreps": "8x0e+8x1o", "use_edge_irreps_first": True})
+    _nonlinear_layers({"edge_irreps": "8x0e"}, {"edge_irreps": "8x0e+8x1o"})
+    _nonlinear_layers({"edge_irreps": "8x0e"})
 
 
-def test_a_nonlinear_layer_convolves_what_its_section_and_its_place_say():
-    """The three cases, stated once for the validator and the builder."""
+def test_a_nonlinear_layer_convolves_its_edge_irreps_or_its_node_features():
     read = {"irreps_node": "0e+1o", "num_features": 16}
-    plain = NonlinearInteractionConfig()
-    assert plain.convolved(first=False, **read) == ("0e+1o", 16)
-    assert plain.convolved(first=True, irreps_node="0e", num_features=16) == ("0e", 16)
+    assert NonlinearInteractionConfig().convolved(**read) == ("0e+1o", 16)
     narrowed = NonlinearInteractionConfig(edge_irreps="8x0e+8x1o")
-    assert narrowed.convolved(first=False, **read) == ("1x0e+1x1o", 8)
-    scalars = NonlinearInteractionConfig(
-        edge_irreps="4x0e+4x1o", use_edge_irreps_first=True
-    )
-    assert scalars.convolved(first=True, irreps_node="0e", num_features=16) == ("0e", 4)
+    assert narrowed.convolved(**read) == ("1x0e+1x1o", 8)
+    scalars = NonlinearInteractionConfig(edge_irreps="4x0e")
+    assert scalars.convolved(irreps_node="0e", num_features=16) == ("1x0e", 4)
 
 
 # ---------------------------------------------------------------------------

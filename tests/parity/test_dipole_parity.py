@@ -76,6 +76,7 @@ def _model_config(anchor_config, **model) -> ModelConfig:
         layers=layers(
             PLAIN,
             *[RESIDUAL] * (anchor_config["num_interactions"] - 1),
+            correlation=anchor_config["correlation"],
         ),
         num_channels=num_channels,
         max_L=max(ir.degree for _, ir in hidden.terms),

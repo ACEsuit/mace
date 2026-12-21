@@ -504,23 +504,16 @@ class NonlinearInteractionConfig(ConfigSection):
 
     kind: Literal["nonlinear"] = "nonlinear"
     #: What the layer convolves, a whole declaration with one multiplicity
-    #: for every term, such as `128x0e+128x1o`. Unset, the node features at
-    #: their own width.
+    #: for every term, such as `128x0e+128x1o`; in the first layer, which
+    #: reads scalars, scalars only, such as `128x0e`. Unset, the node
+    #: features at their own width.
     edge_irreps: str | None = None
-    #: In the first layer, which reads scalars only, convolve the scalars of
-    #: `edge_irreps`.
-    use_edge_irreps_first: bool = False
 
     @model_validator(mode="after")
     def _edge_irreps_are_channels_of_one_declaration(
         self,
     ) -> "NonlinearInteractionConfig":
         if self.edge_irreps is None:
-            if self.use_edge_irreps_first:
-                raise ValueError(
-                    "use_edge_irreps_first convolves the scalars of edge_irreps, "
-                    "and edge_irreps is not set."
-                )
             return self
         edge_irreps = _parse_irreps(self.edge_irreps, "edge_irreps")
         multiplicities = sorted({mul for mul, _ in edge_irreps.terms})
@@ -531,45 +524,15 @@ class NonlinearInteractionConfig(ConfigSection):
                 f"'128x0e+128x1o', since the convolution has one radial "
                 f"weight per path and channel."
             )
-        if self.use_edge_irreps_first and not edge_irreps.multiplicity(Irrep(0, 1)):
-            raise ValueError(
-                f"use_edge_irreps_first convolves the scalars of edge_irreps, "
-                f"and edge_irreps={self.edge_irreps!r} has no '0e' term."
-            )
         return self
 
-    def unread_setting(self, *, first: bool) -> str | None:
-        """The field this section sets that a layer at this position does not
-        read, or None. The first layer reads `edge_irreps` only with
-        `use_edge_irreps_first`, and only the first layer reads that."""
-        if first and self.edge_irreps is not None and not self.use_edge_irreps_first:
-            return "edge_irreps"
-        if not first and self.use_edge_irreps_first:
-            return "use_edge_irreps_first"
-        return None
-
-    def convolved(
-        self, *, first: bool, irreps_node: str, num_features: int
-    ) -> tuple[str, int]:
-        """What the layer convolves: one channel's irreps and the width.
-
-        Args:
-            first: Whether this is the model's first layer.
-            irreps_node: One channel of the node features the layer reads.
-            num_features: Their width.
-
-        Three cases:
-
-        * Without `edge_irreps`, the node features as they come in.
-        * In the first layer, the scalars of `edge_irreps` only.
-        * In every later layer, `edge_irreps` whole.
-        """
+    def convolved(self, *, irreps_node: str, num_features: int) -> tuple[str, int]:
+        """What the layer convolves: one channel's irreps and the width, from
+        `edge_irreps`, or the node features it reads, ``irreps_node`` per
+        channel at ``num_features``, without it."""
         if self.edge_irreps is None:
             return irreps_node, num_features
-        edge_irreps = Irreps.parse(self.edge_irreps)
-        if first:
-            return "0e", edge_irreps.multiplicity(Irrep(0, 1))
-        one_channel, num_channels = edge_irreps.split_channels()
+        one_channel, num_channels = Irreps.parse(self.edge_irreps).split_channels()
         return str(one_channel), num_channels
 
 
@@ -892,21 +855,24 @@ class ModelConfig(ConfigSection):
         return self
 
     @model_validator(mode="after")
-    def _every_nonlinear_setting_is_read(self) -> "ModelConfig":
-        """A setting no layer reads is refused rather than kept."""
-        for index, layer in enumerate(self.layers):
-            interaction = layer.interaction
-            if not isinstance(interaction, NonlinearInteractionConfig):
-                continue
-            unread = interaction.unread_setting(first=index == 0)
-            if unread is not None:
-                raise ValueError(
-                    f"layers.{index}.interaction sets {unread}, which a layer "
-                    f"at its place does not read: the first layer reads "
-                    f"edge_irreps only with use_edge_irreps_first, for its "
-                    f"scalars, and only the first layer reads "
-                    f"use_edge_irreps_first. Leave it out."
-                )
+    def _the_first_layer_convolves_scalars(self) -> "ModelConfig":
+        """The first layer reads the scalar node embedding, so a nonlinear
+        first layer convolves scalars only."""
+        interaction = self.layers[0].interaction
+        if not isinstance(interaction, NonlinearInteractionConfig):
+            return self
+        if interaction.edge_irreps is None:
+            return self
+        if any(
+            irrep != Irrep(0, 1)
+            for _, irrep in Irreps.parse(interaction.edge_irreps).terms
+        ):
+            raise ValueError(
+                f"layers.0.interaction.edge_irreps="
+                f"{interaction.edge_irreps!r} is not scalars only; the first "
+                f"layer reads the scalar node embedding. Use its scalars, "
+                f"such as '128x0e'."
+            )
         return self
 
     @model_validator(mode="after")
