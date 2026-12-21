@@ -601,6 +601,84 @@ def test_transforms_are_trainable_on_request(fp64):  # pylint: disable=unused-ar
     assert not SoftTransform().alpha.requires_grad
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_agnesi_trainable_preserves_custom_params_and_dtype(dtype):
+    """AgnesiTransform(trainable=True) must keep caller-supplied q, p, a and dtype."""
+    from mace.tools.torch_tools import default_dtype
+
+    with default_dtype(dtype):
+        agnesi = AgnesiTransform(q=1.2, p=3.5, a=2.0, trainable=True)
+    for name, expected in (("q", 1.2), ("p", 3.5), ("a", 2.0)):
+        param = getattr(agnesi, name)
+        assert isinstance(param, torch.nn.Parameter)
+        assert param.requires_grad
+        assert param.dtype == dtype
+        assert param.item() == pytest.approx(expected, rel=1e-6 if dtype == torch.float32 else 1e-15)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_agnesi_small_and_zero_distance_derivatives(dtype):
+    """Avoid u^(q - p) overflow so value, first, and second derivatives stay finite."""
+    from mace.tools.torch_tools import default_dtype
+
+    with default_dtype(dtype):
+        agnesi = AgnesiTransform(trainable=False)
+        node_attrs = torch.tensor([[1.0], [1.0]], dtype=dtype)
+        edge_index = torch.tensor([[0], [1]], dtype=torch.long)
+        zs = torch.tensor([1], dtype=torch.long)  # r_0 = 0.31
+        for xval in (0.0, 1e-12, 1e-11, 1e-10, 1e-8, 0.31, 1.0):
+            x = torch.tensor([[xval]], dtype=dtype, requires_grad=True)
+            y = agnesi(x, node_attrs, edge_index, zs)
+            (dy,) = torch.autograd.grad(y.sum(), x, create_graph=True)
+            (d2y,) = torch.autograd.grad(dy.sum(), x)
+            assert torch.isfinite(y).all(), (dtype, xval, y)
+            assert torch.isfinite(dy).all(), (dtype, xval, dy)
+            assert torch.isfinite(d2y).all(), (dtype, xval, d2y)
+            if xval == 0.0:
+                assert y.item() == 1.0
+                assert dy.item() == 0.0
+                assert d2y.item() == 0.0
+
+        # Trainable parameters must also get finite gradients at x = 0 and x = 1e-12.
+        agnesi_t = AgnesiTransform(trainable=True)
+        x_small = torch.tensor([[0.0], [1e-12], [0.5]], dtype=dtype)
+        ei = torch.tensor([[0, 0, 0], [1, 1, 1]], dtype=torch.long)
+        y_t = agnesi_t(x_small, node_attrs, ei, zs)
+        y_t.sum().backward()
+        for p in (agnesi_t.a, agnesi_t.q, agnesi_t.p):
+            assert p.grad is not None and torch.isfinite(p.grad).all()
+
+        # p < q ordering also stays finite at small and large u and matches TorchScript.
+        agnesi_rev = AgnesiTransform(q=4.5, p=1.2, a=1.5)
+        x_rev = torch.tensor([[1e-12], [0.31], [1e4]], dtype=dtype)
+        y_rev = agnesi_rev(x_rev, node_attrs, ei, zs)
+        assert torch.isfinite(y_rev).all()
+        scripted = torch.jit.script(AgnesiTransform())
+        torch.testing.assert_close(
+            scripted(x_small, node_attrs, ei, zs),
+            agnesi(x_small, node_attrs, ei, zs),
+            rtol=0,
+            atol=1e-6 if dtype == torch.float32 else 1e-15,
+        )
+
+
+def test_agnesi_fp32_small_distance_gradient_matches_fp64():
+    """At x = 1e-8 A (u ~ 3e-8), float32 dy previously lost accuracy by ~5x."""
+    from mace.tools.torch_tools import default_dtype
+
+    dys = {}
+    for dtype in (torch.float32, torch.float64):
+        with default_dtype(dtype):
+            agnesi = AgnesiTransform()
+            x = torch.tensor([[1e-8]], dtype=dtype, requires_grad=True)
+            node_attrs = torch.tensor([[1.0], [1.0]], dtype=dtype)
+            edge_index = torch.tensor([[0], [1]], dtype=torch.long)
+            zs = torch.tensor([1], dtype=torch.long)
+            (dy,) = torch.autograd.grad(agnesi(x, node_attrs, edge_index, zs).sum(), x)
+            dys[dtype] = dy.item()
+    assert dys[torch.float32] == pytest.approx(dys[torch.float64], rel=1e-5)
+
+
 # ===========================================================================
 # RadialMLP
 # ===========================================================================
