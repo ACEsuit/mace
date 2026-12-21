@@ -254,6 +254,37 @@ def test_the_statistics_are_measured_over_the_training_split_only(
     )
 
 
+def test_the_neighbour_count_is_taken_over_every_heads_training_split(
+    tmp_path, neighbor_backend
+):
+    """Summed counts over both heads, not the mean of the heads' means: the
+    two heads differ in size and density, so the two would differ."""
+    heads = {
+        "pbe": _head(_write(tmp_path / "pbe.xyz", _structures(30, 0)), E0S_TABLE),
+        "mp2": _head(
+            _write(tmp_path / "mp2.xyz", _structures(10, 1, (1, 8))), E0S_TABLE
+        ),
+    }
+    bundle = _load(_config(tmp_path / "run", heads), neighbor_backend)
+    measured = [
+        compute_statistics(
+            head.split.train_backend,
+            head.split.train_indices,
+            cutoff=3.0,
+            atomic_energies=bundle.constants.e0s.values[head.name],
+            e0_source=bundle.constants.e0s.provenance[head.name],
+            neighbor_backend=neighbor_backend,
+        )
+        for head in bundle.heads
+    ]
+    joint = joint_avg_num_neighbors(measured)
+    mean_of_means = sum(
+        statistics.n_edges / statistics.n_receivers for statistics in measured
+    ) / len(measured)
+    assert bundle.constants.avg_num_neighbors == pytest.approx(joint)
+    assert joint != pytest.approx(mean_of_means)
+
+
 def test_a_standardized_input_is_joined_over_every_head_training_split(
     tmp_path, neighbor_backend
 ):
