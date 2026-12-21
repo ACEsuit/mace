@@ -49,28 +49,40 @@ the argparse namespace never crosses a stage boundary. Each stage takes and retu
 (Pydantic / dataclass, defined in `mace_core` where it holds no framework object):
 
 ```
-TrainingConfig ──▶ load_data_bundle ──▶ DataBundle ──▶ build ──▶ MACEModel ──▶ train ──▶ checkpoint path
- mace_core.config   mace_core.stages    mace_core.stages  mace_torch.models          mace_torch.train
+TrainingConfig ──▶ load_data_bundle ──▶ DataBundle ──▶ model_stage ──▶ MACEModel ──▶ train ──▶ checkpoint path
+ mace_core.config   mace_core.stages    mace_core.stages  mace_torch.stages              mace_torch.train
 ```
 
-The data stage lives in `mace_core` (it reads files and measures statistics, framework-free); `build`
-and `train` live in `mace_torch`.
+The data stage lives in `mace_core` (it reads files and measures statistics, framework-free); the
+model stage, `build` and `train` live in `mace_torch`, since they make tensors. The rule is the
+package's: `mace_core` holds what needs no framework (the config, the data stage, `FittedValues`),
+and a framework package holds what makes tensors or modules.
 
 - **`TrainingConfig` (CFG-1, CORE-2).** One Pydantic object with `model / data / loss /
   optimizer / loop / runtime` sections; config-file-first (TOML/YAML/JSON) with dotted CLI
   overrides; unknown keys are hard errors. All defaults filled and **saved into model metadata**
   (mandatory for every model, plan flag #10). The schedule and fine-tuning sections arrive with
-  their tickets. A `from_namespace(args)` shim maps the legacy flag surface onto it so the
-  legacy CLI keeps working during coexistence.
+  their tickets. A `weights` section says how the built model gets its weights: drawn with
+  `runtime.seed` (`random`, the default) or loaded from a checkpoint (`checkpoint`). It is not
+  part of `model`, which describes the architecture and is what a checkpoint records. A
+  `from_namespace(args)` shim maps the legacy flag surface onto it so the legacy CLI keeps
+  working during coexistence.
 - **`load_data_bundle` → `DataBundle`.** Owns everything from §1's data block: backends yield
   `Configuration`s (RFC-05), the split, the element table, **E0 resolution as a typed union** (`E0sTable`, `E0sAverage`; RFC-07, replacing
   the six stringly-typed `--E0s` paths and their silent fallbacks), statistics (avg neighbors,
-  mean/std) via the single `mace_core` implementation. It builds no graphs: graph building and
+  mean/std) via the single `mace_core` implementation. Everything the model takes from the data
+  is one frozen record, `DataBundle.fitted` (`FittedValues`: the elements, each head's statistics
+  and E0s, the input moments), which checks once that the statistics were measured against the
+  E0s it holds. It builds no graphs: graph building and
   collation sit in the training loop's loaders, once above the backend (RFC-03), since their
   layout comes from the built model's element table. Later, pseudolabel generation is a
   **callable stage** here (RFC-06, FT-2), not `requires_grad` juggling welded into training.
-- **`build` → `MACEModel`.** The successor to `configure_model`: the model section, the
-  bundle's statistics and isolated-atom energies → a `MACEBackbone` + `MACEOutputs`.
+- **`model_stage` → `MACEModel`.** One `match` on `weights`: `build` then
+  `initialize_model_weights`, or `build` then `load_canonical_state`. A checkpoint whose model
+  section is not the run's is refused, naming the keys.
+- **`build(config, fitted, *, backend, dtypes)` → `MACEModel`.** The successor to
+  `configure_model`: the model section and `DataBundle.fitted` → a `MACEBackbone` +
+  `MACEOutputs`. It reads the statistics from the bundle and recomputes nothing.
   **Observables are declared, not hand-set**: the `args.compute_*` ladder (§1) disappears;
   declaring `energy, forces, dipole` in config creates the heads (ARCH-3, CORE-1). Backend
   dispatch resolves once, before the build (RFC-01); the in-place cueq/oeq conversion goes away.
@@ -116,8 +128,6 @@ and `train` live in `mace_torch`.
   inventory), the derivative engine seam (ARCH-4), the loss algebra (P0-6/TRN-2).
 - **CLI surface reduction** (eval/plot/active-learning, marked REVIEW in the inventory) is decided
   in the broader CLI redesign, not here — this note only covers the training driver.
-- **Open:** the stage-boundary object schemas this first TRN-1 PR proposes (`DataBundle`,
-  `MACEModel` from `build`, a checkpoint path from `train`, against the `BuiltModel` and
-  `TrainedModel` the plan named), and whether `load_data_bundle` and `build` share one statistics
-  object or recompute. The data stage measures each head's statistics once per run and `build`
-  reads them from the `DataBundle`; the PR description carries both as open questions.
+- **Decided:** `build` returns `MACEModel` and `train` a checkpoint path, rather than the
+  `BuiltModel` and `TrainedModel` the plan named. The data stage measures each head's statistics
+  once per run, and `build` reads them from `DataBundle.fitted` without recomputing.
