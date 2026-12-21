@@ -40,7 +40,7 @@ The backward pass of a per-atom or per-edge lookup of ε or C′ adds every row 
 
 ## What is computed
 
-One `autograd.grad` call per differentiated quantity, against all the inputs requested for it. For the default catalogue that is one backward pass on the energy for forces and stress together. An input the quantity does not depend on gives zeros.
+One `autograd.grad` call per differentiated quantity, against all the inputs requested for it. For the default catalogue that is one backward pass on the energy for forces and stress together. A quantity that does not depend on one of them, such as an input the model does not read, is an error rather than a derivative of zeros.
 
 Each derivative is stored under its catalogue name as `sign × gradient`. The engine adds one rule: the derivative named `stress` is divided by the volume.
 

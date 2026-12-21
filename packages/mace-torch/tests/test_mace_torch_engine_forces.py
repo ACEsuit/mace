@@ -133,6 +133,22 @@ def test_any_declared_input_the_graph_carries_is_differentiated_against():
     assert_close(output.get("polarization"), -2 * graph["field"])
 
 
+def test_a_derivative_of_a_per_atom_scalar_is_refused():
+    """One backward pass gives the sum over the atoms, not one value each."""
+    site_energy = ObservableSpec(
+        name="site_energy",
+        irreps="0e",
+        per_atom=True,
+        units="eV",
+        derivatives=({"wrt": "strain"},),
+    )
+    (derivative,) = ObservableCatalogue(
+        inputs=DEFAULT_CATALOGUE.inputs, observables=(site_energy,)
+    ).requested_derivatives()
+    with pytest.raises(NotImplementedError, match="not a single scalar per structure"):
+        compute_outputs(_two_scalars, {}, [derivative], differentiated_twice=False)
+
+
 def test_a_derivative_of_a_quantity_that_is_not_a_scalar_is_refused_by_name():
     (derivative,) = _catalogue(_scalar("moment", irreps="1o")).requested_derivatives()
     with pytest.raises(NotImplementedError, match=r"'moment'.*not a single scalar"):

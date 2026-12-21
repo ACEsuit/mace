@@ -241,6 +241,8 @@ class DerivativeSpec(BaseModel):
     name: str
     #: The observable being differentiated.
     of: str
+    #: Whether that observable has one value per atom.
+    of_per_atom: bool
     #: The input it is differentiated against.
     wrt: str
     #: ``reported = sign * d(of)/d(wrt)``.
@@ -427,6 +429,7 @@ class ObservableCatalogue(ConfigSection):
         return DerivativeSpec(
             name=spec.derivative_name(wrt),
             of=spec.name,
+            of_per_atom=spec.per_atom,
             wrt=wrt,
             sign=spec.derivative_sign(wrt),
             per_atom=_derivative_per_atom(spec, input_spec),
@@ -477,7 +480,7 @@ def uncomputable_reason(derivative: DerivativeSpec) -> str | None:
     reason, before any data is read, and the engine refuses to compute one
     with it too.
     """
-    if derivative.irreps is None:
+    if derivative.irreps is None or derivative.of_per_atom:
         return (
             f"{derivative.name!r} differentiates {derivative.of!r}, which is not "
             f"a single scalar per structure, and the derivative engine "

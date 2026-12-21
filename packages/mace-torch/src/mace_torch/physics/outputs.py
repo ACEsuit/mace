@@ -45,6 +45,8 @@ def compute_outputs(
     Raises:
         NotImplementedError: naming the derivative, if the engine cannot
             compute it (:func:`~mace_core.observables.uncomputable_reason`).
+        ValueError: naming the quantity and the input, if the quantity does
+            not depend on the input, such as an input the model does not read.
     """
     for derivative in derivatives:
         reason = uncomputable_reason(derivative)
@@ -104,10 +106,14 @@ def engine_function(
             allow_unused=True,
         )
         for name, grad in zip(inputs, grads, strict=True):
-            # An input the quantity does not depend on has a zero gradient.
-            gradients[quantity, name] = (
-                torch.zeros_like(leaves[name]) if grad is None else grad
-            )
+            if grad is None:
+                raise ValueError(
+                    f"the model's {quantity!r} does not depend on the input "
+                    f"{name!r}, so its derivative against {name!r} is zero for "
+                    f"every structure. Drop the derivative, or have the model "
+                    f"read {name!r}."
+                )
+            gradients[quantity, name] = grad
 
     for derivative in derivatives:
         value = derivative.sign * gradients[derivative.of, derivative.wrt]
@@ -139,7 +145,10 @@ def apply_strain(graph: Mapping[str, Tensor], strain: Tensor) -> dict[str, Tenso
     """
     strain = (strain + strain.transpose(-1, -2)) / 2
     positions, unit_shifts = graph["positions"], graph["unit_shifts"]
-    cell = graph["cell"] + graph["cell"] @ strain
+    # Detached: the shifts follow the strain, not a cell that is itself
+    # differentiated against, which the model does not read.
+    cell = graph["cell"].detach()
+    cell = cell + cell @ strain
     if cell.shape[0] == 1:
         # One structure: a plain product. Indexing per atom and per edge
         # would make the backward pass add every row into the same entry,

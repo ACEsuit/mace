@@ -4,9 +4,10 @@ and against an energy with a known strain derivative."""
 import itertools
 
 import numpy as np
+import pytest
 import torch
 from conftest import ELEMENTS, R_MAX, assert_close, fp64_only, tiny_model
-from mace_core.observables import DEFAULT_CATALOGUE
+from mace_core.observables import DEFAULT_CATALOGUE, InputSpec, ObservableCatalogue
 from mace_core.outputs import MACEOutput
 from mace_torch.nn.edges import edge_vectors
 from mace_torch.physics import apply_strain, compute_outputs, engine_function
@@ -203,14 +204,38 @@ def test_the_outputs_are_detached_unless_differentiated_twice():
     assert any(g.abs().sum() > 0 for g in gradients)
 
 
-def test_a_quantity_that_does_not_depend_on_an_input_has_a_zero_derivative():
+def test_a_derivative_against_an_input_the_quantity_ignores_is_refused():
     weight = torch.ones(1, requires_grad=True)
 
     def constant(graph):
         return MACEOutput(total_energy=weight * torch.ones(graph["cell"].shape[0]))
 
+    with pytest.raises(ValueError, match=r"'energy' does not depend on.*'positions'"):
+        computed(constant, crystals(0), [FORCES, STRESS])
+
+
+def test_a_derivative_against_the_cell_is_refused_with_or_without_the_strain():
+    """The model reads the positions and the shifts, not the cell."""
+    cell = InputSpec(name="cell", irreps="0e+1e+2e", per_atom=False, units="Å")
+    energy = DEFAULT_CATALOGUE.observable("energy")
+    for wrt in (["cell"], ["strain", "cell"]):
+        catalogue = ObservableCatalogue(
+            inputs=(*DEFAULT_CATALOGUE.inputs, cell),
+            observables=(energy.model_copy(update={"derivatives": ()}),),
+        )
+        derivatives = [catalogue.derivative("energy", name) for name in wrt]
+        with pytest.raises(ValueError, match=r"does not depend on.*'cell'"):
+            computed(tiny_model(), crystals(0), derivatives)
+
+
+def test_structures_without_an_edge_have_zero_forces_and_stress():
     graph = crystals(0)
-    output = computed(constant, graph, [FORCES, STRESS], differentiated_twice=True)
+    graph["edge_index"] = graph["edge_index"][:, :0]
+    graph["shifts"], graph["unit_shifts"] = (
+        graph["shifts"][:0],
+        graph["unit_shifts"][:0],
+    )
+    output = computed(tiny_model(), graph, [FORCES, STRESS])
     assert torch.equal(output["forces"], torch.zeros_like(graph["positions"]))
     assert torch.equal(output["stress"], torch.zeros_like(graph["cell"]))
 
