@@ -14,9 +14,12 @@ import logging
 from dataclasses import dataclass
 from typing import assert_never
 
-from mace_core.config.data import HeadDataConfig, ValidationFile, ValidationFraction
+from mace_core.config.data import (
+    ValidationFile,
+    ValidationFraction,
+    head_key_specification,
+)
 from mace_core.config.training import TrainingConfig
-from mace_core.data.keys import KeySpecification
 from mace_core.data.model_constants import InputStandardization, ModelConstants
 from mace_core.data.registry import open_dataset
 from mace_core.data.scale_shift import resolve_scale_shift
@@ -80,8 +83,8 @@ def load_data_bundle(
 
     Args:
         config: The run's config. Its ``data`` section says where each head's
-            structures are, and ``runtime`` seeds the split and names the
-            directory the split's indices are written to.
+            structures are and how they are read, and ``runtime`` seeds the
+            split and names the directory the split's indices are written to.
         neighbor_backend: The neighbour-list backend the framework resolved
             for the run.
 
@@ -91,10 +94,9 @@ def load_data_bundle(
         DataBackendError: naming the structure, if one cannot be read.
     """
     config.runtime.work_dir.mkdir(parents=True, exist_ok=True)
-    key_spec = config.key_specification()
     splits = {
-        head: _split(head, f"head{position}", head_config, config, key_spec)
-        for position, (head, head_config) in enumerate(config.data.heads.items())
+        head: _split(head, f"head{position}", config)
+        for position, head in enumerate(config.data.heads)
     }
     heads = tuple(
         HeadData(head, split, _elements(split)) for head, split in splits.items()
@@ -161,19 +163,29 @@ def measure_constants(config: TrainingConfig, bundle: DataBundle) -> ModelConsta
     )
 
 
-def _split(
-    head: str,
-    index_prefix: str,
-    head_config: HeadDataConfig,
-    config: TrainingConfig,
-    key_spec: KeySpecification,
-) -> HeadSplit:
-    """Open one head's files and split its structures."""
-    train_backend = open_dataset(head_config.train_file, key_spec=key_spec, head=head)
+def _split(head: str, index_prefix: str, config: TrainingConfig) -> HeadSplit:
+    """Open one head's files and split its structures.
+
+    A validation file is read with the head's file keys and read options, so
+    its structures are weighted and filtered like the training ones.
+    """
+    head_config = config.data.heads[head]
+    key_spec = head_key_specification(config.data, head)
+    train_backend = open_dataset(
+        head_config.train_file,
+        key_spec=key_spec,
+        head=head,
+        read_options=head_config.read_options,
+    )
     validation = head_config.validation
     match validation:
         case ValidationFile():
-            valid_backend = open_dataset(validation.path, key_spec=key_spec, head=head)
+            valid_backend = open_dataset(
+                validation.path,
+                key_spec=key_spec,
+                head=head,
+                read_options=head_config.read_options,
+            )
             return HeadSplit(
                 train_backend,
                 range(len(train_backend)),

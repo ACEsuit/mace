@@ -14,8 +14,11 @@ from mace_core.data import (
     random_train_valid_split,
     resolve_scale_shift,
 )
+from mace_core.data.backend import DataBackendError, ReadOptions
 from mace_core.data.keys import KeySpecification
+from mace_core.data.registry import open_dataset
 from mace_core.data.xyz import configuration_from_atoms
+from mace_core.data_spec.shard_writer import ShardWriterConfig, write_shards
 from mace_core.neighbors import resolve_neighbor_backend
 from mace_core.stages import (
     HeadE0Inputs,
@@ -347,3 +350,178 @@ def test_the_bundle_is_read_without_measuring_anything(
 
 def _refuse_to_measure(*args, **parts):
     raise AssertionError("a constant was measured")
+
+
+# ---------------------------------------------------------------------------
+# How each head's files are read
+
+
+def _renamed(structures, file_key):
+    """``structures`` with their energy stored under ``file_key``."""
+    for atoms in structures:
+        atoms.info[file_key] = atoms.info.pop("REF_energy")
+    return structures
+
+
+@pytest.mark.parametrize("validation", ["fraction", "file"])
+def test_each_head_reads_its_files_with_its_own_keys(
+    tmp_path, neighbor_backend, validation
+):
+    pbe = _renamed(_structures(6, 0), "pbe_energy")
+    pbe_head = _head(
+        _write(tmp_path / "pbe.xyz", pbe), file_keys={"energy": "pbe_energy"}
+    )
+    pbe_valid = _renamed(_structures(3, 2), "pbe_energy")
+    if validation == "file":
+        pbe_head["validation"] = {
+            "kind": "file",
+            "path": _write(tmp_path / "pbe_valid.xyz", pbe_valid),
+        }
+    mp2 = _structures(6, 1)
+    heads = {"pbe": pbe_head, "mp2": _head(_write(tmp_path / "mp2.xyz", mp2))}
+    bundle = _load(_config(tmp_path / "run", heads), neighbor_backend)
+    pbe_split, mp2_split = (head.split for head in bundle.heads)
+    expected = {
+        id(pbe_split.train_backend): [a.info["pbe_energy"] for a in pbe],
+        id(mp2_split.train_backend): [a.info["REF_energy"] for a in mp2],
+    }
+    if validation == "file":
+        expected[id(pbe_split.valid_backend)] = [
+            a.info["pbe_energy"] for a in pbe_valid
+        ]
+    for backend in (
+        pbe_split.train_backend,
+        pbe_split.valid_backend,
+        mp2_split.train_backend,
+    ):
+        read = [backend[index].properties["energy"] for index in range(len(backend))]
+        assert read == pytest.approx(expected[id(backend)])
+
+
+def _typed_structures(seed):
+    """Structures of two config types, and one isolated hydrogen."""
+    structures = _structures(6, seed)
+    for index, atoms in enumerate(structures):
+        atoms.info["config_type"] = "bulk" if index % 2 else "surface"
+    isolated = ase.Atoms("H", positions=[[0.0, 0.0, 0.0]])
+    isolated.info.update(config_type="IsolatedAtom", REF_energy=E0S[1])
+    return [*structures, isolated]
+
+
+@pytest.mark.parametrize("bulk_weight", [3.0, 0.0], ids=["weighted", "left out"])
+def test_the_read_options_apply_to_the_training_and_validation_files(
+    tmp_path, neighbor_backend, bulk_weight
+):
+    """A weight of zero keeps the type's structures, weighing nothing."""
+    head = _head(
+        _write(tmp_path / "train.xyz", _typed_structures(0)),
+        e0s=E0S_TABLE,
+        validation={
+            "kind": "file",
+            "path": _write(tmp_path / "valid.xyz", _typed_structures(1)),
+        },
+        read_options={
+            "config_type_weights": {"bulk": bulk_weight},
+            "keep_isolated_atoms": True,
+        },
+    )
+    bundle = _load(_config(tmp_path / "run", {"water": head}), neighbor_backend)
+    split = bundle.heads[0].split
+    for backend in (split.train_backend, split.valid_backend):
+        weights = {
+            backend[index].config_type: backend[index].weight
+            for index in range(len(backend))
+        }
+        assert len(backend) == 7
+        assert weights == {"bulk": bulk_weight, "surface": 1.0, "IsolatedAtom": 1.0}
+
+
+def _prepared(tmp_path, structures, file_keys=None, read_options=None):
+    """``structures`` written as a prepared dataset, parsed with ``file_keys``
+    over the defaults and with ``read_options``."""
+    key_spec = KeySpecification.from_defaults().set_file_keys(file_keys or {})
+    read_options = read_options or ReadOptions()
+    source = open_dataset(
+        _write(tmp_path / "source.xyz", structures),
+        key_spec=key_spec,
+        read_options=read_options,
+    )
+    directory = tmp_path / "prepared"
+    write_shards(
+        source,
+        directory,
+        ShardWriterConfig(shard_size=4),
+        key_spec=key_spec,
+        read_options=read_options,
+    )
+    return directory
+
+
+def test_a_prepared_dataset_trains_with_the_default_parsing_settings(
+    tmp_path, neighbor_backend
+):
+    """The default file keys and read options pass, whatever the dataset was
+    prepared with."""
+    prepared = _prepared(
+        tmp_path,
+        _renamed(_structures(8, 0), "dft_energy"),
+        file_keys={"energy": "dft_energy"},
+        read_options=ReadOptions(config_type_weights={"surface": 2.0}),
+    )
+    head = _head(prepared, e0s=E0S_TABLE)
+    bundle = _load(_config(tmp_path / "run", {"water": head}), neighbor_backend)
+    split = bundle.heads[0].split
+    assert len(split.train_indices) + len(split.valid_indices) == 8
+
+
+@pytest.mark.parametrize(
+    ("prepared_file_keys", "run_file_keys", "message"),
+    [
+        (
+            {"energy": "dft_energy"},
+            {"energy": "other_energy"},
+            r"file_keys\.energy \(prepared from 'dft_energy', asked from "
+            r"'other_energy'\)",
+        ),
+        (
+            {"energy": "dft_energy"},
+            {"dipole": "my_dipole"},
+            r"file_keys\.dipole \(prepared from 'dipole', asked from "
+            r"'my_dipole'\)",
+        ),
+    ],
+    ids=["a property with values", "a property with none"],
+)
+def test_a_prepared_dataset_refuses_a_file_key_it_was_not_prepared_from(
+    tmp_path, neighbor_backend, prepared_file_keys, run_file_keys, message
+):
+    """The dataset holds no dipole, so asking for one under another key
+    would read none, silently."""
+    structures = _renamed(_structures(8, 0), "dft_energy")
+    prepared = _prepared(tmp_path, structures, file_keys=prepared_file_keys)
+    head = _head(prepared, e0s=E0S_TABLE, file_keys=prepared_file_keys)
+    bundle = _load(_config(tmp_path / "run", {"water": head}), neighbor_backend)
+    backend = bundle.heads[0].split.train_backend
+    assert backend[0].properties["energy"] == pytest.approx(
+        structures[0].info["dft_energy"]
+    )
+    head = _head(prepared, e0s=E0S_TABLE, file_keys=run_file_keys)
+    with pytest.raises(DataBackendError, match=message):
+        _load(_config(tmp_path / "run", {"water": head}), neighbor_backend)
+
+
+def test_a_prepared_dataset_takes_only_the_read_options_it_was_prepared_with(
+    tmp_path, neighbor_backend
+):
+    structures = _typed_structures(0)[:-1]
+    prepared_options = ReadOptions(config_type_weights={"bulk": 3.0})
+    prepared = _prepared(tmp_path, structures, read_options=prepared_options)
+    head = _head(prepared, e0s=E0S_TABLE, read_options=prepared_options.model_dump())
+    bundle = _load(_config(tmp_path / "run", {"water": head}), neighbor_backend)
+    backend = bundle.heads[0].split.train_backend
+    assert {backend[index].weight for index in range(len(backend))} == {1.0, 3.0}
+    head = _head(
+        prepared, e0s=E0S_TABLE, read_options={"config_type_weights": {"bulk": 2.0}}
+    )
+    with pytest.raises(DataBackendError, match=r"read_options \(prepared with"):
+        _load(_config(tmp_path / "run", {"water": head}), neighbor_backend)

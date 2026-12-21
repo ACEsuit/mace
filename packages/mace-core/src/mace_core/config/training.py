@@ -11,14 +11,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, PositiveInt, model_validator
+from pydantic import Field, FiniteFloat, PositiveInt, model_validator
 
 from mace_core.config.base import BaseConfig, ConfigSection, PositiveFiniteFloat
 from mace_core.config.data import DataConfig
 from mace_core.config.loss import LossConfig
 from mace_core.config.model import ModelConfig
 from mace_core.config.runtime import RuntimeConfig
-from mace_core.data.keys import KeySpecification
+from mace_core.data.default_keys import DefaultKeys
 from mace_core.observables import uncomputable_reason
 from mace_core.outputs import ENERGY
 
@@ -32,10 +32,23 @@ __all__ = [
 ]
 
 
+#: A moving average's decay rate: zero or more, below one.
+_DecayRate = Annotated[FiniteFloat, Field(ge=0, lt=1)]
+
+
 class OptimizerConfig(ConfigSection):
-    """The optimizer's own settings."""
+    """The Adam optimizer's settings.
+
+    Attributes:
+        learning_rate: Adam's learning rate, held for the whole run.
+        betas: The decay rates of Adam's first and second moment estimates.
+        amsgrad: Use the AMSGrad variant, which keeps the running maximum of
+            the second moment estimate.
+    """
 
     learning_rate: PositiveFiniteFloat = 0.01
+    betas: tuple[_DecayRate, _DecayRate] = (0.9, 0.999)
+    amsgrad: bool = True
 
 
 class LoopConfig(ConfigSection):
@@ -47,7 +60,7 @@ class LoopConfig(ConfigSection):
         valid_batch_size: Structures per validation batch.
     """
 
-    max_num_epochs: PositiveInt = 100
+    max_num_epochs: PositiveInt = 2048
     batch_size: PositiveInt = 10
     valid_batch_size: PositiveInt = 10
 
@@ -115,11 +128,6 @@ class TrainingConfig(BaseConfig):
             return document
         return {**document, "model": {**model_section, "scale_shift": scale_shift}}
 
-    def key_specification(self) -> KeySpecification:
-        """The key mapping the run reads its files with: the defaults, since
-        the mapping is not configurable yet."""
-        return KeySpecification.from_defaults()
-
     @model_validator(mode="after")
     def _model_heads_are_the_data_heads(self) -> TrainingConfig:
         model_head_names = sorted(self.model.scale_shift)
@@ -170,27 +178,20 @@ class TrainingConfig(BaseConfig):
 
     @model_validator(mode="after")
     def _read_names_have_a_file_key(self) -> TrainingConfig:
-        """The data stage reads with the default key specification only, so a
-        quantity it must read is one that specification gives a file key."""
-        key_spec = self.key_specification()
+        """Every input the data carries and every trained quantity is a
+        property of the key table, the quantities a training run reads."""
+        readable_names = set(DefaultKeys.convention_names())
         input_names = {declaration.name for declaration in self.model.data_inputs()}
-        trained_names = set(self.loss.weights)
         for subject, names in (
             ("model.observables declares the inputs", input_names),
-            ("loss.weights trains", trained_names),
+            ("loss.weights trains", set(self.loss.weights)),
         ):
-            unread_names = sorted(
-                name for name in names if key_spec.file_key(name) is None
-            )
+            unread_names = sorted(names - readable_names)
             if unread_names:
-                readable = ", ".join(
-                    f"{name} (file key {key_spec.file_key(name)})"
-                    for name in key_spec.property_names()
-                )
                 raise ValueError(
-                    f"{subject} {unread_names}, which the data stage does not "
-                    f"read: it reads the quantities {readable} only, and a key "
-                    f"mapping for other names is not configurable yet."
+                    f"{subject} {unread_names}, which a training run does not "
+                    f"read: it reads the quantities {sorted(readable_names)} "
+                    f"only."
                 )
         return self
 

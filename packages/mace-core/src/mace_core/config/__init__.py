@@ -18,10 +18,12 @@ from mace_core.config.data import (
     E0sAverage,
     E0sConfig,
     E0sTable,
+    FileKeyOverrides,
     HeadDataConfig,
     ValidationConfig,
     ValidationFile,
     ValidationFraction,
+    head_key_specification,
 )
 from mace_core.config.loss import LossConfig
 from mace_core.config.model import (
@@ -78,6 +80,7 @@ __all__ = [
     "E0sConfig",
     "E0sTable",
     "EmbeddingFeatureConfig",
+    "FileKeyOverrides",
     "GaussianBasisConfig",
     "HeadDataConfig",
     "InteractionConfig",
@@ -107,6 +110,7 @@ __all__ = [
     "WeightsConfig",
     "ZBLPairRepulsionConfig",
     "apply_overrides",
+    "head_key_specification",
     "parse_overrides",
     "read_config_file",
     "with_key_suggestions",

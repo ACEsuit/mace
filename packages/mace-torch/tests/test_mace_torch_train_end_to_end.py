@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 import torch
 import yaml
-from conftest import E0S, precision
+from conftest import E0S, fp32_only, precision
 from mace_core.config import TrainingConfig
 from mace_core.edges import EdgeOrder
 from mace_core.metadata import ModelMetadata
@@ -36,7 +36,13 @@ from mace_torch.models.build import build, model_layout
 from mace_torch.models.checkpoint import read_checkpoint
 from mace_torch.neighbors import resolve_neighbor_provider
 from mace_torch.stages import model_stage
-from mace_torch.train import CHECKPOINT_NAME, WeightedLoss, train, training_loaders
+from mace_torch.train import (
+    CHECKPOINT_NAME,
+    WeightedLoss,
+    adam_optimizer,
+    train,
+    training_loaders,
+)
 
 #: Two embedded inputs, one read as a class and one standardized.
 FEATURES = {
@@ -199,10 +205,7 @@ def _train(config, bundle, model, **parts):
         train_loader=parts.get("train_loader", train_loader),
         valid_loader=parts.get("valid_loader", valid_loader),
         loss=loss,
-        optimizer=parts.get(
-            "optimizer",
-            torch.optim.Adam(model.parameters(), lr=config.optimizer.learning_rate),
-        ),
+        optimizer=parts.get("optimizer", adam_optimizer(model, config.optimizer)),
     )
 
 
@@ -217,6 +220,15 @@ def _train_through_the_launcher(monkeypatch, path, *overrides):
 
 def _losses(text, role):
     return [float(x) for x in re.findall(rf"{role} loss ([0-9.e+-]+)", text)]
+
+
+@pytest.fixture(autouse=True)
+def root_log_level():
+    """The entry point sets the root logger's level from the config; put the
+    level back so it does not reach the next test."""
+    previous = logging.getLogger().level
+    yield
+    logging.getLogger().setLevel(previous)
 
 
 @pytest.fixture
@@ -278,21 +290,72 @@ def test_a_run_trains_and_writes_a_checkpoint_that_holds_its_config(
 def test_the_entry_point_trains_the_model_built_and_seeded_from_the_config(
     tmp_path, monkeypatch
 ):
-    document = _document(tmp_path, tmp_path / "run", runtime={"seed": 7})
+    document = _document(
+        tmp_path,
+        tmp_path / "run",
+        runtime={"seed": 7},
+        optimizer={"learning_rate": 0.005, "betas": [0.8, 0.99], "amsgrad": True},
+    )
     path = _config_file(tmp_path, document)
     received = []
     monkeypatch.setattr(
         run_train,
         "train",
-        lambda config, bundle, model, **parts: received.append(model) or tmp_path,
+        lambda config, bundle, model, **parts: (
+            received.append((model, parts)) or tmp_path
+        ),
     )
     run_train.main(["--config", str(path)])
     config = TrainingConfig.load(path)
     _, expected = _stages(config)
-    (model,) = received
+    ((model, parts),) = received
     assert model.state_dict().keys() == expected.state_dict().keys()
     for name, value in expected.state_dict().items():
         assert torch.equal(model.state_dict()[name], value), name
+    optimizer = parts["optimizer"]
+    assert isinstance(optimizer, torch.optim.Adam)
+    assert optimizer.defaults["lr"] == 0.005
+    assert optimizer.defaults["betas"] == (0.8, 0.99)
+    assert optimizer.defaults["amsgrad"] is True
+    assert [p for group in optimizer.param_groups for p in group["params"]] == list(
+        model.parameters()
+    )
+
+
+@fp32_only
+def test_a_run_given_only_its_required_settings_trains(tmp_path):
+    """Its data, loss weights and work directory. Every other setting is at
+    its default, the model's included, except the epochs, which the default
+    would make a long test. Run once, at the float32 process default `main`
+    meets in production."""
+    path = tmp_path / "water.xyz"
+    ase.io.write(path, _molecules(24, 0, False), format="extxyz")
+    document = {
+        "data": {
+            "heads": {"water": {"train_file": str(path), "e0s": {"kind": "average"}}}
+        },
+        "loss": {"weights": {"energy": 1.0, "forces": 100.0}},
+        "runtime": {"work_dir": str(tmp_path / "run")},
+        "loop": {"max_num_epochs": 1},
+    }
+    checkpoint = run_train.main(["--config", str(_config_file(tmp_path, document))])
+    assert checkpoint == tmp_path / "run" / CHECKPOINT_NAME
+    assert checkpoint.is_file()
+
+
+@pytest.mark.parametrize("level", ["DEBUG", "INFO"])
+def test_the_run_logs_at_the_level_its_config_sets(
+    tmp_path, monkeypatch, capsys, level
+):
+    """What reaches standard error, as a user runs it: with no handler of
+    pytest's on the root logger, the entry point installs its own."""
+    monkeypatch.setattr(logging.root, "handlers", [])
+    path = _config_file(tmp_path, _document(tmp_path, tmp_path / "run"))
+    monkeypatch.setattr(run_train, "train", lambda *args, **parts: tmp_path)
+    run_train.main(["--config", str(path), "--runtime.log_level", level])
+    logged = capsys.readouterr().err
+    assert ("Resolved config:" in logged) == (level == "DEBUG")
+    assert "INFO:mace" in logged
 
 
 class _ReadsReceiverRuns(ReferenceBackend):

@@ -12,7 +12,6 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-import torch
 from mace_core.config import (
     TrainingConfig,
     apply_overrides,
@@ -27,7 +26,7 @@ from mace_torch.kernels.dtypes import model_dtypes
 from mace_torch.models.build import model_layout
 from mace_torch.neighbors import resolve_neighbor_provider
 from mace_torch.stages import model_stage
-from mace_torch.train import WeightedLoss, train, training_loaders
+from mace_torch.train import WeightedLoss, adam_optimizer, train, training_loaders
 
 __all__ = ["main"]
 
@@ -40,7 +39,8 @@ def main(argv: Sequence[str] | None = None) -> Path:
     Everything that follows from the config alone (the kernel backend, the edge order it
     reads, the neighbour-list provider, the model's dtypes) is resolved before any
     structure is read. The per-atom energies are added up in float64, and in the model's
-    precision with a warning on a device without float64.
+    precision with a warning on a device without float64. Logging is set to
+    ``runtime.log_level`` once the config is valid.
 
     Args:
         argv: The command line after the program name; ``sys.argv`` when
@@ -50,7 +50,6 @@ def main(argv: Sequence[str] | None = None) -> Path:
         ValueError: for a neighbour-list provider that keeps its edges on the
             device, before any structure is read.
     """
-    logging.basicConfig(level=logging.INFO, stream=sys.stderr)
     parser = argparse.ArgumentParser(
         prog="mace_run_train",
         description="Train a model from a TOML, YAML or JSON config file. "
@@ -62,6 +61,9 @@ def main(argv: Sequence[str] | None = None) -> Path:
         apply_overrides(read_config_file(args.config), parse_overrides(overrides))
     )
     runtime = config.runtime
+    logging.basicConfig(stream=sys.stderr)
+    logging.getLogger().setLevel(runtime.log_level)
+    logger.debug("Resolved config: %s", config.to_resolved_dict())
     dtypes = model_dtypes(
         runtime.precision, node_energy_dtype="float64", device=runtime.device
     )
@@ -92,9 +94,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
         train_loader=train_loader,
         valid_loader=valid_loader,
         loss=loss,
-        optimizer=torch.optim.Adam(
-            model.parameters(), lr=config.optimizer.learning_rate
-        ),
+        optimizer=adam_optimizer(model, config.optimizer),
     )
     logger.info("Model written to %s", checkpoint)
     return checkpoint

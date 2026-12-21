@@ -1,9 +1,10 @@
 """The ``runtime`` section of a training run: where it writes, what it runs on,
-and what it is seeded with."""
+what it is seeded with and how much it logs."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, NonNegativeInt
 
@@ -24,6 +25,7 @@ class RuntimeConfig(ConfigSection):
             resolves.
         precision: The dtype the model computes in, and the batches' floats.
         backend: The kernel backend's registered name.
+        log_level: The lowest level of the records the run logs.
     """
 
     work_dir: Path
@@ -31,3 +33,4 @@ class RuntimeConfig(ConfigSection):
     device: str = Field(default="cpu", min_length=1)
     precision: ModelPrecision = "float64"
     backend: str = Field(default="reference", min_length=1)
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
