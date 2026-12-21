@@ -129,7 +129,7 @@ def test_the_outputs_take_built_observables():
     assert list(inspect.signature(MACEOutputs.__init__).parameters) == [
         "self",
         "observables",
-        "corrections",
+        "charge_dipole",
     ]
 
 
@@ -198,8 +198,21 @@ def test_the_elements_are_held_as_an_ascending_table_whatever_their_order():
     assert _energy(model).e0_table.tolist() == [[-13.6, -1030.0, -2041.3, -1.0]]
 
 
+def test_build_puts_the_constants_in_the_configs_head_order_by_name():
+    """Constants resolved in another head order give each head its own."""
+    constants = tiny_constants(("pbe", "mp2"))
+    scale_shift = constants.scale_shift.model_copy(update={"scale": (0.5, 2.0)})
+    swapped = constants.model_copy(
+        update={"scale_shift": scale_shift.in_order(("mp2", "pbe"))}
+    )
+    model = build(
+        tiny_config(("pbe", "mp2")), swapped, backend=BACKEND, dtypes=tiny_dtypes()
+    )
+    assert _energy(model).scale.tolist() == [0.5, 2.0]
+
+
 def test_build_refuses_a_standardized_input_without_a_standardization_by_name():
-    with pytest.raises(ValueError, match=r"elec_temp.*measure_input_moments"):
+    with pytest.raises(ValueError, match=r"elec_temp.*InputStandardization"):
         build(
             _standardized_config(),
             tiny_constants(),

@@ -89,6 +89,13 @@ def _check_saved_model(model: ModelConfig, metadata: ModelMetadata, path: Path) 
             f"weights.path {path} records a model section this version cannot "
             f"read: {error}"
         ) from error
+    if list(saved_model.scale_shift) != list(model.scale_shift):
+        raise ValueError(
+            f"weights.path {path} holds a model of the heads "
+            f"{list(saved_model.scale_shift)} and this run's model section "
+            f"names {list(model.scale_shift)}; a saved model's constants are "
+            f"stored by head position, so the order is the saved one."
+        )
     saved = saved_model.model_dump(mode="json")
     current = model.model_dump(mode="json")
     differing_keys = sorted(

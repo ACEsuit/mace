@@ -131,3 +131,14 @@ def test_statistics_for_other_heads_than_the_config_are_refused(measured):
 def test_what_cannot_be_a_scale_and_shift_is_refused(record, message):
     with pytest.raises(ValidationError, match=message):
         ResolvedScaleShift(**record)
+
+
+def test_the_scale_and_shift_are_put_in_another_head_order_by_name():
+    scale_shift = ResolvedScaleShift(
+        heads=("pbe", "mp2"), scale=(0.5, 2.0), shift=(0.25, -0.75)
+    )
+    assert scale_shift.in_order(("mp2", "pbe")) == ResolvedScaleShift(
+        heads=("mp2", "pbe"), scale=(2.0, 0.5), shift=(-0.75, 0.25)
+    )
+    with pytest.raises(ValueError, match=r"the model's are \['pbe'\]"):
+        scale_shift.in_order(("pbe",))

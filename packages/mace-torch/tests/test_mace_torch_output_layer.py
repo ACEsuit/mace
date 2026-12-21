@@ -44,6 +44,7 @@ from mace_torch.kernels import (
 from mace_torch.kernels.dtypes import model_dtypes
 from mace_torch.models import ObservableReadout
 from mace_torch.models.build import build_backbone, build_outputs
+from mace_torch.models.dipole import ChargeDipole
 from mace_torch.models.readouts import group_irreps
 from pydantic import ValidationError
 
@@ -658,6 +659,12 @@ def test_a_last_layer_without_scalars_is_not_read_through_the_gate():
         readout=ReadoutConfig(mlp_irreps="8x0e+8x1o"),
     )
     assert outputs.observables["dipole"].readout.used_layer_indices == (0,)
+
+
+@pytest.mark.parametrize("source", ["Predicted", "INPUT", "none"])
+def test_a_charge_source_that_is_not_input_or_predicted_is_refused(source):
+    with pytest.raises(ValueError, match=f"source={source!r}"):
+        ChargeDipole(source, unit_factor=1.0)
 
 
 def test_the_charge_part_takes_the_models_dtype_not_the_graphs():

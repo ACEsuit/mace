@@ -538,6 +538,31 @@ def test_a_checkpoint_of_another_model_is_refused_naming_the_keys(tmp_path):
         )
 
 
+def test_a_checkpoint_of_another_head_order_is_refused(tmp_path):
+    """The saved constants are stored by head position, so a run that names
+    the heads in another order would give each head the other's."""
+    heads = {"pbe": 0, "mp2": 1}
+    first = _document(
+        tmp_path,
+        tmp_path / "first",
+        heads=heads,
+        model={"scale_shift": {"pbe": {}, "mp2": {}}},
+        loop={"max_num_epochs": 1},
+    )
+    config = TrainingConfig.from_dict(first)
+    bundle, model = _stages(config)
+    checkpoint = _train(config, bundle, model)
+    swapped = _from_checkpoint(
+        first, tmp_path / "second", checkpoint, scale_shift={"mp2": {}, "pbe": {}}
+    )
+    swapped["data"] = {"heads": dict(reversed(first["data"]["heads"].items()))}
+    other = TrainingConfig.from_dict(swapped)
+    with pytest.raises(ValueError, match=r"heads \['pbe', 'mp2'\]"):
+        model_stage(
+            other, bundle.constants, backend=ReferenceBackend(), dtypes=_dtypes(other)
+        )
+
+
 def test_a_checkpoint_that_lacks_an_element_of_the_data_is_refused(tmp_path):
     first = _document(tmp_path, tmp_path / "first", loop={"max_num_epochs": 1})
     config = TrainingConfig.from_dict(first)

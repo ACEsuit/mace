@@ -17,10 +17,19 @@ from mace_core.config import (
     AgnesiTransformConfig,
     AgnosticInteractionConfig,
     BesselBasisConfig,
+    ChebyshevBasisConfig,
+    GaussianBasisConfig,
     ModelConfig,
+    PolynomialCutoffConfig,
 )
 from mace_core.kernels.precision import Precision
-from mace_core.kernels.specs import DistanceTransformSpec, SphericalHarmonicsSpec
+from mace_core.kernels.specs import (
+    BesselBasisSpec,
+    ChebyshevBasisSpec,
+    DistanceTransformSpec,
+    GaussianBasisSpec,
+    SphericalHarmonicsSpec,
+)
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.kernels import canonical_state
 from mace_torch.models.build import (
@@ -28,6 +37,7 @@ from mace_torch.models.build import (
     build_backbone,
     build_edge_embedding,
     layer_shapes,
+    radial_basis_spec,
 )
 from mace_torch.nn.backbone import MACEBackbone
 from mace_torch.nn.interaction import Convolution
@@ -99,13 +109,11 @@ def test_the_edge_embeddings_saved_paths_are_under_the_edge_embedding():
 def test_the_layer_shapes_chain_from_the_scalars_to_what_the_heads_read():
     first, last = layer_shapes(_config(max_L=1, max_ell=2))
     assert first == LayerShape(
-        first=True,
         irreps_in="1x0e",
         irreps_message="1x0e+1x1o+1x2e",
         irreps_out="1x0e+1x1o",
     )
     assert last == LayerShape(
-        first=False,
         irreps_in="1x0e+1x1o",
         irreps_message="1x0e+1x1o+1x2e",
         irreps_out="1x0e",
@@ -114,9 +122,44 @@ def test_the_layer_shapes_chain_from_the_scalars_to_what_the_heads_read():
 
 def test_a_single_layer_is_both_the_first_and_the_last():
     (only,) = layer_shapes(_config(layers=layers(PLAIN, correlation=2)))
-    assert only.first
     assert only.irreps_in == "1x0e"
     assert only.irreps_out == "1x0e"
+
+
+@pytest.mark.parametrize(
+    ("radial_basis", "spec_class", "option"),
+    [
+        (BesselBasisConfig(num_basis=6, trainable=True), BesselBasisSpec, "trainable"),
+        (
+            GaussianBasisConfig(num_basis=6, trainable=True),
+            GaussianBasisSpec,
+            "trainable",
+        ),
+        (
+            ChebyshevBasisConfig(num_basis=6, include_constant=True),
+            ChebyshevBasisSpec,
+            "include_constant",
+        ),
+    ],
+    ids=["bessel", "gaussian", "chebyshev"],
+)
+def test_every_radial_basis_gives_its_kernel_spec(radial_basis, spec_class, option):
+    config = _config(
+        r_max=4.5,
+        radial_basis=radial_basis,
+        cutoff=PolynomialCutoffConfig(polynomial_order=4),
+    )
+    spec = radial_basis_spec(config, precision=precision())
+    assert type(spec) is spec_class
+    assert (spec.cutoff, spec.cutoff_order, spec.num_basis) == (4.5, 4, 6)
+    assert spec.precision == precision()
+    assert spec == spec_class(
+        num_basis=6,
+        cutoff=4.5,
+        cutoff_order=4,
+        precision=precision(),
+        **{option: True},
+    )
 
 
 def test_the_edge_embedding_says_what_it_gives_and_what_a_span_starts_from():
@@ -130,11 +173,7 @@ def test_the_edge_embedding_says_what_it_gives_and_what_a_span_starts_from():
     assert embedding.num_radial == 5
     assert embedding.precision == precision()
     radial, harmonics, transform = embedding.kernel_specs
-    assert radial == config.radial_basis.kernel_spec(
-        cutoff=config.r_max,
-        cutoff_order=config.cutoff.polynomial_order,
-        precision=precision(),
-    )
+    assert radial == radial_basis_spec(config, precision=precision())
     assert harmonics == SphericalHarmonicsSpec(lmax=2, precision=precision())
     assert transform == DistanceTransformSpec(kind="agnesi", precision=precision())
 

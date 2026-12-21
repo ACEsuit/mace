@@ -16,13 +16,14 @@ from mace_core.config import (
     BesselBasisConfig,
     ChebyshevBasisConfig,
     GaussianBasisConfig,
+    ModelConfig,
     NoDistanceTransformConfig,
     PolynomialCutoffConfig,
     SoftTransformConfig,
 )
 from mace_torch.backends.radial import ChebyshevBasis
 from mace_torch.backends.reference import ReferenceBackend
-from mace_torch.models.build import build_distance_transform
+from mace_torch.models.build import build_distance_transform, radial_basis_spec
 from mace_torch.nn.embedding import (
     ElementEmbedding,
     RadialEmbeddingBlock,
@@ -92,9 +93,12 @@ def test_radial_embedding_block_parity(
         distance_transform=LEGACY_TRANSFORM_NAME[distance_transform],
         apply_cutoff=apply_cutoff,
     )
-    spec = V1_BASIS_CONFIG[radial_basis](num_basis=6).kernel_spec(
-        cutoff=R_MAX, cutoff_order=5, precision="float64"
+    model = ModelConfig(
+        r_max=R_MAX,
+        radial_basis=V1_BASIS_CONFIG[radial_basis](num_basis=6),
+        cutoff=PolynomialCutoffConfig(polynomial_order=5),
     )
+    spec = radial_basis_spec(model, precision="float64")
     v1 = RadialEmbeddingBlock(
         radial_basis=ReferenceBackend().make_radial_basis(spec),
         distance_transform=build_distance_transform(

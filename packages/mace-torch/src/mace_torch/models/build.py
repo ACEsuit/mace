@@ -27,7 +27,10 @@ from mace_core.clebsch_gordan.irreps import Irreps
 from mace_core.config import (
     AgnesiTransformConfig,
     AgnosticInteractionConfig,
+    BesselBasisConfig,
+    ChebyshevBasisConfig,
     DistanceTransformConfig,
+    GaussianBasisConfig,
     InteractionConfig,
     ModelConfig,
     NoDistanceTransformConfig,
@@ -46,7 +49,13 @@ from mace_core.data import (
 from mace_core.graph.layout import GraphLayout, graph_layout, input_field
 from mace_core.kernels.precision import ModelPrecision, Precision
 from mace_core.kernels.protocol import KernelBackend
-from mace_core.kernels.specs import SphericalHarmonicsSpec
+from mace_core.kernels.specs import (
+    BesselBasisSpec,
+    ChebyshevBasisSpec,
+    GaussianBasisSpec,
+    RadialBasisSpec,
+    SphericalHarmonicsSpec,
+)
 from mace_core.observables import DerivativeSpec, ObservableSpec
 from mace_core.outputs import ENERGY
 from mace_core.units import dipole_unit
@@ -100,6 +109,7 @@ __all__ = [
     "layer_shapes",
     "load",
     "model_layout",
+    "radial_basis_spec",
 ]
 
 
@@ -120,7 +130,7 @@ def build(
     Args:
         config: The architecture and the declared observables.
         constants: Every value the model takes from its training data. Its
-            head order is that of ``config.scale_shift``.
+            heads are put in the order of ``config.scale_shift`` by name.
         backend: The kernel backend.
         dtypes: The dtypes the model is built with and the device it lives
             on, as :func:`~mace_torch.kernels.dtypes.model_dtypes` resolves
@@ -128,7 +138,8 @@ def build(
 
     Raises:
         ValueError: if an input the config standardizes has no
-            standardization in ``constants``, naming it.
+            standardization in ``constants``, or ``constants`` names other
+            heads than the config, naming them.
     """
     backbone = build_backbone(
         config,
@@ -192,8 +203,6 @@ class LayerShape:
     the layer's position and the declared observables.
 
     Attributes:
-        first: Whether it is the first layer, which reads the element
-            embedding.
         irreps_in: The node features it reads: the element embedding's
             scalars in the first layer, every irrep of ``max_L`` after it.
         irreps_message: What its interaction returns and its product basis
@@ -203,7 +212,6 @@ class LayerShape:
             ``max_L``, and in the last layer the irreps the heads read.
     """
 
-    first: bool
     irreps_in: str
     irreps_message: str
     irreps_out: str
@@ -216,7 +224,6 @@ def layer_shapes(config: ModelConfig) -> tuple[LayerShape, ...]:
     message = str(Irreps.spherical_harmonics(config.max_ell))
     return tuple(
         LayerShape(
-            first=index == 0,
             irreps_in=scalar if index == 0 else hidden,
             irreps_message=message,
             irreps_out=irreps_out,
@@ -295,11 +302,7 @@ def build_edge_embedding(
     return EdgeEmbedding(
         backend,
         SphericalHarmonicsSpec(lmax=config.max_ell, precision=precision),
-        config.radial_basis.kernel_spec(
-            cutoff=config.r_max,
-            cutoff_order=config.cutoff.polynomial_order,
-            precision=precision,
-        ),
+        radial_basis_spec(config, precision=precision),
         build_distance_transform(config.distance_transform, precision=precision),
     )
 
@@ -459,6 +462,30 @@ def build_product(
     )
 
 
+def radial_basis_spec(config: ModelConfig, *, precision: Precision) -> RadialBasisSpec:
+    """The kernel specification of ``config.radial_basis`` under the
+    polynomial envelope of order ``config.cutoff.polynomial_order`` that ends
+    at ``config.r_max``, in Angstrom."""
+    radial_basis = config.radial_basis
+    shared = {
+        "num_basis": radial_basis.num_basis,
+        "cutoff": config.r_max,
+        "cutoff_order": config.cutoff.polynomial_order,
+        "precision": precision,
+    }
+    match radial_basis:
+        case BesselBasisConfig():
+            return BesselBasisSpec(**shared, trainable=radial_basis.trainable)
+        case GaussianBasisConfig():
+            return GaussianBasisSpec(**shared, trainable=radial_basis.trainable)
+        case ChebyshevBasisConfig():
+            return ChebyshevBasisSpec(
+                **shared, include_constant=radial_basis.include_constant
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def build_distance_transform(
     distance_transform: DistanceTransformConfig, *, precision: Precision
 ) -> DistanceTransform:
@@ -533,7 +560,7 @@ def build_outputs(
             isolated-atom energies follow.
         e0s: Every head's isolated-atom energies, which the energy reads.
         scale_shift: Every head's scale and shift, which the energy reads,
-            its heads in the order of ``config.scale_shift``.
+            put in the order of ``config.scale_shift`` by head name.
         backend: The kernel backend.
         dtypes: The model's dtypes. The energy takes all of them; every other
             observable computes at ``dtypes.compute``.
@@ -581,7 +608,7 @@ def build_outputs(
                     for member in members
                 },
             )
-    return MACEOutputs(observables, _build_corrections(config))
+    return MACEOutputs(observables, _build_charge_dipole(config))
 
 
 def _build_readout(
@@ -667,7 +694,7 @@ def _build_energy(
         declaration,
         readout,
         e0s,
-        scale_shift,
+        scale_shift.in_order(tuple(config.scale_shift)),
         atomic_numbers,
         zbl_in_scale_shift=(
             isinstance(config.pair_repulsion, ZBLPairRepulsionConfig)
@@ -679,14 +706,14 @@ def _build_energy(
     )
 
 
-def _build_corrections(config: ModelConfig) -> list[nn.Module]:
-    """What ``config.outputs`` runs after the readouts: the charge part of
-    the dipole, when it names where the charges come from."""
+def _build_charge_dipole(config: ModelConfig) -> ChargeDipole | None:
+    """The charge part of the dipole, when ``config.outputs`` names where the
+    charges come from."""
     source = config.outputs.dipole_charges
     if source == "none":
-        return []
+        return None
     dipole = config.observables.observable("dipole")
-    return [ChargeDipole(source, unit_factor=1.0 / dipole_unit(dipole.units))]
+    return ChargeDipole(source, unit_factor=1.0 / dipole_unit(dipole.units))
 
 
 # ---------------------------------------------------------------------------

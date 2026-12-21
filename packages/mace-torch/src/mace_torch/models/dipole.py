@@ -10,7 +10,7 @@ structure's ``total_charge``.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Literal
+from typing import Literal, get_args
 
 import torch
 from mace_core.outputs import MACEOutput
@@ -19,6 +19,10 @@ from torch import Tensor, nn
 from mace_torch.kernels import segment_sum
 
 __all__ = ["ChargeDipole"]
+
+#: Where the charges come from: the structure's own, or the ``charges``
+#: observable.
+ChargeSource = Literal["input", "predicted"]
 
 
 class ChargeDipole(nn.Module):
@@ -31,13 +35,18 @@ class ChargeDipole(nn.Module):
             observable, which it replaces by the shifted charges.
         unit_factor: What ``sum_i q_i r_i`` in ``e*A`` is multiplied by to be
             in the dipole's unit.
+
+    Raises:
+        ValueError: If ``source`` is neither ``"input"`` nor ``"predicted"``.
     """
 
-    def __init__(
-        self, source: Literal["input", "predicted"], *, unit_factor: float
-    ) -> None:
+    def __init__(self, source: ChargeSource, *, unit_factor: float) -> None:
         super().__init__()
-        self.source: Literal["input", "predicted"] = source
+        if source not in get_args(ChargeSource):
+            raise ValueError(
+                f"source={source!r} is not one of {list(get_args(ChargeSource))}."
+            )
+        self.source: ChargeSource = source
         self.unit_factor = unit_factor
 
     def forward(

@@ -23,9 +23,9 @@ a symmetric matrix read out as its ``0e+2e`` components is reported as the
 ``3 x 3`` matrix too, and an observable of a structure can report its per-atom
 values before the sum.
 
-What combines several observables runs after every readout, as a correction:
-a module that reads the output and the graph and changes the output, such as
-:class:`~mace_torch.models.dipole.ChargeDipole`.
+The charge part of the dipole, :class:`~mace_torch.models.dipole.ChargeDipole`,
+combines two observables, so it runs after every readout and changes the
+output.
 
 The energy also reads an energy out of the node embedding when
 ``readout.from_embedding`` asks for one.
@@ -35,12 +35,13 @@ No derivative is taken here.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 
 import torch
 from mace_core.outputs import MACEOutput
 from torch import Tensor, nn
 
+from mace_torch.models.dipole import ChargeDipole
 from mace_torch.nn.backbone import NodeFeatures
 
 __all__ = ["MACEOutputs"]
@@ -55,9 +56,8 @@ class MACEOutputs(nn.Module):
             :class:`~mace_torch.models.readouts.ObservableGroup` per group,
             under its members' names joined by ``+``, in the order the first
             member of each is declared.
-        corrections: Modules run in order after every readout. Each is called
-            with the output, the graph and the ``[n_nodes]`` structure index
-            of every atom, and changes the output in place.
+        charge_dipole: The charge part of the dipole, run after every
+            readout, or ``None`` for a model that adds none.
 
     Raises:
         ValueError: If an observable is named like an attribute of the module
@@ -67,7 +67,7 @@ class MACEOutputs(nn.Module):
     def __init__(
         self,
         observables: Mapping[str, nn.Module],
-        corrections: Sequence[nn.Module] = (),
+        charge_dipole: ChargeDipole | None = None,
     ) -> None:
         super().__init__()
         for name in observables:
@@ -78,7 +78,7 @@ class MACEOutputs(nn.Module):
                     f"name."
                 )
         self.observables = nn.ModuleDict(dict(observables))
-        self.corrections = nn.ModuleList(corrections)
+        self.charge_dipole = charge_dipole
 
     def forward(
         self, graph: Mapping[str, Tensor], features: NodeFeatures
@@ -88,7 +88,7 @@ class MACEOutputs(nn.Module):
         Args:
             graph: The flat dict. Reads ``batch`` and ``head``, an absent
                 ``head`` being head 0 for every structure, and what the
-                observables and the corrections read.
+                observables and the charge part of the dipole read.
             features: The backbone's output.
         """
         num_nodes = features.element_index.shape[0]
@@ -99,6 +99,6 @@ class MACEOutputs(nn.Module):
         for observable in self.observables.values():
             for name, value in observable(graph, features, node_head).items():
                 output.set(name, value)
-        for correction in self.corrections:
-            correction(output, graph, batch)
+        if self.charge_dipole is not None:
+            self.charge_dipole(output, graph, batch)
         return output

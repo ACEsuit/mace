@@ -110,9 +110,10 @@ class _ContinuousEmbedding(nn.Module):
             if standardization is None:
                 raise ValueError(
                     f"embedding feature {feature.name!r} is standardized and no "
-                    f"mean and standard deviation of its input were given; "
-                    f"measure them over the training data with "
-                    f"measure_input_moments, or set its normalization to 'none'."
+                    f"mean and standard deviation of its input were given; give "
+                    f"its InputStandardization in "
+                    f"ModelConstants.input_standardization, or set its "
+                    f"normalization to 'none'."
                 )
             if standardization.std == 0:
                 raise ValueError(

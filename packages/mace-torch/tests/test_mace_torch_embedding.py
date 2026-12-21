@@ -18,12 +18,14 @@ from mace_core.config import (
     BesselBasisConfig,
     ChebyshevBasisConfig,
     GaussianBasisConfig,
+    ModelConfig,
     NoDistanceTransformConfig,
+    PolynomialCutoffConfig,
     SoftTransformConfig,
 )
 from mace_core.data import Configuration
 from mace_core.graph import SampleError, graph_layout, graph_sample
-from mace_core.kernels.specs import SphericalHarmonicsSpec
+from mace_core.kernels.specs import BesselBasisSpec, SphericalHarmonicsSpec
 from mace_torch.backends.radial import (
     BesselBasis,
     ChebyshevBasis,
@@ -31,7 +33,7 @@ from mace_torch.backends.radial import (
     PolynomialCutoff,
 )
 from mace_torch.backends.reference import ReferenceBackend
-from mace_torch.models.build import build_distance_transform
+from mace_torch.models.build import build_distance_transform, radial_basis_spec
 from mace_torch.nn.embedding import (
     EdgeEmbedding,
     ElementEmbedding,
@@ -66,9 +68,12 @@ def _embedding_inputs():
 def _radial_op(config, cutoff_order=6, r_max=EMBEDDING_R_MAX):
     """The reference backend's op for the basis the section names, under an
     envelope of ``cutoff_order``."""
-    spec = config.kernel_spec(
-        cutoff=r_max, cutoff_order=cutoff_order, precision=precision()
+    model = ModelConfig(
+        r_max=r_max,
+        radial_basis=config,
+        cutoff=PolynomialCutoffConfig(polynomial_order=cutoff_order),
     )
+    spec = radial_basis_spec(model, precision=precision())
     return ReferenceBackend().make_radial_basis(spec)
 
 
@@ -453,8 +458,11 @@ def test_an_edge_embedding_refuses_harmonics_of_another_precision():
         EdgeEmbedding(
             ReferenceBackend(),
             SphericalHarmonicsSpec(lmax=2, precision=other),
-            BesselBasisConfig().kernel_spec(
-                cutoff=EMBEDDING_R_MAX, cutoff_order=5, precision=precision()
+            BesselBasisSpec(
+                num_basis=8,
+                cutoff=EMBEDDING_R_MAX,
+                cutoff_order=5,
+                precision=precision(),
             ),
             IdentityTransform(),
         )
