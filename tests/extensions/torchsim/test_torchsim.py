@@ -680,3 +680,43 @@ def test_float64_results_ignore_a_float32_process_default(sim_dtype):
         expected = calc.results[key]
         atol = 100 * eps * np.abs(expected).max()
         np.testing.assert_allclose(value.numpy(), expected, rtol=0, atol=atol)
+
+
+@pytest.mark.polar
+def test_polar_torchsim_left_handed_cell_volume_and_stress_toggle():
+    """MaceTorchSimModel uses |det(cell)| so left-handed cells match right-handed ones."""
+    from ase import Atoms
+
+    from mace.calculators.mace_torchsim import MaceTorchSimModel
+
+    model, _ = _polar_case()
+    positions = [[0.5, 0.5, 0.5], [1.45, 0.5, 0.5], [0.26, 1.42, 0.5]]
+    cell_rh = [[5.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 7.0]]
+    cell_lh = [cell_rh[1], cell_rh[0], cell_rh[2]]
+    atoms_rh = Atoms(numbers=[8, 1, 1], positions=positions, cell=cell_rh, pbc=True)
+    atoms_lh = Atoms(numbers=[8, 1, 1], positions=positions, cell=cell_lh, pbc=True)
+
+    state_rh = ts.io.atoms_to_state(atoms_rh, device=DEVICE, dtype=DTYPE)
+    state_lh = ts.io.atoms_to_state(atoms_lh, device=DEVICE, dtype=DTYPE)
+
+    sim_no_stress = MaceTorchSimModel(
+        model=model, device=DEVICE, dtype=DTYPE, compute_stress=False
+    )
+    sim_stress = MaceTorchSimModel(
+        model=model, device=DEVICE, dtype=DTYPE, compute_stress=True
+    )
+    cell_t = torch.tensor([cell_lh], device=DEVICE, dtype=DTYPE)
+    polar_data = sim_no_stress._build_polar_data(  # pylint: disable=protected-access
+        state_lh, cell_t, n_systems=1, n_atoms=3
+    )
+    assert polar_data["volume"].item() > 0.0
+    np.testing.assert_allclose(
+        polar_data["volume"].item(), abs(np.linalg.det(cell_lh)), rtol=1e-12, atol=1e-12
+    )
+
+    out_rh = sim_no_stress(state_rh)
+    out_lh_no_stress = sim_no_stress(state_lh)
+    out_lh_stress = sim_stress(state_lh)
+    for other in (out_lh_no_stress, out_lh_stress):
+        for key in ("energy", "forces"):
+            torch.testing.assert_close(other[key], out_rh[key], rtol=1e-11, atol=1e-11)
