@@ -977,6 +977,26 @@ def test_a_builder_writing_the_wrong_shape_or_dtype_is_refused():
         _checked_build(Pairs(), fractional, info, {"pairs:count": 6}, NUMPY_BATCH)
 
 
+def test_the_numpy_reference_holds_a_field_in_its_declared_dtype(
+    registered, monkeypatch
+):
+    """A build may write an index as int32: the field still lands as the
+    int64 the layout declares, as it does on a torch batch."""
+    del registered
+    layout = _layout()
+    graph, info = _padded(STRUCTURES, layout, NoPadding())
+    build = Pairs.build
+
+    def narrow(self, view, budgets):
+        built = build(self, view, budgets)
+        return {name: value.astype(np.int32) for name, value in built.items()}
+
+    monkeypatch.setattr(Pairs, "build", narrow)
+    built = build_requirements(graph, info, layout.requirements)
+    assert built["pairs_index"].dtype == np.int64
+    check_layout(built, layout, info)
+
+
 @pytest.mark.parametrize("policy", [NoPadding(), AutoPadding()], ids=["none", "auto"])
 @pytest.mark.parametrize(
     ("measured", "message"),

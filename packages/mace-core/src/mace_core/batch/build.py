@@ -152,8 +152,9 @@ def _checked_build(
     framework: BatchFramework,
 ) -> dict[str, Any]:
     """The fields a build returned, checked against what ``requirement``
-    declares. Nothing is cast: a value of another dtype class is refused, as
-    numpy and torch would otherwise cast it differently.
+    declares. A value of another dtype class is refused, as numpy and torch
+    would cast it differently; within its class, the framework's ``place``
+    casts it to the declared dtype.
 
     Args:
         requirement: The requirement built.
@@ -295,7 +296,8 @@ class BatchFramework:
         dtype_kind: The numpy dtype kind of an array a build returned:
             ``"f"``, ``"i"``, ``"u"`` or ``"b"``.
         place: ``(fields, specs, batch)`` to the fields as the batch holds
-            them, on its device and in its dtypes.
+            them, on its device and in the dtypes ``specs`` declare: floating
+            fields in the dtype of ``positions``.
     """
 
     name: str | None
@@ -312,11 +314,17 @@ def _numpy_place(
     specs: Mapping[str, FieldSpec],
     batch: Mapping[str, Any],
 ) -> dict[str, Any]:
-    del specs, batch
-    return {name: np.asarray(value) for name, value in fields.items()}
+    float_dtype = np.asarray(batch["positions"]).dtype
+    return {
+        name: np.asarray(value).astype(
+            float_dtype if specs[name].dtype == FLOAT else specs[name].dtype,
+            copy=False,
+        )
+        for name, value in fields.items()
+    }
 
 
-#: The numpy reference: host arrays, as a requirement's ``build`` returns them.
+#: The numpy reference: host arrays in the dtypes the requirement declares.
 NUMPY_BATCH = BatchFramework(
     name=None,
     on_host=lambda edge_index: True,

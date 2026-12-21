@@ -280,17 +280,24 @@ def test_padding_rows_sit_on_one_padding_atom_and_real_rows_are_unchanged():
     assert unpadded_info.padding.n_real_nodes == unpadded_info.num_nodes
 
 
-def test_the_torch_build_matches_the_numpy_reference():
-    graph, info = BatchBuilder(_pairs_layout(), NoPadding())(STRUCTURES[:3])
-    host = {key: value.numpy() for key, value in graph.items()}
-    reference = build_requirements(
-        host,
-        info,
-        _pairs_layout().requirements,
+@pytest.mark.parametrize("float_dtype", ["float32", "float64"])
+def test_the_torch_build_matches_the_numpy_reference(float_dtype):
+    """The build writes its mask as float64 whatever the layout: both
+    frameworks hold it in the batch's floating dtype."""
+    layout = graph_layout(
+        [1],
+        cutoff=CUTOFF,
+        float_dtype=float_dtype,
+        requirements=DummyModelConfig().batch_requirements(),
     )
+    graph, info = BatchBuilder(layout, NoPadding())(STRUCTURES[:3])
+    host = {key: value.numpy() for key, value in graph.items()}
+    reference = build_requirements(host, info, layout.requirements)
     for key, value in reference.items():
+        assert graph[key].numpy().dtype == value.dtype, key
         assert np.array_equal(graph[key].numpy(), value), key
-    assert graph["structure_pairs_mask"].dtype == graph["positions"].dtype
+    assert graph["structure_pairs_mask"].dtype == getattr(torch, float_dtype)
+    check_layout(reference, layout, info)
 
 
 @pytest.mark.parametrize(
