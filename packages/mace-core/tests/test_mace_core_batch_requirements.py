@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import importlib
 import pickle
+import sys
 import textwrap
 from typing import Literal
 
@@ -221,7 +223,7 @@ class _Mode(enum.Enum):
         (Literal[_Mode.ONE], "plain values only"),
         (Literal[b"bytes"], "plain values only"),
         (Literal[None], "plain values only"),
-        (frozenset[str], "typed as a set"),
+        (frozenset[str], r"typed frozenset\[str\]"),
     ],
 )
 def test_a_parameter_a_record_cannot_carry_is_refused_when_the_class_is_defined(
@@ -251,23 +253,46 @@ def test_a_name_that_is_not_an_identifier_is_refused_when_the_class_is_defined(n
         type("Named", (BatchRequirement,), {"__module__": __name__, **names})
 
 
-def test_annotations_that_do_not_resolve_are_refused_naming_the_class():
-    namespace: dict = {}
-    with pytest.raises(TypeError, match="annotations of Dangling"):
-        exec(
-            textwrap.dedent(
-                """
-                from __future__ import annotations
-                from mace_core.batch import BatchRequirement
+def test_a_parameter_typed_with_a_requirement_defined_later_is_accepted(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "later_requirements.py").write_text(
+        textwrap.dedent(
+            """
+            from __future__ import annotations
 
-                class Dangling(BatchRequirement):
-                    kind = "test_dangling"
-                    field_prefix = "dangling"
-                    x: Undefined = None
-                """
-            ),
-            namespace,
+            import enum
+
+            from mace_core.batch import BatchRequirement
+
+            class Outer(BatchRequirement):
+                kind = "test_outer"
+                field_prefix = "outer"
+                inner: Later
+
+            class Later(BatchRequirement):
+                kind = "test_later"
+                field_prefix = "later"
+                width: int = 2
+
+            class Unplain(BatchRequirement):
+                kind = "test_unplain"
+                field_prefix = "unplain"
+                mode: Mode
+
+            class Mode(enum.Enum):
+                A = "a"
+            """
         )
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    try:
+        module = importlib.import_module("later_requirements")
+        assert module.Outer(inner=module.Later()).inner == module.Later(width=2)
+        with pytest.raises(TypeError, match=r"Unplain\.mode is typed"):
+            module.Unplain(mode=module.Mode.A)
+    finally:
+        sys.modules.pop("later_requirements", None)
 
 
 def test_a_record_reads_back_through_the_registered_kind(registered):
@@ -392,6 +417,12 @@ def test_a_record_value_is_checked_as_strictly_as_on_construction(registered, va
     del registered
     with pytest.raises(BatchRequirementError, match=r"does not match|not JSON data"):
         requirement_from_record({"kind": "test_pairs", "max_atoms": value})
+
+
+@pytest.mark.parametrize("kind", [["test_pairs"], 3, None])
+def test_a_record_whose_kind_is_not_a_string_is_refused(kind):
+    with pytest.raises(BatchRequirementError, match="a kind is a string"):
+        requirement_from_record({"kind": kind})
 
 
 def test_a_record_that_is_not_json_data_is_refused(registered):
@@ -559,6 +590,18 @@ class Optional(BatchRequirement):
 def test_an_optional_requirement_field_is_refused():
     with pytest.raises(BatchRequirementError, match="required FieldSpec"):
         collect_requirements([Optional()])
+
+
+def test_one_requirement_given_for_a_list_of_them_is_refused():
+    # A requirement without parameters would otherwise iterate to nothing.
+    with pytest.raises(ValueError, match="list of batch requirements"):
+        graph_layout(
+            ELEMENTS,
+            cutoff=CUTOFF,
+            requirements=Unregistered(),
+        )
+    with pytest.raises(TypeError, match="not a collection"):
+        collect_requirements(Unregistered())
 
 
 def test_a_layout_refuses_requirements_that_are_not_a_list():

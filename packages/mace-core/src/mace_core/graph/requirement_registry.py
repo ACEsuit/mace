@@ -188,7 +188,7 @@ def requirement_from_record(record: Mapping[str, Any]) -> BatchRequirement:
     the record leaves out takes its default.
 
     Raises:
-        BatchRequirementError: for a record without a kind, that is not JSON
+        BatchRequirementError: for a record without a string kind, that is not JSON
             data, or that does not validate as the kind's class.
         RequirementKindNotAvailableError: if the kind is not registered.
     """
@@ -197,7 +197,13 @@ def requirement_from_record(record: Mapping[str, Any]) -> BatchRequirement:
             f"the requirement record {record!r} has no 'kind'; it cannot be read back."
         )
     parameters = dict(record)
-    cls = get_requirement_type(parameters.pop("kind"))
+    kind = parameters.pop("kind")
+    if not isinstance(kind, str):
+        raise BatchRequirementError(
+            f"the requirement record {record!r} names its kind as {kind!r}; a "
+            f"kind is a string."
+        )
+    cls = get_requirement_type(kind)
     try:
         text = json.dumps(parameters)
     except (TypeError, ValueError) as error:

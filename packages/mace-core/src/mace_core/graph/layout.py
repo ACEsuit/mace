@@ -556,5 +556,5 @@ def graph_layout(
             for name, (storage, value_shape) in features.items()
         },
         targets={spec.name: target_field(spec) for spec in targets},
-        requirements=tuple(requirements),
+        requirements=requirements,
     )

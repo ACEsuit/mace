@@ -19,7 +19,7 @@ import json
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, ClassVar, Literal, get_args, get_origin
+from typing import Any, ClassVar, Literal, NoReturn, get_args, get_origin
 
 import numpy as np
 from pydantic import ConfigDict, ValidationInfo, field_validator
@@ -70,15 +70,19 @@ class BatchRequirement(ConfigSection):
     plain types: ``str``, ``int``, ``float``, ``bool``, a ``Literal`` of
     ``str``, ``int`` or ``bool`` values, tuples of those, or another
     requirement, whose value is then exactly that class. A class declaring
-    anything else is a ``TypeError`` when it is defined, so every requirement
-    pickles by reference to its class and is recorded with the layout.
+    anything else is a ``TypeError`` once its annotations resolve, when it is
+    defined or, for a type its module defines later, when it is first used, so
+    every requirement pickles by reference to its class and is recorded with
+    the layout.
 
     Construction checks every parameter strictly, as pydantic does: a tuple
     takes a tuple, an ``int`` is not a ``bool``, and an ``int`` given for a
     ``float`` is held as a float. A float is never NaN, which equals nothing,
     and ``-0.0`` is held as ``0.0``, so equal requirements are collected once
     and record the same way. A collection whose order means nothing is a
-    tuple the subclass puts in a canonical order.
+    tuple the subclass puts in a canonical order. A requirement is not a
+    collection: iterating one raises, so a single requirement passed where a
+    list of them is expected is refused instead of read as its parameters.
 
     Attributes:
         kind: Names the requirement, the entry point name in
@@ -104,12 +108,10 @@ class BatchRequirement(ConfigSection):
                     f"{cls.__name__}.{name} is {value!r}; a requirement names "
                     f"its {name} as a Python identifier."
                 )
-        if not cls.__pydantic_complete__:
-            raise TypeError(
-                f"the annotations of {cls.__name__} do not resolve. Declare its "
-                f"parameters with types its module defines or imports, at "
-                f"module level."
-            )
+
+    @classmethod
+    def __pydantic_on_complete__(cls) -> None:
+        super().__pydantic_on_complete__()
         for name, field in cls.model_fields.items():
             if not _plain(field.annotation):
                 raise TypeError(
@@ -117,6 +119,12 @@ class BatchRequirement(ConfigSection):
                     f"A requirement holds plain values only ({_PLAIN_TYPES}), so "
                     f"it pickles without code and is recorded with the layout."
                 )
+
+    def __iter__(self) -> NoReturn:
+        raise TypeError(
+            f"{self!r} is one batch requirement, not a collection of them; pass "
+            f"a list of requirements."
+        )
 
     @field_validator("*", mode="after")
     @classmethod
