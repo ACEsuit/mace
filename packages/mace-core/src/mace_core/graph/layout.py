@@ -2,10 +2,10 @@
 
 The graph is the structural core of :mod:`mace_core.graph.schema` plus what
 the layout declares, and nothing else: the inputs the model reads, among them
-the ones it embeds, the fields its batch requirements build, and the embedding
-features of the data side. The targets beside it are the observables the
-trainer declares, each with a label, a presence flag and a loss weight. A
-model that reads no magnetic moment gets none in its batch.
+the ones it embeds, the fields its batch requirements (:mod:`mace_core.batch`)
+build, and the embedding features of the data side. The targets beside it are
+the observables the trainer declares, each with a label, a presence flag and a
+loss weight. A model that reads no magnetic moment gets none in its batch.
 
 An input's or a target's level comes from ``per_atom`` and its trailing shape
 from the irreps, so a property declared in config becomes a batched, padded
@@ -20,20 +20,33 @@ kept only until the data side reads its file keys by the declared inputs.
 
 The layout is resolved once per run and is plain data. It is not recorded
 with the model: its configured parts are in the config, and its element table
-is the model's, saved with the weights by the element embedding.
+is the model's, saved with the weights by the element embedding. Its batch
+requirements serialize by kind and parameters and read back through the kind's
+registered class, so the layout round-trips through JSON; it holds only
+requirements of their kind's registered class for that reason.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import BeforeValidator, Field, PlainSerializer, model_validator
 
 from mace_core.config.base import ConfigSection
 from mace_core.data.configuration import RESERVED_PROPERTY_NAMES
 from mace_core.data.default_keys import STORAGES, DefaultKeys, Storage
+from mace_core.graph.requirement import (
+    HOST_VIEW_KEYS,
+    BatchRequirement,
+    collect_requirements,
+    requirement_record,
+)
+from mace_core.graph.requirement_registry import (
+    get_requirement_type,
+    requirement_from_record,
+)
 from mace_core.graph.schema import (
     FLOAT,
     GRAPH_CORE,
@@ -284,6 +297,42 @@ def _check_declared(name: str, spec: FieldSpec, kind: str) -> None:
         )
 
 
+def _read_requirements(value: Any) -> tuple[BatchRequirement, ...]:
+    """Requirements, or their records, deduplicated in canonical order. One
+    requirement is refused rather than iterated: a pydantic model iterates
+    over its parameters."""
+    if isinstance(value, str | bytes | Mapping | BatchRequirement) or not isinstance(
+        value, Iterable
+    ):
+        raise ValueError(
+            f"requirements is {value!r}; it is a list of batch requirements."
+        )
+    return collect_requirements(
+        item if isinstance(item, BatchRequirement) else requirement_from_record(item)
+        for item in value
+    )
+
+
+def _write_requirements(
+    requirements: tuple[BatchRequirement, ...],
+) -> list[dict[str, Any]]:
+    return [requirement_record(requirement) for requirement in requirements]
+
+
+def _class_path(cls: type) -> str:
+    return f"{cls.__module__}.{cls.__qualname__}"
+
+
+#: A layout's batch requirements, as a canonical tuple: equal ones once,
+#: sorted, so the record is stable. A tuple rather than a frozenset because a
+#: config section's export keeps its order.
+Requirements = Annotated[
+    tuple[BatchRequirement, ...],
+    BeforeValidator(_read_requirements),
+    PlainSerializer(_write_requirements, return_type=list),
+]
+
+
 class GraphLayout(ConfigSection):
     """What a run batches, as plain data that round-trips through JSON.
 
@@ -306,9 +355,10 @@ class GraphLayout(ConfigSection):
             inputs, never these.
         targets: The trainer's declared labels, by name. Each carries a
             presence flag and a loss weight beside it.
-        requirement_fields: The fields the model's batch requirements build
-            on the collated batch, by name. A batch carries all of them or
-            none, the latter until they are built.
+        requirements: The batch requirements of the model and of its kernel
+            backend, each built once. Their fields are built on the padded
+            batch; a batch carries all of one requirement's fields or none,
+            the latter until it is built.
     """
 
     atomic_numbers: ElementTable
@@ -318,7 +368,7 @@ class GraphLayout(ConfigSection):
     inputs: dict[str, FieldSpec] = Field(default_factory=dict)
     features: dict[str, FieldSpec] = Field(default_factory=dict)
     targets: dict[str, FieldSpec] = Field(default_factory=dict)
-    requirement_fields: dict[str, FieldSpec] = Field(default_factory=dict)
+    requirements: Requirements = ()
 
     @model_validator(mode="after")
     def _validate(self) -> GraphLayout:
@@ -330,7 +380,6 @@ class GraphLayout(ConfigSection):
         for kind, fields in (
             ("feature", self.features),
             ("target", self.targets),
-            ("batch-requirement field", self.requirement_fields),
         ):
             for name in fields:
                 check_graph_key(name, kind)
@@ -346,7 +395,8 @@ class GraphLayout(ConfigSection):
                 f"whole structure, which the targets already carry. Give it a "
                 f"name of its own."
             )
-        groups = (self.inputs, self.features, self.targets, self.requirement_fields)
+        self._check_requirements()
+        groups = (self.inputs, self.features, self.targets, self.requirement_fields())
         for position, first in enumerate(groups):
             for second in groups[position + 1 :]:
                 shared = sorted(set(first) & set(second))
@@ -358,6 +408,56 @@ class GraphLayout(ConfigSection):
                     )
         return self
 
+    def _check_requirements(self) -> None:
+        """Each requirement reads only the host view's keys and the declared
+        per-structure inputs, its fields are named as declared ones are, and
+        it is of its kind's registered class, which is what its record reads
+        back as. Resolving a kind imports nothing new: its class is imported
+        already."""
+        readable = HOST_VIEW_KEYS | {
+            name for name, spec in self.inputs.items() if spec.level() == GRAPH_LEVEL
+        }
+        for requirement in self.requirements:
+            unreadable = sorted(set(requirement.reads()) - readable)
+            if unreadable:
+                raise ValueError(
+                    f"{requirement!r} reads {unreadable}. A requirement reads "
+                    f"{sorted(readable)}: the batch's host arrays that depend on "
+                    f"neither positions nor parameters, and its declared "
+                    f"per-structure inputs."
+                )
+            for name in requirement.batch_fields():
+                check_graph_key(name, "batch-requirement field")
+            registered = get_requirement_type(requirement.kind)
+            if registered is not type(requirement):
+                raise ValueError(
+                    f"{requirement!r} is a {_class_path(type(requirement))}, and "
+                    f"the kind {requirement.kind!r} is registered as "
+                    f"{_class_path(registered)}. A layout records a requirement "
+                    f"by kind and reads it back as the registered class; use "
+                    f"that class, or register this one under a kind of its own."
+                )
+
+    def requirement_fields(self) -> dict[str, FieldSpec]:
+        """Every field the requirements build, by name."""
+        return {
+            name: spec
+            for requirement in self.requirements
+            for name, spec in requirement.batch_fields().items()
+        }
+
+    def requirement_groups(self) -> tuple[frozenset[str], ...]:
+        """The field names of each requirement: each comes all together."""
+        return tuple(frozenset(r.batch_fields()) for r in self.requirements)
+
+    def own_dims(self) -> dict[str, int]:
+        """The requirements' own dimensions, with their floors."""
+        return {
+            name: floor
+            for requirement in self.requirements
+            for name, floor in requirement.own_dims().items()
+        }
+
     def graph_fields(self) -> dict[str, FieldSpec]:
         """Every key the graph may carry: core, inputs, features and requirement
         fields."""
@@ -365,7 +465,7 @@ class GraphLayout(ConfigSection):
             **GRAPH_CORE,
             **self.inputs,
             **self.features,
-            **self.requirement_fields,
+            **self.requirement_fields(),
         }
 
     def target_fields(self) -> dict[str, FieldSpec]:
@@ -401,7 +501,7 @@ def graph_layout(
     inputs: Iterable[InputSpec] = (),
     features: Mapping[str, tuple[Storage, Sequence[int]]] | None = None,
     targets: Iterable[ObservableSpec] = (),
-    requirement_fields: Mapping[str, FieldSpec] | None = None,
+    requirements: Iterable[BatchRequirement] = (),
     classes: Mapping[str, tuple[int, int]] | None = None,
 ) -> GraphLayout:
     """The layout of a run, from what the model and the trainer declare.
@@ -420,7 +520,8 @@ def graph_layout(
             ``("atom", ())`` for a class label per atom. A model's embedded
             features are among ``inputs``, not here.
         targets: The observables the trainer fits.
-        requirement_fields: The fields the model's batch requirements build.
+        requirements: The batch requirements of the model and of its kernel
+            backend; equal ones are built once.
         classes: For each input the model embeds as a class, the whole
             numbers it may take, as
             :meth:`~mace_core.config.model.ModelConfig.input_classes` gives
@@ -455,5 +556,5 @@ def graph_layout(
             for name, (storage, value_shape) in features.items()
         },
         targets={spec.name: target_field(spec) for spec in targets},
-        requirement_fields=dict(requirement_fields or {}),
+        requirements=requirements,
     )

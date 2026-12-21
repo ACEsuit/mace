@@ -97,8 +97,8 @@ def check_layout(
 
     Required: the structural core and every declared input. The edge keys
     come all together or not at all, the latter while a device search has
-    still to join its edges, and so do the batch-requirement fields, which
-    are built on the padded batch after collation. ``head`` and
+    still to join its edges, and so do the fields of each batch requirement,
+    which are built on the padded batch after collation. ``head`` and
     ``displacement`` may be present.
 
     Raises:
@@ -106,9 +106,9 @@ def check_layout(
     """
     fields = layout.graph_fields()
     keys = frozenset(graph)
-    built = frozenset(layout.requirement_fields)
-    if keys - set(fields) or not _required(fields, keys, built) <= keys:
-        _explain_keys(fields, keys, built)
+    groups = layout.requirement_groups()
+    if keys - set(fields) or not _required(fields, keys, groups) <= keys:
+        _explain_keys(fields, keys, groups)
     sizes = _bound_sizes(graph, fields)
     expected = _expected_signature(fields, keys, sizes, layout.float_dtype)
     if _actual_signature(graph) != expected:
@@ -126,16 +126,18 @@ def check_layout(
 
 
 def _required(
-    fields: Mapping[str, FieldSpec], keys: frozenset[str], built: frozenset[str]
+    fields: Mapping[str, FieldSpec],
+    keys: frozenset[str],
+    groups: tuple[frozenset[str], ...],
 ) -> set[str]:
-    """The keys this batch must carry. The edge keys and the requirement fields
-    each come as a group, all or none: none while a device search has still to
-    join the edges, or before the requirements are built on the padded batch."""
+    """The keys this batch must carry. The edge keys and each requirement's
+    fields come as a group, all or none: none while a device search has still
+    to join the edges, or before that requirement is built on the padded
+    batch."""
     required = {key for key, spec in fields.items() if spec.required}
-    if not keys & EDGE_KEYS:
-        required -= EDGE_KEYS
-    if not keys & built:
-        required -= built
+    for group in (EDGE_KEYS, *groups):
+        if not keys & group:
+            required -= group
     return required
 
 
@@ -184,7 +186,9 @@ def _bound_sizes(
 
 
 def _explain_keys(
-    fields: Mapping[str, FieldSpec], keys: frozenset[str], built: frozenset[str]
+    fields: Mapping[str, FieldSpec],
+    keys: frozenset[str],
+    groups: tuple[frozenset[str], ...],
 ) -> None:
     for key in sorted(keys - set(fields)):
         raise GraphValidationError(
@@ -197,7 +201,7 @@ def _explain_keys(
             f"the batch carries {sorted(present_edges)} but not "
             f"{sorted(EDGE_KEYS - present_edges)}. The edge keys come together."
         )
-    missing = sorted(_required(fields, keys, built) - keys)
+    missing = sorted(_required(fields, keys, groups) - keys)
     raise GraphValidationError(f"the batch is missing the required keys {missing}.")
 
 

@@ -18,9 +18,9 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 dependencies = [
-    # The suite passes at this floor (2.7.4 on Python 3.11) and at current
-    # releases.
-    "pydantic>=2.7",
+    # 2.12 adds the __pydantic_on_complete__ hook, which BatchRequirement uses
+    # to check its parameter types once its annotations resolve.
+    "pydantic>=2.12",
     "pyyaml>=6.0",
     # numpy is the array type every value in this package is expressed over.
     #
