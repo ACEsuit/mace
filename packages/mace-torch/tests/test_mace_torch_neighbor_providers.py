@@ -42,6 +42,7 @@ from mace_core.neighbors import (
     find_neighbor_backend,
     get_neighbor_backend,
     get_neighborhood,
+    neighbor_capabilities,
 )
 from mace_core.neighbors.conformance import check_neighbor_backend
 from mace_torch.graph import (
@@ -189,7 +190,32 @@ def test_a_stateful_provider_passes_conformance():
     check_neighbor_backend("test_verlet_pairs")
 
 
+def _devices_to_check(capabilities: NeighborListCapabilities) -> list[torch.device]:
+    """The devices a provider declares that this host can run and read back:
+    the host always, an accelerator when one is present, never ``meta``."""
+    present = {
+        "cpu": True,
+        "cuda": torch.cuda.is_available(),
+        "mps": torch.backends.mps.is_available(),
+    }
+    return [
+        torch.device(kind)
+        for kind in sorted(capabilities.devices)
+        if present.get(kind, False)
+    ]
+
+
+def test_conformance_runs_on_the_declared_devices_this_host_has():
+    host_and_meta = NeighborListCapabilities(devices=frozenset({"cpu", "meta"}))
+    assert _devices_to_check(host_and_meta) == [torch.device("cpu")]
+    cuda_only = NeighborListCapabilities(devices=frozenset({"cuda"}))
+    expected = [torch.device("cuda")] if torch.cuda.is_available() else []
+    assert _devices_to_check(cuda_only) == expected
+
+
 def test_every_torch_provider_passes_conformance():
+    """Each provider on every device it declares that this host has; one
+    declaring only devices this host lacks is checked where they are."""
     names = [
         found.name
         for found in available_neighbor_backends("torch")
@@ -197,8 +223,13 @@ def test_every_torch_provider_passes_conformance():
         and find_neighbor_backend(found.name, framework="torch")[1] == TORCH_GROUP
     ]
     assert "test_torch_pairs" in names
+    checked = set()
     for name in names:
-        check_torch_neighbor_backend(name)
+        backend = get_neighbor_backend(name, framework="torch")
+        for device in _devices_to_check(neighbor_capabilities(backend, name)):
+            check_torch_neighbor_backend(name, device=device)
+            checked.add(name)
+    assert "test_torch_pairs" in checked
 
 
 class _ShortIndices(TorchPairsOneByOne):
