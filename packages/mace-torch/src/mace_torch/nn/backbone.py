@@ -12,10 +12,12 @@ Four things it does not do, each replacing something the frozen tree does:
   kernel specification and held.
 * It branches on no fusion attribute. A block asks the backend for a fused
   span once, at build, and the answer changes nothing it computes here.
-* It carries no LAMMPS partitioning through its blocks. Ghost atoms are
-  trailing node slots described by a :class:`LocalityInfo` handed to
-  ``forward``, and the exchange between layers is one explicit hook, absent by
-  default.
+* It holds nothing of a domain decomposition. ``forward`` is a function of
+  a graph whose nodes it owns. A caller that splits a system across domains
+  runs the same layers one at a time, through :meth:`MACEBackbone.embed`,
+  :meth:`MACEBackbone.layer` and :meth:`MACEBackbone.collect`, with the ghost
+  atoms as trailing node slots, and exchanges their features between the
+  layers itself.
 * It writes nothing into the graph it is given.
 
 **What it saves** is what :func:`mace_torch.kernels.canonical_state`
@@ -34,7 +36,7 @@ both upstream reaches every edge quantity.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import SupportsIndex, assert_never
 
@@ -74,37 +76,48 @@ from mace_torch.nn.interaction import (
 from mace_torch.nn.product_basis import EquivariantProductBasisBlock
 
 __all__ = [
-    "GhostExchange",
-    "LocalityInfo",
+    "LayerInputs",
     "MACEBackbone",
     "NodeFeatures",
 ]
 
 
-@dataclass(frozen=True)
-class LocalityInfo:
-    """Which node slots are local and which are ghosts, for one call.
+@dataclass(frozen=True, eq=False)
+class LayerInputs:
+    """What every layer reads besides the previous layer's features.
 
-    Per-call data, never build-time configuration: the graph is one domain of
-    a decomposed run, its first ``n_local`` nodes owned here and the next
-    ``n_ghost`` copies of nodes owned by a neighbouring domain.
+    Formed once by :meth:`MACEBackbone.embed` and handed unchanged to every
+    :meth:`MACEBackbone.layer` and to :meth:`MACEBackbone.collect`. Every
+    field covers every node of the graph, ghosts included. The first three
+    are the edge part and the rest the node part.
+
+    Attributes:
+        edges: The edge vectors with what the interactions derive from them,
+            each computed by the first layer that reads it.
+        sender: ``[n_edges]``, int64, row 0 of the edge index.
+        receiver: ``[n_edges]``, int64, row 1 of the edge index.
+        node_attrs: ``[n_nodes, n_elements]``, the element one-hot, in the
+            model's precision.
+        element_index: ``[n_nodes]``, int64, each node's column of the
+            element table.
+        product_element_index: ``[n_nodes]``, int64, the element each
+            product basis contracts with: ``element_index``, or all zeros for
+            an element-agnostic product.
+        embedding: ``[n_nodes, num_channels]``, what the first layer reads.
+        num_nodes: The node count, the number of rows every layer's input
+            has.
+
+    Fields are tensors, so two instances compare by identity.
     """
 
-    n_local: int
-    n_ghost: int
-
-    def __post_init__(self) -> None:
-        if self.n_local < 1 or self.n_ghost < 0:
-            raise ValueError(
-                f"LocalityInfo(n_local={self.n_local}, n_ghost={self.n_ghost}): a "
-                f"domain owns at least one node and has no fewer than zero ghosts."
-            )
-
-
-#: The exchange between two layers of a decomposed run: the local nodes'
-#: features ``[n_local, dim]`` in, every node's ``[n_local + n_ghost, dim]``
-#: out, the ghosts filled from the domains that own them.
-GhostExchange = Callable[[Tensor, LocalityInfo], Tensor]
+    edges: EdgeInputs
+    sender: Tensor
+    receiver: Tensor
+    node_attrs: Tensor
+    element_index: Tensor
+    product_element_index: Tensor
+    embedding: Tensor
+    num_nodes: int
 
 
 @dataclass(frozen=True, eq=False)
@@ -114,8 +127,7 @@ class NodeFeatures:
     Attributes:
         layers: One ``[n_nodes, dim_layer]`` tensor per interaction, grouped
             by irrep in the canonical ``mul_ir``. The last layer carries
-            ``last_layer_irreps``, its scalars by default. Under a
-            :class:`LocalityInfo`, the local nodes only.
+            ``last_layer_irreps``, its scalars by default.
         node_attrs: ``[n_nodes, n_elements]``, the element one-hot the
             backbone formed, in the model's precision.
         element_index: ``[n_nodes]``, int64, each node's column of the
@@ -124,9 +136,9 @@ class NodeFeatures:
             the element embedding, with the feature embedding added.
 
     What reads the elements after the backbone reads ``node_attrs`` and
-    ``element_index`` and forms no lookup of its own. Under a
-    :class:`LocalityInfo`, every field holds the local nodes only. Fields are
-    tensors, so two instances compare by identity.
+    ``element_index`` and forms no lookup of its own. From a caller that
+    ran the layers with ``num_local``, every field holds the local nodes
+    only. Fields are tensors, so two instances compare by identity.
     """
 
     layers: tuple[Tensor, ...]
@@ -210,8 +222,9 @@ def _nonlinear_up_projection(
 class MACEBackbone(nn.Module):
     """The equivariant message-passing backbone, a learned descriptor.
 
-    Three parts, built in this order in ``__init__`` and run in it in
-    :meth:`forward`:
+    Three parts, built in this order in ``__init__`` and run in it by
+    :meth:`forward`, which is :meth:`embed`, :meth:`layer` once per layer
+    and :meth:`collect`:
 
     * **Edges.** The spherical harmonics and the radial embedding of every
       edge vector, computed once and read by every layer.
@@ -232,10 +245,6 @@ class MACEBackbone(nn.Module):
         avg_num_neighbors: The dataset's average neighbour count, the
             normalization of every block without a learned density.
         precision: The dtype name every op is built and computes in.
-        ghost_exchange: The exchange that fills the ghosts' features between
-            layers of a decomposed run. Absent by default, and when absent a
-            forward without a :class:`LocalityInfo` is exactly the hook-free
-            one.
         input_moments: The moments over the training data of the input of
             every standardized embedding feature, by name, as
             :func:`~mace_core.data.measure_input_moments` gives them. The
@@ -250,13 +259,11 @@ class MACEBackbone(nn.Module):
         atomic_numbers: Iterable[SupportsIndex],
         avg_num_neighbors: float = 1.0,
         precision: Precision = "float64",
-        ghost_exchange: GhostExchange | None = None,
         input_moments: Mapping[str, InputMoments] | None = None,
     ) -> None:
         super().__init__()
         self.config = config
         self.precision = precision
-        self.ghost_exchange = ghost_exchange
         self.num_features = config.num_channels
 
         # Edges.
@@ -417,77 +424,132 @@ class MACEBackbone(nn.Module):
     # Forward
     # ------------------------------------------------------------------
 
-    def forward(
-        self, graph: Mapping[str, Tensor], locality: LocalityInfo | None = None
-    ) -> NodeFeatures:
-        """Every layer's node features.
+    def forward(self, graph: Mapping[str, Tensor]) -> NodeFeatures:
+        """Every layer's node features, for a graph whose nodes are all local.
 
         Args:
             graph: The flat dict. Read, never written.
-            locality: Which trailing node slots are ghosts, for one domain of
-                a decomposed run. ``None`` for a whole system.
         """
-        self._check_locality(locality)
-        # Every node, ghosts included, takes part in a layer's convolution.
-        # A ghost's message is incomplete, its neighbours living in another
-        # domain, so only the local nodes go on to the product basis.
-        local = slice(None) if locality is None else slice(locality.n_local)
-
-        # Edges.
-        sender, receiver = graph["edge_index"][0], graph["edge_index"][1]
-        edges = self._edge_inputs(graph, sender, receiver)
-
-        # Nodes.
-        element = self.element_embedding(graph["node_atomic_numbers"])
-        features = element.features
-        if self.feature_embedding is not None:
-            features = features + self.feature_embedding(graph)
-        embedding = features
-
-        # Layers.
-        product_element = (
-            torch.zeros_like(element.index)
-            if self.config.use_agnostic_product
-            else element.index
-        )
-        num_nodes = graph["positions"].shape[0]
+        features, inputs = self.embed(graph)
         layers = []
-        for layer, (interaction, product) in enumerate(
-            zip(self.interactions, self.products, strict=True)
-        ):
-            if locality is not None and layer > 0:
-                assert self.ghost_exchange is not None
-                features = self.ghost_exchange(features, locality)
-            message, carried = interaction(
-                features, edges, element.one_hot, sender, receiver, num_nodes
-            )
-            features = product(
-                message[local],
-                product_element[local],
-                None if carried is None else carried[local],
-            )
+        for index in range(len(self.interactions)):
+            features = self.layer(index, features, inputs)
             layers.append(features)
+        return self.collect(layers, inputs)
+
+    # ------------------------------------------------------------------
+    # The steps of forward. A caller that owns only some of the graph's
+    # nodes runs them itself and exchanges between the layers: ``embed``,
+    # then for each layer past the first its exchange followed by ``layer``,
+    # then ``collect``. The steps are differentiable and detach nothing.
+    # ------------------------------------------------------------------
+
+    def embed(self, graph: Mapping[str, Tensor]) -> tuple[Tensor, LayerInputs]:
+        """What the first layer reads, and what every layer reads.
+
+        Args:
+            graph: The flat dict. Read, never written. Ghost atoms are its
+                trailing node slots, with every edge into a local node.
+
+        Returns:
+            ``[n_nodes, num_channels]``, the element embedding with the
+            feature embedding added, and the :class:`LayerInputs` to hand to
+            every :meth:`layer` and to :meth:`collect`.
+        """
+        sender, receiver = graph["edge_index"][0], graph["edge_index"][1]
+        element = self.element_embedding(graph["node_atomic_numbers"])
+        embedding = element.features
+        if self.feature_embedding is not None:
+            embedding = embedding + self.feature_embedding(graph)
+        inputs = LayerInputs(
+            edges=self._edge_inputs(graph, sender, receiver),
+            sender=sender,
+            receiver=receiver,
+            node_attrs=element.one_hot,
+            element_index=element.index,
+            product_element_index=(
+                torch.zeros_like(element.index)
+                if self.config.use_agnostic_product
+                else element.index
+            ),
+            embedding=embedding,
+            num_nodes=graph["positions"].shape[0],
+        )
+        return embedding, inputs
+
+    def layer(
+        self,
+        index: int,
+        features: Tensor,
+        inputs: LayerInputs,
+        num_local: int | None = None,
+    ) -> Tensor:
+        """Layer ``index``: its interaction, then its product basis.
+
+        Every node, ghosts included, takes part in the convolution as a
+        sender. A ghost's own message is incomplete, its neighbours living in
+        another domain, so only the first ``num_local`` nodes go on to the
+        product basis.
+
+        Args:
+            index: Which layer, from 0.
+            features: ``[n_nodes, width]``, one row per node of the graph.
+                For layer 0, what :meth:`embed` returned. For a later layer,
+                the previous layer's result, which a caller with ghosts has
+                first exchanged into every node's slots. Only the row count
+                is checked here: the width is whatever the layer reads.
+            inputs: What :meth:`embed` returned.
+            num_local: How many leading nodes are local. ``None`` means every
+                node.
+
+        Returns:
+            ``[num_local, width]``, what the next layer reads and what
+            :meth:`collect` takes as this layer's features.
+        """
+        if features.shape[0] != inputs.num_nodes:
+            raise ValueError(
+                f"layer {index} was given features for {features.shape[0]} "
+                f"node(s) and the graph has {inputs.num_nodes}. A layer reads "
+                f"one row per node, ghosts included: past the first layer, "
+                f"exchange the previous layer's local features into every "
+                f"node's slots before calling it."
+            )
+        local = slice(num_local)
+        message, carried = self.interactions[index](
+            features,
+            inputs.edges,
+            inputs.node_attrs,
+            inputs.sender,
+            inputs.receiver,
+            inputs.num_nodes,
+        )
+        return self.products[index](
+            message[local],
+            inputs.product_element_index[local],
+            None if carried is None else carried[local],
+        )
+
+    def collect(
+        self,
+        layers: Sequence[Tensor],
+        inputs: LayerInputs,
+        num_local: int | None = None,
+    ) -> NodeFeatures:
+        """The backbone's output, from what each :meth:`layer` returned.
+
+        Args:
+            layers: Each layer's result, in order.
+            inputs: What :meth:`embed` returned.
+            num_local: How many leading nodes are local, as given to
+                :meth:`layer`. ``None`` means every node.
+        """
+        local = slice(num_local)
         return NodeFeatures(
             layers=tuple(layers),
-            node_attrs=element.one_hot[local],
-            element_index=element.index[local],
-            embedding=embedding[local],
+            node_attrs=inputs.node_attrs[local],
+            element_index=inputs.element_index[local],
+            embedding=inputs.embedding[local],
         )
-
-    def _check_locality(self, locality: LocalityInfo | None) -> None:
-        """Refuse a decomposed run that needs an exchange this backbone lacks."""
-        if (
-            locality is not None
-            and self.ghost_exchange is None
-            and len(self.interactions) > 1
-        ):
-            raise ValueError(
-                f"a LocalityInfo was given to a backbone of "
-                f"{len(self.interactions)} layers built without ghost_exchange. "
-                f"Past the first layer the ghosts' features have to be exchanged, "
-                f"and nothing here can do that; build the backbone with the "
-                f"exchange its runtime provides."
-            )
 
     def _edge_inputs(
         self, graph: Mapping[str, Tensor], sender: Tensor, receiver: Tensor

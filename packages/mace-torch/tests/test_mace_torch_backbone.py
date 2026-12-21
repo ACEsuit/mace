@@ -1,5 +1,6 @@
-"""The backbone: equivariance, a read-only forward, padding, locality,
-descriptors, compile, and what it asks of the backend.
+"""The backbone: equivariance, a read-only forward, padding, the layer steps
+a caller with ghosts drives, descriptors, compile, and what it asks of the
+backend.
 
 Every test builds through the reference backend and runs once per dtype, the
 model built in the dtype the suite is running in.
@@ -8,10 +9,11 @@ model built in the dtype the suite is running in.
 import dataclasses
 import inspect
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
 
+import numpy as np
 import pytest
 import torch
 from conftest import (
@@ -19,6 +21,7 @@ from conftest import (
     R_MAX,
     assert_close,
     cluster,
+    clusters,
     fp64_only,
     graph_of,
     precision,
@@ -51,7 +54,7 @@ from mace_torch.kernels import (
 from mace_torch.kernels.ops import equivariant_linear
 from mace_torch.nn import backbone as backbone_module
 from mace_torch.nn.backbone import (
-    LocalityInfo,
+    LayerInputs,
     MACEBackbone,
     NodeFeatures,
 )
@@ -839,7 +842,7 @@ def test_a_full_basis_model_builds_only_on_a_backend_that_declares_it():
 
 
 # ---------------------------------------------------------------------------
-# Padding and locality
+# Padding
 # ---------------------------------------------------------------------------
 
 
@@ -856,48 +859,122 @@ def test_a_padded_batch_gives_identical_features_on_the_real_slots():
         assert_close(ours[:n_real], theirs, "real slots")
 
 
-def _exchange(full_layers: tuple[torch.Tensor, ...]):
-    """A between-layer hook that fills the ghosts from a whole-system run,
-    as a real exchange would from the domains that own them."""
-    calls = []
+# ---------------------------------------------------------------------------
+# The layer steps, and a caller that owns only some of the nodes
+# ---------------------------------------------------------------------------
 
-    def hook(features, locality):
+#: Every node's features ``[n_nodes, width]`` from the local nodes'
+#: ``[num_local, width]``: what a caller with ghosts does between two layers.
+Exchange = Callable[[torch.Tensor], torch.Tensor]
+
+
+def run_steps(
+    model: MACEBackbone,
+    graph: Mapping[str, torch.Tensor],
+    num_local: int | None = None,
+    exchange: Exchange | None = None,
+) -> NodeFeatures:
+    """The backbone run one layer at a time, as a caller with ghosts runs it:
+    the exchange is the caller's, before every layer past the first."""
+    features, inputs = model.embed(graph)
+    layers = []
+    for index in range(len(model.interactions)):
+        if index > 0 and exchange is not None:
+            features = exchange(features)
+        features = model.layer(index, features, inputs, num_local)
+        layers.append(features)
+    return model.collect(layers, inputs, num_local)
+
+
+def whole_run_exchange(full_layers: tuple[torch.Tensor, ...], num_local: int):
+    """An exchange that fills the ghosts from a whole-system run, as a real
+    one would from the domains that own them. Returns it with the list of the
+    layers it was called after."""
+    calls: list[int] = []
+
+    def exchange(features: torch.Tensor) -> torch.Tensor:
         layer = len(calls)
         calls.append(layer)
-        ghosts = full_layers[layer][
-            locality.n_local : locality.n_local + locality.n_ghost
-        ]
-        return torch.cat([features, ghosts], dim=0)
+        return torch.cat([features, full_layers[layer][num_local:]], dim=0)
 
-    return hook, calls
+    return exchange, calls
+
+
+def domain_of(graph: Mapping[str, torch.Tensor], num_local: int):
+    """``graph`` as the domain owning its first ``num_local`` nodes sees it:
+    every edge into its own atoms, from local and ghost senders alike, and
+    none into the ghosts."""
+    domain = dict(graph)
+    keep = graph["edge_index"][1] < num_local
+    domain["edge_index"] = graph["edge_index"][:, keep]
+    domain["shifts"] = graph["shifts"][keep]
+    return domain
+
+
+def assert_same_features(ours: NodeFeatures, theirs: NodeFeatures) -> None:
+    """Bit for bit, in every field."""
+    assert len(ours.layers) == len(theirs.layers)
+    for index, (mine, other) in enumerate(zip(ours.layers, theirs.layers, strict=True)):
+        assert torch.equal(mine, other), f"layer {index}"
+    for field in dataclasses.fields(NodeFeatures):
+        mine, other = getattr(ours, field.name), getattr(theirs, field.name)
+        if isinstance(mine, torch.Tensor):
+            assert torch.equal(mine, other), field.name
+
+
+#: Each interaction variant, and what else changes what the steps hand on.
+STEP_CASES: dict[str, dict[str, Any]] = {
+    **VARIANTS,
+    "agnostic_product": {"use_agnostic_product": True},
+    "three_layers": {"num_interactions": 3},
+    "one_layer": {"num_interactions": 1},
+}
+
+
+@pytest.mark.parametrize("case", sorted(STEP_CASES))
+def test_forward_is_the_steps_in_order(case):
+    model = _backbone(seed=4, **STEP_CASES[case])
+    graph = clusters(0, 1)
+    assert_same_features(model(graph), run_steps(model, graph))
+
+
+def test_embed_returns_what_the_first_layer_reads_and_every_layer_shares():
+    model = _backbone()
+    graph = cluster()
+    features, inputs = model.embed(graph)
+    assert isinstance(inputs, LayerInputs)
+    assert features is inputs.embedding
+    assert features.shape == (6, model.num_features)
+    assert inputs.num_nodes == 6
+    assert torch.equal(inputs.sender, graph["edge_index"][0])
+    assert torch.equal(inputs.receiver, graph["edge_index"][1])
+    assert torch.equal(inputs.product_element_index, inputs.element_index)
+    agnostic = _backbone(use_agnostic_product=True).embed(graph)[1]
+    assert not agnostic.product_element_index.any()
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        inputs.num_nodes = 3  # ty: ignore[invalid-assignment]
+
+
+def test_the_backbone_holds_nothing_of_a_decomposition():
+    assert list(inspect.signature(MACEBackbone.forward).parameters) == [
+        "self",
+        "graph",
+    ]
+    assert "ghost_exchange" not in inspect.signature(MACEBackbone).parameters
+    for name in ("ghost_exchange", "GhostExchange", "LocalityInfo"):
+        assert not hasattr(backbone_module, name), name
+        assert not hasattr(_backbone(), name), name
 
 
 @pytest.mark.parametrize("variant", sorted(VARIANTS))
 def test_a_domain_with_ghosts_reproduces_its_local_atoms(variant):
     graph = cluster(5)
-    whole = _backbone(seed=2, **VARIANTS[variant])
-    full = whole(graph)
-    full_layers = full.layers
-    hook, calls = _exchange(full_layers)
-    domain = MACEBackbone(
-        ReferenceBackend(),
-        _config(**VARIANTS[variant]),
-        ELEMENTS,
-        avg_num_neighbors=3.0,
-        precision=precision(),
-        ghost_exchange=hook,
-    )
-    domain.load_state_dict(whole.state_dict())
-    # The domain holds every edge into its own atoms, from local and ghost
-    # senders alike, and none into the ghosts.
-    local = dict(graph)
-    keep = graph["edge_index"][1] < 3
-    local["edge_index"] = graph["edge_index"][:, keep]
-    local["shifts"] = graph["shifts"][keep]
-    features = domain(local, LocalityInfo(n_local=3, n_ghost=3))
-    layers = features.layers
+    model = _backbone(seed=2, **VARIANTS[variant])
+    full = model(graph)
+    exchange, calls = whole_run_exchange(full.layers, num_local=3)
+    features = run_steps(model, domain_of(graph, 3), num_local=3, exchange=exchange)
     assert calls == [0]
-    for ours, theirs in zip(layers, full_layers, strict=True):
+    for ours, theirs in zip(features.layers, full.layers, strict=True):
         assert ours.shape[0] == 3
         assert_close(ours, theirs[:3], f"{variant} local atoms")
     for field in dataclasses.fields(NodeFeatures):
@@ -907,31 +984,129 @@ def test_a_domain_with_ghosts_reproduces_its_local_atoms(variant):
             assert torch.equal(ours, theirs[:3]), field.name
 
 
-def test_the_hook_is_inert_without_a_locality():
-    graph = cluster()
-    plain = _backbone(seed=3)
-    hooked = MACEBackbone(
-        ReferenceBackend(),
-        _config(),
-        ELEMENTS,
-        avg_num_neighbors=3.0,
-        precision=precision(),
-        ghost_exchange=lambda features, locality: features * 0.0,
+def _periodic_graph() -> dict[str, torch.Tensor]:
+    """Four atoms in a cubic cell a little wider than the cutoff, with every
+    edge to an image in the 26 neighbouring cells."""
+    dtype = torch.get_default_dtype()
+    length = 3.4
+    positions = np.random.default_rng(11).uniform(0.0, length, size=(4, 3))
+    images = np.array(
+        [[a, b, c] for a in (-1, 0, 1) for b in (-1, 0, 1) for c in (-1, 0, 1)]
     )
-    hooked.load_state_dict(plain.state_dict())
-    for ours, theirs in zip(hooked(graph).layers, plain(graph).layers, strict=True):
-        assert torch.equal(ours, theirs)
+    senders, receivers, shifts = [], [], []
+    for sender in range(4):
+        for receiver in range(4):
+            for image in images:
+                # The sender's image sits at its position minus the shift.
+                shift = -length * image
+                distance = np.linalg.norm(
+                    positions[receiver] - positions[sender] + shift
+                )
+                if 0.0 < distance < R_MAX:
+                    senders.append(sender)
+                    receivers.append(receiver)
+                    shifts.append(shift)
+    return {
+        "positions": torch.tensor(positions, dtype=dtype),
+        "node_atomic_numbers": torch.tensor([8, 1, 1, 6]),
+        "edge_index": torch.tensor([senders, receivers], dtype=torch.int64),
+        "shifts": torch.tensor(np.array(shifts), dtype=dtype),
+        "batch": torch.zeros(4, dtype=torch.int64),
+        "ptr": torch.tensor([0, 4]),
+    }
 
 
-@pytest.mark.parametrize(("n_local", "n_ghost"), [(0, 3), (3, -1)])
-def test_a_locality_with_impossible_counts_is_refused(n_local, n_ghost):
-    with pytest.raises(ValueError, match="LocalityInfo"):
-        LocalityInfo(n_local=n_local, n_ghost=n_ghost)
+def _with_images_as_ghosts(periodic: Mapping[str, torch.Tensor]):
+    """A periodic graph rewritten without shifts: every image a local atom
+    receives from becomes a ghost node after the local ones, at its owner's
+    position minus the shift. Returns the graph and each ghost's owner."""
+    sender, receiver = periodic["edge_index"]
+    crossing = periodic["shifts"].abs().sum(dim=-1) > 0
+    keys = torch.cat([sender[:, None].to(periodic["shifts"]), periodic["shifts"]], 1)
+    ghosts, ghost_of_edge = torch.unique(keys[crossing], dim=0, return_inverse=True)
+    owner = ghosts[:, 0].to(torch.int64)
+    num_local = periodic["positions"].shape[0]
+    domain_sender = sender.clone()
+    domain_sender[crossing] = num_local + ghost_of_edge
+    graph = {
+        "positions": torch.cat(
+            [periodic["positions"], periodic["positions"][owner] - ghosts[:, 1:]]
+        ),
+        "node_atomic_numbers": torch.cat(
+            [periodic["node_atomic_numbers"], periodic["node_atomic_numbers"][owner]]
+        ),
+        "edge_index": torch.stack([domain_sender, receiver]),
+        "shifts": torch.zeros_like(periodic["shifts"]),
+        "batch": torch.zeros(num_local + len(owner), dtype=torch.int64),
+        "ptr": torch.tensor([0, num_local + len(owner)]),
+    }
+    return graph, owner
 
 
-def test_ghosts_without_an_exchange_are_refused_past_one_layer():
-    with pytest.raises(ValueError, match="ghost_exchange"):
-        _backbone()(cluster(), LocalityInfo(n_local=3, n_ghost=3))
+@fp64_only
+@pytest.mark.parametrize("variant", sorted(VARIANTS))
+def test_gradients_pass_through_the_steps_and_the_callers_exchange(variant):
+    """Forces need the ghosts' gradients back at their owners. Here each
+    ghost is a periodic image of a local atom and the exchange gathers its
+    features from that atom, so the caller's run is the periodic one and its
+    gradient has to be."""
+    model = _backbone(seed=6, **VARIANTS[variant])
+    with torch.enable_grad():
+        periodic = _periodic_graph()
+        periodic["positions"].requires_grad_(True)
+        whole = model(periodic).layers[-1]
+        (expected,) = torch.autograd.grad(whole.sum(), periodic["positions"])
+
+        local_positions = periodic["positions"].detach().clone().requires_grad_(True)
+        graph, owner = _with_images_as_ghosts(
+            {**periodic, "positions": local_positions}
+        )
+        assert len(owner) > 0
+        features = run_steps(
+            model,
+            graph,
+            num_local=4,
+            exchange=lambda local: torch.cat([local, local[owner]], dim=0),
+        )
+        (gradient,) = torch.autograd.grad(features.layers[-1].sum(), local_positions)
+    assert_close(features.layers[-1], whole.detach(), f"{variant} features")
+    assert expected.abs().max() > 1e-6
+    assert_close(gradient, expected, f"{variant} gradient")
+
+
+def test_a_layer_given_too_few_rows_names_the_exchange():
+    model = _backbone()
+    graph = cluster(5)
+    features, inputs = model.embed(domain_of(graph, 3))
+    local = model.layer(0, features, inputs, num_local=3)
+    with pytest.raises(ValueError, match=r"3 node\(s\).*6.*exchange"):
+        model.layer(1, local, inputs, num_local=3)
+
+
+class _ReadsItsOwnWidth(torch.nn.Module):
+    """An interaction that reads a tensor of another width than the layer
+    before it returns, as one folded for inference would."""
+
+    def __init__(self, interaction: torch.nn.Module, width: int) -> None:
+        super().__init__()
+        self.interaction = interaction
+        self.width = width
+
+    def forward(self, features, *rest):
+        return self.interaction(features[:, : self.width], *rest)
+
+
+def test_a_layer_does_not_refuse_an_exchanged_tensor_on_its_width():
+    model = _backbone(seed=5)
+    graph = cluster()
+    expected = model(graph)
+    features, inputs = model.embed(graph)
+    features = model.layer(0, features, inputs)
+    width = features.shape[1]
+    model.interactions[1] = _ReadsItsOwnWidth(model.interactions[1], width)
+    wider = torch.cat([features, torch.ones(features.shape[0], 5).to(features)], dim=1)
+    # Up to rounding, not bit for bit: the interaction reads a slice.
+    assert_close(model.layer(1, wider, inputs), expected.layers[1], "wider")
 
 
 # ---------------------------------------------------------------------------
@@ -1011,3 +1186,42 @@ def test_the_backbone_compiles_whole(variant):
     assert torch.equal(result.node_attrs, eager.node_attrs)
     assert torch.equal(result.element_index, eager.element_index)
     assert counter.frame_count == 1
+
+
+@fp64_only
+@pytest.mark.parametrize("variant", ["residual", "nonlinear"])
+def test_each_step_compiles_whole_on_its_own(variant):
+    """A decomposed run compiles the steps separately, its exchange between
+    the compiled regions. One frame per step: ``embed``, each layer, and
+    ``collect``."""
+    from torch._dynamo import reset
+    from torch._dynamo.testing import CompileCounter
+
+    model = _backbone(**VARIANTS[variant])
+    graph = domain_of(cluster(5), 3)
+    eager = model(cluster(5))
+    exchange, _ = whole_run_exchange(eager.layers, num_local=3)
+    reset()
+    counter = CompileCounter()
+    embed = torch.compile(model.embed, backend=counter, fullgraph=True)
+    layer = torch.compile(model.layer, backend=counter, fullgraph=True)
+    collect = torch.compile(model.collect, backend=counter, fullgraph=True)
+
+    features, inputs = embed(graph)
+    assert isinstance(inputs, LayerInputs)
+    assert counter.frame_count == 1
+    layers = []
+    for index in range(len(model.interactions)):
+        if index > 0:
+            features = exchange(features)
+        features = layer(index, features, inputs, 3)
+        layers.append(features)
+        assert counter.frame_count == 2 + index
+    result = collect(layers, inputs, 3)
+    assert isinstance(result, NodeFeatures)
+    assert counter.frame_count == 2 + len(model.interactions)
+    for ours, theirs in zip(result.layers, eager.layers, strict=True):
+        assert_close(ours, theirs[:3], f"{variant} compiled steps")
+    assert torch.equal(result.node_attrs, eager.node_attrs[:3])
+    assert torch.equal(result.element_index, eager.element_index[:3])
+    assert torch.equal(result.embedding, eager.embedding[:3])

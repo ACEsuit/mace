@@ -182,7 +182,7 @@ packages/mace-torch/
 │   │   ├── ase_calculator.py           # ASE Calculator (ex-calculators/mace.py)
 │   │   ├── foundations.py              # mace_mp / mace_off / mace_polar (download+cache; ~/.cache/mace)
 │   │   ├── torchsim.py                 # backend torchsim
-│   │   ├── lammps.py                   # LAMMPS runtime adapter: translates LAMMPS real/ghost partitioning into the rfc-03 graph contract (LocalityInfo) — NO lammps_class/lammps_natoms branches in the model (rfc-01 §6b.1)
+│   │   ├── lammps.py                   # LAMMPS runtime adapter: translates LAMMPS real/ghost partitioning into the rfc-03 graph contract (ghosts as trailing node slots), runs the backbone's layer steps and exchanges ghost features between them — NO lammps_class/lammps_natoms branches in the model (rfc-01 §6b.1)
 │   │   └── lammps_mliap.py             # ML-IAP runtime adapter (the Python object LAMMPS calls; boundary-only)
 │   │
 │   ├── deploy/

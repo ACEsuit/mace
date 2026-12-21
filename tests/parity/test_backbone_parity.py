@@ -90,11 +90,28 @@ def _legacy_model(config: ModelConfig, avg_num_neighbors: float, seed: int):
     return model
 
 
+def _assert_forward_is_the_steps(backbone, graph, features, name: str) -> None:
+    """``forward`` is ``embed``, each ``layer`` and ``collect``, bit for bit,
+    so what is pinned here for ``forward`` is pinned for a caller of the steps."""
+    current, inputs = backbone.embed(graph)
+    layers = []
+    for index in range(len(backbone.interactions)):
+        current = backbone.layer(index, current, inputs)
+        layers.append(current)
+    steps = backbone.collect(layers, inputs)
+    for ours, theirs in zip(steps.layers, features.layers, strict=True):
+        assert torch.equal(ours, theirs), name
+    assert torch.equal(steps.node_attrs, features.node_attrs), name
+    assert torch.equal(steps.element_index, features.element_index), name
+    assert torch.equal(steps.embedding, features.embedding), name
+
+
 def _compare(legacy, backbone: MACEBackbone, fixtures) -> None:
     for name in FIXTURES:
         graph = anchors.anchor_graph(legacy, fixtures[name], torch.float64)
         expected = legacy(dict(graph), compute_force=False)["node_feats"]
         features = backbone(v1_graph(legacy, graph))
+        _assert_forward_is_the_steps(backbone, v1_graph(legacy, graph), features, name)
         assert torch.equal(features.node_attrs, graph["node_attrs"]), name
         layers = features.layers
         widths = [layer.shape[-1] for layer in layers]
