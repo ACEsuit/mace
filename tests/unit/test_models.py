@@ -473,6 +473,50 @@ def test_atomic_virials_stresses():
     ), f"Sum of atomic stresses (normalized by volume) {summed_atomic_stresses} does not match total stress {total_stress.squeeze(0)}"
 
 
+def test_mace_atomic_virials_stresses_without_edge_forces_flag():
+    """MACE.forward computes atomic virials/stresses without compute_edge_forces=True."""
+    from mace.tools.torch_tools import default_dtype
+    from tests.golden import harness
+    from tests.golden.anchors import anchor_batch, load_anchor
+
+    atoms = harness.load_fixtures(["triclinic_bulk"])["triclinic_bulk"]
+    with default_dtype(torch.float64):
+        model = load_anchor("tiny_mace", dtype=torch.float64).eval()
+        out = model(
+            anchor_batch(model, [atoms], dtype=torch.float64).to_dict(),
+            compute_force=True,
+            compute_virials=True,
+            compute_stress=True,
+            compute_atomic_stresses=True,
+        )
+        ref = model(
+            anchor_batch(model, [atoms], dtype=torch.float64).to_dict(),
+            compute_force=True,
+            compute_virials=True,
+            compute_stress=True,
+            compute_edge_forces=True,
+            compute_atomic_stresses=True,
+        )
+
+    assert out["atomic_virials"] is not None
+    assert out["atomic_stresses"] is not None
+    assert out["atomic_virials"].shape == (len(atoms), 3, 3)
+    assert out["atomic_stresses"].shape == (len(atoms), 3, 3)
+    assert out["atomic_stresses"].abs().max() > 0
+    torch.testing.assert_close(
+        out["atomic_virials"], ref["atomic_virials"], rtol=0, atol=1e-12
+    )
+    torch.testing.assert_close(
+        out["atomic_stresses"], ref["atomic_stresses"], rtol=0, atol=1e-12
+    )
+    torch.testing.assert_close(
+        out["atomic_virials"].sum(dim=0), out["virials"].squeeze(0), rtol=1e-6, atol=1e-6
+    )
+    torch.testing.assert_close(
+        out["atomic_stresses"].sum(dim=0), out["stress"].squeeze(0), rtol=1e-6, atol=1e-6
+    )
+
+
 def test_stress_partial_pbc():
     """
     Analytic stress must equal the finite-difference strain derivative of the
