@@ -4,8 +4,9 @@ A requirement is a frozen config section of plain values, checked strictly
 against its declared types on construction. :func:`collect_requirements`
 deduplicates a run's requirements into a canonical order and refuses those
 that would write the same field or own dimension. Also here: the keys a
-requirement may read when it is built (:data:`HOST_VIEW_KEYS`) and the
-structure it validates (:class:`StructureHostView`).
+requirement may read when it is built (:data:`HOST_VIEW_KEYS`), the batch it
+reads them from (:class:`BatchHostView`) and the structure it validates
+(:class:`StructureHostView`).
 
 It sits below :mod:`mace_core.graph.layout`, which holds a run's
 requirements, and :func:`~mace_core.graph.graph_sample`, which validates each
@@ -17,7 +18,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, get_args, get_origin
 
@@ -25,6 +26,7 @@ import numpy as np
 from pydantic import ConfigDict, ValidationInfo, field_validator
 
 from mace_core.config.base import ConfigSection
+from mace_core.graph.info import GraphInfo, PaddingInfo
 from mace_core.graph.schema import (
     EDGE_LEVEL,
     GRAPH_CORE,
@@ -35,6 +37,7 @@ from mace_core.graph.schema import (
 
 __all__ = [
     "HOST_VIEW_KEYS",
+    "BatchHostView",
     "BatchRequirement",
     "BatchRequirementError",
     "StructureHostView",
@@ -140,9 +143,37 @@ class BatchRequirement(ConfigSection):
         return {}
 
     def reads(self) -> frozenset[str]:
-        """The keys of the batch it reads when it is built: from
-        :data:`HOST_VIEW_KEYS` and the declared per-structure inputs."""
+        """The keys of the batch it reads when it is built, which its
+        :class:`BatchHostView` holds: from :data:`HOST_VIEW_KEYS` and the
+        declared per-structure inputs."""
         return frozenset()
+
+    def measure(self, view: BatchHostView) -> Mapping[str, int]:
+        """The real size of each own dimension on this batch, with nothing
+        built. Asked only of a requirement that declares own dimensions."""
+        raise NotImplementedError
+
+    def build(
+        self, view: BatchHostView, budgets: Mapping[str, int] | None
+    ) -> Mapping[str, Any]:
+        """Its fields on the host batch ``view``, by name.
+
+        Args:
+            view: What it reads, with the batch's info.
+            budgets: The padded size of each own dimension, or ``None`` when
+                the batch is not padded and each takes its real size.
+        """
+        raise NotImplementedError
+
+    def check_fields(self, graph: Mapping[str, Any], info: GraphInfo) -> None:
+        """Refuse fields whose values are inconsistent. A batch-level check:
+        tests, provider conformance and ``validate=True``, never per training
+        batch.
+
+        Raises:
+            BatchRequirementError: naming the field and what is wrong.
+        """
+        raise NotImplementedError
 
     def validate_structure(self, structure: StructureHostView) -> None:
         """Refuse one structure the requirement cannot serve. It runs per
@@ -321,6 +352,60 @@ def _check_field(
                 f"{dimension!r}, which is neither n_nodes, n_edges, n_graphs nor "
                 f"one of its own dimensions {sorted(own)}."
             )
+
+
+@dataclass(frozen=True, eq=False)
+class BatchHostView:
+    """The host arrays of a collated, padded batch that a requirement reads,
+    and the batch's :class:`~mace_core.graph.GraphInfo`.
+
+    Sizes and padding come from ``info``, never from keys of the dict.
+
+    Attributes:
+        arrays: The keys the requirement reads, as host numpy copies.
+        info: The batch's info, with its padding set.
+    """
+
+    arrays: Mapping[str, np.ndarray]
+    info: GraphInfo
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.info, GraphInfo):
+            raise BatchRequirementError(
+                "a BatchHostView needs the batch's GraphInfo: a requirement "
+                "takes sizes and padding from it, never from the dict."
+            )
+        padding_of(self.info)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self.arrays
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.arrays)
+
+    def __getitem__(self, key: str) -> np.ndarray:
+        if key not in self.arrays:
+            raise BatchRequirementError(
+                f"the requirement reads {key!r}, which it does not declare in "
+                f"reads(): {sorted(self.arrays)}."
+            )
+        return self.arrays[key]
+
+
+def padding_of(info: GraphInfo) -> PaddingInfo:
+    """The padding record of a batch requirements are built on.
+
+    Raises:
+        BatchRequirementError: for a batch that has not been through
+            ``pad_batch``.
+    """
+    if info.padding is None:
+        raise BatchRequirementError(
+            "the batch has not been through pad_batch, so its padding is "
+            "unknown. Requirements are built on the padded batch; pad it "
+            "first, NoPadding included."
+        )
+    return info.padding
 
 
 @dataclass(frozen=True, eq=False)

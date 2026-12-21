@@ -52,6 +52,7 @@ from mace_core.observables import (
 from mace_core.outputs import MACEOutput
 from mace_torch.backends.radial import polynomial_envelope
 from mace_torch.graph import (
+    apply_batch_requirements,
     build_batch,
     collate,
     collate_targets,
@@ -212,6 +213,7 @@ def test_the_graph_info_holds_the_real_sizes_and_marks_the_padding(batch, padded
         n_real_nodes=6,
         n_real_edges=info.num_edges,
         n_real_graphs=2,
+        policy=BUDGET,
     )
     assert padded_info.structure_sizes == (3, 3, 0, 4)
 
@@ -353,7 +355,7 @@ def test_an_edge_budget_with_no_room_for_a_padding_atom_grows_the_nodes(
         data, padded_info = pad_batch(graph, info, policy, LAYOUT)
     assert data["positions"].shape[0] == info.num_nodes + 1
     assert data["ptr"].shape[0] == info.num_graphs + 2
-    assert "exceeds the padding budget" in caplog.text
+    assert "over its fixed budget" in caplog.text
     check_layout(data, LAYOUT, padded_info)
     check_batch_invariants(data, padded_info)
 
@@ -372,7 +374,7 @@ def test_a_batch_over_every_fixed_budget_warns_though_nothing_is_padded(
     assert data["positions"].shape[0] == info.num_nodes
     assert data["edge_index"].shape[1] == info.num_edges
     assert padded_info.num_graphs == info.num_graphs
-    assert "exceeds the padding budget" in caplog.text
+    assert "over its fixed budget" in caplog.text
     check_layout(data, LAYOUT, padded_info)
 
 
@@ -426,6 +428,7 @@ def test_no_padding_returns_the_batch_as_it_is(batch):
         n_real_nodes=info.num_nodes,
         n_real_edges=info.num_edges,
         n_real_graphs=info.num_graphs,
+        policy=NoPadding(),
     )
 
 
@@ -481,6 +484,14 @@ class ReceiverCounts(BatchRequirement):
     def reads(self):
         return frozenset({"edge_index"})
 
+    def build(self, view, budgets):
+        del budgets
+        counts = np.bincount(view["edge_index"][1], minlength=view.info.num_nodes)
+        return {"receiver_counts": counts.astype(np.int64)}
+
+    def check_fields(self, graph, info):
+        del graph, info
+
 
 @pytest.fixture(name="receiver_counts")
 def fixture_receiver_counts(register_requirement_kinds):
@@ -510,7 +521,7 @@ def test_a_batch_without_edges_pads_nodes_and_graphs_only(dtype):
         0,
         4,
     )
-    assert padded_info.padding == PaddingInfo(6, 0, 2)
+    assert padded_info.padding == PaddingInfo(6, 0, 2, BUDGET)
     check_layout(data, LAYOUT, padded_info)
     check_batch_invariants(data, padded_info)
 
@@ -647,7 +658,9 @@ PADDED_INFO = GraphInfo(
     num_nodes=9,
     num_edges=0,
     structure_sizes=(4, 5),
-    padding=PaddingInfo(n_real_nodes=4, n_real_edges=0, n_real_graphs=1),
+    padding=PaddingInfo(
+        n_real_nodes=4, n_real_edges=0, n_real_graphs=1, policy=NoPadding()
+    ),
 )
 
 
@@ -769,10 +782,7 @@ def test_requirement_fields_are_built_after_padding_and_checked_once_built(
     layout = _layout(requirements=[ReceiverCounts()])
     graph, _, info = _collated(_structures(), layout)
     padded, padded_info = pad_batch(graph, info, BUDGET, layout)
-    built = dict(padded)
-    built["receiver_counts"] = torch.bincount(
-        padded["edge_index"][1], minlength=padded_info.num_nodes
-    )
+    built = apply_batch_requirements(padded, padded_info, layout.requirements)
     check_layout(built, layout, padded_info)
     built["receiver_counts"] = built["receiver_counts"][:-1]
     with pytest.raises(GraphValidationError, match="receiver_counts"):

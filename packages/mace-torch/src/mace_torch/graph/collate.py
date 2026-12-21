@@ -50,13 +50,20 @@ _HOST = torch.device("cpu")
 _FIXED_DTYPES = {"int64": torch.int64, "bool": torch.bool}
 
 
-def _as_tensor(value: Any, spec: FieldSpec, float_dtype: torch.dtype) -> torch.Tensor:
-    """A host tensor in the dtype ``spec`` declares, as the numpy reference
-    casts it. A value that is not a tensor goes through numpy first, so a
-    Python float is read as float64, never at the process default dtype."""
+def as_tensor(
+    value: Any,
+    spec: FieldSpec,
+    float_dtype: torch.dtype,
+    device: torch.device = _HOST,
+) -> torch.Tensor:
+    """A tensor on ``device`` in the dtype ``spec`` declares, as the numpy
+    reference casts it. A value that is not a tensor goes through numpy first,
+    so a Python float is read as float64, never at the process default dtype.
+    Collation builds on the host; requirement fields go to the batch's device.
+    """
     if not isinstance(value, torch.Tensor):
         value = np.asarray(value)
-    tensor = torch.as_tensor(value, device=_HOST)
+    tensor = torch.as_tensor(value, device=device)
     return tensor.to(float_dtype if spec.dtype == FLOAT else _FIXED_DTYPES[spec.dtype])
 
 
@@ -108,7 +115,7 @@ def collate(
     node_counts = [len(sample["positions"]) for sample in samples]
     batch: dict[str, torch.Tensor] = {}
     for key in keys:
-        tensors = [_as_tensor(sample[key], fields[key], dtype) for sample in samples]
+        tensors = [as_tensor(sample[key], fields[key], dtype) for sample in samples]
         if key == "edge_index":
             offset, shifted = 0, []
             for tensor, count in zip(tensors, node_counts, strict=True):
@@ -154,7 +161,7 @@ def collate_targets(
     dtype = _float_dtype(layout)
     batch = {
         key: _join(
-            [_as_tensor(sample[key], fields[key], dtype) for sample in samples],
+            [as_tensor(sample[key], fields[key], dtype) for sample in samples],
             fields[key],
         )
         for key in keys

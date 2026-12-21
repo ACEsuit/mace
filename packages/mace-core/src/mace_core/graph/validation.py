@@ -37,7 +37,12 @@ from mace_core.graph.schema import (
     FieldSpec,
 )
 
-__all__ = ["GraphValidationError", "check_batch_invariants", "check_layout"]
+__all__ = [
+    "GraphValidationError",
+    "check_batch_invariants",
+    "check_layout",
+    "host_array",
+]
 
 
 class GraphValidationError(ValueError):
@@ -225,8 +230,13 @@ def _explain_signature(
             )
 
 
-def _host(value: Any) -> np.ndarray:
-    """A host numpy copy of an array of any framework."""
+def host_array(value: Any) -> np.ndarray:
+    """A host numpy array of an array of any framework, for reading only.
+
+    It shares memory with a numpy or CPU torch input and is copied only from
+    a device, so never write into it. The batch checks read their values
+    through it; a requirement is handed a copy instead
+    (:func:`~mace_core.batch.batch_host_view`)."""
     if hasattr(value, "detach"):
         value = value.detach().cpu()
     return np.asarray(value)
@@ -242,14 +252,14 @@ def check_batch_invariants(
     Raises:
         GraphValidationError: naming the array that breaks a rule.
     """
-    ptr = _host(graph["ptr"])
-    n_nodes = len(_host(graph["positions"]))
+    ptr = host_array(graph["ptr"])
+    n_nodes = len(host_array(graph["positions"]))
     if ptr[0] != 0 or ptr[-1] != n_nodes or np.any(np.diff(ptr) < 0):
         raise GraphValidationError(
             f"'ptr' is {ptr.tolist()}; it starts at 0, never decreases and ends "
             f"at n_nodes = {n_nodes}."
         )
-    batch = _host(graph["batch"])
+    batch = host_array(graph["batch"])
     sizes = np.diff(ptr)
     if not np.array_equal(batch, np.repeat(np.arange(len(sizes)), sizes)):
         raise GraphValidationError(
@@ -257,7 +267,7 @@ def check_batch_invariants(
             "ptr[g] <= n < ptr[g + 1]."
         )
     if "edge_index" in graph:
-        edge_index = _host(graph["edge_index"])
+        edge_index = host_array(graph["edge_index"])
         if edge_index.size and (edge_index.min() < 0 or edge_index.max() >= n_nodes):
             raise GraphValidationError(
                 f"'edge_index' holds values in [{int(edge_index.min())}, "
