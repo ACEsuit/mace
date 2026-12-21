@@ -26,6 +26,7 @@ from mace.cli.visualise_train import TrainingPlotter
 
 from . import torch_geometric
 from .checkpoint import CheckpointHandler, CheckpointState
+from .l2sp import get_regularization, optimizer_step
 from .parameter_freezing import preserve_grad_state
 from .torch_tools import to_numpy
 from .utils import (
@@ -462,7 +463,7 @@ def take_step(
         return loss
 
     loss = closure()
-    optimizer.step()
+    optimizer_step(optimizer)
 
     if ema is not None:
         ema.update()
@@ -471,6 +472,11 @@ def take_step(
         "loss": to_numpy(loss),
         "time": time.time() - start_time,
     }
+    if get_regularization(optimizer) is not None:
+        with torch.no_grad():
+            loss_dict["l2sp_squared_distance"] = to_numpy(
+                get_regularization(optimizer).squared_distance()
+            )
 
     return loss, loss_dict
 
@@ -504,8 +510,10 @@ def take_step_lbfgs(
         total_sample_count = global_sample_count.item()
 
     signal = torch.zeros(1, device=device) if distributed else None
+    initial_data_loss = None
 
     def closure():
+        nonlocal initial_data_loss
         if distributed:
             if rank == 0:
                 signal.fill_(1)
@@ -526,6 +534,7 @@ def take_step_lbfgs(
         )
         if output_args.get("magforces", False):
             kwargs["compute_magforces"] = True
+        penalty = get_regularization(optimizer)
         for batch in data_loader:
             batch = batch.to(device)
             batch_dict = batch.to_dict()
@@ -533,14 +542,32 @@ def take_step_lbfgs(
             batch_loss = loss_fn(pred=output, ref=batch)
             batch_loss = batch_loss * (batch.num_graphs / total_sample_count)
 
-            batch_loss.backward()
+            backward_loss = batch_loss
+            if distributed and penalty is not None:
+                # The loss is already normalized by the global sample count.
+                # Undo DDP's gradient averaging so the data gradient and the
+                # once-per-closure L2-SP gradient have the same normalization.
+                backward_loss = batch_loss * torch.distributed.get_world_size()
+            backward_loss.backward()
             total_loss += batch_loss
+
+        if distributed:
+            torch.distributed.all_reduce(total_loss, op=torch.distributed.ReduceOp.SUM)
+        if penalty is not None:
+            if initial_data_loss is None:
+                # L-BFGS returns the first closure's objective. Keep its data
+                # loss before the in-place penalty addition and line search.
+                initial_data_loss = total_loss.detach().clone()
+            # Once per full-dataset closure, after reducing the data loss.
+            # Every rank adds the same penalty, without multiplying it by rank
+            # count or number of batches, including L-BFGS line-search calls.
+            penalty.add_gradients()
+            with torch.no_grad():
+                total_loss += penalty.penalty()
 
         if max_grad_norm is not None:
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=max_grad_norm)
 
-        if distributed:
-            torch.distributed.all_reduce(total_loss, op=torch.distributed.ReduceOp.SUM)
         return total_loss
 
     if distributed:
@@ -566,9 +593,15 @@ def take_step_lbfgs(
         ema.update()
 
     loss_dict = {
-        "loss": to_numpy(loss),
+        "loss": to_numpy(initial_data_loss if initial_data_loss is not None else loss),
         "time": time.time() - start_time,
     }
+
+    if get_regularization(optimizer) is not None:
+        with torch.no_grad():
+            loss_dict["l2sp_squared_distance"] = to_numpy(
+                get_regularization(optimizer).squared_distance()
+            )
 
     return loss, loss_dict
 
