@@ -278,11 +278,13 @@ def test_the_forward_never_writes_into_the_graph():
 
 
 def test_no_module_of_the_model_reads_the_process_default_dtype():
-    """Every module takes its precision by name, so the process default
-    decides nothing about a model."""
+    """Every model module and every module a backend builds takes its
+    precision as an argument, so the process default decides nothing about a
+    model."""
     readers = [
-        path.name
-        for path in sorted(NN.glob("*.py"))
+        str(path.relative_to(NN.parent))
+        for package in ("nn", "backends", "kernels", "models")
+        for path in sorted((NN.parent / package).rglob("*.py"))
         if re.search(r"\b[gs]et_default_dtype\b", path.read_text())
     ]
     assert readers == []
