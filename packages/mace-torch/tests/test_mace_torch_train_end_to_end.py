@@ -301,6 +301,15 @@ def test_a_loss_that_is_not_finite_stops_the_run_without_a_checkpoint(tmp_path):
     assert not (config.runtime.work_dir / CHECKPOINT_NAME).exists()
 
 
+@pytest.mark.parametrize("side", ["train_loader", "valid_loader"])
+def test_a_loader_without_batches_stops_the_run_without_a_checkpoint(tmp_path, side):
+    config = TrainingConfig.from_dict(_document(tmp_path, tmp_path / "run"))
+    bundle, model = _stages(config)
+    with pytest.raises(ValueError, match=f"epoch 0: {side} yielded no batch"):
+        _train(config, bundle, model, **{side: []})
+    assert not (config.runtime.work_dir / CHECKPOINT_NAME).exists()
+
+
 class _NotFinite(WeightedLoss):
     def __call__(self, output, graph, targets):
         return super().__call__(output, graph, targets) * float("nan")

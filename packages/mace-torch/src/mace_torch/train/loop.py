@@ -69,6 +69,8 @@ def train(
         state, on the CPU, and its metadata.
 
     Raises:
+        ValueError: if ``train_loader`` or ``valid_loader`` yields no batch in
+            an epoch; no checkpoint is written.
         FloatingPointError: if an epoch's training or validation loss is not
             finite; no checkpoint is written.
         OSError: if the work directory cannot be created, before any epoch.
@@ -97,6 +99,16 @@ def train(
                 model, graph, derivatives, differentiated_twice=False
             )
             valid_loss.append(loss(output, graph, targets).detach())
+        for side, losses in (
+            ("train_loader", train_loss),
+            ("valid_loader", valid_loss),
+        ):
+            if not losses:
+                raise ValueError(
+                    f"epoch {epoch}: {side} yielded no batch, so there is no "
+                    f"loss to average; no checkpoint was written. Check that "
+                    f"every head's split holds structures."
+                )
         mean_train_loss = torch.stack(train_loss).mean().item()
         mean_valid_loss = torch.stack(valid_loss).mean().item()
         if not math.isfinite(mean_train_loss):
