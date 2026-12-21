@@ -56,6 +56,7 @@ from mace_core.kernels import (
     SphericalHarmonicsSpec,
     UnsupportedKernelSpecError,
 )
+from mace_core.observables import ObservableCatalogue, ObservableSpec
 from mace_torch.backends.reference import ReferenceBackend, ReferenceLinear
 from mace_torch.kernels import (
     canonical_state,
@@ -101,6 +102,14 @@ DENSITY_OUTPUT_ENVELOPE = AgnosticInteractionConfig(density=True, envelope="outp
 
 
 pytestmark = pytest.mark.usefixtures("no_gradients")
+
+
+#: A dipole and nothing else, so the last layer keeps its vectors only.
+DIPOLE_ALONE = ObservableCatalogue(
+    observables=(
+        ObservableSpec(name="dipole", irreps="1o", per_atom=False, units="e*A"),
+    )
+)
 
 
 def _config(**overrides: Any) -> ModelConfig:
@@ -1377,13 +1386,14 @@ def test_the_full_descriptors_are_the_layers_side_by_side():
 
 
 def test_a_layer_without_scalars_gives_no_invariant_descriptors():
-    model = _backbone(last_layer_irreps="1o")
+    """A model of a dipole alone ends in a layer of vectors."""
+    model = _backbone(observables=DIPOLE_ALONE)
     features = model(cluster())
     descriptors = model.atomic_descriptors(features)
     assert torch.equal(descriptors, features.layers[0][:, : model.num_features])
     with pytest.raises(ValueError, match="carries scalars"):
         one_layer = _backbone(
-            layers=layers(RESIDUAL, correlation=2), last_layer_irreps="1o"
+            layers=layers(RESIDUAL, correlation=2), observables=DIPOLE_ALONE
         )
         one_layer.atomic_descriptors(one_layer(cluster()))
 

@@ -422,15 +422,49 @@ def _document(observables, inputs=(), **settings):
     }
 
 
-@pytest.mark.parametrize("kept", ["0e", "1o", "0e+1o+2e", "0e+2e"])
-def test_the_last_layer_keeps_a_sorted_choice_of_node_irreps(kept):
-    assert ModelConfig(max_L=2, last_layer_irreps=kept).last_layer_irreps == kept
+@pytest.mark.parametrize(
+    ("observables", "last"),
+    [
+        ([_ENERGY], "1x0e"),
+        ([_DIPOLE], "1x1o"),
+        ([_ENERGY, _DIPOLE], "1x0e+1x1o"),
+        ([_DIPOLE, _ENERGY], "1x0e+1x1o"),
+        ([_ALPHA], "1x0e+1x2e"),
+        ([_CHARGES, _DIPOLE, _ALPHA], "1x0e+1x1o+1x2e"),
+    ],
+)
+def test_the_last_layer_returns_the_irreps_the_observables_have(observables, last):
+    """In the order of the node features, whatever the order declared."""
+    config = ModelConfig.model_validate({"max_L": 2, **_document(observables)})
+    assert config.last_layer_irreps == last
 
 
-@pytest.mark.parametrize("kept", ["1e", "0e+0e", "1o+0e", "2x1o", "3o", "0e+q"])
-def test_a_last_layer_the_node_features_cannot_give_is_refused(kept):
-    with pytest.raises(ValidationError, match="last_layer_irreps"):
-        ModelConfig(max_L=2, last_layer_irreps=kept)
+def test_the_default_model_ends_in_scalars():
+    assert ModelConfig().last_layer_irreps == "1x0e"
+
+
+def test_a_configuration_cannot_name_the_last_layers_irreps():
+    with pytest.raises(ValidationError, match="last_layer_irreps") as refused:
+        ModelConfig.model_validate({"last_layer_irreps": "0e"})
+    assert refused.value.errors()[0]["type"] == "extra_forbidden"
+
+
+def test_an_observable_beyond_max_L_is_refused_with_the_max_L_it_needs():
+    with pytest.raises(ValidationError) as refused:
+        ModelConfig.model_validate({"max_L": 1, **_document([_DIPOLE, _ALPHA])})
+    message = str(refused.value)
+    assert "'polarizability' declares '0e+2e'" in message
+    assert "max_L=1" in message
+    assert "needs max_L=2 or higher" in message
+
+
+def test_an_observable_of_a_parity_no_node_feature_has_is_refused():
+    axial = {"name": "moment", "irreps": "1e", "per_atom": True, "units": "1"}
+    with pytest.raises(ValidationError) as refused:
+        ModelConfig.model_validate({"max_L": 3, **_document([axial])})
+    message = str(refused.value)
+    assert "'moment' declares '1e'" in message
+    assert "no max_L gives it" in message
 
 
 @pytest.mark.parametrize(
@@ -487,15 +521,18 @@ def test_the_readout_and_outputs_name_what_the_model_declares(document, message)
 
 def test_the_dielectric_readout_is_a_configuration():
     config = ModelConfig.model_validate(
-        _document(
-            [_CHARGES, _DIPOLE, _ALPHA],
-            [_TOTAL_IN],
-            mlp_irreps="4x0e+4x1o+4x2e",
-            groups=[["charges", "polarizability", "dipole"]],
-            dipole_charges="predicted",
-            symmetric_matrices=["polarizability"],
-            atomic_contributions={"dipole": "atomic_dipoles"},
-        )
+        {
+            "max_L": 2,
+            **_document(
+                [_CHARGES, _DIPOLE, _ALPHA],
+                [_TOTAL_IN],
+                mlp_irreps="4x0e+4x1o+4x2e",
+                groups=[["charges", "polarizability", "dipole"]],
+                dipole_charges="predicted",
+                symmetric_matrices=["polarizability"],
+                atomic_contributions={"dipole": "atomic_dipoles"},
+            ),
+        }
     )
     assert ModelConfig.model_validate(config.model_dump(mode="json")) == config
 

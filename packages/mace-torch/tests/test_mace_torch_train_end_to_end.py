@@ -71,7 +71,6 @@ FEATURES = {
 
 #: An energy model that also reads out a dipole per structure.
 DIPOLE = {
-    "last_layer_irreps": "0e+1o",
     "observables": {
         "inputs": [
             {"name": "positions", "irreps": "1o", "per_atom": True, "units": "Å"}

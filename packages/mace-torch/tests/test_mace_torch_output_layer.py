@@ -200,22 +200,30 @@ def test_a_rank_two_observable_declared_in_configuration_gets_a_readout():
     assert output.extras["site_tensor"][:, 1:].abs().max() > 0
 
 
+def _readout_of(declarations, layer_irreps):
+    """A readout of layers given directly: a configuration cannot declare an
+    observable its node features lack, and a readout is built from the
+    layers it is handed."""
+    return ObservableReadout(
+        BACKEND,
+        declarations,
+        layer_irreps,
+        1,
+        ReadoutConfig(mlp_irreps="8x0e"),
+        precision(),
+    )
+
+
 def test_an_irrep_no_layer_carries_is_refused_at_construction():
     """Scalar node features cannot give a vector: the readout would be zero
     there, and a loss on it could never go down."""
-    catalogue = ObservableCatalogue(
-        inputs=DEFAULT_CATALOGUE.inputs, observables=(VECTOR,)
-    )
     with pytest.raises(ValueError, match=r"'moment' declares '1o'.*\['1o'\]"):
-        _model(catalogue, max_L=0)
+        _readout_of([VECTOR], ["4x0e", "4x0e"])
 
 
 def test_a_model_of_one_layer_has_no_gated_middle_to_blame():
-    catalogue = ObservableCatalogue(
-        inputs=DEFAULT_CATALOGUE.inputs, observables=(VECTOR,)
-    )
     with pytest.raises(ValueError, match="Widen the node features, or") as error:
-        _model(catalogue, max_L=0, layers=ONE_LAYER)
+        _readout_of([VECTOR], ["4x0e"])
     assert "middle" not in str(error.value)
 
 
@@ -500,7 +508,6 @@ def test_a_middle_with_nothing_of_the_output_reads_out_no_last_layer():
     readout is zero and is not built here."""
     _, outputs = _model(
         ObservableCatalogue(observables=(DIPOLE,)),
-        last_layer_irreps="1o",
         readout=ReadoutConfig(mlp_irreps="8x0e"),
     )
     assert outputs.observables["dipole"].readout.used_layer_indices == (0,)
@@ -512,7 +519,6 @@ def _dielectric(num_heads=1):
             inputs=(TOTAL_CHARGE,), observables=(CHARGES, DIPOLE, ALPHA)
         ),
         num_heads=num_heads,
-        last_layer_irreps="0e+1o+2e",
         readout=ReadoutConfig(
             mlp_irreps="4x0e+4x1o+4x2e",
             groups=(("charges", "polarizability", "dipole"),),
@@ -712,18 +718,24 @@ def test_a_contribution_reported_under_an_observables_name_is_refused():
         )
 
 
-def test_the_last_layer_keeps_what_the_configuration_names():
-    backbone, _ = _model(
-        ObservableCatalogue(observables=(DIPOLE,)), last_layer_irreps="0e+1o+2e"
+def test_the_last_layer_carries_the_irreps_the_observables_have():
+    """Every layer before it carries every irrep of ``max_L``."""
+    energy, _ = _model()
+    assert energy.layer_irreps == ("4x0e+4x1o+4x2e", "4x0e")
+    dipole, _ = _model(ObservableCatalogue(observables=(DIPOLE,)))
+    assert dipole.layer_irreps[-1] == "4x1o"
+    dielectric, _ = _dielectric()
+    assert dielectric.layer_irreps[-1] == "4x0e+4x1o+4x2e"
+
+
+def test_a_last_layer_without_scalars_is_not_read_through_the_gate():
+    """A dipole alone leaves the last layer its vectors only: the gate has no
+    scalars to act on, and the readout would be zero."""
+    _, outputs = _model(
+        ObservableCatalogue(observables=(DIPOLE,)),
+        readout=ReadoutConfig(mlp_irreps="8x0e+8x1o"),
     )
-    assert backbone.layer_irreps[-1] == "4x0e+4x1o+4x2e"
-
-
-def test_a_last_layer_without_the_outputs_irreps_is_not_read_out():
-    """An energy of a last layer of vectors only: the gate has no scalars to
-    act on, and the readout would be zero."""
-    _, outputs = _model(last_layer_irreps="1o")
-    assert outputs.observables["energy"].readout.used_layer_indices == (0,)
+    assert outputs.observables["dipole"].readout.used_layer_indices == (0,)
 
 
 def test_reading_out_only_a_last_layer_that_gives_nothing_names_the_middle():
@@ -732,7 +744,6 @@ def test_reading_out_only_a_last_layer_that_gives_nothing_names_the_middle():
     ):
         _model(
             ObservableCatalogue(observables=(DIPOLE,)),
-            last_layer_irreps="1o",
             readout=ReadoutConfig(mlp_irreps="8x0e", layers="last"),
         )
 
