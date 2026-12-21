@@ -117,7 +117,8 @@ def test_polar_models_run_with_and_without_cueq(model_name, _):
     energy_cueq = float(atoms.get_potential_energy())
     assert np.isfinite(energy_cueq)
 
-    assert abs(energy_cueq - energy_e3) <= 3.0e-4
+    # Two float32 ulps at |E| ~ 2080 eV; see test_polar_true_cueq_matches_e3nn.
+    assert abs(energy_cueq - energy_e3) <= 5.0e-4
 
 
 @pytest.mark.cueq
@@ -152,8 +153,16 @@ def test_polar_true_cueq_matches_e3nn(model_name, _):
     finally:
         torch.set_default_dtype(previous_default_dtype)
 
-    assert energy_max_abs <= 3.0e-4
-    assert forces_max_abs <= 2.5e-4
+    # The models run in float32 here, so these bounds measure float32 rounding,
+    # not the conversion: in float64 the two backends agree to 2e-8 eV/A (see
+    # test_polar_2l_true_cueq_matches_e3nn_float64). On this water molecule
+    # each backend's float32 forces sit up to 6e-4 eV/A from the float64
+    # result for polar-1-l and polar-1-m, and how the two roundings combine
+    # depends on the CPU: 1.5e-4 apart on arm64, 2.8e-4 on the x86 runners.
+    # Forces are bounded by twice the single-backend error, and the energy
+    # (|E| ~ 2080 eV, one float32 ulp = 2.4e-4 eV) by two ulps.
+    assert energy_max_abs <= 5.0e-4
+    assert forces_max_abs <= 1.2e-3
     # stress = virial / det(cell); the non-periodic cell is now sized from the
     # atom extent instead of max(|pos|)*5*cutoff, so its volume is ~2 orders
     # smaller and stress magnitudes (and thus the e3nn/cueq abs difference)
