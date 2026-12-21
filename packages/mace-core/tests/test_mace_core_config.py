@@ -4,6 +4,7 @@ exports' fixed point."""
 import inspect
 import json
 import math
+import pickle
 import re
 import subprocess
 import sys
@@ -16,13 +17,20 @@ from mace_core.config import BaseConfig, ConfigError, ConfigSection, read_config
 from mace_core_demo import (
     FILE_VALUES,
     DemoConfig,
-    RadialSection,
     StageTwoSection,
     dump,
     error_locations,
     write_config,
 )
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, computed_field
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    computed_field,
+)
+from pydantic_core import PydanticCustomError
 
 #: A warning the test did not ask for is a failure.
 pytestmark = pytest.mark.filterwarnings("error")
@@ -193,13 +201,132 @@ def test_unknown_key_in_a_document_is_reported_at_its_path():
 
 
 def test_every_bad_list_item_is_reported(tmp_path):
-    class Layers(BaseConfig):
-        layers: list[RadialSection] = Field(default_factory=list)
-
     path = write_config(tmp_path, ".json", {"layers": [{"cutof": 1}, {"nb": 2}]})
     with pytest.raises(ValidationError) as excinfo:
-        Layers.load(path)
+        DemoConfig.load(path)
     assert error_locations(excinfo) == ["layers.0.cutof", "layers.1.nb"]
+
+
+@pytest.mark.parametrize(
+    ("document", "location", "suggestion"),
+    [
+        ({"sead": 1}, "sead", "seed"),
+        ({"model": {"radial": {"cutof": 4.0}}}, "model.radial.cutof", "cutoff"),
+        ({"loss": {"kind": "huber", "delt": 0.1}}, "loss.huber.delt", "delta"),
+        ({"stage_two": {"start_epochs": 3}}, "stage_two.start_epochs", "start_epoch"),
+        ({"layers": [{}, {"num_bessels": 2}]}, "layers.1.num_bessels", "num_bessel"),
+        (
+            {"per_head": {"pbe": {"start_epochs": 3}}},
+            "per_head.pbe.start_epochs",
+            "start_epoch",
+        ),
+        (
+            {"stage_losses": [{"kind": "weighted"}, {"kind": "huber", "delt": 0.1}]},
+            "stage_losses.1.huber.delt",
+            "delta",
+        ),
+        (
+            {"loss_per_head": {"pbe": None, "mp2": {"kind": "huber", "delt": 0.1}}},
+            "loss_per_head.mp2.huber.delt",
+            "delta",
+        ),
+    ],
+    ids=[
+        "root",
+        "nested",
+        "union variant",
+        "section",
+        "list of sections",
+        "dict of sections",
+        "tuple of a union",
+        "dict of an optional union",
+    ],
+)
+def test_an_unknown_key_names_the_closest_key_at_its_place(
+    document, location, suggestion
+):
+    with pytest.raises(ValidationError) as excinfo:
+        DemoConfig.from_dict(document)
+    (error,) = excinfo.value.errors()
+    assert error_locations(excinfo) == [location]
+    assert error["type"] == "extra_forbidden"
+    assert error["msg"].endswith(f"did you mean '{suggestion}'?")
+
+
+def test_an_unknown_key_with_no_close_key_keeps_the_plain_message():
+    with pytest.raises(ValidationError) as excinfo:
+        DemoConfig.from_dict({"model": {"zzzz": 1}})
+    assert excinfo.value.errors()[0]["msg"] == "Extra inputs are not permitted"
+
+
+def _count_is_not_negative(count: int) -> int:
+    if count < 0:
+        raise PydanticCustomError("negative_count", "count {count} is negative")
+    return count
+
+
+class Bounded(BaseConfig):
+    rate: Annotated[float, Field(gt=0)] = 1.0
+    seed: int = 0
+    count: Annotated[int, AfterValidator(_count_is_not_negative)] = 0
+    label: str = ""
+
+
+class PlainBounded(BaseModel):
+    """``Bounded`` as plain pydantic, with no section validator."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    rate: Annotated[float, Field(gt=0)] = 1.0
+    seed: int = 0
+    count: Annotated[int, AfterValidator(_count_is_not_negative)] = 0
+    label: str = ""
+
+
+#: Errors of every kind: a bound, a parse, a custom error, and an unknown
+#: key that is close to a field or to none.
+BOUNDED_DOCUMENT = {"rate": -1.0, "seed": "seven", "count": -1}
+
+
+@pytest.mark.parametrize(
+    ("unknown_key", "suggestion"),
+    [("lable", "label"), ("zzzz", None)],
+    ids=["suggested", "unsuggested"],
+)
+def test_the_other_errors_of_a_load_are_kept_as_they_were(unknown_key, suggestion):
+    document = {**BOUNDED_DOCUMENT, unknown_key: 1}
+    with pytest.raises(ValidationError) as plain:
+        PlainBounded.model_validate(document)
+    with pytest.raises(ValidationError) as loaded:
+        Bounded.from_dict(document)
+    if suggestion is None:
+        assert loaded.value.errors() == plain.value.errors()
+        return
+    unknown = [e for e in loaded.value.errors() if e["loc"] == (unknown_key,)]
+    assert [e["msg"] for e in unknown] == [
+        f"Extra inputs are not permitted; did you mean '{suggestion}'?"
+    ]
+    others = [e for e in loaded.value.errors() if e["loc"] != (unknown_key,)]
+    assert others == [e for e in plain.value.errors() if e["loc"] != (unknown_key,)]
+    assert loaded.value.title == "Bounded"
+
+
+def test_a_suggested_error_survives_a_pickle_round_trip():
+    """A process pool sends a worker's error back pickled. The suggestion is
+    pydantic's own message afterwards; every entry is still there."""
+    with pytest.raises(ValidationError) as excinfo:
+        Bounded.from_dict({**BOUNDED_DOCUMENT, "lable": 1})
+    copy = pickle.loads(pickle.dumps(pickle.loads(pickle.dumps(excinfo.value))))
+    assert [(e["type"], e["loc"]) for e in copy.errors()] == [
+        (e["type"], e["loc"]) for e in excinfo.value.errors()
+    ]
+
+
+def test_a_key_already_set_is_not_suggested():
+    """Renaming the unknown key to a key already set would write it twice."""
+    with pytest.raises(ValidationError) as excinfo:
+        DemoConfig.from_dict({"seed": 1, "sead": 2})
+    assert excinfo.value.errors()[0]["msg"] == "Extra inputs are not permitted"
 
 
 def test_direct_construction_rejects_unknown_keys_too():
@@ -225,6 +352,10 @@ def test_resolved_dict_has_every_default_in_declaration_order(tmp_path):
         "stage_two",
         "loss",
         "extra",
+        "layers",
+        "per_head",
+        "stage_losses",
+        "loss_per_head",
     ]
     assert resolved["stage_two"] == {"start_epoch": 100, "energy_weight": 1000.0}
     assert list(resolved["model"]) == ["num_interactions", "hidden_irreps", "radial"]

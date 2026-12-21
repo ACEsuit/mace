@@ -538,6 +538,8 @@ def test_the_settings_reach_the_backend_factory(
         NeighborBackendNotAvailableError, match=r"skinned(.|\n)*rebuild"
     ):
         get_neighbor_backend("skinned", {"rebuild": 10})
+    with pytest.raises(NeighborBackendNotAvailableError, match="did you mean 'skin'"):
+        get_neighbor_backend("skinned", {"skn": 0.5})
     with pytest.raises(NeighborBackendNotAvailableError, match="greater than or equal"):
         get_neighbor_backend("skinned", {"skin": -1.0})
 

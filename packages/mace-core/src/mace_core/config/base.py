@@ -5,13 +5,25 @@ Everything the schema rejects, unknown keys included, is pydantic's
 parsed. Nothing here knows about a command line: that is `cli`.
 """
 
+import difflib
 import json
 import os
 import tomllib
 from collections.abc import Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import Annotated, Any, Self, get_args, get_origin
+from types import UnionType
+from typing import (
+    Annotated,
+    Any,
+    Literal,
+    LiteralString,
+    Self,
+    Union,
+    cast,
+    get_args,
+    get_origin,
+)
 
 import yaml
 from pydantic import (
@@ -20,8 +32,11 @@ from pydantic import (
     Field,
     FiniteFloat,
     SerializerFunctionWrapHandler,
+    ValidationError,
     model_serializer,
 )
+from pydantic_core import ErrorDetails, InitErrorDetails, PydanticCustomError
+from pydantic_core.core_schema import ErrorType
 
 __all__ = [
     "BaseConfig",
@@ -29,6 +44,7 @@ __all__ = [
     "ConfigSection",
     "PositiveFiniteFloat",
     "read_config_file",
+    "with_key_suggestions",
 ]
 
 #: A setting that scales something and must be a usable number: greater than
@@ -197,9 +213,21 @@ class BaseConfig(ConfigSection):
     @classmethod
     def from_dict(cls, document: Mapping[str, Any]) -> Self:
         """Build the config from an already parsed file, such as one a command
-        line applied its overrides to."""
+        line applied its overrides to.
+
+        Raises:
+            ValidationError: for everything the schema refuses. An unknown key
+                is reported with the closest field of its section the
+                document does not set already, when one is close.
+        """
         _check_schema(cls)
-        return cls.model_validate(document)
+        try:
+            return cls.model_validate(document)
+        except ValidationError as error:
+            suggested = with_key_suggestions(cls, document, error)
+            if suggested is None:
+                raise
+            raise suggested from error
 
     def to_resolved_dict(self) -> dict[str, Any]:
         """A JSON-compatible dict that loads back to this config, defaults
@@ -210,3 +238,180 @@ class BaseConfig(ConfigSection):
         """A JSON-compatible dict that loads back to this config, holding only
         the fields that were set and the `kind` of each section that has one."""
         return self.model_dump(mode="json", exclude_unset=True)
+
+
+def with_key_suggestions(
+    root: type[ConfigSection], document: Any, error: ValidationError
+) -> ValidationError | None:
+    """``error``, raised validating ``document`` as ``root``, with each
+    unknown key's message naming the closest field at its place that the
+    document does not set already; ``None`` when no key is close to any.
+
+    Every other entry keeps its type, location, input and context. A pickled
+    copy loses the suggestion: pydantic rebuilds an ``extra_forbidden`` entry
+    with its own message.
+    """
+    line_errors: list[InitErrorDetails] = []
+    suggested = False
+    for entry in error.errors():
+        closest = []
+        if entry["type"] == "extra_forbidden":
+            location = entry["loc"]
+            closest = difflib.get_close_matches(
+                str(location[-1]),
+                _unset_field_names_at(root, document, location[:-1]),
+                n=1,
+            )
+        if closest:
+            suggested = True
+            line_errors.append(
+                {
+                    "type": PydanticCustomError(
+                        "extra_forbidden",
+                        "Extra inputs are not permitted; did you mean '{suggestion}'?",
+                        {"suggestion": closest[0]},
+                    ),
+                    "loc": entry["loc"],
+                    "input": entry["input"],
+                }
+            )
+        else:
+            line_errors.append(_unchanged(entry))
+    if not suggested:
+        return None
+    return ValidationError.from_exception_data(error.title, line_errors)
+
+
+def _unset_field_names_at(
+    root: type[ConfigSection], document: Any, location: tuple[int | str, ...]
+) -> list[str]:
+    """The field names of the sections an error location points into, less
+    the keys the document sets there.
+
+    A location runs through section fields, dictionary keys and list or tuple
+    positions. Entering a tagged union, the next part is the tag of the
+    variant that was tried, even where a variant has a field of that name.
+    """
+    reached: list[tuple[Any, bool]] = [(root, False)]
+    data = document
+    for part in location:
+        following: list[tuple[Any, bool]] = []
+        entered = False
+        for annotation, expects_tag in reached:
+            for candidate in _members(annotation):
+                if isinstance(candidate, type) and issubclass(candidate, ConfigSection):
+                    if expects_tag:
+                        if part in _tags(candidate):
+                            following.append((candidate, False))
+                    elif part in candidate.model_fields:
+                        # pydantic moves a field's own Annotated metadata,
+                        # the discriminator included, onto its FieldInfo.
+                        field = candidate.model_fields[part]
+                        following.append(
+                            (
+                                field.annotation,
+                                field.discriminator is not None
+                                or _is_tagged_union(field.annotation),
+                            )
+                        )
+                        entered = True
+                elif get_origin(candidate) in (dict, Mapping):
+                    held = get_args(candidate)[1]
+                    following.append((held, _is_tagged_union(held)))
+                    entered = True
+                elif get_origin(candidate) in (list, tuple) and isinstance(part, int):
+                    held = get_args(candidate)[0]
+                    following.append((held, _is_tagged_union(held)))
+                    entered = True
+        # A tag names the variant, not a key of the document.
+        if entered:
+            data = _child(data, part)
+        reached = following
+    present = set(data) if isinstance(data, Mapping) else set()
+    return sorted(
+        {
+            name
+            for annotation, _ in reached
+            for member in _members(annotation)
+            if isinstance(member, type) and issubclass(member, ConfigSection)
+            for name in member.model_fields
+        }
+        - present
+    )
+
+
+def _child(data: Any, part: int | str) -> Any:
+    """The value at ``part`` of a mapping or a sequence, or ``None``."""
+    if isinstance(data, Mapping):
+        return data.get(part)
+    if isinstance(data, (list, tuple)) and isinstance(part, int) and part < len(data):
+        return data[part]
+    return None
+
+
+def _is_tagged_union(annotation: Any) -> bool:
+    """Whether ``annotation`` is a union pydantic picks a variant of by tag,
+    or such a union or ``None``."""
+    alternatives = [annotation]
+    if get_origin(annotation) in (Union, UnionType):
+        alternatives.extend(get_args(annotation))
+    return any(
+        get_origin(alternative) is Annotated
+        and any(
+            getattr(metadata, "discriminator", None) is not None
+            for metadata in get_args(alternative)[1:]
+        )
+        for alternative in alternatives
+    )
+
+
+def _members(annotation: Any) -> Iterator[Any]:
+    """The alternatives of an annotation, with ``Annotated`` and unions
+    unwrapped."""
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        yield from _members(get_args(annotation)[0])
+    elif origin in (Union, UnionType):
+        for argument in get_args(annotation):
+            yield from _members(argument)
+    else:
+        yield annotation
+
+
+def _tags(section: type[ConfigSection]) -> tuple[Any, ...]:
+    """The values of a section's ``kind`` literal, the tag pydantic puts in
+    an error location inside a tagged union."""
+    kind = section.model_fields.get("kind")
+    if kind is None or get_origin(kind.annotation) is not Literal:
+        return ()
+    return get_args(kind.annotation)
+
+
+#: pydantic's own error types, which it renders from their context.
+_BUILT_IN_ERROR_TYPES = frozenset(get_args(ErrorType))
+
+
+def _unchanged(entry: ErrorDetails) -> InitErrorDetails:
+    """An error entry as it was, to rebuild a ValidationError with.
+
+    A built-in entry is rebuilt from its type and context, so it renders,
+    pickles and compares as pydantic's own. Any other keeps its type and
+    rendered message.
+    """
+    error_type = entry["type"]
+    if error_type in _BUILT_IN_ERROR_TYPES:
+        rebuilt: InitErrorDetails = {
+            "type": error_type,
+            "loc": entry["loc"],
+            "input": entry["input"],
+        }
+        if "ctx" in entry:
+            rebuilt["ctx"] = entry["ctx"]
+        return rebuilt
+    return {
+        "type": PydanticCustomError(
+            cast(LiteralString, error_type), cast(LiteralString, entry["msg"])
+        ),
+        "loc": entry["loc"],
+        "input": entry["input"],
+    }
