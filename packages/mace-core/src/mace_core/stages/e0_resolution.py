@@ -11,7 +11,7 @@ from mace_core.data.e0s import E0Source, ResolvedE0s
 from mace_core.data.splitting import HeadSplit
 from mace_core.data.statistics import fit_atomic_energies
 
-__all__ = ["HeadE0Inputs", "model_atomic_numbers", "resolve_e0s"]
+__all__ = ["HeadE0Inputs", "model_elements", "resolve_e0s"]
 
 
 @dataclass(frozen=True, eq=False)
@@ -22,31 +22,23 @@ class HeadE0Inputs:
         e0s_config: The head's declaration.
         split: The head's structures. A fit reads its training structures
             only.
-        train_atomic_numbers: The elements the head's training structures
-            hold.
-        valid_atomic_numbers: The elements the head's validation structures
-            hold.
+        elements: The elements the head's structures hold, training and
+            validation alike. A validation structure may hold an element no
+            training structure does.
     """
 
     e0s_config: E0sConfig
     split: HeadSplit
-    train_atomic_numbers: frozenset[int]
-    valid_atomic_numbers: frozenset[int]
+    elements: frozenset[int]
 
     def __post_init__(self) -> None:
-        for name in ("train_atomic_numbers", "valid_atomic_numbers"):
-            object.__setattr__(self, name, frozenset(getattr(self, name)))
+        object.__setattr__(self, "elements", frozenset(self.elements))
 
 
-def model_atomic_numbers(heads: Mapping[str, HeadE0Inputs]) -> frozenset[int]:
+def model_elements(heads: Mapping[str, HeadE0Inputs]) -> frozenset[int]:
     """The model's elements: every element of any head's training or
     validation structures, as legacy builds its element table."""
-    return frozenset().union(
-        *(
-            head_inputs.train_atomic_numbers | head_inputs.valid_atomic_numbers
-            for head_inputs in heads.values()
-        )
-    )
+    return frozenset().union(*(head_inputs.elements for head_inputs in heads.values()))
 
 
 def resolve_e0s(heads: Mapping[str, HeadE0Inputs]) -> ResolvedE0s:
@@ -54,7 +46,7 @@ def resolve_e0s(heads: Mapping[str, HeadE0Inputs]) -> ResolvedE0s:
 
     Called once per run, after the elements are known and before any
     statistic that subtracts the energies is measured. Every head gets an
-    energy for every element of the run, :func:`model_atomic_numbers`, since
+    energy for every element of the run, :func:`model_elements`, since
     the model has one table per head over all of them.
 
     Raises:
@@ -62,27 +54,27 @@ def resolve_e0s(heads: Mapping[str, HeadE0Inputs]) -> ResolvedE0s:
             element of the run, or the fit over the head's training
             structures fails.
     """
-    atomic_numbers = model_atomic_numbers(heads)
+    elements = model_elements(heads)
     values: dict[str, dict[int, float]] = {}
     provenance: dict[str, E0Source] = {}
     for head, head_inputs in heads.items():
         e0s_config = head_inputs.e0s_config
         match e0s_config:
             case E0sTable():
-                missing_atomic_numbers = sorted(atomic_numbers - set(e0s_config.values))
-                if missing_atomic_numbers:
+                missing_elements = sorted(elements - set(e0s_config.values))
+                if missing_elements:
                     raise ValueError(
                         f"data.heads.{head}.e0s gives no energy for elements "
-                        f"{missing_atomic_numbers}. A head's table covers every "
-                        f"element of the run, {sorted(atomic_numbers)}."
+                        f"{missing_elements}. A head's table covers every "
+                        f"element of the run, {sorted(elements)}."
                     )
-                values[head] = {z: e0s_config.values[z] for z in sorted(atomic_numbers)}
+                values[head] = {z: e0s_config.values[z] for z in sorted(elements)}
             case E0sAverage():
                 try:
                     values[head] = fit_atomic_energies(
                         head_inputs.split.train_backend,
                         head_inputs.split.train_indices,
-                        atomic_numbers=atomic_numbers,
+                        atomic_numbers=elements,
                     )
                 except ValueError as error:
                     raise ValueError(

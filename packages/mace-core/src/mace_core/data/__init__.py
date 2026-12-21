@@ -19,6 +19,7 @@ from mace_core.data.configuration import (
 )
 from mace_core.data.default_keys import DefaultKeys
 from mace_core.data.e0s import E0Source, ResolvedE0s
+from mace_core.data.fitted import FittedValues
 from mace_core.data.keys import (
     ATOM_CONVENTION_NAMES,
     GRAPH_CONVENTION_NAMES,
@@ -62,6 +63,7 @@ __all__ = [
     "DuplicateDataBackendError",
     "E0Source",
     "EmbeddingFeatureSpec",
+    "FittedValues",
     "HeadSplit",
     "InMemoryBackend",
     "InputMoments",

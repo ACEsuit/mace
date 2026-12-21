@@ -3,17 +3,12 @@ graph layout its batches are built with."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Set
+from collections.abc import Iterable
 
 from mace_core.config import ModelConfig
-from mace_core.data import (
-    DatasetStatistics,
-    InputMoments,
-    ResolvedE0s,
-    joint_avg_num_neighbors,
-    resolve_scale_shift,
-)
+from mace_core.data import FittedValues, joint_avg_num_neighbors, resolve_scale_shift
 from mace_core.graph.layout import GraphLayout, graph_layout
+from mace_core.kernels.precision import ModelPrecision
 from mace_core.observables import DerivativeSpec, ObservableSpec
 
 from mace_torch.kernels.dtypes import ModelDtypes
@@ -26,11 +21,8 @@ __all__ = ["build", "model_layout"]
 
 def build(
     config: ModelConfig,
-    atomic_numbers: Set[int],
-    statistics: Mapping[str, DatasetStatistics],
-    e0s: ResolvedE0s,
+    fitted: FittedValues,
     *,
-    input_moments: Mapping[str, InputMoments] | None = None,
     backend,
     dtypes: ModelDtypes,
 ) -> MACEModel:
@@ -43,27 +35,24 @@ def build(
     Args:
         config: The architecture and the declared observables. The head order
             is that of ``config.scale_shift``.
-        atomic_numbers: The model's elements.
-        statistics: Each head's statistics over its training structures,
-            keyed like ``config.scale_shift``.
-        e0s: Each head's isolated-atom energies.
-        input_moments: The moments of each input the model standardizes.
+        fitted: Every value the model takes from its training data.
         backend: The kernel backend.
         dtypes: The dtypes the model is built with and the device it lives
             on, as :func:`~mace_torch.kernels.dtypes.model_dtypes` resolves
             them.
 
     Raises:
-        ValueError: if the statistics do not match the heads, or a
-            standardized input has no moments.
+        ValueError: if the heads of ``fitted`` are not those of
+            ``config.scale_shift``, or an input the config standardizes has
+            no moments.
     """
     backbone = MACEBackbone(
         backend,
         config,
-        atomic_numbers,
-        avg_num_neighbors=joint_avg_num_neighbors(list(statistics.values())),
+        fitted.elements,
+        avg_num_neighbors=joint_avg_num_neighbors(list(fitted.statistics.values())),
         precision=dtypes.precision,
-        input_moments=input_moments,
+        input_moments=fitted.input_moments,
     )
     outputs = MACEOutputs(
         backend,
@@ -71,25 +60,39 @@ def build(
         backbone.layer_irreps,
         dtypes,
         atomic_numbers=backbone.element_embedding.atomic_numbers,
-        e0s=e0s,
-        scale_shift=resolve_scale_shift(config.scale_shift, statistics),
+        e0s=fitted.e0s,
+        scale_shift=resolve_scale_shift(config.scale_shift, fitted.statistics),
     )
     return MACEModel(backbone, outputs).to(dtypes.device)
 
 
 def model_layout(
     config: ModelConfig,
-    model: MACEModel,
+    elements: Iterable[int],
+    precision: ModelPrecision,
     *,
     targets: Iterable[ObservableSpec | DerivativeSpec] = (),
 ) -> GraphLayout:
-    """The layout of the batches ``model`` reads: its element table, heads,
-    cutoff, dtype and declared inputs, and the labels ``targets`` names."""
+    """The layout of the batches a model reads, and of the labels
+    ``targets`` names.
+
+    Without ``targets`` it is the model's own layout, which evaluation reads;
+    training adds the loss's targets.
+
+    Args:
+        config: The model's config: its cutoff, heads and declared inputs.
+        elements: The elements the model supports, read from the model, such
+            as its element embedding's table. A structure holding another
+            element is refused when it is batched.
+        precision: The dtype the model computes in, which the batches' floats
+            take.
+        targets: The observables and derivatives the loss fits.
+    """
     return graph_layout(
-        model.backbone.element_embedding.atomic_numbers,
+        elements,
         cutoff=config.r_max,
         heads=tuple(config.scale_shift),
-        float_dtype=model.backbone.precision,
+        float_dtype=precision,
         inputs=config.batched_inputs(),
         classes=config.input_classes(),
         targets=targets,

@@ -87,7 +87,7 @@ type = layers
 ; meant to prevent.
 layers =
     (cli)
-    (train) | (data)
+    (train) | (data) | (stages)
     (physics)
     (models)
     (nn)

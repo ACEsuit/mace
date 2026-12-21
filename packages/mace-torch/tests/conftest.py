@@ -5,7 +5,7 @@ import pytest
 import torch
 from mace_core.clebsch_gordan.irreps import Irreps
 from mace_core.config import ModelConfig
-from mace_core.data import DatasetStatistics, ResolvedE0s
+from mace_core.data import DatasetStatistics, FittedValues, ResolvedE0s
 from mace_core.kernels.precision import Precision
 from mace_torch.backends.harmonics import spherical_harmonics
 from mace_torch.backends.reference import ReferenceBackend
@@ -228,11 +228,13 @@ def tiny_model(seed: int = 0, statistics=None, device="cpu"):
             radial_mlp=(8,),
             scale_shift={head: {} for head in statistics},
         ),
-        frozenset(ELEMENTS),
-        statistics,
-        ResolvedE0s(
-            values={head: dict(E0S) for head in statistics},
-            provenance=dict.fromkeys(statistics, "table"),
+        FittedValues(
+            elements=frozenset(ELEMENTS),
+            statistics=statistics,
+            e0s=ResolvedE0s(
+                values={head: dict(E0S) for head in statistics},
+                provenance=dict.fromkeys(statistics, "table"),
+            ),
         ),
         backend=ReferenceBackend(),
         dtypes=model_dtypes(

@@ -8,9 +8,10 @@ write them, so a run whose head is not called ``Default`` names it once.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from pathlib import Path
+from typing import Annotated, Any, Literal
 
-from pydantic import PositiveInt, model_validator
+from pydantic import Field, PositiveInt, model_validator
 
 from mace_core.config.base import BaseConfig, ConfigSection, PositiveFiniteFloat
 from mace_core.config.data import DataConfig
@@ -21,7 +22,14 @@ from mace_core.data.keys import KeySpecification
 from mace_core.observables import uncomputable_reason
 from mace_core.outputs import ENERGY
 
-__all__ = ["LoopConfig", "OptimizerConfig", "TrainingConfig"]
+__all__ = [
+    "CheckpointWeights",
+    "LoopConfig",
+    "OptimizerConfig",
+    "RandomWeights",
+    "TrainingConfig",
+    "WeightsConfig",
+]
 
 
 class OptimizerConfig(ConfigSection):
@@ -44,6 +52,30 @@ class LoopConfig(ConfigSection):
     valid_batch_size: PositiveInt = 10
 
 
+class RandomWeights(ConfigSection):
+    """Draw the built model's learned weights, seeded by ``runtime.seed``."""
+
+    kind: Literal["random"] = "random"
+
+
+class CheckpointWeights(ConfigSection):
+    """Load the built model's weights and fitted values from a checkpoint.
+
+    The checkpoint's model section must be this run's: a checkpoint loads
+    into the architecture it was saved with.
+    """
+
+    kind: Literal["checkpoint"] = "checkpoint"
+    path: Path
+
+
+#: How a built model gets its weights. Not part of the ``model`` section,
+#: which describes the architecture and is what a checkpoint records.
+WeightsConfig = Annotated[
+    RandomWeights | CheckpointWeights, Field(discriminator="kind")
+]
+
+
 class TrainingConfig(BaseConfig):
     """Everything one training run reads, validated across sections.
 
@@ -59,6 +91,7 @@ class TrainingConfig(BaseConfig):
     optimizer: OptimizerConfig = OptimizerConfig()
     loop: LoopConfig = LoopConfig()
     runtime: RuntimeConfig
+    weights: WeightsConfig = RandomWeights()
 
     @model_validator(mode="before")
     @classmethod

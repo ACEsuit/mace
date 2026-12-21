@@ -23,7 +23,7 @@ from mace_core.stages import DataBundle
 from torch.utils.data import DataLoader
 
 import mace_torch
-from mace_torch.kernels import canonical_state
+from mace_torch.models.checkpoint import save_checkpoint
 from mace_torch.models.model import MACEModel
 from mace_torch.physics import compute_outputs
 from mace_torch.train.loss import WeightedLoss
@@ -157,10 +157,6 @@ def _save(config: TrainingConfig, bundle: DataBundle, model: MACEModel) -> Path:
         data=DataSummary(sources=list(sources.values())),
         heads=heads,
     )
-    state = {
-        path: {name: tensor.detach().cpu() for name, tensor in tensors.items()}
-        for path, tensors in canonical_state(model).items()
-    }
     checkpoint = config.runtime.work_dir / CHECKPOINT_NAME
-    torch.save({"state": state, "metadata": metadata.to_json()}, checkpoint)
+    save_checkpoint(checkpoint, model, metadata)
     return checkpoint

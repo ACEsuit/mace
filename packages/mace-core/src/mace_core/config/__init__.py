@@ -45,7 +45,14 @@ from mace_core.config.model import (
     SoftTransformConfig,
 )
 from mace_core.config.runtime import RuntimeConfig
-from mace_core.config.training import LoopConfig, OptimizerConfig, TrainingConfig
+from mace_core.config.training import (
+    CheckpointWeights,
+    LoopConfig,
+    OptimizerConfig,
+    RandomWeights,
+    TrainingConfig,
+    WeightsConfig,
+)
 
 __all__ = [
     "AgnesiTransformConfig",
@@ -53,6 +60,7 @@ __all__ = [
     "BesselBasisConfig",
     "CategoricalFeatureConfig",
     "ChebyshevBasisConfig",
+    "CheckpointWeights",
     "ConfigError",
     "ConfigSection",
     "ContinuousFeatureConfig",
@@ -73,6 +81,7 @@ __all__ = [
     "OutputsConfig",
     "PolynomialCutoffConfig",
     "RadialBasisConfig",
+    "RandomWeights",
     "ReadoutConfig",
     "RuntimeConfig",
     "ScaleShiftConfig",
@@ -83,6 +92,7 @@ __all__ = [
     "ValidationConfig",
     "ValidationFile",
     "ValidationFraction",
+    "WeightsConfig",
     "apply_overrides",
     "parse_overrides",
     "read_config_file",

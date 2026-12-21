@@ -17,16 +17,23 @@ import torch
 import yaml
 from conftest import E0S, precision
 from mace_core.config import TrainingConfig
+from mace_core.data import FittedValues
 from mace_core.metadata import ModelMetadata
 from mace_core.stages import data as data_stage
 from mace_core.stages import load_data_bundle
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.cli import run_train
 from mace_torch.graph.collate import build_batch
-from mace_torch.kernels import initialize_model_weights, load_canonical_state
+from mace_torch.kernels import (
+    canonical_state,
+    initialize_model_weights,
+    load_canonical_state,
+)
 from mace_torch.kernels.dtypes import model_dtypes
 from mace_torch.models.build import build, model_layout
+from mace_torch.models.checkpoint import read_checkpoint
 from mace_torch.neighbors import resolve_neighbor_backend
+from mace_torch.stages import model_stage
 from mace_torch.train import CHECKPOINT_NAME, WeightedLoss, train, training_loaders
 
 #: Two embedded inputs, one read as a class and one standardized.
@@ -149,30 +156,37 @@ def _stages(config):
         config,
         neighbor_backend=resolve_neighbor_backend(config.data.neighbor_list),
     )
-    return bundle, _model(config, bundle, bundle.statistics(), bundle.e0s)
+    return bundle, _model(config, bundle.fitted)
 
 
-def _model(config, bundle, statistics, e0s):
+def _dtypes(config):
+    return model_dtypes(
+        config.runtime.precision, node_energy_dtype="float64", device="cpu"
+    )
+
+
+def _model(config, fitted):
     model = build(
-        config.model,
-        bundle.atomic_numbers,
-        statistics,
-        e0s,
-        input_moments=bundle.input_moments,
-        backend=ReferenceBackend(),
-        dtypes=model_dtypes(
-            config.runtime.precision, node_energy_dtype="float64", device="cpu"
-        ),
+        config.model, fitted, backend=ReferenceBackend(), dtypes=_dtypes(config)
     )
     initialize_model_weights(model, config.runtime.seed)
     return model
+
+
+def _layout(config, model, targets=()):
+    return model_layout(
+        config.model,
+        model.backbone.element_embedding.atomic_numbers,
+        config.runtime.precision,
+        targets=targets,
+    )
 
 
 def _train(config, bundle, model, **parts):
     """:func:`train` with the loaders, loss and optimizer the entry point
     assembles, any of them replaced by ``parts``."""
     loss = parts.get("loss", WeightedLoss.from_config(config))
-    layout = model_layout(config.model, model, targets=[d for d, _ in loss.terms])
+    layout = _layout(config, model, targets=[d for d, _ in loss.terms])
     train_loader, valid_loader = training_loaders(config, bundle, layout)
     return train(
         config,
@@ -310,7 +324,7 @@ def test_a_fitted_value_travels_in_the_state(trained, fitted):
     """Two models drawn from one seed, one built from another fitted value:
     they compute different energies until the trained state is loaded."""
     config, bundle, state = trained
-    statistics, e0s = bundle.statistics(), bundle.e0s
+    statistics, e0s = bundle.fitted.statistics, bundle.fitted.e0s
     if fitted == "scale_shift":
         statistics = {
             head: value.model_copy(update={"energy_mean": 5.0, "rms_forces": 9.0})
@@ -325,10 +339,19 @@ def test_a_fitted_value_travels_in_the_state(trained, fitted):
         e0s = e0s.model_copy(
             update={"values": {h: dict.fromkeys(v, 0.0) for h, v in e0s.values.items()}}
         )
-    models = [
-        _model(config, bundle, bundle.statistics(), bundle.e0s),
-        _model(config, bundle, statistics, e0s),
-    ]
+        statistics = {
+            head: value.model_copy(
+                update={"atomic_energies": dict.fromkeys(value.atomic_energies, 0.0)}
+            )
+            for head, value in statistics.items()
+        }
+    other = FittedValues(
+        elements=bundle.fitted.elements,
+        statistics=statistics,
+        e0s=e0s,
+        input_moments=bundle.fitted.input_moments,
+    )
+    models = [_model(config, bundle.fitted), _model(config, other)]
     before = [_energies(model, config, bundle) for model in models]
     assert not torch.equal(before[0], before[1])
     for model in models:
@@ -341,8 +364,67 @@ def _energies(model, config, bundle):
     split = bundle.heads[0].split
     graph, _, _ = build_batch(
         [split.valid_backend[int(index)] for index in split.valid_indices],
-        model_layout(config.model, model),
+        _layout(config, model),
         neighbor_backend=bundle.neighbor_backend,
     )
     with torch.no_grad():
         return model(graph).total_energy
+
+
+def _from_checkpoint(document, work_dir, checkpoint, **model):
+    """``document`` run again in ``work_dir`` from ``checkpoint``'s weights,
+    its model section updated with ``model``."""
+    return {
+        **document,
+        "model": {**document["model"], **model},
+        "runtime": {**document["runtime"], "work_dir": str(work_dir)},
+        "weights": {"kind": "checkpoint", "path": str(checkpoint)},
+    }
+
+
+def test_a_run_starts_from_the_checkpoint_its_weights_name(tmp_path, monkeypatch):
+    """One epoch, then a second run from its checkpoint: before its first step
+    the second run's model is the one the first run saved."""
+    first = _document(tmp_path, tmp_path / "first", loop={"max_num_epochs": 1})
+    checkpoint = run_train.main(["--config", str(_config_file(tmp_path, first))])
+    received = []
+    monkeypatch.setattr(
+        run_train,
+        "train",
+        lambda config, bundle, model, **parts: received.append(model) or tmp_path,
+    )
+    second = _from_checkpoint(first, tmp_path / "second", checkpoint)
+    run_train.main(["--config", str(_config_file(tmp_path, second))])
+    (model,) = received
+    saved = read_checkpoint(checkpoint).state
+    state = canonical_state(model)
+    assert state.keys() == saved.keys()
+    for path, tensors in saved.items():
+        assert tensors.keys() == state[path].keys(), path
+        for name, tensor in tensors.items():
+            assert torch.equal(state[path][name].cpu(), tensor), (path, name)
+
+
+def test_a_checkpoint_of_another_model_is_refused_naming_the_keys(tmp_path):
+    """The cutoff changes no tensor's shape, so only the comparison of the
+    model sections stops the load."""
+    first = _document(tmp_path, tmp_path / "first", loop={"max_num_epochs": 1})
+    config = TrainingConfig.from_dict(first)
+    bundle, model = _stages(config)
+    checkpoint = _train(config, bundle, model)
+    other = TrainingConfig.from_dict(
+        _from_checkpoint(first, tmp_path / "second", checkpoint, r_max=2.5)
+    )
+    with pytest.raises(
+        ValueError, match=r"differs from this run's model section in \['r_max'\]"
+    ):
+        model_stage(
+            other, bundle.fitted, backend=ReferenceBackend(), dtypes=_dtypes(other)
+        )
+
+
+def test_a_file_that_is_not_a_checkpoint_is_refused(tmp_path):
+    path = tmp_path / "weights.pt"
+    torch.save({"state": {}}, path)
+    with pytest.raises(ValueError, match=r"weights\.pt is not a checkpoint"):
+        read_checkpoint(path)

@@ -2,10 +2,12 @@
 
 import pytest
 from mace_core.config import (
+    CheckpointWeights,
     DataConfig,
     E0sAverage,
     E0sTable,
     ModelConfig,
+    RandomWeights,
     TrainingConfig,
     ValidationFile,
     ValidationFraction,
@@ -241,6 +243,21 @@ def test_the_isolated_atom_energies_are_a_table_or_a_fit():
     head.pop("e0s")
     with pytest.raises(ValidationError, match="e0s"):
         TrainingConfig.from_dict(_document(data={"heads": {"water": head}}))
+
+
+def test_the_weights_are_drawn_by_default_or_loaded_from_a_checkpoint():
+    config = TrainingConfig.from_dict(_document())
+    assert config.weights == RandomWeights()
+    config = TrainingConfig.from_dict(
+        _document(weights={"kind": "checkpoint", "path": "run/checkpoint.pt"})
+    )
+    assert config.weights == CheckpointWeights(path="run/checkpoint.pt")
+    with pytest.raises(ValidationError, match=r"weights\.checkpoint\.path"):
+        TrainingConfig.from_dict(_document(weights={"kind": "checkpoint"}))
+    with pytest.raises(
+        ValidationError, match="does not match any of the expected tags"
+    ):
+        TrainingConfig.from_dict(_document(weights={"kind": "foundation"}))
 
 
 def test_the_resolved_config_is_a_fixed_point():

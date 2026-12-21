@@ -22,10 +22,10 @@ from mace_core.config import (
 from mace_core.kernels.registry import get_backend
 from mace_core.stages import load_data_bundle
 
-from mace_torch.kernels import initialize_model_weights
 from mace_torch.kernels.dtypes import model_dtypes
-from mace_torch.models.build import build, model_layout
+from mace_torch.models.build import model_layout
 from mace_torch.neighbors import resolve_neighbor_backend
+from mace_torch.stages import model_stage
 from mace_torch.train import WeightedLoss, train, training_loaders
 
 __all__ = ["main"]
@@ -65,19 +65,13 @@ def main(argv: Sequence[str] | None = None) -> Path:
         config,
         neighbor_backend=resolve_neighbor_backend(config.data.neighbor_list),
     )
-    model = build(
-        config.model,
-        bundle.atomic_numbers,
-        bundle.statistics(),
-        bundle.e0s,
-        input_moments=bundle.input_moments,
-        backend=backend,
-        dtypes=dtypes,
-    )
-    initialize_model_weights(model, runtime.seed)
+    model = model_stage(config, bundle.fitted, backend=backend, dtypes=dtypes)
     loss = WeightedLoss.from_config(config)
     layout = model_layout(
-        config.model, model, targets=[declaration for declaration, _ in loss.terms]
+        config.model,
+        model.backbone.element_embedding.atomic_numbers,
+        dtypes.precision,
+        targets=[declaration for declaration, _ in loss.terms],
     )
     train_loader, valid_loader = training_loaders(config, bundle, layout)
     checkpoint = train(

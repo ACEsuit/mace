@@ -111,12 +111,14 @@ def test_the_bundle_holds_each_head_in_the_declared_order(tmp_path, neighbor_bac
     }
     bundle = _load(_config(tmp_path / "run", heads), neighbor_backend)
     assert [head.name for head in bundle.heads] == ["pbe", "mp2"]
-    assert bundle.atomic_numbers == frozenset(E0S)
+    assert list(bundle.fitted.statistics) == ["pbe", "mp2"]
+    assert bundle.fitted.elements == frozenset(E0S)
     assert bundle.neighbor_backend is neighbor_backend
     for head in bundle.heads:
         assert len(head.split.train_indices) + len(head.split.valid_indices) == 12
-        assert head.statistics.cutoff == 3.0
-        assert head.statistics.atomic_energies == bundle.e0s.values[head.name]
+        statistics = bundle.fitted.statistics[head.name]
+        assert statistics.cutoff == 3.0
+        assert statistics.atomic_energies == bundle.fitted.e0s.values[head.name]
 
 
 def test_a_validation_file_leaves_the_whole_training_file_to_train(
@@ -183,7 +185,7 @@ def test_a_validation_element_is_in_the_model_and_needs_an_energy(
         ),
         neighbor_backend,
     )
-    assert bundle.atomic_numbers == frozenset(E0S)
+    assert bundle.fitted.elements == frozenset(E0S)
     with pytest.raises(
         ValueError,
         match=r"data\.heads\.water\.e0s fits .*holds elements \[8\]",
@@ -203,9 +205,7 @@ def test_a_fit_reads_the_training_split_only():
         backend, range(len(train)), backend, range(len(train), len(train) + len(valid))
     )
     elements = frozenset(E0S)
-    resolved = resolve_e0s(
-        {"water": HeadE0Inputs(E0sAverage(), split, elements, elements)}
-    )
+    resolved = resolve_e0s({"water": HeadE0Inputs(E0sAverage(), split, elements)})
     for z, energy in E0S.items():
         assert resolved.values["water"][z] == pytest.approx(energy, abs=1.0)
     assert resolved.provenance == {"water": "average"}
@@ -246,7 +246,7 @@ def test_the_statistics_are_measured_over_the_training_split_only(
         e0_source="table",
         neighbor_backend=neighbor_backend,
     )
-    assert bundle.heads[0].statistics == expected
+    assert bundle.fitted.statistics["water"] == expected
 
 
 def test_a_standardized_input_is_joined_over_every_head_training_split(
@@ -268,7 +268,7 @@ def test_a_standardized_input_is_joined_over_every_head_training_split(
             for index in head.split.train_indices
         ]
     )
-    moments = bundle.input_moments["elec_temp"]
+    moments = bundle.fitted.input_moments["elec_temp"]
     assert moments.count == len(trained)
     assert moments.mean == pytest.approx(trained.mean())
     assert moments.std == pytest.approx(trained.std())

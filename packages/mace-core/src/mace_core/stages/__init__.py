@@ -7,7 +7,7 @@ the run's sections and call the data package, which never imports them back.
 from mace_core.stages.data import DataBundle, HeadData, load_data_bundle
 from mace_core.stages.e0_resolution import (
     HeadE0Inputs,
-    model_atomic_numbers,
+    model_elements,
     resolve_e0s,
 )
 
@@ -16,6 +16,6 @@ __all__ = [
     "HeadData",
     "HeadE0Inputs",
     "load_data_bundle",
-    "model_atomic_numbers",
+    "model_elements",
     "resolve_e0s",
 ]
