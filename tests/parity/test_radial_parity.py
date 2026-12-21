@@ -102,7 +102,7 @@ def test_radial_embedding_block_parity(
     v1 = RadialEmbeddingBlock(
         radial_basis=ReferenceBackend().make_radial_basis(spec),
         distance_transform=build_distance_transform(
-            V1_TRANSFORM_CONFIG[distance_transform]()
+            V1_TRANSFORM_CONFIG[distance_transform](), "float64"
         ),
     )
     legacy_radial, legacy_cutoff = legacy(lengths, node_attrs, edge_index, SPECIES)
@@ -119,7 +119,9 @@ def test_zbl_parity(fp64):
     lengths, node_attrs, node_atomic_numbers, edge_index = _graph(seed=1)
     lengths = lengths * 0.5  # inside the covalent radii, where the term is live
     legacy = LegacyZBLBasis(p=6)(lengths, node_attrs, edge_index, SPECIES)
-    v1 = ZBLBasis(polynomial_order=6)(lengths, node_atomic_numbers, edge_index)
+    v1 = ZBLBasis(polynomial_order=6, precision="float64")(
+        lengths, node_atomic_numbers, edge_index
+    )
     assert (v1 != 0).any(), "the test graph has no edge inside the repulsion radius"
     assert_parity(v1, legacy, "ZBL per-node energies")
 

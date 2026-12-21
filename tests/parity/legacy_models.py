@@ -140,7 +140,9 @@ def energy_values_from(legacy, precision: str = "float64") -> dict:
         scale, shift = [1.0] * len(heads), [0.0] * len(heads)
     pair_repulsion = None
     if hasattr(legacy, "pair_repulsion_fn"):
-        pair_repulsion = ZBLBasis(polynomial_order=int(legacy.pair_repulsion_fn.p))
+        pair_repulsion = ZBLBasis(
+            polynomial_order=int(legacy.pair_repulsion_fn.p), precision=precision
+        )
     return {
         "e0s": resolved_e0s(legacy, heads),
         "scale_shift": ResolvedScaleShift(heads=heads, scale=scale, shift=shift),

@@ -247,6 +247,19 @@ def test_with_channels_refuses_a_count_that_is_not_one(num_channels):
         Irreps.parse("0e").with_channels(num_channels)
 
 
+def test_split_channels_is_the_inverse_of_with_channels():
+    one_channel = Irreps.parse("0e+1o+2e")
+    assert Irreps.parse("8x0e+8x1o+8x2e").split_channels() == (one_channel, 8)
+    assert one_channel.with_channels(8).split_channels() == (one_channel, 8)
+    assert one_channel.split_channels() == (one_channel, 1)
+
+
+@pytest.mark.parametrize("irreps", ["8x0e+4x1o", "2x0e+1o"])
+def test_split_channels_refuses_terms_that_do_not_share_a_multiplicity(irreps):
+    with pytest.raises(IrrepsError, match="share one"):
+        Irreps.parse(irreps).split_channels()
+
+
 def test_the_irrep_order_is_the_documented_one():
     """Ascending degree, even before odd. This order is the weight order, so it
     is pinned rather than left to whatever sorted() happens to do."""

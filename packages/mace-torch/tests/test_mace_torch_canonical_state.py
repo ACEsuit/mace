@@ -8,13 +8,14 @@ import re
 
 import pytest
 import torch
+from conftest import precision
 from mace_torch.kernels import TrainableConstants, canonical_state
 from mace_torch.nn.radial import ZBLBasis
 
 
 @pytest.mark.parametrize("trainable", [False, True])
 def test_trainable_constants_are_saved_only_when_learned(trainable):
-    repulsion = ZBLBasis(trainable=trainable)
+    repulsion = ZBLBasis(precision=precision(), trainable=trainable)
     state = repulsion.to_canonical()
     assert set(state) == (
         {"screening_length_exponent", "screening_length_prefactor"}
@@ -24,7 +25,7 @@ def test_trainable_constants_are_saved_only_when_learned(trainable):
 
 
 def test_trainable_constants_load_what_they_saved():
-    repulsion = ZBLBasis(trainable=True)
+    repulsion = ZBLBasis(precision=precision(), trainable=True)
     moved = {name: value + 0.1 for name, value in repulsion.to_canonical().items()}
     repulsion.load_canonical(moved)
     for name, value in repulsion.to_canonical().items():

@@ -273,6 +273,47 @@ def test_the_forward_never_writes_into_the_graph():
 
 
 # ---------------------------------------------------------------------------
+# Precision
+# ---------------------------------------------------------------------------
+
+
+def test_no_module_of_the_model_reads_the_process_default_dtype():
+    """Every module takes its precision by name, so the process default
+    decides nothing about a model."""
+    readers = [
+        path.name
+        for path in sorted(NN.glob("*.py"))
+        if re.search(r"\b[gs]et_default_dtype\b", path.read_text())
+    ]
+    assert readers == []
+
+
+@fp64_only
+@pytest.mark.parametrize(
+    "distance_transform",
+    [AgnesiTransformConfig(trainable=True), SoftTransformConfig()],
+    ids=["agnesi", "soft"],
+)
+def test_a_model_is_the_same_under_any_process_default(distance_transform):
+    """A float64 model built under a float32 default is the float64 model."""
+    graph = cluster()
+    expected = _backbone(distance_transform=distance_transform)
+    torch.set_default_dtype(torch.float32)  # the fixture restores it
+    built = MACEBackbone(
+        ReferenceBackend(),
+        _config(distance_transform=distance_transform),
+        ELEMENTS,
+        avg_num_neighbors=3.0,
+        precision="float64",
+    )
+    initialize_model_weights(built, 0)
+    assert all(tensor.dtype != torch.float32 for tensor in built.state_dict().values())
+    for ours, theirs in zip(built(graph).layers, expected(graph).layers, strict=True):
+        assert ours.dtype == torch.float64
+        assert torch.equal(ours, theirs)
+
+
+# ---------------------------------------------------------------------------
 # The element one-hot
 # ---------------------------------------------------------------------------
 

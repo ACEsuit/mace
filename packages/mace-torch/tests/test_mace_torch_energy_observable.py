@@ -224,7 +224,7 @@ def test_the_pair_repulsion_is_scaled_only_when_the_flag_says(
     """Scaled, the pair term is multiplied by its head's scale; unscaled, it is
     added as it is. The two differ by ``(scale - 1) P`` per atom. The pair
     repulsion is computed from the graph's positions."""
-    zbl = ZBLBasis().to(dtype)
+    zbl = ZBLBasis(precision=precision()).to(dtype)
     layers, element_index, node_head, batch = _batch(dtype)
     graph = _pair_graph(dtype)
     graph["node_atomic_numbers"] = torch.tensor(ATOMIC_NUMBERS)[element_index]
@@ -253,7 +253,7 @@ def test_the_pair_repulsion_is_scaled_only_when_the_flag_says(
 def test_the_total_and_the_interaction_energy_have_one_gradient(dtype):
     """The isolated-atom energies do not depend on the positions, so a
     derivative engine may differentiate the total."""
-    head = _head(dtype, pair_repulsion=ZBLBasis().to(dtype))
+    head = _head(dtype, pair_repulsion=ZBLBasis(precision=precision()).to(dtype))
     _, element_index, node_head, batch = _batch(dtype)
     graph = _pair_graph(dtype)
     graph["node_atomic_numbers"] = torch.tensor(ATOMIC_NUMBERS)[element_index]
@@ -322,7 +322,7 @@ def test_the_pair_repulsion_is_held_in_the_models_dtype(dtype):
     """Built in another dtype, it is moved to the model's, so the energy does
     not come out in two dtypes."""
     other = torch.float32 if dtype == torch.float64 else torch.float64
-    head = _head(dtype, pair_repulsion=ZBLBasis().to(other))
+    head = _head(dtype, pair_repulsion=ZBLBasis(precision=precision()).to(other))
     assert all(tensor.dtype == dtype for tensor in head.pair_repulsion.buffers())
     layers, element_index, node_head, batch = _batch(dtype)
     graph = _pair_graph(dtype)
@@ -335,7 +335,7 @@ def test_ghost_nodes_past_the_local_ones_are_not_counted(dtype):
     """Under a locality split the graph holds ghost nodes after the local
     ones, and the features only the local ones. A ghost sends a pair
     repulsion to a local atom but has no energy of its own."""
-    zbl = ZBLBasis()
+    zbl = ZBLBasis(precision=precision())
     layers, element_index, node_head, batch = _batch(dtype)
     graph = _pair_graph(dtype)
     graph["node_atomic_numbers"] = torch.tensor(ATOMIC_NUMBERS)[element_index]

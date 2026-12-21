@@ -35,8 +35,7 @@ both upstream reaches every edge quantity.
 
 from __future__ import annotations
 
-import contextlib
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import SupportsIndex, assert_never
 
@@ -147,24 +146,6 @@ class NodeFeatures:
     embedding: Tensor
 
 
-@contextlib.contextmanager
-def _default_dtype(dtype: torch.dtype) -> Iterator[None]:
-    """Build modules that take their dtype from the process default in ``dtype``.
-
-    The radial embedding's constants, the Bessel frequencies and the covalent
-    radii among them, are computed at construction in the default dtype. A
-    float64 model built under a float32 default would compute them in float32
-    and cast them, which is a different model from the first digit that
-    matters.
-    """
-    previous = torch.get_default_dtype()
-    torch.set_default_dtype(dtype)
-    try:
-        yield
-    finally:
-        torch.set_default_dtype(previous)
-
-
 # ---------------------------------------------------------------------------
 # Construction helpers. Each answers one question about the configuration.
 # ---------------------------------------------------------------------------
@@ -189,16 +170,6 @@ def _edge_members(
     return members
 
 
-def _split_channels(irreps: str) -> tuple[str, int]:
-    """A whole declaration as one channel's and the channel count.
-
-    Its terms share one multiplicity: ``ModelConfig`` refuses ``edge_irreps``
-    otherwise.
-    """
-    terms = Irreps.parse(irreps).terms
-    return "+".join(str(ir) for _, ir in terms), terms[0][0]
-
-
 def _nonlinear_up_projection(
     config: ModelConfig, first: bool, irreps_node: str, num_features: int
 ) -> tuple[str, int]:
@@ -216,7 +187,8 @@ def _nonlinear_up_projection(
         return irreps_node, num_features
     if first:
         return "0e", Irreps.parse(config.edge_irreps).multiplicity(Irrep(0, 1))
-    return _split_channels(config.edge_irreps)
+    one_channel, num_channels = Irreps.parse(config.edge_irreps).split_channels()
+    return str(one_channel), num_channels
 
 
 class MACEBackbone(nn.Module):
@@ -276,13 +248,10 @@ class MACEBackbone(nn.Module):
             precision=precision,
         )
         self.spherical_harmonics = require_built(backend, harmonics)
-        # The distance transform is the model's own module, not an op, so it
-        # takes the precision from the default dtype it is built under.
-        with _default_dtype(TORCH_DTYPES[precision]):
-            self.radial_embedding = RadialEmbeddingBlock(
-                require_built(backend, radial),
-                build_distance_transform(config.distance_transform),
-            )
+        self.radial_embedding = RadialEmbeddingBlock(
+            require_built(backend, radial),
+            build_distance_transform(config.distance_transform, precision),
+        )
         # What every convolution produces and every product basis reads.
         target_irreps = str(Irreps.spherical_harmonics(config.max_ell))
         edge_members = _edge_members(

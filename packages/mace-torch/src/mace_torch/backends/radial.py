@@ -10,10 +10,9 @@ subtly different.
 Conventions shared by every class:
 
 * distances are in Angstrom and enter as a column tensor ``[n_edges, 1]``;
-* buffers are created in the ``dtype`` passed at construction, and in
-  ``torch.get_default_dtype()`` when none is, so a module built under
-  ``float64`` computes in ``float64``. The reference backend always passes the
-  kernel specification's precision rather than leaning on the process default.
+* buffers are created in the ``dtype`` passed at construction, which every
+  class that holds one requires. The reference backend passes the kernel
+  specification's precision.
 """
 
 from __future__ import annotations
@@ -56,10 +55,10 @@ class BesselBasis(TrainableConstants):
         r_max: float,
         num_basis: int = 8,
         trainable: bool = False,
-        dtype: torch.dtype | None = None,
+        *,
+        dtype: torch.dtype,
     ):
         super().__init__()
-        dtype = dtype or torch.get_default_dtype()
         frequencies = (
             math.pi
             / r_max
@@ -164,7 +163,8 @@ class GaussianBasis(TrainableConstants):
         r_max: float,
         num_basis: int = 128,
         trainable: bool = False,
-        dtype: torch.dtype | None = None,
+        *,
+        dtype: torch.dtype,
     ):
         super().__init__()
         if num_basis < 2:
@@ -177,7 +177,7 @@ class GaussianBasis(TrainableConstants):
             start=0.0,
             end=r_max,
             steps=num_basis,
-            dtype=dtype or torch.get_default_dtype(),
+            dtype=dtype,
         )
         self.register_constant("centers", centers, trainable)
         self.exponent_coefficient = -0.5 / (r_max / (num_basis - 1)) ** 2
@@ -228,14 +228,12 @@ class PolynomialCutoff(torch.nn.Module):
 
     r_max: torch.Tensor
 
-    def __init__(
-        self, r_max: float, polynomial_order: int = 6, dtype: torch.dtype | None = None
-    ):
+    def __init__(self, r_max: float, polynomial_order: int = 6, *, dtype: torch.dtype):
         super().__init__()
         self.polynomial_order = int(polynomial_order)
         self.register_buffer(
             "r_max",
-            torch.tensor(r_max, dtype=dtype or torch.get_default_dtype()),
+            torch.tensor(r_max, dtype=dtype),
             persistent=False,
         )
 
