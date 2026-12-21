@@ -23,9 +23,11 @@ from mace_core.data import (
     KeySpecification,
     open_dataset,
 )
+from mace_core.data.backend import ReadOptions
 from mace_core.data.conformance import _same, check_data_backend
 from mace_core_shard_fixtures import (
     KEY_SPEC,
+    READ_OPTIONS,
     configuration,
     configurations,
     needs_lmdb,
@@ -194,16 +196,28 @@ def test_a_missing_v2_shard_is_an_error_at_open(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "option", [{"config_type_weights": {"type0": 2.0}}, {"keep_isolated_atoms": True}]
+    "read_options",
+    [
+        ReadOptions(config_type_weights={"type0": 3.0}),
+        READ_OPTIONS.model_copy(update={"keep_isolated_atoms": True}),
+    ],
+    ids=["other weights", "isolated atoms kept"],
 )
-def test_the_hdf5_format_refuses_a_parsing_option(tmp_path, option):
-    with pytest.raises(DataBackendError, match=next(iter(option))):
-        _open(str(write_prepared(tmp_path)), "hdf5", **option)
+def test_the_hdf5_format_refuses_read_options_it_was_not_prepared_with(
+    tmp_path, read_options
+):
+    with pytest.raises(DataBackendError, match=r"read_options \(prepared with"):
+        _open(str(write_prepared(tmp_path)), "hdf5", read_options=read_options)
 
 
-def test_the_hdf5_format_takes_the_default_options(tmp_path):
+@pytest.mark.parametrize(
+    "read_options", [ReadOptions(), READ_OPTIONS], ids=["defaults", "prepared"]
+)
+def test_the_hdf5_format_takes_the_default_and_the_prepared_read_options(
+    tmp_path, read_options
+):
     path = str(write_prepared(tmp_path))
-    assert len(_open(path, "hdf5", config_type_weights={}, keep_isolated_atoms=False))
+    assert len(_open(path, "hdf5", read_options=read_options))
 
 
 # require_labels, per format.
@@ -287,7 +301,7 @@ def test_every_backend_takes_an_index_that_is_an_integer_by_index(source):
 def test_a_key_spec_declaring_no_required_label_is_refused_clearly(source):
     """No key to look for is not the same as a dataset without labels."""
     path, name, _ = source
-    spec = KeySpecification(graph_keys={"polarizability": "REF_polarizability"})
+    spec = KeySpecification(graph_keys={"polarizability": "polarizability"})
     with pytest.raises(DataBackendError, match=r"declares none of .*require_labels"):
         open_dataset(path, format=name, key_spec=spec)
     assert len(open_dataset(path, format=name, key_spec=spec, require_labels=False))

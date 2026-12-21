@@ -98,7 +98,7 @@ from pydantic import (
 )
 
 from mace_core.config.base import ConfigError, ConfigSection, read_config_file
-from mace_core.data.backend import DataBackendError
+from mace_core.data.backend import DataBackendError, ReadOptions
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
 from mace_core.data.statistics import DatasetStatistics
@@ -142,24 +142,6 @@ def _version_problem(version: object, record: str) -> str | None:
         record=record,
         rebuild="prepare the dataset again with this mace-core",
     )
-
-
-class ReadOptions(ConfigSection):
-    """The parsing options the configurations were read with.
-
-    Applied when the source was parsed, before the shards were written, so a
-    reader of the shards takes them as they are and refuses to apply them
-    again.
-
-    Args:
-        config_type_weights: Per-config-type multiplier on the structure
-            weight.
-        keep_isolated_atoms: Whether the isolated-atom references were kept
-            among the structures.
-    """
-
-    config_type_weights: dict[str, FiniteFloat] = Field(default_factory=dict)
-    keep_isolated_atoms: bool = False
 
 
 class ShardEntry(ConfigSection):
@@ -220,7 +202,7 @@ class DatasetManifest(ConfigSection):
     isolated_atom_energies: dict[AtomicNumberKey, FiniteFloat] = Field(
         default_factory=dict
     )
-    read_options: ReadOptions = Field(default_factory=ReadOptions)
+    read_options: ReadOptions = ReadOptions()
 
     @model_validator(mode="before")
     @classmethod

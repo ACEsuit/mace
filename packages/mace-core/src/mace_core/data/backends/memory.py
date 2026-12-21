@@ -15,7 +15,12 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 
-from mace_core.data.backend import DataBackend, DataBackendError
+from mace_core.data.backend import (
+    DEFAULT_READ_OPTIONS,
+    DataBackend,
+    DataBackendError,
+    ReadOptions,
+)
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
 
@@ -69,8 +74,7 @@ class InMemoryBackend:
         *,
         key_spec: KeySpecification,
         head: str = DEFAULT_HEAD,
-        config_type_weights: Mapping[str, float] | None = None,
-        keep_isolated_atoms: bool = False,
+        read_options: ReadOptions = DEFAULT_READ_OPTIONS,
         require_labels: bool = True,
     ) -> InMemoryBackend:
         """Refused. Open the file with its own backend and pass it to :meth:`load`."""

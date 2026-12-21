@@ -163,8 +163,30 @@ def test_overrides_route_by_name_and_ignore_everything_else():
 
 def test_an_override_for_an_unknown_property_is_an_error():
     """Legacy dropped it, and the property then silently never parsed."""
-    with pytest.raises(ValueError, match="enthalpy_key"):
+    with pytest.raises(ValueError, match=r"no property named 'enthalpy'"):
         KeySpecification().apply_overrides({"enthalpy_key": "REF_enthalpy"})
+
+
+@pytest.mark.parametrize(
+    ("file_keys", "message"),
+    [
+        ({"energy": ""}, "non-empty string"),
+        ({"energy": 5}, "non-empty string"),
+        ({"virials": "REF_stress"}, r"\['stress', 'virials'\] are all read from"),
+        ({"charges": "numbers"}, "read as part of the structure"),
+    ],
+    ids=["empty", "not a string", "shared", "structure key"],
+)
+def test_a_file_key_that_reads_no_property_of_its_own_is_refused(file_keys, message):
+    """On every route that builds a specification, the constructor included."""
+    with pytest.raises(ValueError, match=message):
+        KeySpecification.from_defaults().set_file_keys(file_keys)
+    halves = KeySpecification.from_defaults().set_file_keys({})
+    graph_keys, atom_keys = dict(halves.graph_keys), dict(halves.atom_keys)
+    for name, file_key in file_keys.items():
+        (graph_keys if name in graph_keys else atom_keys)[name] = file_key
+    with pytest.raises(ValueError, match=message):
+        KeySpecification(graph_keys=graph_keys, atom_keys=atom_keys)
 
 
 def test_a_copy_does_not_share_its_dictionaries():
@@ -239,11 +261,10 @@ def test_a_feature_named_like_a_default_property_raises_in_either_order(per):
     """Before or after the overrides, and whether or not the specification
     already resolves the name: the answer cannot depend on the order the two
     were applied in."""
-    overrides = {"charges_key": "qq"}
-    with pytest.raises(ValueError, match="charges_key"):
+    with pytest.raises(ValueError, match="give it one in file_keys"):
         KeySpecification().add_embedding_features({"charges": {"per": per}})
-    with pytest.raises(ValueError, match="charges_key"):
-        KeySpecification().apply_overrides(overrides).add_embedding_features(
+    with pytest.raises(ValueError, match="give it one in file_keys"):
+        KeySpecification().set_file_keys({"charges": "qq"}).add_embedding_features(
             {"charges": {"per": per}}
         )
 
@@ -297,7 +318,7 @@ def test_a_feature_named_like_a_default_property_raises(name, per):
     """In the other half it would sit in both, and the parser would keep
     whichever half it read last. In the same half it would replace the file
     key the property is read from, which is the override's job."""
-    with pytest.raises(ValueError, match=f"{name}_key"):
+    with pytest.raises(ValueError, match="give it one in file_keys"):
         KeySpecification.from_defaults().add_embedding_features({name: {"per": per}})
 
 

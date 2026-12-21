@@ -21,17 +21,22 @@ checked with ``isinstance``, so adding one never changes :class:`DataBackend`.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
-from typing import Protocol, runtime_checkable
+from collections.abc import Iterator
+from typing import Annotated, Protocol, runtime_checkable
 
+from pydantic import Field
+
+from mace_core.config.base import ConfigSection, NonNegativeFiniteFloat
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
 from mace_core.neighbors import NeighborList
 
 __all__ = [
+    "DEFAULT_READ_OPTIONS",
     "REQUIRED_LABELS",
     "DataBackend",
     "DataBackendError",
+    "ReadOptions",
     "StoredNeighbors",
     "required_labels",
 ]
@@ -39,6 +44,34 @@ __all__ = [
 #: The labels ``require_labels`` asks for, any one of which makes a structure
 #: labelled, among those the key specification declares.
 REQUIRED_LABELS = ("energy", "forces", "dipole")
+
+
+class ReadOptions(ConfigSection):
+    """The options that act where a source's structures are parsed.
+
+    A format that stores structures already parsed applied them when it was
+    written and records them in its manifest. It opens with those options or
+    the defaults, and refuses any other.
+
+    Attributes:
+        config_type_weights: A weight per ``config_type``, multiplying the
+            structure weight of every structure of that type. A type not
+            listed weighs 1.0. A weight of zero zeroes the loss terms of the
+            type's structures; they still count in the mean, as in legacy,
+            and still enter the E0 fit and the dataset statistics.
+        keep_isolated_atoms: Keep the single-atom structures labelled
+            ``IsolatedAtom`` among the structures. Left False, they are left
+            out of them.
+    """
+
+    config_type_weights: dict[
+        Annotated[str, Field(min_length=1)], NonNegativeFiniteFloat
+    ] = Field(default_factory=dict)
+    keep_isolated_atoms: bool = False
+
+
+#: The read options a dataset is opened with when none are given.
+DEFAULT_READ_OPTIONS = ReadOptions()
 
 
 class DataBackendError(ValueError):
@@ -126,26 +159,21 @@ class DataBackend(Protocol):
         *,
         key_spec: KeySpecification,
         head: str = DEFAULT_HEAD,
-        config_type_weights: Mapping[str, float] | None = None,
-        keep_isolated_atoms: bool = False,
+        read_options: ReadOptions = DEFAULT_READ_OPTIONS,
         require_labels: bool = True,
     ) -> DataBackend:
         """Open ``source``, resolving file keys to convention names.
 
         Args:
             source: Whatever the format reads from: a file, a directory.
-            key_spec: Which file key each convention name is read from.
+            key_spec: Which file key each convention name is read from. A
+                format that stores configurations already parsed read them
+                with the keys it was written with, and refuses, for every
+                property, a key other than that one and the default one.
             head: The head every structure of this dataset trains.
-            config_type_weights: Per-config-type multiplier on the structure
-                weight. It acts where structures are parsed from the source. A
-                format that stores configurations already parsed applied it
-                when it was written, and refuses any value here other than
-                ``None``, since applying it again would square it.
-            keep_isolated_atoms: Keep the single-atom structures labelled
-                ``IsolatedAtom`` among the configurations as well as in
-                :meth:`isolated_atom_energies`. Refused like
-                ``config_type_weights`` by a format that stores parsed
-                configurations.
+            read_options: The options that act where structures are parsed.
+                A format that stores configurations already parsed refuses
+                any but the defaults and the ones it was written with.
             require_labels: Refuse a dataset in which no structure it yields
                 carries one of :data:`REQUIRED_LABELS`; isolated-atom
                 references taken out of it do not count. ``False`` reads an
