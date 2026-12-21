@@ -32,8 +32,8 @@ from mace_core.kernels.canonical import (
     exact_silu_second_moment_scale,
     fully_connected_tp_path_normalization,
     linear_path_normalization,
+    normalized_silu_layer_normalization,
     radial_mlp_initial_bound,
-    radial_mlp_layer_normalization,
     symmetric_contraction_initial_scale,
 )
 from mace_core.kernels.capabilities import (
@@ -122,8 +122,8 @@ __all__ = [
     "fully_connected_tp_path_normalization",
     "get_backend",
     "linear_path_normalization",
+    "normalized_silu_layer_normalization",
     "path_irreps",
     "radial_mlp_initial_bound",
-    "radial_mlp_layer_normalization",
     "symmetric_contraction_initial_scale",
 ]

@@ -4,7 +4,8 @@ A message is a sum over an atom's neighbours, so it grows with their number.
 Two ways to divide that out, each a module with the same call:
 
 * :class:`AverageNeighbourNormalization` divides by the dataset's average
-  neighbour count, one number fitted from the data and saved with the weights.
+  neighbour count, one number measured over the training data and saved with
+  the weights.
 * :class:`LearnedDensityNormalization` divides by ``1 + sum over the edges of
   tanh(f(r)^2)``, ``f`` one linear map of the radial embedding: each atom's
   own count, softened and learned.
@@ -25,7 +26,7 @@ from torch import Tensor, nn
 
 from mace_torch.backends import require_built
 from mace_torch.kernels.dtypes import TORCH_DTYPES
-from mace_torch.nn.edges import EdgeInputs
+from mace_torch.nn.edges import EdgeInputs, envelope_of
 
 __all__ = [
     "AverageNeighbourNormalization",
@@ -62,7 +63,7 @@ class AverageNeighbourNormalization(nn.Module):
         return message / self.neighbours
 
     def to_canonical(self) -> dict[str, Tensor]:
-        """The count. It is fitted from the data, so it is saved."""
+        """The count. It is measured over the training data, so it is saved."""
         return {"neighbours": self.neighbours.detach()}
 
     def load_canonical(self, state: dict[str, Tensor]) -> None:
@@ -77,9 +78,9 @@ class LearnedDensityNormalization(nn.Module):
         backend: The kernel backend.
         num_radial: The radial embedding's width, what ``f`` reads.
         envelope: Where the cutoff envelope is multiplied in, the placement
-            of the block's own radial network: ``"basis"``, into what ``f``
+            of the convolution this normalizes: ``"basis"``, into what ``f``
             reads, or ``"output"``, into each edge's density, after the
-            ``tanh``.
+            ``tanh``. Recorded on the density network's specification.
         precision: The dtype name the ops are built at.
     """
 
@@ -96,7 +97,7 @@ class LearnedDensityNormalization(nn.Module):
         density = NormalizedSiluMLPSpec(
             channels=(num_radial, 1), envelope=envelope, precision=precision
         )
-        self.envelope: EnvelopePlacement = density.envelope
+        self.envelope = envelope_of(density.envelope)
         #: The density network's specification, a member of the block's
         #: fused span.
         self.kernel_specs: tuple[KernelSpec, ...] = (density,)
@@ -109,11 +110,8 @@ class LearnedDensityNormalization(nn.Module):
         self, message: Tensor, edges: EdgeInputs, receiver: Tensor, num_nodes: int
     ) -> Tensor:
         """``message`` is ``[n_nodes, dim]``, ``receiver`` ``[n_edges]``."""
-        on_output = self.envelope == "output"
-        radial = edges.radial if on_output else edges.enveloped_radial
-        edge_density = torch.tanh(self.density_mlp(radial) ** 2)
-        if on_output:
-            edge_density = edge_density * edges.envelope
+        network_output = self.density_mlp(self.envelope.network_input(edges))
+        edge_density = self.envelope.cut(torch.tanh(network_output**2), edges)
         return message / (self.reduce(edge_density, receiver, num_nodes) + 1.0)
 
 

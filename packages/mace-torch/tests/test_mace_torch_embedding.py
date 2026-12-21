@@ -24,6 +24,7 @@ from mace_core.config import (
 )
 from mace_core.data import Configuration
 from mace_core.graph import SampleError, graph_layout, graph_sample
+from mace_core.kernels.specs import SphericalHarmonicsSpec
 from mace_torch.backends.radial import (
     BesselBasis,
     ChebyshevBasis,
@@ -33,6 +34,7 @@ from mace_torch.backends.radial import (
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.models.build import build_distance_transform, radial_basis_spec
 from mace_torch.nn.embedding import (
+    EdgeEmbedding,
     ElementEmbedding,
     RadialEmbeddingBlock,
 )
@@ -448,3 +450,19 @@ def test_radial_embedding_passes_gradgradcheck(radial_basis, distance_transform)
 
     assert torch.autograd.gradcheck(function, (lengths,))
     assert torch.autograd.gradgradcheck(function, (lengths,))
+
+
+def test_an_edge_embedding_refuses_harmonics_of_another_precision():
+    other = "float32" if precision() == "float64" else "float64"
+    with pytest.raises(ValueError, match="the spherical harmonics in"):
+        EdgeEmbedding(
+            ReferenceBackend(),
+            SphericalHarmonicsSpec(lmax=2, precision=other),
+            radial_basis_spec(
+                BesselBasisConfig(),
+                PolynomialCutoffConfig(),
+                EMBEDDING_R_MAX,
+                precision=precision(),
+            ),
+            IdentityTransform(),
+        )

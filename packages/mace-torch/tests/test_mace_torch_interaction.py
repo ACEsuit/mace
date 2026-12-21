@@ -19,7 +19,7 @@ from mace_core.kernels import (
 )
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.kernels import initialize_model_weights
-from mace_torch.nn.edges import EdgeInputs
+from mace_torch.nn.edges import EdgeInputs, envelope_of
 from mace_torch.nn.gate import Gate, gate_input_irreps
 from mace_torch.nn.interaction import (
     Convolution,
@@ -258,7 +258,6 @@ def test_a_convolution_refuses_a_normalization_of_another_precision():
 @pytest.mark.parametrize("envelope", ["basis", "output"])
 def test_an_envelope_of_zero_cuts_every_edge_wherever_it_is_multiplied_in(envelope):
     block = _block(ResidualInteractionBlock, irreps_skip_out="0e", envelope=envelope)
-    assert block.body.envelope == envelope
     assert block.body.radial_mlp.kernel_spec.envelope == envelope
     whole, _ = block(*_inputs(3, "0e+1o"))
     cut, _ = block(*_inputs(3, "0e+1o", envelope=0.0))
@@ -367,3 +366,35 @@ def test_an_odd_scalar_cannot_be_gated():
 def test_an_unsorted_gate_output_is_refused(irreps_out):
     with pytest.raises(ValueError, match="sorted"):
         Gate(irreps_out)
+
+
+def test_a_convolution_refuses_a_density_that_places_the_envelope_elsewhere():
+    with pytest.raises(ValueError, match="an interaction has one placement"):
+        Convolution(
+            BACKEND,
+            irreps_node="0e+1o",
+            irreps_edge="0e+1o+2e",
+            irreps_target="0e+1o+2e",
+            num_radial=5,
+            num_features=3,
+            radial_hidden=(8,),
+            envelope="basis",
+            normalization=LearnedDensityNormalization(
+                BACKEND, 5, "output", precision()
+            ),
+            edge_members=EDGE_MEMBERS,
+            precision=precision(),
+        )
+
+
+@pytest.mark.parametrize(
+    ("placement", "reads", "cuts"),
+    [("basis", "enveloped_radial", False), ("output", "radial", True)],
+)
+def test_an_envelope_is_multiplied_in_once_where_it_is_placed(placement, reads, cuts):
+    _, edges, _, _, _, _ = _inputs(3, "0e+1o", envelope=0.5)
+    envelope = envelope_of(placement)
+    assert envelope.network_input(edges) is getattr(edges, reads)
+    values = torch.ones(edges.envelope.shape[0], 2, dtype=edges.envelope.dtype)
+    expected = values * edges.envelope if cuts else values
+    assert torch.equal(envelope.cut(values, edges), expected)

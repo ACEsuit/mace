@@ -41,8 +41,9 @@ TOLERANCES = {
     params=[torch.float32, torch.float64], ids=["float32", "float64"], autouse=True
 )
 def dtype(request):
-    """Modules read `torch.get_default_dtype()` at construction, so every test
-    in this suite runs once per supported dtype."""
+    """Every test in this suite runs once per supported dtype, which
+    :func:`precision` names for the modules it builds. The process default
+    is set to it too, for the tensors a test makes itself."""
     previous = torch.get_default_dtype()
     torch.set_default_dtype(request.param)
     try:

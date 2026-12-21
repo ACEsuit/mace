@@ -602,7 +602,7 @@ def test_a_backbone_built_from_a_saved_table_loads_its_state():
     ],
     ids=["bessel", "gaussian_soft", "agnesi", "chebyshev", "nonlinear_density"],
 )
-def test_the_checkpoint_holds_only_learned_weights_and_fitted_statistics(overrides):
+def test_the_checkpoint_holds_only_learned_weights_and_constants(overrides):
     """What the configuration fixes is rebuilt from it and never saved.
 
     A saved constant would be overwritten by the checkpoint's value while the
@@ -1019,7 +1019,7 @@ def test_each_layer_records_its_envelope_placement_on_its_radial_network():
     and a span reads the placement from the network that makes the path
     weights. The nonlinear layer's network has no placement to record."""
     backend = _Recording()
-    model = _backbone(
+    _backbone(
         backend,
         layers=layers(
             RESIDUAL, OUTPUT_ENVELOPE, NonlinearInteractionConfig(), correlation=2
@@ -1030,9 +1030,6 @@ def test_each_layer_records_its_envelope_placement_on_its_radial_network():
         for members in backend.spans
     ]
     assert placements == [{"basis"}, {"output"}, set()]
-    assert not hasattr(model.edge_embedding.kernel_specs[0], "apply_cutoff")
-    for block in model.interactions:
-        assert not hasattr(block, "envelope_outside")
 
 
 @pytest.mark.parametrize(

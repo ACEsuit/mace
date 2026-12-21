@@ -253,7 +253,7 @@ def test_edge_irreps_are_accepted_where_a_nonlinear_layer_reads_them():
 
 def test_a_nonlinear_layer_convolves_its_edge_irreps_or_its_node_features():
     read = {"irreps_node": "0e+1o", "num_features": 16}
-    assert NonlinearInteractionConfig().convolved(**read) == ("0e+1o", 16)
+    assert NonlinearInteractionConfig().convolved(**read) == ("1x0e+1x1o", 16)
     narrowed = NonlinearInteractionConfig(edge_irreps="8x0e+8x1o")
     assert narrowed.convolved(**read) == ("1x0e+1x1o", 8)
     scalars = NonlinearInteractionConfig(edge_irreps="4x0e")

@@ -10,11 +10,17 @@ Two standard blocks and one nonlinear block, each a different function:
   which replaces it.
 * :class:`ResidualInteractionBlock` takes its skip from the **input** and
   hands it onward, for the product basis to add after its contraction.
-* Either divides its message by the normalization it is built with, one of
-  :mod:`mace_torch.nn.normalization`'s two.
 * :class:`NonLinearInteractionBlock` is a convolution conditioned on both
   elements, normalized by a learned density and two trained scalars, and
   gated.
+
+The two standard blocks hold one :class:`Convolution`, which divides its
+message by the normalization it is built with, one of
+:mod:`mace_torch.nn.normalization`'s two.
+
+**The cutoff envelope** is multiplied in once per radial network, where that
+network's specification places it (:func:`~mace_torch.nn.edges.envelope_of`):
+into the basis the network reads, or into what is computed from its output.
 
 **Conventions of the standard blocks.** The linears mix channels: they map
 between declarations that carry multiplicity. The convolution keeps its paths
@@ -53,7 +59,7 @@ from torch import Tensor, nn
 from mace_torch.backends import require_built
 from mace_torch.kernels.dtypes import TORCH_DTYPES
 from mace_torch.kernels.initialization import uniform_like
-from mace_torch.nn.edges import EdgeInputs
+from mace_torch.nn.edges import EdgeInputs, envelope_of
 from mace_torch.nn.gate import Gate, gate_input_irreps
 from mace_torch.nn.normalization import Normalization
 
@@ -120,7 +126,8 @@ class Convolution(nn.Module):
         precision: The dtype name every op is built at.
 
     Raises:
-        ValueError: If ``normalization`` was built in another precision.
+        ValueError: If ``normalization`` was built in another precision, or
+            its density network places the envelope elsewhere.
     """
 
     def __init__(
@@ -151,8 +158,18 @@ class Convolution(nn.Module):
             num_features=num_features,
             precision=precision,
         )
+        elsewhere = [
+            spec.envelope
+            for spec in normalization.kernel_specs
+            if isinstance(spec, NormalizedSiluMLPSpec) and spec.envelope != envelope
+        ]
+        if elsewhere:
+            raise ValueError(
+                f"the convolution places the envelope on the {envelope} and its "
+                f"normalization's density network on the {elsewhere[0]}; an "
+                f"interaction has one placement."
+            )
         self.precision: Precision = precision
-        self.envelope: EnvelopePlacement = envelope
         self.num_features = num_features
         self.num_paths = len(convolution.paths)
         self.irreps_in = Irreps.parse(irreps_node).with_channels(num_features)
@@ -171,6 +188,7 @@ class Convolution(nn.Module):
             precision=precision,
         )
         self.radial_mlp = require_built(backend, weights)
+        self.envelope = envelope_of(weights.envelope)
         self.linear = backend.make_linear(
             LinearSpec(
                 irreps_in=str(
@@ -187,6 +205,8 @@ class Convolution(nn.Module):
             convolution,
             *normalization.kernel_specs,
         )
+        #: The backend's fused op for the whole convolution, or ``None``. Held
+        #: for the backend; the forward here runs op by op.
         self.span = _ask_for_span(backend, self.span_members)
 
     def forward(
@@ -199,10 +219,9 @@ class Convolution(nn.Module):
     ) -> Tensor:
         """Grouped node features in, the grouped normalized message out."""
         mapped = self.linear_up(node_features)
-        if self.envelope == "output":
-            weights = self.radial_mlp(edges.radial) * edges.envelope
-        else:
-            weights = self.radial_mlp(edges.enveloped_radial)
+        weights = self.envelope.cut(
+            self.radial_mlp(self.envelope.network_input(edges)), edges
+        )
         message = self.convolution(
             mapped,
             edges.attributes,
@@ -350,7 +369,7 @@ class NonLinearInteractionBlock(nn.Module):
         num_up_features: The channel count of what is convolved.
         num_elements: How many elements.
         radial_hidden: The radial network's hidden widths.
-        edge_members: As :class:`InteractionBlock`'s.
+        edge_members: As :class:`Convolution`'s.
         precision: The dtype name every op is built at.
     """
 
@@ -448,6 +467,8 @@ class NonLinearInteractionBlock(nn.Module):
             density,
             convolution,
         )
+        #: The backend's fused op for the whole convolution, or ``None``. Held
+        #: for the backend; the forward here runs op by op.
         self.span = _ask_for_span(backend, self.span_members)
 
     def forward(

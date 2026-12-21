@@ -39,13 +39,9 @@ __all__ = [
     "ElementEmbedding",
     "ElementEncoding",
     "RadialEmbeddingBlock",
-    "element_table",
 ]
 
 DistanceTransform = IdentityTransform | AgnesiTransform | SoftTransform
-
-
-#: The heaviest element an element table may hold.
 
 
 @dataclass(frozen=True)
@@ -213,6 +209,9 @@ class EdgeEmbedding(torch.nn.Module):
         radial: The radial basis with its cutoff envelope.
         distance_transform: The transform of the lengths the basis is
             evaluated on, which the model holds.
+
+    Raises:
+        ValueError: If the harmonics and the radial basis differ in precision.
     """
 
     def __init__(
@@ -223,6 +222,11 @@ class EdgeEmbedding(torch.nn.Module):
         distance_transform: DistanceTransform,
     ) -> None:
         super().__init__()
+        if harmonics.precision != radial.precision:
+            raise ValueError(
+                f"the radial basis is built in {radial.precision!r} and the "
+                f"spherical harmonics in {harmonics.precision!r}."
+            )
         self.precision: Precision = radial.precision
         #: One copy of each degree of the edge attributes.
         self.edge_attribute_irreps = Irreps.spherical_harmonics(harmonics.lmax)

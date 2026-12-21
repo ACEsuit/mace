@@ -83,8 +83,8 @@ __all__ = [
     "gate_irreps_problem",
     "gate_order",
     "linear_path_normalization",
+    "normalized_silu_layer_normalization",
     "radial_mlp_initial_bound",
-    "radial_mlp_layer_normalization",
     "symmetric_contraction_initial_scale",
 ]
 
@@ -220,21 +220,11 @@ def exact_silu_second_moment_scale() -> float:
     return float(np.sum(weights * activated**2) ** -0.5)
 
 
-def radial_mlp_layer_normalization(kind: str, fan_in: int) -> float:
-    """The factor a radial MLP layer applies, in the forward, to its weight.
-
-    Returns:
-        ``1 / sqrt(fan_in)`` for ``"normalized_silu"``, and ``1.0`` for
-        ``"layer_norm_silu"``, whose layer norms do that job instead.
-
-    Raises:
-        ValueError: For a kind that is neither, rather than a default factor.
-    """
-    if kind == "normalized_silu":
-        return float(fan_in) ** -0.5
-    if kind == "layer_norm_silu":
-        return 1.0
-    raise ValueError(f"{kind!r} is not a radial MLP kind")
+def normalized_silu_layer_normalization(fan_in: int) -> float:
+    """``1 / sqrt(fan_in)``, the factor a layer of a
+    :class:`~mace_core.kernels.specs.NormalizedSiluMLPSpec` network applies,
+    in the forward, to its weight."""
+    return float(fan_in) ** -0.5
 
 
 def radial_mlp_initial_bound(fan_in: int) -> float:

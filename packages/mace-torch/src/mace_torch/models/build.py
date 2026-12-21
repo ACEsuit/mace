@@ -166,12 +166,13 @@ class LayerShape:
 
 def layer_shapes(config: ModelConfig) -> tuple[LayerShape, ...]:
     """The shape of each of ``config.layers``, first to last."""
+    scalar = str(Irreps.spherical_harmonics(0))
     hidden = str(Irreps.spherical_harmonics(config.max_L))
     message = str(Irreps.spherical_harmonics(config.max_ell))
     return tuple(
         LayerShape(
             first=index == 0,
-            irreps_in="0e" if index == 0 else hidden,
+            irreps_in=scalar if index == 0 else hidden,
             irreps_message=message,
             irreps_out=irreps_out,
         )
@@ -208,9 +209,9 @@ def build_backbone(
     for layer, shape in zip(config.layers, layer_shapes(config), strict=True):
         interactions.append(
             build_interaction(
+                config,
                 layer.interaction,
                 shape,
-                config,
                 edge_embedding,
                 num_elements=element_embedding.num_elements,
                 avg_num_neighbors=avg_num_neighbors,
@@ -220,9 +221,9 @@ def build_backbone(
         )
         products.append(
             build_product(
+                config,
                 layer.correlation,
                 shape,
-                config,
                 num_elements=element_embedding.num_elements,
                 backend=backend,
                 precision=precision,
@@ -233,7 +234,9 @@ def build_backbone(
         edge_embedding,
         interactions,
         products,
-        build_feature_embedding(config, input_moments, precision=precision),
+        build_feature_embedding(
+            config, input_moments=input_moments, precision=precision
+        ),
     )
 
 
@@ -255,8 +258,8 @@ def build_edge_embedding(
 
 def build_feature_embedding(
     config: ModelConfig,
-    input_moments: Mapping[str, InputMoments] | None,
     *,
+    input_moments: Mapping[str, InputMoments] | None,
     precision: Precision,
 ) -> JointFeatureEmbedding | None:
     """The joint embedding of ``config.embedding_features``, or ``None`` for
@@ -275,9 +278,9 @@ def build_feature_embedding(
 
 
 def build_interaction(
+    config: ModelConfig,
     interaction: InteractionConfig,
     shape: LayerShape,
-    config: ModelConfig,
     edge_embedding: EdgeEmbedding,
     *,
     num_elements: int,
@@ -288,10 +291,10 @@ def build_interaction(
     """The interaction block ``interaction`` names, of ``shape``.
 
     Args:
-        interaction: The layer's interaction section, which decides the block.
-        shape: What the layer reads and returns.
         config: The model section, for what every layer shares: the width
             and the radial network's hidden widths.
+        interaction: The layer's interaction section, which decides the block.
+        shape: What the layer reads and returns.
         edge_embedding: The edge embedding the block reads, for its harmonics,
             its radial width and the kernel specifications a fused span starts
             from.
@@ -322,43 +325,32 @@ def build_interaction(
                 edge_members=edge_embedding.kernel_specs,
                 precision=precision,
             )
-        case AgnosticInteractionConfig(residual=True):
-            return ResidualInteractionBlock(
-                backend,
-                build_convolution(
-                    interaction,
-                    shape,
-                    config,
-                    edge_embedding,
-                    avg_num_neighbors=avg_num_neighbors,
-                    backend=backend,
-                    precision=precision,
-                ),
-                irreps_skip_out=shape.irreps_out,
-                num_elements=num_elements,
-            )
         case AgnosticInteractionConfig():
-            return InteractionBlock(
-                backend,
-                build_convolution(
-                    interaction,
-                    shape,
-                    config,
-                    edge_embedding,
-                    avg_num_neighbors=avg_num_neighbors,
-                    backend=backend,
-                    precision=precision,
-                ),
-                num_elements=num_elements,
+            convolution = build_convolution(
+                config,
+                interaction,
+                shape,
+                edge_embedding,
+                avg_num_neighbors=avg_num_neighbors,
+                backend=backend,
+                precision=precision,
             )
+            if interaction.residual:
+                return ResidualInteractionBlock(
+                    backend,
+                    convolution,
+                    irreps_skip_out=shape.irreps_out,
+                    num_elements=num_elements,
+                )
+            return InteractionBlock(backend, convolution, num_elements=num_elements)
         case _ as unreachable:
             assert_never(unreachable)
 
 
 def build_convolution(
+    config: ModelConfig,
     interaction: AgnosticInteractionConfig,
     shape: LayerShape,
-    config: ModelConfig,
     edge_embedding: EdgeEmbedding,
     *,
     avg_num_neighbors: float,
@@ -395,9 +387,9 @@ def build_convolution(
 
 
 def build_product(
+    config: ModelConfig,
     correlation: int,
     shape: LayerShape,
-    config: ModelConfig,
     *,
     num_elements: int,
     backend: KernelBackend,
@@ -466,25 +458,25 @@ def radial_basis_spec(
 
 
 def build_distance_transform(
-    config: DistanceTransformConfig, *, precision: Precision
+    distance_transform: DistanceTransformConfig, *, precision: Precision
 ) -> DistanceTransform:
-    """The transform a config section describes, holding its constants in
+    """The transform the section describes, holding its constants in
     ``precision``. The kind ``none`` is the transform that changes nothing."""
-    match config:
+    match distance_transform:
         case NoDistanceTransformConfig():
             return IdentityTransform()
         case AgnesiTransformConfig():
             return AgnesiTransform(
-                exponent_q=config.exponent_q,
-                exponent_p=config.exponent_p,
-                amplitude=config.amplitude,
-                trainable=config.trainable,
+                exponent_q=distance_transform.exponent_q,
+                exponent_p=distance_transform.exponent_p,
+                amplitude=distance_transform.amplitude,
+                trainable=distance_transform.trainable,
                 precision=precision,
             )
         case SoftTransformConfig():
             return SoftTransform(
-                steepness=config.steepness,
-                trainable=config.trainable,
+                steepness=distance_transform.steepness,
+                trainable=distance_transform.trainable,
                 precision=precision,
             )
         case _ as unreachable:
@@ -498,7 +490,7 @@ def build_distance_transform(
 
 def model_layout(
     config: ModelConfig,
-    elements: Iterable[int],
+    atomic_numbers: Iterable[int],
     precision: ModelPrecision,
     *,
     targets: Iterable[ObservableSpec | DerivativeSpec] = (),
@@ -512,8 +504,8 @@ def model_layout(
 
     Args:
         config: The model's config: its cutoff, heads and declared inputs.
-        elements: The elements the model supports, read from the model, such
-            as its element embedding's table. A structure holding another
+        atomic_numbers: The elements the model supports, read from the model,
+            such as its element embedding's table. A structure holding another
             element is refused when it is batched.
         precision: The dtype the model computes in, which the batches' floats
             take.
@@ -522,7 +514,7 @@ def model_layout(
             the edge order the kernel backend reads.
     """
     return graph_layout(
-        elements,
+        atomic_numbers,
         cutoff=config.r_max,
         heads=tuple(config.scale_shift),
         float_dtype=precision,

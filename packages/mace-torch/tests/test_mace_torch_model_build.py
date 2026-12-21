@@ -352,8 +352,7 @@ def test_the_edge_embeddings_saved_paths_are_under_the_edge_embedding():
 
 
 def test_the_neighbour_count_is_not_optional():
-    """A backbone built without the dataset's count would divide by a
-    placeholder nothing replaces."""
+    """Every builder that divides by the dataset's count requires it."""
     for builder in (build_backbone, build_interaction, build_convolution):
         parameter = inspect.signature(builder).parameters["avg_num_neighbors"]
         assert parameter.default is inspect.Parameter.empty, builder.__name__
@@ -373,7 +372,7 @@ def test_the_layer_shapes_chain_from_the_scalars_to_what_the_heads_read():
     first, last = layer_shapes(_config(max_L=1, max_ell=2))
     assert first == LayerShape(
         first=True,
-        irreps_in="0e",
+        irreps_in="1x0e",
         irreps_message="1x0e+1x1o+1x2e",
         irreps_out="1x0e+1x1o",
     )
@@ -388,7 +387,7 @@ def test_the_layer_shapes_chain_from_the_scalars_to_what_the_heads_read():
 def test_a_single_layer_is_both_the_first_and_the_last():
     (only,) = layer_shapes(_config(layers=layers(PLAIN, correlation=2)))
     assert only.first
-    assert only.irreps_in == "0e"
+    assert only.irreps_in == "1x0e"
     assert only.irreps_out == "1x0e"
 
 
@@ -435,8 +434,8 @@ def test_a_learned_density_takes_its_blocks_envelope_placement(envelope):
         body = block.body
         assert isinstance(body, Convolution)
         assert isinstance(body.normalization, LearnedDensityNormalization)
-        assert body.envelope == envelope
-        assert body.normalization.envelope == envelope
+        assert body.radial_mlp.kernel_spec.envelope == envelope
+        assert body.normalization.density_mlp.kernel_spec.envelope == envelope
         # The density network is a member of the span the backend is asked for.
         assert body.normalization.kernel_specs[0] in body.span_members
         assert body.span_members[: len(backbone.edge_embedding.kernel_specs)] == (

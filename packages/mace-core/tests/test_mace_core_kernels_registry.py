@@ -47,8 +47,8 @@ from mace_core.kernels import (
     fully_connected_tp_path_normalization,
     get_backend,
     linear_path_normalization,
+    normalized_silu_layer_normalization,
     radial_mlp_initial_bound,
-    radial_mlp_layer_normalization,
     symmetric_contraction_initial_scale,
 )
 
@@ -522,11 +522,8 @@ def test_the_silu_scale_is_the_estimate_trained_models_carry():
     )
 
 
-def test_only_the_normalized_radial_mlp_scales_its_layers_in_the_forward():
-    assert radial_mlp_layer_normalization("normalized_silu", 64) == 0.125
-    assert radial_mlp_layer_normalization("layer_norm_silu", 64) == 1.0
-    with pytest.raises(ValueError, match="'e3nn'"):
-        radial_mlp_layer_normalization("e3nn", 64)
+def test_the_normalized_radial_mlp_scales_a_layer_by_its_fan_in():
+    assert normalized_silu_layer_normalization(64) == 0.125
 
 
 def test_the_layer_norm_radial_mlp_draws_like_a_torch_linear():
