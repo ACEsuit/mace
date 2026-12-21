@@ -1,8 +1,8 @@
 """Configuration schemas for MACE v1.
 
 The base machinery lives in `base` and the command-line override grammar in
-`cli`; the training schema sections (model, data, training, ...) arrive with
-their own tickets and are re-exported from here.
+`cli`. The training schema's sections and its root `TrainingConfig` are
+re-exported from here.
 """
 
 from mace_core.config.base import (
@@ -12,6 +12,17 @@ from mace_core.config.base import (
     read_config_file,
 )
 from mace_core.config.cli import apply_overrides, parse_overrides
+from mace_core.config.data import (
+    DataConfig,
+    E0sAverage,
+    E0sConfig,
+    E0sTable,
+    HeadDataConfig,
+    ValidationConfig,
+    ValidationFile,
+    ValidationFraction,
+)
+from mace_core.config.loss import LossConfig
 from mace_core.config.model import (
     AgnesiTransformConfig,
     BesselBasisConfig,
@@ -33,6 +44,15 @@ from mace_core.config.model import (
     ShiftMethod,
     SoftTransformConfig,
 )
+from mace_core.config.runtime import RuntimeConfig
+from mace_core.config.training import (
+    CheckpointWeights,
+    LoopConfig,
+    OptimizerConfig,
+    RandomWeights,
+    TrainingConfig,
+    WeightsConfig,
+)
 
 __all__ = [
     "AgnesiTransformConfig",
@@ -40,23 +60,39 @@ __all__ = [
     "BesselBasisConfig",
     "CategoricalFeatureConfig",
     "ChebyshevBasisConfig",
+    "CheckpointWeights",
     "ConfigError",
     "ConfigSection",
     "ContinuousFeatureConfig",
+    "DataConfig",
     "DistanceTransformConfig",
+    "E0sAverage",
+    "E0sConfig",
+    "E0sTable",
     "EmbeddingFeatureConfig",
     "GaussianBasisConfig",
+    "HeadDataConfig",
     "InteractionKind",
+    "LoopConfig",
+    "LossConfig",
     "ModelConfig",
     "NoDistanceTransformConfig",
+    "OptimizerConfig",
     "OutputsConfig",
     "PolynomialCutoffConfig",
     "RadialBasisConfig",
+    "RandomWeights",
     "ReadoutConfig",
+    "RuntimeConfig",
     "ScaleShiftConfig",
     "ScalingMethod",
     "ShiftMethod",
     "SoftTransformConfig",
+    "TrainingConfig",
+    "ValidationConfig",
+    "ValidationFile",
+    "ValidationFraction",
+    "WeightsConfig",
     "apply_overrides",
     "parse_overrides",
     "read_config_file",

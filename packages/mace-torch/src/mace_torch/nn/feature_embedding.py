@@ -103,7 +103,7 @@ class _ContinuousEmbedding(nn.Module):
         dtype: torch.dtype,
     ) -> None:
         super().__init__()
-        self.standardized = feature.normalization == "standard"
+        self.standardized = feature.standardized
         if self.standardized:
             if moments is None:
                 raise ValueError(

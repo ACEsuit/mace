@@ -3,17 +3,17 @@
 :mod:`mace_core` names a dtype and never holds a framework's dtype object. This
 module turns the names a model is configured with into torch dtypes, and is the
 one place that knows which devices hold float64, so that a model's dtypes can
-be resolved once, when it is built. The energy observable takes the result; the
-backbone still takes a precision name until the model builder hands it one.
+be resolved once, before it is built.
 """
 
 from __future__ import annotations
 
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import cast
 
 import torch
-from mace_core.kernels.precision import Precision
+from mace_core.kernels.precision import ModelPrecision, Precision
 
 __all__ = [
     "TORCH_DTYPES",
@@ -22,7 +22,9 @@ __all__ = [
     "torch_dtype",
 ]
 
-#: The torch dtype of each precision name a model computes in.
+#: The torch dtype of each precision name a model computes in, one entry per
+#: :data:`~mace_core.kernels.precision.ModelPrecision`. Keyed by the per-op
+#: :data:`Precision` because every op looks its own precision up here.
 TORCH_DTYPES: dict[Precision, torch.dtype] = {
     "float64": torch.float64,
     "float32": torch.float32,
@@ -49,7 +51,7 @@ def torch_dtype(name: str, argument: str = "precision") -> torch.dtype:
 
 @dataclass(frozen=True)
 class ModelDtypes:
-    """The dtypes a model is built with, for one device.
+    """The dtypes a model is built with, and the device they were resolved for.
 
     Attributes:
         compute: The dtype of the inputs, the weights and every sum over a
@@ -61,17 +63,21 @@ class ModelDtypes:
             that holds it, whatever the model computes in, since an
             isolated-atom energy of thousands of eV rounded at build is not
             recovered by a later cast.
+        device: Where the model lives. A device without float64 is refused
+            any dtype of eight bytes.
     """
 
     compute: torch.dtype
     node_energies: torch.dtype
     isolated_atom_energies: torch.dtype
+    device: torch.device = field(kw_only=True)
 
     @property
-    def precision(self) -> Precision:
+    def precision(self) -> ModelPrecision:
         """The name of ``compute``, which the ops a model builds take."""
-        return next(
-            name for name, dtype in TORCH_DTYPES.items() if dtype == self.compute
+        return cast(
+            "ModelPrecision",
+            next(name for name, dtype in TORCH_DTYPES.items() if dtype == self.compute),
         )
 
     def __post_init__(self) -> None:
@@ -89,6 +95,11 @@ class ModelDtypes:
                     f"energies are held and added up at least as wide as they "
                     f"are computed."
                 )
+            if self.device.type in _NO_FLOAT64 and value.itemsize == 8:
+                raise ValueError(
+                    f"{name}={value} on {self.device.type}, which has no float64; "
+                    f"build the model in 'float32' there."
+                )
 
 
 def model_dtypes(
@@ -99,29 +110,24 @@ def model_dtypes(
     On a device without float64 (MPS), the E0 table and float64 per-atom
     energies fall back to ``precision`` with a warning, as the frozen tree's
     ``safe_double`` does. A model computed in float64 cannot fall back, and is
-    refused there.
+    refused there by :class:`ModelDtypes`.
 
     Raises:
-        ValueError: If a name is not one a model computes in, if
-            ``node_energy_dtype`` is narrower than ``precision`` (from
-            :class:`ModelDtypes`), or if ``precision`` is float64 on a device
-            without it.
+        ValueError: If a name is not one a model computes in, or, from
+            :class:`ModelDtypes`, if ``node_energy_dtype`` is narrower than
+            ``precision`` or ``precision`` is float64 on a device without it.
     """
     compute = torch_dtype(precision, "precision")
     node_energies = torch_dtype(node_energy_dtype, "node_energy_dtype")
-    device_type = torch.device(device).type
-    if device_type not in _NO_FLOAT64:
-        return ModelDtypes(compute, node_energies, torch.float64)
-    if compute == torch.float64:
-        raise ValueError(
-            f"precision='float64' on {device_type}, which has no float64; "
-            f"build the model in 'float32' there."
-        )
+    device = torch.device(device)
+    if device.type not in _NO_FLOAT64:
+        return ModelDtypes(compute, node_energies, torch.float64, device=device)
+    narrowed = ModelDtypes(compute, compute, compute, device=device)
     held_narrower = "the isolated-atom energies are held"
     if node_energies == torch.float64:
         held_narrower += ", and the per-atom energies added up,"
     warnings.warn(
-        f"{device_type} has no float64: {held_narrower} in {precision!r}.",
+        f"{device.type} has no float64: {held_narrower} in {precision!r}.",
         stacklevel=2,
     )
-    return ModelDtypes(compute, compute, compute)
+    return narrowed

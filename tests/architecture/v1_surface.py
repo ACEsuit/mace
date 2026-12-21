@@ -43,9 +43,19 @@ def package_roots() -> list[Path]:
 
 
 #: Where a top-level model lives, relative to a package's import root.
-#: `docs/reforge/target_layout.md` puts `BaseMACE` in `models/base.py` and the
-#: factory in `models/build.py`.
 MODEL_SUBDIRECTORY = "models"
+
+#: The module that defines the model a run builds. Every class in it is a
+#: top-level model, whatever it is called.
+MODEL_MODULE = f"{MODEL_SUBDIRECTORY}/model.py"
+
+#: The module whose `build` constructs that model from its config. The model
+#: is assembled from built parts, so the one-config rule is the builder's.
+BUILDER_MODULE = f"{MODEL_SUBDIRECTORY}/build.py"
+
+#: The model `build` assembles from parts. It alone, in the model module, is
+#: exempt from taking one config object.
+ASSEMBLED_MODEL = "MACEModel"
 
 #: The typed return of a model's forward. Both spellings are accepted: CORE-1
 #: writes `MACEOutput`, the target layout writes `MACEOutputs`, and which one
@@ -98,12 +108,19 @@ def is_model_class(node: ast.ClassDef) -> bool:
     )
 
 
+def _in_module(path: str, module: str) -> bool:
+    return path.replace("\\", "/").endswith(f"/{module}") or path == module
+
+
 def model_classes(source: str, path: str) -> list[ast.ClassDef]:
+    """The top-level models ``source`` defines: classes named like one, and
+    every class of the model module."""
     tree = ast.parse(source, filename=path)
+    in_model_module = _in_module(path, MODEL_MODULE)
     return [
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.ClassDef) and is_model_class(node)
+        if isinstance(node, ast.ClassDef) and (in_model_module or is_model_class(node))
     ]
 
 
@@ -155,10 +172,13 @@ def config_construction_violations(source: str, path: str) -> list[str]:
     is what makes the construction reviewable and the resolved configuration
     storable in the model's metadata.
     """
+    if _in_module(path, BUILDER_MODULE):
+        return _builder_violations(source, path)
+    assembled = ASSEMBLED_MODEL if _in_module(path, MODEL_MODULE) else None
     problems = []
     for node in model_classes(source, path):
         init = _method(node, "__init__")
-        if init is None:
+        if init is None or node.name == assembled:
             continue
         arguments = init.args
         positional = [
@@ -184,6 +204,28 @@ def config_construction_violations(source: str, path: str) -> list[str]:
                 f"the one parameter has to be a *Config"
             )
     return problems
+
+
+def _builder_violations(source: str, path: str) -> list[str]:
+    """The model module's classes are assembled from built parts; what has to
+    take the config is `build`, as its first parameter."""
+    tree = ast.parse(source, filename=path)
+    builders = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "build"
+    ]
+    if not builders:
+        return [f"{path}: defines no `build`, which constructs the model"]
+    build = builders[0]
+    parameters = [*build.args.posonlyargs, *build.args.args]
+    names = _annotation_names(parameters[0].annotation) if parameters else []
+    if not any(name.endswith("Config") for name in names):
+        return [
+            f"{path}:{build.lineno}: build's first parameter is annotated "
+            f"{'/'.join(names) or 'nothing'}; a model is built from a *Config"
+        ]
+    return []
 
 
 def torch_geometric_violations(source: str, path: str) -> list[str]:
