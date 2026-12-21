@@ -314,7 +314,7 @@ def test_a_model_is_the_same_under_any_process_default(distance_transform, dtype
     initialize_model_weights(built, 0)
     held = {
         name: tensor.dtype
-        for name, tensor in built.state_dict().items()
+        for name, tensor in [*built.named_parameters(), *built.named_buffers()]
         if tensor.is_floating_point()
     }
     assert set(held.values()) == {dtype}, held

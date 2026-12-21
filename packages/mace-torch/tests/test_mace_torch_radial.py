@@ -521,6 +521,31 @@ def test_only_what_is_learned_is_saved(build, learned):
     assert set(build(True).state_dict()) == learned
 
 
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda precision: ZBLBasis(precision=precision, trainable=True),
+        lambda precision: AgnesiTransform(precision=precision, trainable=True),
+        lambda precision: SoftTransform(precision=precision, trainable=True),
+    ],
+    ids=["zbl", "agnesi", "soft"],
+)
+def test_constants_take_the_named_precision_under_the_other_default(build, dtype):
+    """Every parameter and buffer, persistent or not, is in the named
+    precision when the process default is the other one."""
+    named = precision()
+    torch.set_default_dtype(
+        torch.float32 if dtype == torch.float64 else torch.float64
+    )  # the fixture restores it
+    module = build(named)
+    held = {
+        name: tensor.dtype
+        for name, tensor in [*module.named_parameters(), *module.named_buffers()]
+        if tensor.is_floating_point()
+    }
+    assert set(held.values()) == {dtype}, held
+
+
 def test_transforms_are_trainable_on_request():
     agnesi = AgnesiTransform(precision=precision(), trainable=True)
     assert agnesi.amplitude.requires_grad
