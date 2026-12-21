@@ -75,7 +75,7 @@ class DiscoveredDataBackend:
 def _registered() -> dict[str, EntryPoint]:
     """Every entry point in the group by name, read from metadata only."""
     return registered(
-        [DATA_BACKEND_GROUP], error=DuplicateDataBackendError, what="backend name"
+        DATA_BACKEND_GROUP, error=DuplicateDataBackendError, what="backend name"
     )
 
 

@@ -195,7 +195,7 @@ def _registered() -> dict[str, Any]:
             objects under one name.
     """
     return registered(
-        [NEIGHBOR_BACKEND_GROUP],
+        NEIGHBOR_BACKEND_GROUP,
         error=DuplicateNeighborBackendError,
         what="neighbour-list backend name",
     )

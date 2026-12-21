@@ -17,13 +17,10 @@ legacy extends or patches never enter one.
 molecule and patched the slab's zero row; both are recorded differences.
 """
 
-import dataclasses
-from typing import ClassVar
-
 import numpy as np
 import pytest
 import torch
-from mace_core.batch import BatchRequirement, RequirementBuilder
+from mace_core.batch import BatchRequirement
 from mace_core.data import Configuration
 from mace_core.graph import (
     GraphInfo,
@@ -407,12 +404,11 @@ def test_validate_runs_the_batch_invariants():
         collate([water, crystal], LAYOUT, validate=True)
 
 
-@dataclasses.dataclass(frozen=True)
 class ReceiverCounts(BatchRequirement):
     """A batch requirement: the edges each node receives."""
 
-    kind: ClassVar[str] = "test_receiver_counts"
-    field_prefix: ClassVar[str] = "receiver"
+    kind = "test_receiver_counts"
+    field_prefix = "receiver"
 
     def batch_fields(self):
         return {"receiver_counts": FieldSpec(shape=("n_nodes",), dtype="int64")}
@@ -421,41 +417,9 @@ class ReceiverCounts(BatchRequirement):
         return frozenset({"edge_index"})
 
 
-def _count_receivers(requirement, view, budgets):
-    del requirement, budgets
-    counts = np.bincount(view["edge_index"][1], minlength=view.info.num_nodes)
-    return {"receiver_counts": counts.astype(np.int64)}
-
-
-def _nothing_to_measure(requirement, view):
-    del requirement, view
-    return {}
-
-
-def _any_structure(requirement, structure):
-    del requirement, structure
-
-
-def _unchecked(requirement, graph, info):
-    del requirement, graph, info
-
-
-#: The entry point ``test_receiver_counts`` names.
-RECEIVER_COUNTS = RequirementBuilder(
-    ReceiverCounts, _count_receivers, _nothing_to_measure, _any_structure, _unchecked
-)
-
-
 @pytest.fixture(name="receiver_counts")
-def fixture_receiver_counts(fresh_requirement_registry, install_distribution):
-    install_distribution(
-        "receiver_counts",
-        {
-            "mace.batch_requirements": [
-                f"test_receiver_counts = {__name__}:RECEIVER_COUNTS"
-            ]
-        },
-    )
+def fixture_receiver_counts(register_requirement_kinds):
+    register_requirement_kinds(ReceiverCounts)
 
 
 def test_a_sample_carrying_a_requirement_field_is_refused(receiver_counts):

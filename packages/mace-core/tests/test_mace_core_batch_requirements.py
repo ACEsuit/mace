@@ -1,9 +1,9 @@
-"""Batch requirements: data, collection and the builder registry.
+"""Batch requirements: data, collection and the registry.
 
 The kind exercised here, ``test_pairs``, is registered through an entry point
-that points back at this module, so it is found the way a third-party kind
-is. It declares every ordered pair of atoms of each real structure, over an
-own dimension, and refuses a structure of more than ``max_atoms`` atoms.
+that names its class in this module, so it is found the way a third-party
+kind is. It declares every ordered pair of atoms of each real structure, over
+an own dimension, and refuses a structure of more than ``max_atoms`` atoms.
 """
 
 from __future__ import annotations
@@ -12,20 +12,19 @@ import dataclasses
 import enum
 import pickle
 import textwrap
-from typing import ClassVar, Literal, get_args
+from typing import Literal
 
 import numpy as np
 import pytest
 from mace_core.batch import (
     BatchRequirement,
     BatchRequirementError,
-    DuplicateRequirementBuilderError,
-    RequirementBuilder,
-    RequirementBuilderNotAvailableError,
-    available_requirement_builders,
+    DuplicateRequirementKindError,
+    RequirementKindNotAvailableError,
+    available_requirement_kinds,
     collect_requirements,
     get_framework_builder,
-    get_requirement_builder,
+    get_requirement_type,
     requirement_from_record,
     requirement_record,
 )
@@ -39,18 +38,18 @@ from mace_core.graph import (
 )
 from mace_core.graph.schema import FieldSpec
 from mace_core.observables import InputSpec
+from pydantic import ValidationError
 
 ELEMENTS = (1, 8)
 CUTOFF = 2.0
 
 
-@dataclasses.dataclass(frozen=True)
 class Pairs(BatchRequirement):
     """Every ordered pair of atoms of each real structure, at most
     ``max_atoms`` atoms per structure."""
 
-    kind: ClassVar[str] = "test_pairs"
-    field_prefix: ClassVar[str] = "pairs"
+    kind = "test_pairs"
+    field_prefix = "pairs"
 
     max_atoms: int = 8
 
@@ -66,67 +65,26 @@ class Pairs(BatchRequirement):
     def reads(self):
         return frozenset({"ptr"})
 
-
-def _not_built(*args):
-    raise AssertionError("a declared requirement is never built here")
-
-
-def _validate_pairs(requirement, structure):
-    if structure.n_atoms > requirement.max_atoms:
-        raise BatchRequirementError(
-            f"{structure.n_atoms} atoms, over the {requirement.max_atoms} the pair "
-            f"list takes. Raise max_atoms."
-        )
+    def validate_structure(self, structure):
+        if structure.n_atoms > self.max_atoms:
+            raise BatchRequirementError(
+                f"{structure.n_atoms} atoms, over the {self.max_atoms} the pair "
+                f"list takes. Raise max_atoms."
+            )
 
 
-#: Neither a RequirementBuilder nor a function.
-NOT_A_BUILDER = 42
-
-#: A builder whose requirement type is not a requirement.
-NOT_A_REQUIREMENT = RequirementBuilder(
-    int,  # ty: ignore[invalid-argument-type]
-    _not_built,
-    _not_built,
-    _validate_pairs,
-    _not_built,
-)
-
-
-@dataclasses.dataclass(frozen=True)
-class Tabled(BatchRequirement):
-    """A parameter that is not plain data."""
-
-    kind: ClassVar[str] = "test_tabled"
-    field_prefix: ClassVar[str] = "tabled"
-
-    table: dict[str, int] = dataclasses.field(default_factory=dict)
-
-    def batch_fields(self):
-        return {}
-
-
-#: A builder whose requirement type holds a dict.
-TABLED = RequirementBuilder(Tabled, _not_built, _not_built, _validate_pairs, _not_built)
-
-#: The entry point ``test_pairs`` names.
-PAIRS = RequirementBuilder(Pairs, _not_built, _not_built, _validate_pairs, _not_built)
-
-
-@dataclasses.dataclass(frozen=True)
 class Elsewhere(BatchRequirement):
-    """A kind whose builder is registered under another name."""
+    """A kind whose class is registered under another name."""
 
-    kind: ClassVar[str] = "test_elsewhere"
-    field_prefix: ClassVar[str] = "elsewhere"
+    kind = "test_elsewhere"
+    field_prefix = "elsewhere"
 
     def batch_fields(self):
         return {}
 
 
-#: A registration whose requirement type is registered under another kind.
-MISNAMED = RequirementBuilder(
-    Elsewhere, _not_built, _not_built, _validate_pairs, _not_built
-)
+#: Not a class at all.
+NOT_A_CLASS = 42
 
 
 @pytest.fixture(autouse=True)
@@ -138,7 +96,7 @@ def _fresh_registry(fresh_requirement_registry):
 def fixture_registered(install_distribution):
     install_distribution(
         "pairs",
-        {"mace.batch_requirements": [f"test_pairs = {__name__}:PAIRS"]},
+        {"mace.batch_requirements": [f"test_pairs = {__name__}:Pairs"]},
     )
 
 
@@ -162,20 +120,19 @@ def test_a_requirement_pickles_as_a_value():
 
 @pytest.mark.parametrize("value", [np.int64(3), 2.5, "8", True, None, print])
 def test_a_requirement_with_a_value_that_is_not_its_type_is_refused(value):
-    with pytest.raises(BatchRequirementError, match="declared int"):
+    with pytest.raises(ValidationError, match="max_atoms"):
         Pairs(max_atoms=value)
 
 
-@dataclasses.dataclass(frozen=True)
 class Nested(BatchRequirement):
-    """A requirement holding every plain type, and another requirement."""
+    """A requirement holding every plain type, and other requirements."""
 
-    kind: ClassVar[str] = "test_nested"
-    field_prefix: ClassVar[str] = "nested"
+    kind = "test_nested"
+    field_prefix = "nested"
 
     child: Pairs = Pairs()
     scales: tuple[float, ...] = ()
-    names: frozenset[str] = frozenset()
+    names: tuple[str, ...] = ()
     side: Literal["receiver", "sender"] = "receiver"
     pair: tuple[int, str] = (0, "")
     children: tuple[Pairs, ...] = ()
@@ -184,77 +141,133 @@ class Nested(BatchRequirement):
         return {}
 
 
+class LargerPairs(Pairs):
+    """A subclass of a declared parameter type."""
+
+    extra: int = 1
+
+
 def test_a_requirement_nesting_plain_values_and_requirements_is_accepted():
-    Nested(Pairs(3), (1.5, 2.0), frozenset({"x", "y"}), "sender")
+    Nested(
+        child=Pairs(max_atoms=3),
+        scales=(1.5, 2.0),
+        names=("x", "y"),
+        side="sender",
+        children=(Pairs(),),
+    )
 
 
 @pytest.mark.parametrize(
-    "parameters",
+    ("parameters", "message"),
     [
-        {"scales": (1.5, [1])},
-        {"scales": (1.5, float("nan"))},
-        {"names": "x"},
-        {"side": "recevier"},
-        {"child": "Pairs(3)"},
+        ({"scales": (1.5, [1])}, "scales.1"),
+        ({"scales": [1.5]}, "valid tuple"),
+        ({"scales": (1.5, float("nan"))}, r"Nested.scales\[1\] holds NaN"),
+        ({"names": "x"}, "valid tuple"),
+        ({"side": "recevier"}, "side"),
+        ({"child": "Pairs(3)"}, "child"),
     ],
 )
-def test_a_value_that_is_not_its_declared_type_is_refused(parameters):
-    with pytest.raises(BatchRequirementError, match=r"declared|NaN"):
+def test_a_value_that_is_not_its_declared_type_is_refused(parameters, message):
+    with pytest.raises(ValidationError, match=message):
         Nested(**parameters)
 
 
-def test_a_value_is_held_as_its_declared_type():
-    """A collection of another kind is held as the declared one, and a number
-    as a Python number, so equal requirements are one and the record is the
-    same before and after a round trip."""
-    nested = Nested(
-        scales=[1, np.float32(1.5)],  # ty: ignore[invalid-argument-type]
-        names={"x"},  # ty: ignore[invalid-argument-type]
-        pair=[0, "a"],  # ty: ignore[invalid-argument-type]
-    )
+@pytest.mark.parametrize(
+    ("parameters", "where"),
+    [
+        ({"child": LargerPairs()}, "Nested.child"),
+        ({"children": (Pairs(), LargerPairs())}, r"Nested.children\[1\]"),
+    ],
+)
+def test_a_nested_requirement_of_a_subclass_of_its_declared_type_is_refused(
+    parameters, where
+):
+    """A subclass would be recorded without its own parameters' kind and read
+    back as the declared class, so it is refused where it is given."""
+    with pytest.raises(ValidationError, match=rf"{where} is of class LargerPairs"):
+        Nested(**parameters)
+
+
+def test_a_number_is_held_as_its_declared_type():
+    """An int or a numpy float given for a float is held as a Python float, so
+    equal requirements are one and the record is the same before and after a
+    round trip."""
+    nested = Nested(scales=(1, np.float32(1.5)))  # ty: ignore[invalid-argument-type]
     assert nested.scales == (1.0, 1.5)
     assert all(type(scale) is float for scale in nested.scales)
-    assert nested.names == frozenset({"x"}) and nested.pair == (0, "a")
-    assert nested == Nested(scales=(1.0, 1.5), names=frozenset({"x"}), pair=(0, "a"))
+    assert nested == Nested(scales=(1.0, 1.5))
 
 
-def test_a_field_typed_with_something_a_record_cannot_carry_is_refused():
-    @dataclasses.dataclass(frozen=True)
-    class Loose(BatchRequirement):
-        kind: ClassVar[str] = "test_loose"
-        field_prefix: ClassVar[str] = "loose"
-        values: tuple = ()
-
-        def batch_fields(self):
-            return {}
-
-    with pytest.raises(BatchRequirementError, match="typed tuple"):
-        Loose()
+def test_negative_zero_is_held_as_zero_so_collection_does_not_depend_on_order():
+    first = collect_requirements([Nested(scales=(-0.0,)), Nested(scales=(0.0,))])
+    second = collect_requirements([Nested(scales=(0.0,)), Nested(scales=(-0.0,))])
+    assert [requirement_record(r) for r in first] == [
+        requirement_record(r) for r in second
+    ]
+    assert str(requirement_record(first[0])["scales"][0]) == "0.0"
 
 
 class _Mode(enum.Enum):
     ONE = 1
 
 
-@pytest.mark.parametrize("hint", [Literal[_Mode.ONE], Literal[b"bytes"], Literal[None]])
-def test_a_literal_of_a_value_a_record_cannot_carry_is_refused(hint):
-    """A Literal holds str, int or bool values: an enum member or bytes
-    would pass construction and then fail when the layout records it. The
-    class is made at run time, since this module's annotations are strings."""
-    chosen = dataclasses.make_dataclass(
-        "Chosen",
-        [("choice", hint)],
-        bases=(BatchRequirement,),
-        frozen=True,
-        namespace={
-            "kind": "test_chosen",
-            "field_prefix": "chosen",
-            "batch_fields": lambda self: {},
-        },
-    )
+@pytest.mark.parametrize(
+    ("hint", "message"),
+    [
+        (tuple, "typed tuple"),
+        (dict[str, int], "plain values only"),
+        (BatchRequirement, "plain values only"),
+        (Literal[_Mode.ONE], "plain values only"),
+        (Literal[b"bytes"], "plain values only"),
+        (Literal[None], "plain values only"),
+        (frozenset[str], "typed as a set"),
+    ],
+)
+def test_a_parameter_a_record_cannot_carry_is_refused_when_the_class_is_defined(
+    hint, message
+):
+    """A requirement pickles by reference to its class and is recorded with
+    the layout, so a parameter type that would break either is refused before
+    any instance exists. The class is made at run time, since this module's
+    annotations are strings."""
+    with pytest.raises(TypeError, match=message):
+        type(
+            "Loose",
+            (BatchRequirement,),
+            {
+                "__module__": __name__,
+                "__annotations__": {"value": hint},
+                "kind": "test_loose",
+                "field_prefix": "loose",
+            },
+        )
 
-    with pytest.raises(BatchRequirementError, match="Literal of str, int or bool"):
-        chosen(*get_args(hint))
+
+@pytest.mark.parametrize("name", ["kind", "field_prefix"])
+def test_a_name_that_is_not_an_identifier_is_refused_when_the_class_is_defined(name):
+    names = {"kind": "test_named", "field_prefix": "named", name: "not-ident"}
+    with pytest.raises(TypeError, match=f"{name} is 'not-ident'"):
+        type("Named", (BatchRequirement,), {"__module__": __name__, **names})
+
+
+def test_annotations_that_do_not_resolve_are_refused_naming_the_class():
+    namespace: dict = {}
+    with pytest.raises(TypeError, match="annotations of Dangling"):
+        exec(
+            textwrap.dedent(
+                """
+                from __future__ import annotations
+                from mace_core.batch import BatchRequirement
+
+                class Dangling(BatchRequirement):
+                    kind = "test_dangling"
+                    field_prefix = "dangling"
+                    x: Undefined = None
+                """
+            ),
+            namespace,
+        )
 
 
 def test_a_record_reads_back_through_the_registered_kind(registered):
@@ -272,7 +285,7 @@ def test_a_record_reads_back_through_the_registered_kind(registered):
 def test_a_layout_copied_with_other_requirements_describes_them(registered):
     del registered
     layout = graph_layout(ELEMENTS, cutoff=CUTOFF)
-    copied = layout.model_copy(update={"requirements": (Pairs(4),)})
+    copied = layout.model_copy(update={"requirements": (Pairs(max_atoms=4),)})
     assert set(copied.requirement_fields()) == {"pairs_index", "pairs_structure"}
     assert copied.own_dims() == {"pairs:count": 2}
 
@@ -285,7 +298,11 @@ def test_the_layout_records_its_requirements_in_the_resolved_config(registered):
     class RunConfig(BaseConfig):
         layout: GraphLayout
 
-    layout = graph_layout(ELEMENTS, cutoff=CUTOFF, requirements=[Pairs(4), Pairs(4)])
+    layout = graph_layout(
+        ELEMENTS,
+        cutoff=CUTOFF,
+        requirements=[Pairs(max_atoms=4), Pairs(max_atoms=4)],
+    )
     config = RunConfig(layout=layout)
     resolved = config.to_resolved_dict()
     assert resolved["layout"]["requirements"] == [
@@ -294,18 +311,44 @@ def test_the_layout_records_its_requirements_in_the_resolved_config(registered):
     assert RunConfig.from_dict(resolved).layout == layout
 
 
-def test_a_field_typed_with_the_base_class_is_refused():
-    @dataclasses.dataclass(frozen=True)
-    class Any(BatchRequirement):
-        kind: ClassVar[str] = "test_any"
-        field_prefix: ClassVar[str] = "any"
-        child: BatchRequirement = Pairs()
+class Unregistered(BatchRequirement):
+    """A kind no entry point registers."""
 
-        def batch_fields(self):
-            return {}
+    kind = "test_unregistered"
+    field_prefix = "unregistered"
 
-    with pytest.raises(BatchRequirementError, match="plain values only"):
-        Any()
+    def batch_fields(self):
+        return {}
+
+
+class Impostor(BatchRequirement):
+    """A class that reuses the registered kind ``test_pairs``."""
+
+    kind = "test_pairs"
+    field_prefix = "pairs"
+
+    max_atoms: int = 8
+
+    def batch_fields(self):
+        return {}
+
+
+@pytest.mark.parametrize(
+    ("requirement", "message"),
+    [
+        (Unregistered(), "no class is registered for the requirement kind"),
+        (LargerPairs(), "LargerPairs, and the kind 'test_pairs' is registered as"),
+        (Impostor(), "Impostor, and the kind 'test_pairs' is registered as"),
+    ],
+)
+def test_a_layout_refuses_a_requirement_its_record_would_not_read_back_as(
+    registered, requirement, message
+):
+    """The layout would write the record and then fail, or read back another
+    class, when ``config.resolved`` is loaded."""
+    del registered
+    with pytest.raises(ValidationError, match=message):
+        graph_layout(ELEMENTS, cutoff=CUTOFF, requirements=[requirement])
 
 
 @pytest.fixture(name="nested_registered")
@@ -314,20 +357,18 @@ def fixture_nested_registered(install_distribution):
         "nested",
         {
             "mace.batch_requirements": [
-                f"test_pairs = {__name__}:PAIRS",
-                f"test_nested = {__name__}:NESTED",
+                f"test_pairs = {__name__}:Pairs",
+                f"test_nested = {__name__}:Nested",
             ]
         },
     )
 
 
-#: The entry point ``test_nested`` names.
-NESTED = RequirementBuilder(Nested, _not_built, _not_built, _validate_pairs, _not_built)
-
-
 def test_a_nested_record_reads_back_through_its_declared_type(nested_registered):
     del nested_registered
-    nested = Nested(Pairs(3), (1.5,), frozenset({"x"}), "sender")
+    nested = Nested(
+        child=Pairs(max_atoms=3), scales=(1.5,), names=("x",), side="sender"
+    )
     record = requirement_record(nested)
     assert record["child"] == {"max_atoms": 3}
     assert requirement_from_record(record) == nested
@@ -337,28 +378,26 @@ def test_a_nested_record_reads_back_through_its_declared_type(nested_registered)
         )
 
 
-def test_a_record_written_before_a_defaulted_parameter_reads_back(nested_registered):
-    """A record from before a type gained a defaulted parameter takes the
-    default, at the top and in a nested record."""
+def test_a_record_leaving_out_a_defaulted_parameter_reads_back(nested_registered):
+    """A parameter the record leaves out takes its default, at the top and in
+    a nested record."""
     del nested_registered
-    record = requirement_record(Nested(Pairs(3), (1.5,)))
+    record = requirement_record(Nested(child=Pairs(max_atoms=3), scales=(1.5,)))
     del record["names"], record["child"]["max_atoms"]
-    assert requirement_from_record(record) == Nested(Pairs(), (1.5,))
+    assert requirement_from_record(record) == Nested(scales=(1.5,))
 
 
-def test_a_frozenset_is_recorded_as_a_sorted_list():
-    assert requirement_record(Nested(names=frozenset({"z", "a", "m"})))["names"] == [
-        "a",
-        "m",
-        "z",
-    ]
-
-
-@pytest.mark.parametrize("value", ["5", True, 5.0, [5], "five", frozenset({5})])
+@pytest.mark.parametrize("value", ["5", True, 5.0, [5], "five"])
 def test_a_record_value_is_checked_as_strictly_as_on_construction(registered, value):
     del registered
     with pytest.raises(BatchRequirementError, match=r"does not match|not JSON data"):
         requirement_from_record({"kind": "test_pairs", "max_atoms": value})
+
+
+def test_a_record_that_is_not_json_data_is_refused(registered):
+    del registered
+    with pytest.raises(BatchRequirementError, match="not JSON data"):
+        requirement_from_record({"kind": "test_pairs", "max_atoms": {5}})
 
 
 @pytest.mark.parametrize(
@@ -368,6 +407,7 @@ def test_a_record_value_is_checked_as_strictly_as_on_construction(registered, va
         ("pair", [1], "pair"),
         ("scales", "1.5", "scales"),
         ("scales", ["1.5"], "scales"),
+        ("scales", [float("nan")], "holds NaN"),
         ("names", "x", "names"),
         ("child", {"max_atoms": 3, "extra": 1}, "child.extra"),
         ("child", [{"max_atoms": 3}], "child"),
@@ -379,14 +419,18 @@ def test_a_nested_record_with_a_malformed_value_is_refused(
     nested_registered, field, value, message
 ):
     del nested_registered
-    record = requirement_record(Nested(Pairs(3), (1.5,), frozenset({"x"})))
+    record = requirement_record(
+        Nested(child=Pairs(max_atoms=3), scales=(1.5,), names=("x",))
+    )
     with pytest.raises(BatchRequirementError, match=message):
         requirement_from_record({**record, field: value})
 
 
 def test_a_record_reads_floats_back_as_floats_and_keeps_infinity(nested_registered):
     del nested_registered
-    record = requirement_record(Nested(Pairs(3), (1.0, float("inf"))))
+    record = requirement_record(
+        Nested(child=Pairs(max_atoms=3), scales=(1.0, float("inf")))
+    )
     read = requirement_from_record({**record, "scales": [1, float("inf")]})
     assert isinstance(read, Nested)
     assert read.scales == (1.0, float("inf"))
@@ -396,25 +440,26 @@ def test_a_record_reads_floats_back_as_floats_and_keeps_infinity(nested_register
 # --- collection -----------------------------------------------------------------------
 
 
-def test_equal_requirements_from_two_consumers_are_collected_once():
-    assert collect_requirements([Pairs(4), Pairs(4), Pairs(4)]) == (Pairs(4),)
-    layout = graph_layout(ELEMENTS, cutoff=CUTOFF, requirements=[Pairs(4), Pairs(4)])
-    assert layout.requirements == (Pairs(4),)
+def test_equal_requirements_from_two_consumers_are_collected_once(registered):
+    del registered
+    four = Pairs(max_atoms=4)
+    assert collect_requirements([four, Pairs(max_atoms=4), four]) == (four,)
+    layout = graph_layout(ELEMENTS, cutoff=CUTOFF, requirements=[four, four])
+    assert layout.requirements == (four,)
 
 
 def test_two_requirements_declaring_one_field_raise_naming_both():
     with pytest.raises(BatchRequirementError) as raised:
-        collect_requirements([Pairs(4), Pairs(5)])
+        collect_requirements([Pairs(max_atoms=4), Pairs(max_atoms=5)])
     assert "Pairs(max_atoms=4)" in str(raised.value)
     assert "Pairs(max_atoms=5)" in str(raised.value)
 
 
-@dataclasses.dataclass(frozen=True)
 class Misnamed(BatchRequirement):
     """A requirement declaring whatever field and dimension it is given."""
 
-    kind: ClassVar[str] = "test_misnamed"
-    field_prefix: ClassVar[str] = "edge"
+    kind = "test_misnamed"
+    field_prefix = "edge"
 
     name: str = "edge_extra"
     shape: tuple[str, ...] = ("n_nodes",)
@@ -450,16 +495,6 @@ def test_a_floor_that_is_not_an_integer_is_refused(floor, monkeypatch):
         collect_requirements([Misnamed(shape=("edge:pairs",))])
 
 
-def test_a_kind_that_is_not_an_identifier_is_refused_on_construction():
-    @dataclasses.dataclass(frozen=True)
-    class Hyphenated(BatchRequirement):
-        kind: ClassVar[str] = "not-ident"
-        field_prefix: ClassVar[str] = "hyphen"
-
-    with pytest.raises(BatchRequirementError, match="kind is 'not-ident'"):
-        Hyphenated()
-
-
 def test_two_requirements_sharing_an_own_dimension_are_refused_naming_both():
     """Two edge requirements of one kind, each sizing ``edge:pairs`` its own
     way: one dimension has one size per batch."""
@@ -469,62 +504,35 @@ def test_two_requirements_sharing_an_own_dimension_are_refused_naming_both():
         collect_requirements([small, large])
 
 
-def test_an_undecorated_subclass_is_refused_with_the_fix():
-    class Undecorated(Pairs):
-        kind: ClassVar[str] = "test_undecorated"
+class Shadow(BatchRequirement):
+    """A second kind with the field prefix of ``test_pairs``."""
 
-    with pytest.raises(BatchRequirementError, match=r"Decorate it with @dataclass"):
-        Undecorated()
+    kind = "test_shadow"
+    field_prefix = "pairs"
 
-
-def test_annotations_that_do_not_resolve_are_refused_naming_the_class():
-    namespace: dict = {}
-    exec(
-        textwrap.dedent(
-            """
-            from __future__ import annotations
-            import dataclasses
-            from typing import ClassVar
-            from mace_core.batch import BatchRequirement
-
-            @dataclasses.dataclass(frozen=True)
-            class Dangling(BatchRequirement):
-                kind: ClassVar[str] = "test_dangling"
-                field_prefix: ClassVar[str] = "dangling"
-                x: Undefined = None
-            """
-        ),
-        namespace,
-    )
-    with pytest.raises(BatchRequirementError, match="annotations of Dangling"):
-        namespace["Dangling"]()
+    def batch_fields(self):
+        return {"pairs_shadow": FieldSpec(shape=("n_nodes",), dtype="int64")}
 
 
 def test_two_kinds_sharing_a_prefix_are_refused():
-    @dataclasses.dataclass(frozen=True)
-    class Shadow(BatchRequirement):
-        kind: ClassVar[str] = "test_shadow"
-        field_prefix: ClassVar[str] = "pairs"
-
-        def batch_fields(self):
-            return {"pairs_shadow": FieldSpec(shape=("n_nodes",), dtype="int64")}
-
     with pytest.raises(BatchRequirementError, match="share the field prefix"):
         collect_requirements([Pairs(), Shadow()])
 
 
+class Peeking(BatchRequirement):
+    """A requirement that reads positions."""
+
+    kind = "test_peeking"
+    field_prefix = "peek"
+
+    def batch_fields(self):
+        return {"peek_mark": FieldSpec(shape=("n_graphs",), dtype="int64")}
+
+    def reads(self):
+        return frozenset({"positions"})
+
+
 def test_a_requirement_reading_positions_is_refused_by_the_layout():
-    @dataclasses.dataclass(frozen=True)
-    class Peeking(BatchRequirement):
-        kind: ClassVar[str] = "test_peeking"
-        field_prefix: ClassVar[str] = "peek"
-
-        def batch_fields(self):
-            return {"peek_mark": FieldSpec(shape=("n_graphs",), dtype="int64")}
-
-        def reads(self):
-            return frozenset({"positions"})
-
     with pytest.raises(ValueError, match=r"reads \['positions'\]"):
         graph_layout(ELEMENTS, cutoff=CUTOFF, requirements=[Peeking()])
 
@@ -534,19 +542,21 @@ def test_collecting_something_that_is_not_a_requirement_is_refused():
         collect_requirements([Pairs(), "pairs"])  # ty: ignore[invalid-argument-type]
 
 
+class Optional(BatchRequirement):
+    """A requirement declaring an optional field."""
+
+    kind = "test_optional"
+    field_prefix = "optional"
+
+    def batch_fields(self):
+        return {
+            "optional_mark": FieldSpec(
+                shape=("n_nodes",), dtype="int64", required=False
+            )
+        }
+
+
 def test_an_optional_requirement_field_is_refused():
-    @dataclasses.dataclass(frozen=True)
-    class Optional(BatchRequirement):
-        kind: ClassVar[str] = "test_optional"
-        field_prefix: ClassVar[str] = "optional"
-
-        def batch_fields(self):
-            return {
-                "optional_mark": FieldSpec(
-                    shape=("n_nodes",), dtype="int64", required=False
-                )
-            }
-
     with pytest.raises(BatchRequirementError, match="required FieldSpec"):
         collect_requirements([Optional()])
 
@@ -558,7 +568,7 @@ def test_a_layout_refuses_requirements_that_are_not_a_list():
                 "atomic_numbers": ELEMENTS,
                 "heads": ["Default"],
                 "cutoff": CUTOFF,
-                "requirements": Pairs(4),
+                "requirements": Pairs(max_atoms=4),
             }
         )
 
@@ -568,56 +578,48 @@ def test_a_layout_refuses_requirements_that_are_not_a_list():
 
 def test_a_kind_registered_through_an_entry_point_is_found(registered):
     del registered
-    kinds = {found.kind: found for found in available_requirement_builders()}
+    kinds = {found.kind: found for found in available_requirement_kinds()}
     assert kinds["test_pairs"].loaded
-    assert get_requirement_builder("test_pairs") is PAIRS
+    assert get_requirement_type("test_pairs") is Pairs
 
 
 def test_an_unregistered_kind_is_refused_naming_the_registered_ones(registered):
     del registered
-    with pytest.raises(RequirementBuilderNotAvailableError, match="test_pairs"):
-        get_requirement_builder("test_unknown")
+    with pytest.raises(RequirementKindNotAvailableError, match="test_pairs"):
+        get_requirement_type("test_unknown")
 
 
-def test_a_kind_whose_builder_fails_to_import_is_listed_and_refused(
+def test_a_kind_whose_class_fails_to_import_is_listed_and_refused(
     install_distribution,
 ):
     install_distribution(
         "broken",
         {"mace.batch_requirements": ["test_broken = no_such_module:X"]},
     )
-    listed = {found.kind: found for found in available_requirement_builders()}
+    listed = {found.kind: found for found in available_requirement_kinds()}
     assert not listed["test_broken"].loaded
-    with pytest.raises(RequirementBuilderNotAvailableError, match="no_such_module"):
-        get_requirement_builder("test_broken")
-
-
-def test_a_kind_registered_under_another_name_is_refused(install_distribution):
-    install_distribution(
-        "other",
-        {"mace.batch_requirements": [f"other = {__name__}:PAIRS"]},
-    )
-    with pytest.raises(RequirementBuilderNotAvailableError, match="kind 'test_pairs'"):
-        get_requirement_builder("other")
+    with pytest.raises(RequirementKindNotAvailableError, match="no_such_module"):
+        get_requirement_type("test_broken")
 
 
 def test_a_kind_registered_twice_is_refused(install_distribution):
-    for directory, target in (("a", f"{__name__}:PAIRS"), ("b", "elsewhere:PAIRS")):
+    for directory, target in (("a", f"{__name__}:Pairs"), ("b", "elsewhere:Pairs")):
         install_distribution(
             directory,
             {"mace.batch_requirements": [f"test_pairs = {target}"]},
         )
-    with pytest.raises(DuplicateRequirementBuilderError, match="test_pairs"):
-        get_requirement_builder("test_pairs")
+    with pytest.raises(DuplicateRequirementKindError, match="test_pairs"):
+        get_requirement_type("test_pairs")
 
 
 @pytest.mark.parametrize(
     ("kind", "target", "reason"),
     [
-        ("test_pairs", "NOT_A_BUILDER", "not a RequirementBuilder"),
-        ("test_pairs", "MISNAMED", "kind 'test_elsewhere'"),
-        ("test_pairs", "NOT_A_REQUIREMENT", "is not a BatchRequirement subclass"),
-        ("test_tabled", "TABLED", "Tabled.table"),
+        ("test_pairs", "NOT_A_CLASS", "42, which is not a BatchRequirement subclass"),
+        ("test_pairs", "BatchRequirement", "which is not a BatchRequirement subclass"),
+        ("test_pairs", "dataclasses", "which is not a BatchRequirement subclass"),
+        ("test_pairs", "Elsewhere", "of kind 'test_elsewhere', not the registered"),
+        ("other", "Pairs", "of kind 'test_pairs', not the registered 'other'"),
     ],
 )
 def test_a_malformed_registration_is_listed_and_refused(
@@ -627,10 +629,10 @@ def test_a_malformed_registration_is_listed_and_refused(
         "malformed",
         {"mace.batch_requirements": [f"{kind} = {__name__}:{target}"]},
     )
-    listed = {found.kind: found for found in available_requirement_builders()}
+    listed = {found.kind: found for found in available_requirement_kinds()}
     assert not listed[kind].loaded and reason in listed[kind].reason
-    with pytest.raises(RequirementBuilderNotAvailableError, match=reason):
-        get_requirement_builder(kind)
+    with pytest.raises(RequirementKindNotAvailableError, match=reason):
+        get_requirement_type(kind)
 
 
 def test_a_framework_nothing_registers_for_is_refused():
@@ -641,10 +643,10 @@ def test_a_framework_nothing_registers_for_is_refused():
 def test_a_framework_builder_that_is_not_a_function_is_refused(install_distribution):
     install_distribution(
         "framework",
-        {"mace.batch_requirements.torch": [f"test_pairs = {__name__}:NOT_A_BUILDER"]},
+        {"mace.batch_requirements.torch": [f"test_pairs = {__name__}:NOT_A_CLASS"]},
     )
     assert get_framework_builder("edge_order_elsewhere", "torch") is None
-    with pytest.raises(RequirementBuilderNotAvailableError, match="not a function"):
+    with pytest.raises(RequirementKindNotAvailableError, match="not a function"):
         get_framework_builder("test_pairs", "torch")
 
 
@@ -661,13 +663,12 @@ def test_a_structure_the_requirement_refuses_raises_from_graph_sample(registered
     assert "Raise max_atoms" in str(raised.value)
 
 
-@dataclasses.dataclass(frozen=True)
 class ChargeLimit(BatchRequirement):
     """Refuses a structure whose total charge is over ``limit``, through the
     per-structure input it reads."""
 
-    kind: ClassVar[str] = "test_charge_limit"
-    field_prefix: ClassVar[str] = "charge_limit"
+    kind = "test_charge_limit"
+    field_prefix = "charge_limit"
 
     limit: float = 1.0
 
@@ -677,26 +678,16 @@ class ChargeLimit(BatchRequirement):
     def reads(self):
         return frozenset({"total_charge"})
 
-
-def _validate_charge(requirement, structure):
-    if float(structure.inputs["total_charge"]) > requirement.limit:
-        raise BatchRequirementError("total_charge is over the limit")
-
-
-CHARGE_LIMIT = RequirementBuilder(
-    ChargeLimit,
-    lambda *args: {},
-    lambda *args: {},
-    _validate_charge,
-    lambda *args: None,
-)
+    def validate_structure(self, structure):
+        if float(structure.inputs["total_charge"]) > self.limit:
+            raise BatchRequirementError("total_charge is over the limit")
 
 
 def test_a_requirement_reads_a_declared_per_structure_input(monkeypatch):
     monkeypatch.setitem(
         requirement_registry._RESOLVED,
         ("mace.batch_requirements", "test_charge_limit"),
-        CHARGE_LIMIT,
+        ChargeLimit,
     )
     charge = InputSpec(name="total_charge", irreps="0e", per_atom=False, units="e")
     layout = graph_layout(

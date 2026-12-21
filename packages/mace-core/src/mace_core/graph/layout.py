@@ -22,7 +22,8 @@ The layout is resolved once per run and is plain data. It is not recorded
 with the model: its configured parts are in the config, and its element table
 is the model's, saved with the weights by the element embedding. Its batch
 requirements serialize by kind and parameters and read back through the kind's
-registered type, so the layout round-trips through JSON.
+registered class, so the layout round-trips through JSON; it holds only
+requirements of their kind's registered class for that reason.
 """
 
 from __future__ import annotations
@@ -42,7 +43,10 @@ from mace_core.graph.requirement import (
     collect_requirements,
     requirement_record,
 )
-from mace_core.graph.requirement_registry import requirement_from_record
+from mace_core.graph.requirement_registry import (
+    get_requirement_type,
+    requirement_from_record,
+)
 from mace_core.graph.schema import (
     FLOAT,
     GRAPH_CORE,
@@ -294,8 +298,12 @@ def _check_declared(name: str, spec: FieldSpec, kind: str) -> None:
 
 
 def _read_requirements(value: Any) -> tuple[BatchRequirement, ...]:
-    """Requirements, or their records, deduplicated in canonical order."""
-    if isinstance(value, str | bytes | Mapping) or not isinstance(value, Iterable):
+    """Requirements, or their records, deduplicated in canonical order. One
+    requirement is refused rather than iterated: a pydantic model iterates
+    over its parameters."""
+    if isinstance(value, str | bytes | Mapping | BatchRequirement) or not isinstance(
+        value, Iterable
+    ):
         raise ValueError(
             f"requirements is {value!r}; it is a list of batch requirements."
         )
@@ -309,6 +317,10 @@ def _write_requirements(
     requirements: tuple[BatchRequirement, ...],
 ) -> list[dict[str, Any]]:
     return [requirement_record(requirement) for requirement in requirements]
+
+
+def _class_path(cls: type) -> str:
+    return f"{cls.__module__}.{cls.__qualname__}"
 
 
 #: A layout's batch requirements, as a canonical tuple: equal ones once,
@@ -398,7 +410,10 @@ class GraphLayout(ConfigSection):
 
     def _check_requirements(self) -> None:
         """Each requirement reads only the host view's keys and the declared
-        per-structure inputs, and its fields are named as declared ones are."""
+        per-structure inputs, its fields are named as declared ones are, and
+        it is of its kind's registered class, which is what its record reads
+        back as. Resolving a kind imports nothing new: its class is imported
+        already."""
         readable = HOST_VIEW_KEYS | {
             name for name, spec in self.inputs.items() if spec.level() == GRAPH_LEVEL
         }
@@ -406,13 +421,22 @@ class GraphLayout(ConfigSection):
             unreadable = sorted(set(requirement.reads()) - readable)
             if unreadable:
                 raise ValueError(
-                    f"{requirement!r} reads {unreadable}. A builder reads "
+                    f"{requirement!r} reads {unreadable}. A requirement reads "
                     f"{sorted(readable)}: the batch's host arrays that depend on "
                     f"neither positions nor parameters, and its declared "
                     f"per-structure inputs."
                 )
             for name in requirement.batch_fields():
                 check_graph_key(name, "batch-requirement field")
+            registered = get_requirement_type(requirement.kind)
+            if registered is not type(requirement):
+                raise ValueError(
+                    f"{requirement!r} is a {_class_path(type(requirement))}, and "
+                    f"the kind {requirement.kind!r} is registered as "
+                    f"{_class_path(registered)}. A layout records a requirement "
+                    f"by kind and reads it back as the registered class; use "
+                    f"that class, or register this one under a kind of its own."
+                )
 
     def requirement_fields(self) -> dict[str, FieldSpec]:
         """Every field the requirements build, by name."""

@@ -38,3 +38,24 @@ def fresh_requirement_registry(monkeypatch):
     from mace_core.graph import requirement_registry
 
     monkeypatch.setattr(requirement_registry, "_RESOLVED", {})
+
+
+@pytest.fixture
+def register_requirement_kinds(fresh_requirement_registry, install_distribution):
+    """Register batch requirement classes under their kinds, the way an
+    installed distribution does, so a layout holding them is valid. Returns
+    ``register(*classes)``; each class is a module-level name."""
+    del fresh_requirement_registry
+
+    def register(*classes):
+        install_distribution(
+            "requirement_kinds",
+            {
+                "mace.batch_requirements": [
+                    f"{cls.kind} = {cls.__module__}:{cls.__qualname__}"
+                    for cls in classes
+                ]
+            },
+        )
+
+    return register

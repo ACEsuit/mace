@@ -16,7 +16,7 @@ is an error rather than an absent value.
 
 The per-sample value checks run here, on every structure, in the worker that
 builds it, and name the structure. So does each batch requirement's
-``validate``, since the layout carries the requirements.
+``validate_structure``, since the layout carries the requirements.
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ import numpy as np
 from mace_core.data.configuration import Configuration
 from mace_core.graph.layout import STRUCTURE_WEIGHT, GraphLayout
 from mace_core.graph.requirement import BatchRequirementError, StructureHostView
-from mace_core.graph.requirement_registry import get_requirement_builder
 from mace_core.graph.schema import GRAPH_LEVEL, FieldSpec, presence_key, weight_key
 from mace_core.neighbors.geometry import graph_cell
 from mace_core.neighbors.neighborhood import NeighborList, checked_edges
@@ -123,8 +122,9 @@ def graph_sample(
 def _validate_requirements(
     layout: GraphLayout, graph: dict[str, Any], n_atoms: int, where: str
 ) -> None:
-    """Run each requirement's ``validate`` on the structure, which it sees
-    through copies: a requirement's code never writes into the sample."""
+    """Run each requirement's ``validate_structure`` on the structure, which
+    it sees through copies: a requirement's code never writes into the
+    sample."""
     structure = StructureHostView(
         n_atoms=n_atoms,
         cell=np.array(graph["cell"]),
@@ -136,9 +136,8 @@ def _validate_requirements(
         },
     )
     for requirement in layout.requirements:
-        builder = get_requirement_builder(requirement.kind)
         try:
-            builder.validate(requirement, structure)
+            requirement.validate_structure(structure)
         except BatchRequirementError as error:
             raise BatchRequirementError(f"{where}: {error}") from error
 

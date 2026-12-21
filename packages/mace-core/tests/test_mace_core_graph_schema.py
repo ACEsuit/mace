@@ -10,7 +10,6 @@ import json
 import re
 import subprocess
 import sys
-from typing import ClassVar
 
 import numpy as np
 import pytest
@@ -157,12 +156,11 @@ def _born_charges():
 SCALAR_PER_STRUCTURE = FieldSpec(shape=("n_graphs",), dtype="float")
 
 
-@dataclasses.dataclass(frozen=True)
 class Single(BatchRequirement):
     """A requirement building one per-structure field, named as asked."""
 
-    kind: ClassVar[str] = "test_single"
-    field_prefix: ClassVar[str] = "spin"
+    kind = "test_single"
+    field_prefix = "spin"
 
     name: str = "spin_extra"
 
@@ -170,20 +168,18 @@ class Single(BatchRequirement):
         return {self.name: SCALAR_PER_STRUCTURE}
 
 
-@dataclasses.dataclass(frozen=True)
 class EnergySingle(Single):
     """``Single`` under the prefix ``energy``."""
 
-    kind: ClassVar[str] = "test_energy_single"
-    field_prefix: ClassVar[str] = "energy"
+    kind = "test_energy_single"
+    field_prefix = "energy"
 
 
-@dataclasses.dataclass(frozen=True)
 class PairLengths(BatchRequirement):
     """A requirement with an own dimension: pairs of atoms and their lengths."""
 
-    kind: ClassVar[str] = "test_pair_lengths"
-    field_prefix: ClassVar[str] = "pairs"
+    kind = "test_pair_lengths"
+    field_prefix = "pairs"
 
     def batch_fields(self):
         return {
@@ -195,12 +191,11 @@ class PairLengths(BatchRequirement):
         return {"pairs:count": 1}
 
 
-@dataclasses.dataclass(frozen=True)
 class Marks(BatchRequirement):
     """A requirement building one field per node and one per structure."""
 
-    kind: ClassVar[str] = "test_marks"
-    field_prefix: ClassVar[str] = "marks"
+    kind = "test_marks"
+    field_prefix = "marks"
 
     def batch_fields(self):
         return {
@@ -209,11 +204,18 @@ class Marks(BatchRequirement):
         }
 
 
+@pytest.fixture(autouse=True)
+def _requirement_kinds(register_requirement_kinds):
+    """Every requirement class here is registered, as a layout holding one
+    requires."""
+    register_requirement_kinds(Single, EnergySingle, PairLengths, Marks)
+
+
 def _declared(kind, name):
     """``name`` declared as a field of ``kind``, as layout keyword arguments."""
     if kind == "requirements":
         single = EnergySingle if name.startswith("energy_") else Single
-        return {"requirements": [single(name)]}
+        return {"requirements": [single(name=name)]}
     return {kind: {name: SCALAR_PER_STRUCTURE}}
 
 
@@ -1243,61 +1245,74 @@ def test_an_embedding_feature_is_checked_on_its_declared_shape():
 
 # --- batch-requirement fields ---------------------------------------------------------
 
-WITH_REQUIREMENTS = _with(LAYOUT, requirements=[PairLengths(), Marks()])
+
+@pytest.fixture(name="with_requirements")
+def fixture_with_requirements():
+    return _with(LAYOUT, requirements=[PairLengths(), Marks()])
 
 
-def test_a_batch_before_its_requirement_fields_are_built_passes(batch):
+def test_a_batch_before_its_requirement_fields_are_built_passes(
+    batch, with_requirements
+):
     graph, _, info = batch
-    check_layout(graph, WITH_REQUIREMENTS, info)
+    check_layout(graph, with_requirements, info)
 
 
-def test_a_batch_with_its_requirement_fields_built_passes(batch):
+def test_a_batch_with_its_requirement_fields_built_passes(batch, with_requirements):
     graph, _, info = batch
     graph["pairs_index"] = np.zeros((2, 4), dtype=np.int64)
     graph["pairs_length"] = np.zeros(4)
-    check_layout(graph, WITH_REQUIREMENTS, info)
+    check_layout(graph, with_requirements, info)
 
 
-def test_a_batch_with_one_requirement_built_and_the_other_not_passes(batch):
+def test_a_batch_with_one_requirement_built_and_the_other_not_passes(
+    batch, with_requirements
+):
     """Each requirement's fields come together, and a requirement whose reads
     the batch does not carry yet is built later."""
     graph, _, info = batch
     graph["marks_node"] = np.zeros(info.num_nodes)
     graph["marks_graph"] = np.zeros(info.num_graphs)
-    check_layout(graph, WITH_REQUIREMENTS, info)
+    check_layout(graph, with_requirements, info)
 
 
-def test_a_batch_with_its_requirement_fields_partly_built_is_refused(batch):
+def test_a_batch_with_its_requirement_fields_partly_built_is_refused(
+    batch, with_requirements
+):
     graph, _, info = batch
     graph["pairs_index"] = np.zeros((2, 4), dtype=np.int64)
     with pytest.raises(GraphValidationError, match="pairs_length"):
-        check_layout(graph, WITH_REQUIREMENTS, info)
+        check_layout(graph, with_requirements, info)
 
 
-def test_a_requirement_dimension_bound_twice_with_different_sizes_is_refused(batch):
+def test_a_requirement_dimension_bound_twice_with_different_sizes_is_refused(
+    batch, with_requirements
+):
     graph, _, info = batch
     graph["pairs_index"] = np.zeros((2, 4), dtype=np.int64)
     graph["pairs_length"] = np.zeros(5)
     with pytest.raises(GraphValidationError, match="'pairs_length' has shape"):
-        check_layout(graph, WITH_REQUIREMENTS, info)
+        check_layout(graph, with_requirements, info)
 
 
-def test_a_requirement_field_of_the_wrong_rank_is_named(batch):
+def test_a_requirement_field_of_the_wrong_rank_is_named(batch, with_requirements):
     graph, _, info = batch
     graph["pairs_index"] = np.zeros((2, 4, 2), dtype=np.int64)
     graph["pairs_length"] = np.zeros(4)
     with pytest.raises(GraphValidationError, match="'pairs_index' has shape"):
-        check_layout(graph, WITH_REQUIREMENTS, info)
+        check_layout(graph, with_requirements, info)
 
 
 @pytest.mark.parametrize(
     ("key", "value"),
     [("pairs_length", np.zeros(2)), ("marks_node", np.zeros(3)), ("marks_graph", 1.0)],
 )
-def test_a_sample_carrying_a_requirement_field_is_refused_by_collation(key, value):
+def test_a_sample_carrying_a_requirement_field_is_refused_by_collation(
+    key, value, with_requirements
+):
     """Requirement fields are built on the collated batch, so collation
     refuses one a sample already carries rather than stacking it."""
-    layout = WITH_REQUIREMENTS
+    layout = with_requirements
     sample, _ = _sample(_water(), LAYOUT)
     sample[key] = value
     with pytest.raises(ValueError, match=f"carries '{key}', a batch-requirement"):
