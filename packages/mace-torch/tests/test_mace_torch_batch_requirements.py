@@ -40,6 +40,8 @@ from mace_core.graph import (
 from mace_core.graph.schema import GRAPH_CORE, FieldSpec
 from mace_core.neighbors import AllPairsBackend, get_neighborhood
 from mace_torch.graph import apply_batch_requirements, collate, pad_batch
+from mace_torch.graph.collate import as_tensor
+from torch.utils._python_dispatch import TorchDispatchMode
 
 CUTOFF = 2.0
 
@@ -298,6 +300,63 @@ def test_the_torch_build_matches_the_numpy_reference(float_dtype):
         assert np.array_equal(graph[key].numpy(), value), key
     assert graph["structure_pairs_mask"].dtype == getattr(torch, float_dtype)
     check_layout(reference, layout, info)
+
+
+class _DeviceCrossings(TorchDispatchMode):
+    """Records the dtype of every tensor a copy moves to another device."""
+
+    def __init__(self):
+        super().__init__()
+        self.dtypes = []
+
+    def __torch_dispatch__(self, func, types, args: tuple = (), kwargs=None):
+        kwargs = kwargs or {}
+        if func in (torch.ops.aten._to_copy.default, torch.ops.aten.copy_.default):
+            source = args[1] if func is torch.ops.aten.copy_.default else args[0]
+            target = (
+                args[0].device
+                if func is torch.ops.aten.copy_.default
+                else kwargs.get("device", source.device)
+            )
+            if target != source.device:
+                self.dtypes.append(source.dtype)
+        return func(*args, **kwargs)
+
+
+def test_a_float64_build_crosses_to_the_device_at_the_batch_width():
+    """A requirement field built as a float64 array is cast on the host and
+    moved at the batch's width, so a device without float64 (MPS) never
+    receives one."""
+    spec = FieldSpec(shape=(3,), dtype="float")
+    with _DeviceCrossings() as crossings:
+        placed = as_tensor(np.ones(3), spec, torch.float32, torch.device("meta"))
+    assert placed.dtype == torch.float32 and placed.device.type == "meta"
+    assert crossings.dtypes == [torch.float32]
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")
+def test_requirements_build_on_an_mps_batch():
+    layout = graph_layout(
+        [1],
+        cutoff=CUTOFF,
+        float_dtype="float32",
+        requirements=DummyModelConfig().batch_requirements(),
+    )
+    samples = [
+        graph_sample(
+            c,
+            get_neighborhood(
+                c.positions, CUTOFF, c.pbc, c.cell, backend=AllPairsBackend()
+            ),
+            layout,
+        )[0]
+        for c in STRUCTURES[:3]
+    ]
+    graph, info = pad_batch(*collate(samples, layout, check=False), BUDGET, layout)
+    on_mps = {key: value.to("mps") for key, value in graph.items()}
+    built = apply_batch_requirements(on_mps, info, layout.requirements)
+    assert built["structure_pairs_mask"].device.type == "mps"
+    assert built["structure_pairs_mask"].dtype == torch.float32
 
 
 @pytest.mark.parametrize(

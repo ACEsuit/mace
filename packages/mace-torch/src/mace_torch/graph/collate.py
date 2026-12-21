@@ -60,11 +60,15 @@ def as_tensor(
     reference casts it. A value that is not a tensor goes through numpy first,
     so a Python float is read as float64, never at the process default dtype.
     Collation builds on the host; requirement fields go to the batch's device.
+
+    The value is cast where it is and only then moved, so it crosses to
+    ``device`` at the declared width, and a float64 array reaches a device
+    without float64, such as MPS, already narrowed.
     """
     if not isinstance(value, torch.Tensor):
-        value = np.asarray(value)
-    tensor = torch.as_tensor(value, device=device)
-    return tensor.to(float_dtype if spec.dtype == FLOAT else _FIXED_DTYPES[spec.dtype])
+        value = torch.as_tensor(np.asarray(value), device=_HOST)
+    dtype = float_dtype if spec.dtype == FLOAT else _FIXED_DTYPES[spec.dtype]
+    return value.to(dtype=dtype).to(device=device)
 
 
 def _join(tensors: list[torch.Tensor], spec: FieldSpec) -> torch.Tensor:
