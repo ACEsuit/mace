@@ -80,11 +80,8 @@ def weighted_loss(
     The mean is over every entry of the batch, as the frozen tree takes it. A
     quantity of a whole structure is divided by the structure's atom count
     before it is squared, so an extensive quantity weighs the same per atom
-    in a small and a large structure; a per-atom one is compared as it is.
-    The division suits extensive quantities and is applied to every
-    per-structure quantity today; an intensive one, such as the stress,
-    needs its own normalization, which arrives as a declared per-term
-    setting.
+    in a small and a large structure; a per-atom one is compared as it is,
+    and so is the stress, which does not grow with the structure.
 
     Args:
         output: What the model and the derivative engine computed.
@@ -109,7 +106,7 @@ def weighted_loss(
         if declaration.per_atom:
             entry_structure_weights = structure_weights[graph["batch"]]
             entry_label_weights = label_weights[graph["batch"]]
-        else:
+        elif declaration.name != "stress":
             error = error / _broadcast(num_atoms.to(error.dtype), error)
         squared = (
             _broadcast(entry_structure_weights, error)

@@ -9,7 +9,7 @@ from mace_core.outputs import MACEOutput
 from mace_torch.train import weighted_loss
 
 ENERGY = DEFAULT_CATALOGUE.observable("energy")
-FORCES, _ = DEFAULT_CATALOGUE.requested_derivatives()
+FORCES, STRESS = DEFAULT_CATALOGUE.requested_derivatives()
 
 #: Two structures, of two atoms and of three.
 GRAPH = {"ptr": torch.tensor([0, 2, 5]), "batch": torch.tensor([0, 0, 1, 1, 1])}
@@ -55,6 +55,17 @@ def test_a_label_weight_scales_only_its_own_label():
         0.625
     )
     assert weighted_loss(output, GRAPH, targets, [(FORCES, 1.0)]) == pytest.approx(0.6)
+
+
+def test_a_stress_is_compared_as_it_is():
+    """Not per atom: it does not grow with the structure."""
+    output = MACEOutput(stress=torch.ones(2, 3, 3))
+    targets = {
+        STRUCTURE_WEIGHT: torch.ones(2),
+        "stress": torch.zeros(2, 3, 3),
+        weight_key("stress"): torch.ones(2),
+    }
+    assert weighted_loss(output, GRAPH, targets, [(STRESS, 1.0)]) == pytest.approx(1.0)
 
 
 DIPOLE = ObservableSpec(name="dipole", irreps="1o", per_atom=False, units="e*Å")
