@@ -92,7 +92,7 @@ def _molecules(count, seed, periodic=False):
         numbers = rng.choice(list(E0S), size=int(rng.integers(3, 6)))
         positions = rng.uniform(0.0, 2.5, (len(numbers), 3))
         energy = sum(E0S[z] for z in numbers)
-        forces = np.zeros_like(positions)
+        forces, strain_derivative = np.zeros_like(positions), np.zeros((3, 3))
         for i in range(len(numbers)):
             for j in range(i + 1, len(numbers)):
                 separation = positions[i] - positions[j]
@@ -101,10 +101,12 @@ def _molecules(count, seed, periodic=False):
                 pull = np.exp(-distance) * separation / distance
                 forces[i] += pull
                 forces[j] -= pull
+                strain_derivative -= np.outer(pull, separation)
         atoms = ase.Atoms(numbers=numbers, positions=positions)
         if periodic:
             atoms.cell = np.eye(3) * 3.5
             atoms.pbc = True
+            atoms.info["REF_stress"] = strain_derivative / atoms.get_volume()
         atoms.info["REF_energy"] = energy
         atoms.info["total_charge"] = int(rng.integers(-1, 2))
         atoms.info["elec_temp"] = float(rng.uniform(100.0, 1000.0))
@@ -230,9 +232,10 @@ def umask():
         ({}, False, None),
         (FEATURES, False, None),
         ({}, True, None),
+        ({}, True, {"energy": 1.0, "forces": 10.0, "stress": 1.0}),
         (DIPOLE, False, {"energy": 1.0, "forces": 10.0, "dipole": 1.0}),
     ],
-    ids=["energy", "embedded-inputs", "periodic", "dipole"],
+    ids=["energy", "embedded-inputs", "periodic", "stress", "dipole"],
 )
 def test_a_run_trains_and_writes_a_checkpoint_that_holds_its_config(
     tmp_path, monkeypatch, caplog, umask, model, periodic, weights

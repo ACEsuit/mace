@@ -19,6 +19,7 @@ from mace_core.observables import (
     default_derivative_name,
     irreps_dimension,
     parse_irreps,
+    uncomputable_reason,
 )
 from pydantic import ValidationError
 
@@ -601,3 +602,20 @@ def test_a_catalogue_in_a_config_refuses_an_unknown_key(path):
     node["unit"] = "eV"
     with pytest.raises(ValidationError, match="extra_forbidden"):
         CatalogueConfig.from_dict(document)
+
+
+def test_the_engine_computes_only_the_derivative_of_a_scalar_per_structure():
+    site_energy = ObservableSpec(
+        name="site_energy",
+        irreps="0e",
+        per_atom=True,
+        units="eV",
+        derivatives=(DerivativeRequest(wrt="strain"),),
+    )
+    catalogue = ObservableCatalogue(
+        inputs=DEFAULT_CATALOGUE.inputs, observables=(site_energy,)
+    )
+    (derivative,) = catalogue.requested_derivatives()
+    assert "not a single scalar per structure" in uncomputable_reason(derivative)
+    for derivative in DEFAULT_CATALOGUE.requested_derivatives():
+        assert uncomputable_reason(derivative) is None

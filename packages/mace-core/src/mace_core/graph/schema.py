@@ -165,8 +165,9 @@ GRAPH_CORE: Mapping[str, FieldSpec] = MappingProxyType(
         "ptr": FieldSpec(shape=("n_graphs_plus_one",), dtype="int64"),
         # Index of the structure's head in the layout's head list.
         "head": FieldSpec(shape=(GRAPH_LEVEL,), dtype="int64", required=False),
-        # A caller-supplied strain, used in place of the zero strain the
-        # derivative engine otherwise creates. Transported only.
+        # A caller-supplied strain, which the derivative engine applies to
+        # the geometry, in place of the zero strain it otherwise creates to
+        # differentiate against. Transported only.
         "strain": FieldSpec(shape=(GRAPH_LEVEL, 3, 3), dtype=FLOAT, required=False),
     }
 )

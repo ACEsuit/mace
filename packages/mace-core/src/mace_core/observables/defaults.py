@@ -25,7 +25,12 @@ from mace_core.observables.spec import (
     ObservableSpec,
 )
 
-__all__ = ["DEFAULT_CATALOGUE"]
+__all__ = ["DEFAULT_CATALOGUE", "PER_VOLUME"]
+
+#: The quantities that are per volume. The engine divides the strain
+#: derivative by the cell's volume, a label needs a cell that has one, and
+#: the loss does not divide by the atom count.
+PER_VOLUME = frozenset({"stress"})
 
 #: Atomic positions. A polar vector: it changes sign under inversion, which is
 #: what makes the energy gradient taken against it a ``1o`` quantity as well.

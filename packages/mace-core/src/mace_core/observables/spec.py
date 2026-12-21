@@ -121,7 +121,7 @@ class InputSpec(ConfigSection):
 
     ``positions`` and ``strain`` are the two every model has. Anything else is
     declared the same way, which is what makes ``d_energy_d_<feature>``
-    reachable for a new feature without touching code.
+    reachable for a new feature the model reads without touching code.
 
     An input is a leaf of the derivative graph, not necessarily a field read
     from the data. ``positions`` is both. ``strain`` is only the first: the
@@ -466,8 +466,7 @@ def _derivative_per_atom(observable: ObservableSpec, input_spec: InputSpec) -> b
             f"with respect to the per-atom input {input_spec.name!r} has one "
             f"block per pair of atoms, shape (n_atoms, n_atoms, ...), which "
             f"this specification cannot represent. Differentiate a per-graph "
-            f"quantity against {input_spec.name!r}, or differentiate "
-            f"{observable.name!r} against a per-graph input such as the strain."
+            f"quantity against {input_spec.name!r}."
         )
     return observable.per_atom or input_spec.per_atom
 

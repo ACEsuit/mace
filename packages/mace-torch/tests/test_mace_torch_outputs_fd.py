@@ -1,7 +1,9 @@
 """The derivative engine under strain: the stress against finite differences
 and against an energy with a known strain derivative."""
 
+import gc
 import itertools
+import weakref
 
 import numpy as np
 import pytest
@@ -214,18 +216,120 @@ def test_a_derivative_against_an_input_the_quantity_ignores_is_refused():
         computed(constant, crystals(0), [FORCES, STRESS])
 
 
-def test_a_derivative_against_the_cell_is_refused_with_or_without_the_strain():
-    """The model reads the positions and the shifts, not the cell."""
+@pytest.mark.parametrize("call", [compute_outputs, engine_function])
+def test_a_derivative_against_the_cell_is_refused(call):
+    """The shifts were built from the cell and would not follow it."""
     cell = InputSpec(name="cell", irreps="0e+1e+2e", per_atom=False, units="Å")
     energy = DEFAULT_CATALOGUE.observable("energy")
-    for wrt in (["cell"], ["strain", "cell"]):
-        catalogue = ObservableCatalogue(
-            inputs=(*DEFAULT_CATALOGUE.inputs, cell),
-            observables=(energy.model_copy(update={"derivatives": ()}),),
+    catalogue = ObservableCatalogue(
+        inputs=(*DEFAULT_CATALOGUE.inputs, cell),
+        observables=(energy.model_copy(update={"derivatives": ()}),),
+    )
+    arguments = {} if call is compute_outputs else {"leaves": {}}
+    with pytest.raises(NotImplementedError, match="the graph field 'cell'"):
+        call(
+            tiny_model(),
+            crystals(0),
+            derivatives=[catalogue.derivative("energy", "cell")],
+            differentiated_twice=False,
+            **arguments,
         )
-        derivatives = [catalogue.derivative("energy", name) for name in wrt]
-        with pytest.raises(ValueError, match=r"does not depend on.*'cell'"):
-            computed(tiny_model(), crystals(0), derivatives)
+
+
+def test_a_structure_without_a_volume_has_zero_stress_and_finite_gradients(dtype):
+    """One structure for each reason, after a crystal that has a stress: a
+    flat cell, no periodic direction, and a cell so thin that the stress
+    would overflow."""
+    graph = crystals(0, 1, 2, 3)
+    graph["cell"][1, 2] = 0.0
+    graph["pbc"][2] = False
+    graph["cell"][3, 2] *= 1e-30
+    against = [graph[name].requires_grad_(True) for name in ("positions", "cell")]
+    stress = computed(springs, graph, [STRESS], differentiated_twice=True)["stress"]
+    assert stress[0].abs().max() > 0
+    assert torch.equal(stress[1:], torch.zeros_like(stress[1:]))
+    for gradient in torch.autograd.grad(stress.sum(), against):
+        assert torch.isfinite(gradient).all()
+
+
+def test_a_supplied_strain_is_applied_whatever_is_differentiated():
+    model, graph = tiny_model(), crystals(0)
+    graph["strain"] = 0.05 * torch.eye(3).expand_as(graph["cell"])
+    energies = [
+        computed(model, graph, derivatives)["energy"]
+        for derivatives in ([], [FORCES], [FORCES, STRESS])
+    ]
+    assert_close(energies[0], energies[2])
+    assert_close(energies[1], energies[2])
+    unstrained = computed(model, {**graph, "strain": 0 * graph["strain"]}, [])
+    assert (energies[0] - unstrained["energy"]).abs().max() > 1e-3
+
+
+def test_the_graph_is_freed_after_inference():
+    """Every output is detached, so nothing holds the leaf. Without the
+    strain, the positions the model reads are the leaf itself."""
+    model, leaves = tiny_model(), []
+
+    def watched(graph):
+        leaves.append(weakref.ref(graph["positions"]))
+        return model(graph)
+
+    attached = computed(watched, crystals(0), [FORCES], differentiated_twice=True)
+    gc.collect()
+    assert leaves.pop()() is not None
+    del attached
+    output = computed(watched, crystals(0), [FORCES])
+    gc.collect()
+    assert leaves.pop()() is None
+    assert not any(value.requires_grad for value in output.values())
+
+
+def test_the_derivatives_are_computed_without_gradients_but_not_in_inference_mode():
+    model, graph = tiny_model(), crystals(0)
+    expected = computed(model, graph, [FORCES, STRESS])
+    with torch.no_grad():
+        output = computed(model, graph, [FORCES, STRESS])
+    for name, value in expected.items():
+        assert torch.equal(output[name], value)
+        assert not output[name].requires_grad
+    with (
+        torch.inference_mode(),
+        pytest.raises(RuntimeError, match=r"Use torch.no_grad\(\) instead"),
+    ):
+        computed(model, graph, [FORCES])
+
+
+@pytest.mark.skipif(
+    not hasattr(torch._dynamo.config, "trace_autograd_ops"),
+    reason="this PyTorch cannot trace autograd.grad",
+)
+@pytest.mark.parametrize("differentiated_twice", [False, True])
+def test_the_engine_function_traces_as_one_graph(differentiated_twice):
+    """Traced only, with the backend that runs the trace as it is. Tracing
+    ``autograd.grad`` is a setting of the tracer that whoever compiles the
+    function turns on."""
+    model, graph = tiny_model(), crystals(0)
+    leaves = {
+        "positions": graph["positions"].detach().requires_grad_(True),
+        "strain": torch.zeros_like(graph["cell"]).requires_grad_(True),
+    }
+
+    def function(graph, leaves):
+        return engine_function(
+            model,
+            graph,
+            leaves,
+            [FORCES, STRESS],
+            differentiated_twice=differentiated_twice,
+        )
+
+    with torch._dynamo.config.patch(trace_autograd_ops=True):
+        traced = torch.compile(function, fullgraph=True, backend="eager")
+        output = traced(graph, leaves)
+    expected = function(graph, leaves)
+    for name in ("energy", "forces", "stress"):
+        assert_close(output.get(name).detach(), expected.get(name).detach())
+        assert output.get(name).requires_grad == differentiated_twice
 
 
 def test_structures_without_an_edge_have_zero_forces_and_stress():

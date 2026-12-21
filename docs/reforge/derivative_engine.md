@@ -14,17 +14,21 @@ def compute_outputs(model, graph, derivatives, *, differentiated_twice):
                            differentiated_twice=differentiated_twice)
 
 def engine_function(model, graph, leaves, derivatives, *, differentiated_twice):
+    refuse_uncomputable(derivatives)
     graph = {**graph, **leaves}                 # the model reads the leaves
-    if "strain" in leaves:
-        graph = apply_strain(graph, leaves["strain"])
-    output = model(graph)
-    ...               # one autograd.grad per differentiated quantity
+    with gradients_on_if(derivatives):
+        if "strain" in graph:
+            graph = apply_strain(graph, graph["strain"])
+        output = model(graph)
+        ...           # one autograd.grad per differentiated quantity
     return output
 ```
 
-`compute_outputs` only checks and makes leaves. `engine_function` is what BKD-2 compiles: it creates no leaf and keeps no state, and `derivatives` and `differentiated_twice` are constants of it.
+`compute_outputs` makes the leaves. `engine_function` is what BKD-2 compiles: it creates no leaf and keeps no state, and `derivatives` and `differentiated_twice` are constants of it. It traces as one graph (`fullgraph=True`) once the tracer is told to trace `autograd.grad` (`torch._dynamo.config.trace_autograd_ops`).
 
-An input has the name of its graph field. Its leaf is made from that field and replaces it before the model runs. Strain has two extras: a batch without a `strain` gets zeros, and the geometry is strained after the replacement. The graph the caller passed is never written.
+An input has the name of its graph field. Its leaf is made from that field and replaces it before the model runs. Strain has two extras: a batch without a `strain` gets zeros when the strain is differentiated against, and the geometry is strained after the replacement. A strain the caller supplies is applied whatever is differentiated. The graph the caller passed is never written.
+
+Of the fields the graph always has, only the positions and the strain are inputs. A derivative against another, such as the cell, is refused: the shifts were built from the cell and would not follow it.
 
 ## Strain
 
@@ -57,5 +61,6 @@ A structure with zero volume or no periodic direction (a molecule, also one in a
 `differentiated_twice` sets `create_graph` and decides whether the outputs are detached. It is not passed to the model: nothing in the model reads it today, so the forward signature is left alone until BKD-5 has an operation that depends on it.
 
 - No derivatives: the model's output is returned as it is. An energy-only run still trains; in inference the caller uses `torch.no_grad()`.
+- Derivatives: computed under `torch.no_grad()` too, since the engine turns gradients on for the call. Under `torch.inference_mode()` `compute_outputs` raises.
 - Derivatives, `differentiated_twice=True`: everything stays attached.
 - Derivatives, `differentiated_twice=False`: every output is detached. All together, because one attached tensor keeps the whole graph alive.

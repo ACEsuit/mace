@@ -744,7 +744,7 @@ def test_born_charge_forces_add_to_the_forces_after_unpadding():
     assert total.shape == (4, 3)
 
 
-def test_a_caller_supplied_displacement_pads_with_zero_strain(dtype):
+def test_a_caller_supplied_strain_pads_with_zero_strain(dtype):
     graph, _, info = _collated(_structures(), LAYOUT)
     graph["strain"] = torch.full((info.num_graphs, 3, 3), 0.5, dtype=dtype)
     padded, padded_info = pad_batch(graph, info, BUDGET, LAYOUT)

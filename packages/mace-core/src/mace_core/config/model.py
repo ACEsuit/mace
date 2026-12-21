@@ -33,7 +33,7 @@ from pydantic import Field, field_validator, model_validator
 
 from mace_core.clebsch_gordan.irreps import Irrep, Irreps, IrrepsError
 from mace_core.config.base import ConfigSection
-from mace_core.graph.layout import check_core_input, input_field
+from mace_core.graph.layout import input_field
 from mace_core.graph.schema import GRAPH_CORE
 from mace_core.heads import DEFAULT_HEAD, HeadName
 from mace_core.kernels.canonical import gate_irreps_problem
@@ -382,6 +382,10 @@ class OutputsConfig(ConfigSection):
         return self
 
 
+#: The positions and the strain: the two inputs that are fields of the graph
+#: core, which the derivative engine carries to the edge vectors.
+_DEFAULT_INPUTS = {spec.name: spec for spec in DEFAULT_CATALOGUE.inputs}
+
 #: The fields of the output the energy's derivatives fill, each with the
 #: input it is taken against and its sign, as :mod:`mace_core.units` states
 #: the conventions.
@@ -653,17 +657,26 @@ class ModelConfig(ConfigSection):
 
     @model_validator(mode="after")
     def _declared_inputs_are_fields(self) -> "ModelConfig":
-        """Each declared input is a field of the graph core, declared as that
-        field is, or one a batch can carry: a name of its own, and a default
-        name at the level and shape the data stores it with."""
+        """Each declared input is the positions or the strain, declared as
+        the default catalogue declares them, or one a batch can carry: a name
+        of its own, and a default name at the level and shape the data stores
+        it with."""
         for spec in self.observables.inputs:
-            try:
-                if spec.name in GRAPH_CORE:
-                    check_core_input(spec)
-                else:
+            default = _DEFAULT_INPUTS.get(spec.name)
+            if default is None:
+                try:
                     input_field(spec)
-            except ValueError as error:
-                raise ValueError(f"observables.inputs: {error}") from None
+                except ValueError as error:
+                    raise ValueError(f"observables.inputs: {error}") from None
+            elif spec.absent_value is not None or not declared_as(
+                spec, default.irreps, per_atom=default.per_atom
+            ):
+                raise ValueError(
+                    f"observables.inputs: input {spec.name!r} is the model's "
+                    f"own, and is declared {spec!r}. Declare it as the default "
+                    f"catalogue does, {default!r}, or give the input a name of "
+                    f"its own."
+                )
         return self
 
     @model_validator(mode="after")
@@ -682,6 +695,12 @@ class ModelConfig(ConfigSection):
         declared = {spec.name: spec for spec in self.data_inputs()}
         for feature in self.embedding_features:
             spec = declared.get(feature.name)
+            if spec is None and feature.name in GRAPH_CORE:
+                raise ValueError(
+                    f"embedding feature {feature.name!r} is named like a field "
+                    f"of the graph, which cannot be embedded. The declared "
+                    f"inputs that can be embedded are {sorted(declared)}."
+                )
             if spec is None:
                 raise ValueError(
                     f"embedding feature {feature.name!r} embeds an input read "
@@ -713,11 +732,11 @@ class ModelConfig(ConfigSection):
         }
 
     def data_inputs(self) -> tuple[InputSpec, ...]:
-        """The declared inputs except for those the graph core defines a field
-        for, as it does for the positions and the strain. Each is read from
-        the data and added to the batch as a field of its own."""
+        """The declared inputs except for the positions and the strain, which
+        the graph core defines a field for. Each is read from the data and
+        added to the batch as a field of its own."""
         return tuple(
-            spec for spec in self.observables.inputs if spec.name not in GRAPH_CORE
+            spec for spec in self.observables.inputs if spec.name not in _DEFAULT_INPUTS
         )
 
     def standardized_inputs(self) -> tuple[str, ...]:
@@ -730,16 +749,25 @@ class ModelConfig(ConfigSection):
         )
 
     @model_validator(mode="after")
-    def _a_label_is_not_differentiated(self) -> "ModelConfig":
-        """A label is read as the row of a table, which no derivative passes
-        through."""
-        labels = {
-            feature.name
-            for feature in self.embedding_features
-            if isinstance(feature, CategoricalFeatureConfig)
-        }
+    def _a_derivative_is_against_an_input_the_model_reads(self) -> "ModelConfig":
+        """A derivative is taken against the positions, the strain or an input
+        embedded as continuous. A label is read as the row of a table, which
+        no derivative passes through, and an input that is not embedded is
+        not read at all."""
+        features = {feature.name: feature for feature in self.embedding_features}
         for derivative in self.observables.requested_derivatives():
-            if derivative.wrt in labels:
+            if derivative.wrt in _DEFAULT_INPUTS:
+                continue
+            feature = features.get(derivative.wrt)
+            if feature is None:
+                raise ValueError(
+                    f"the derivative {derivative.name!r} is taken against the "
+                    f"input {derivative.wrt!r}, which the model does not read, "
+                    f"so it is zero for every structure; embed "
+                    f"{derivative.wrt!r} as a continuous feature, or drop the "
+                    f"derivative."
+                )
+            if isinstance(feature, CategoricalFeatureConfig):
                 raise ValueError(
                     f"embedding feature {derivative.wrt!r} is a label, read as "
                     f"the row of a table, and the derivative {derivative.name!r} "

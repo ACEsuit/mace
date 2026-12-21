@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import torch
 from mace_core.config import TrainingConfig
 from mace_core.graph.layout import STRUCTURE_WEIGHT, weight_key
-from mace_core.observables import DerivativeSpec, ObservableSpec
+from mace_core.observables import PER_VOLUME, DerivativeSpec, ObservableSpec
 from mace_core.outputs import MACEOutput
 from torch import Tensor
 
@@ -106,7 +106,7 @@ def weighted_loss(
         if declaration.per_atom:
             entry_structure_weights = structure_weights[graph["batch"]]
             entry_label_weights = label_weights[graph["batch"]]
-        elif declaration.name != "stress":
+        elif declaration.name not in PER_VOLUME:
             error = error / _broadcast(num_atoms.to(error.dtype), error)
         squared = (
             _broadcast(entry_structure_weights, error)

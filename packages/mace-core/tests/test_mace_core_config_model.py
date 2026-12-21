@@ -751,11 +751,12 @@ def test_a_feature_the_model_cannot_embed_is_refused(inputs, features, message):
 @pytest.mark.parametrize(
     ("declared", "message"),
     [
-        (_input("batch"), "is the graph field of that name, a int64"),
-        (_input("cell", "1o", per_atom=True), "is the graph field of that name"),
-        (_input("cell", "1o"), "is the graph field of that name"),
-        (_input("shifts", "1o"), "is the graph field of that name"),
-        (_input("positions", "1o"), "is the graph field of that name"),
+        (_input("batch"), "named like a key of the graph core"),
+        (_input("cell", "0e+1e+2e"), "named like a key of the graph core"),
+        (_input("shifts", "1o"), "named like a key of the graph core"),
+        (_input("positions", "1e", per_atom=True), "Declare it as the default"),
+        (_input("positions", "1o"), "Declare it as the default"),
+        (_input("strain", "0e+2e", absent_value=0.0), "Declare it as the default"),
         (_input("energy_weight"), "ends like a presence flag or a loss weight"),
         (_input("x_present"), "ends like a presence flag or a loss weight"),
         (_input("weight"), "named like a field of a structure"),
@@ -775,9 +776,11 @@ def test_a_declared_input_no_batch_can_carry_is_refused(declared, message):
         ModelConfig.model_validate(_featured([declared], [feature]))
 
 
-@pytest.mark.parametrize("irreps", ["0e+2e", "0e+1e+2e"])
-def test_a_graph_field_is_declared_as_an_input_to_differentiate_against(irreps):
-    ModelConfig.model_validate(_document([_ENERGY], [_input("cell", irreps)]))
+@pytest.mark.parametrize("irreps", ["1o", "1x1o"])
+def test_the_positions_are_declared_in_any_spelling_and_units(irreps):
+    ModelConfig.model_validate(
+        _document([_ENERGY], [_input("positions", irreps, per_atom=True)])
+    )
 
 
 def test_a_label_no_derivative_passes_through_is_refused():
@@ -798,6 +801,15 @@ def test_a_label_no_derivative_passes_through_is_refused():
         ModelConfig.model_validate(document | {"embedding_features": [charge]})
     continuous = {"kind": "continuous", "name": "total_charge", "embedding_dim": 4}
     ModelConfig.model_validate(document | {"embedding_features": [continuous]})
+    with pytest.raises(ValidationError, match="which the model does not read"):
+        ModelConfig.model_validate(document)
+
+
+@pytest.mark.parametrize("name", ["positions", "batch"])
+def test_a_feature_named_like_a_graph_field_is_refused(name):
+    feature = {"kind": "continuous", "name": name, "embedding_dim": 4}
+    with pytest.raises(ValidationError, match="which cannot be embedded"):
+        ModelConfig.model_validate(_featured([], [feature]))
 
 
 def test_an_embedding_readout_reads_out_the_energy_of_embedding_features():

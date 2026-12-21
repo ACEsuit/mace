@@ -66,7 +66,6 @@ from mace_core.quantities import Cutoff, ElementTable
 __all__ = [
     "FloatDtype",
     "GraphLayout",
-    "check_core_input",
     "check_graph_key",
     "feature_field",
     "graph_layout",
@@ -178,33 +177,6 @@ def input_field(spec: InputSpec, classes: tuple[int, int] | None = None) -> Fiel
 def _value_sizes(field: FieldSpec) -> tuple[int, ...]:
     """The shape of one value of a field of the graph core."""
     return tuple(int(size) for size in field.shape[1:])
-
-
-def check_core_input(spec: InputSpec) -> None:
-    """Check an input declared under the name of a graph field, such as
-    ``positions`` or ``cell``. A derivative against it is taken against that
-    field, so the declaration has to agree with the field.
-
-    Raises:
-        ValueError: if the field is not floating (``batch``), is not at the
-            declared level (``positions`` declared per structure, or
-            ``shifts``, which is per edge), or does not hold the declared
-            irreps (``cell`` declared ``1o``).
-    """
-    field = GRAPH_CORE[spec.name]
-    level = NODE_LEVEL if spec.per_atom else GRAPH_LEVEL
-    if (
-        field.dtype != FLOAT
-        or field.shape[0] != level
-        or not _fills(spec.irreps, spec.name, _value_sizes(field))
-    ):
-        raise ValueError(
-            f"input {spec.name!r} is the graph field of that name, a "
-            f"{field.dtype} of shape {field.shape}, and is declared "
-            f"{'per atom' if spec.per_atom else 'per structure'} with irreps "
-            f"{spec.irreps!r}. Declare it as that field is, or give the "
-            f"input a name of its own."
-        )
 
 
 def _check_input_field(name: str, field: FieldSpec) -> None:

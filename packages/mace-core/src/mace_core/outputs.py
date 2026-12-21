@@ -149,7 +149,7 @@ class MACEOutput(Generic[TensorT]):
     stress: TensorT | None = None
     virials: TensorT | None = None
     dipole: TensorT | None = None
-    extras: MutableMapping[str, TensorT] = field(default_factory=OutputExtras)
+    extras: MutableMapping[str, TensorT] = field(default_factory=dict)
 
     def __setattr__(self, name: str, value: object) -> None:
         # The dataclass constructor assigns through here too, so this one
