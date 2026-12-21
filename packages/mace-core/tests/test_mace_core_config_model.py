@@ -751,8 +751,11 @@ def test_a_feature_the_model_cannot_embed_is_refused(inputs, features, message):
 @pytest.mark.parametrize(
     ("declared", "message"),
     [
-        (_input("batch"), "which is not floating"),
-        (_input("head"), "which is not floating"),
+        (_input("batch"), "is the graph field of that name, a int64"),
+        (_input("cell", "1o", per_atom=True), "is the graph field of that name"),
+        (_input("cell", "1o"), "is the graph field of that name"),
+        (_input("shifts", "1o"), "is the graph field of that name"),
+        (_input("positions", "1o"), "is the graph field of that name"),
         (_input("energy_weight"), "ends like a presence flag or a loss weight"),
         (_input("x_present"), "ends like a presence flag or a loss weight"),
         (_input("weight"), "named like a field of a structure"),
@@ -770,6 +773,11 @@ def test_a_declared_input_no_batch_can_carry_is_refused(declared, message):
     feature = {"kind": "continuous", "name": declared["name"], "embedding_dim": 4}
     with pytest.raises(ValidationError, match=re.escape(message)):
         ModelConfig.model_validate(_featured([declared], [feature]))
+
+
+@pytest.mark.parametrize("irreps", ["0e+2e", "0e+1e+2e"])
+def test_a_graph_field_is_declared_as_an_input_to_differentiate_against(irreps):
+    ModelConfig.model_validate(_document([_ENERGY], [_input("cell", irreps)]))
 
 
 def test_a_label_no_derivative_passes_through_is_refused():

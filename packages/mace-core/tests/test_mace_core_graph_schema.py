@@ -605,6 +605,13 @@ def test_a_derivative_is_batched_as_the_catalogue_resolves_it():
     assert target_field(stress).shape == ("n_graphs", 3, 3)
 
 
+def test_a_gradient_against_a_graph_field_has_the_shape_of_that_field():
+    """Under any name: the strain is six independent numbers and a matrix."""
+    _, stress = DEFAULT_CATALOGUE.requested_derivatives()
+    gradient = stress.model_copy(update={"name": "d_energy_d_strain"})
+    assert target_field(gradient).shape == ("n_graphs", 3, 3)
+
+
 def test_a_derivative_of_a_quantity_that_is_not_a_scalar_is_not_batched():
     catalogue = ObservableCatalogue(
         inputs=(InputSpec(name="positions", irreps="1o", per_atom=True, units="Å"),),

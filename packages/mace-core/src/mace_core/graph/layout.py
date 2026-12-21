@@ -66,6 +66,7 @@ from mace_core.quantities import Cutoff, ElementTable
 __all__ = [
     "FloatDtype",
     "GraphLayout",
+    "check_core_input",
     "check_graph_key",
     "feature_field",
     "graph_layout",
@@ -108,14 +109,26 @@ def _is_symmetric_rank_two(irreps: str, observable: str) -> bool:
     ]
 
 
+def _fills(irreps: str, name: str, shape: tuple[int, ...]) -> bool:
+    """Checks if the shape matches the irrep.
+
+    In general the size of the shape is the number of components of the
+    irreps, so e.g. ``(3,)`` for ``1o``.
+    One exception, for a symmetric tensor such as the stress: ``0e+2e`` has
+    6 components and is stored as its full ``(3, 3)`` matrix.
+
+    ``name`` is only for the error of irreps that do not parse.
+    """
+    return irreps_dimension(irreps, observable=name) == math.prod(shape) or (
+        shape == (3, 3) and _is_symmetric_rank_two(irreps, name)
+    )
+
+
 def _value_shape(name: str, irreps: str) -> tuple[int, ...]:
     dimension = irreps_dimension(irreps, observable=name)
     if name in _CONVENTION_SHAPES:
         shape = _CONVENTION_SHAPES[name]
-        fits = dimension == math.prod(shape) or (
-            shape == (3, 3) and _is_symmetric_rank_two(irreps, name)
-        )
-        if not fits:
+        if not _fills(irreps, name, shape):
             raise ValueError(
                 f"{name!r} is declared with irreps {irreps!r}, which span "
                 f"{dimension} components; its stored shape is {shape}. Declare "
@@ -162,6 +175,38 @@ def input_field(spec: InputSpec, classes: tuple[int, int] | None = None) -> Fiel
     return field
 
 
+def _value_sizes(field: FieldSpec) -> tuple[int, ...]:
+    """The shape of one value of a field of the graph core."""
+    return tuple(int(size) for size in field.shape[1:])
+
+
+def check_core_input(spec: InputSpec) -> None:
+    """Check an input declared under the name of a graph field, such as
+    ``positions`` or ``cell``. A derivative against it is taken against that
+    field, so the declaration has to agree with the field.
+
+    Raises:
+        ValueError: if the field is not floating (``batch``), is not at the
+            declared level (``positions`` declared per structure, or
+            ``shifts``, which is per edge), or does not hold the declared
+            irreps (``cell`` declared ``1o``).
+    """
+    field = GRAPH_CORE[spec.name]
+    level = NODE_LEVEL if spec.per_atom else GRAPH_LEVEL
+    if (
+        field.dtype != FLOAT
+        or field.shape[0] != level
+        or not _fills(spec.irreps, spec.name, _value_sizes(field))
+    ):
+        raise ValueError(
+            f"input {spec.name!r} is the graph field of that name, a "
+            f"{field.dtype} of shape {field.shape}, and is declared "
+            f"{'per atom' if spec.per_atom else 'per structure'} with irreps "
+            f"{spec.irreps!r}. Declare it as that field is, or give the "
+            f"input a name of its own."
+        )
+
+
 def _check_input_field(name: str, field: FieldSpec) -> None:
     """Raises if ``name`` cannot be the batch key of an input, or ``field``
     is not a float per atom or per structure in the shape the data stores a
@@ -195,11 +240,12 @@ def target_field(declaration: ObservableSpec | DerivativeSpec) -> FieldSpec:
             f"a single scalar, so its label has no known shape and cannot be "
             f"batched."
         )
-    return _declared(
-        declaration.per_atom,
-        _value_shape(declaration.name, declaration.irreps),
-        0.0,
-    )
+    if isinstance(declaration, DerivativeSpec) and declaration.wrt in GRAPH_CORE:
+        # A gradient has the shape of what it is taken against.
+        shape = _value_sizes(GRAPH_CORE[declaration.wrt])
+    else:
+        shape = _value_shape(declaration.name, declaration.irreps)
+    return _declared(declaration.per_atom, shape, 0.0)
 
 
 def feature_field(name: str, storage: Storage, value_shape: Sequence[int]) -> FieldSpec:

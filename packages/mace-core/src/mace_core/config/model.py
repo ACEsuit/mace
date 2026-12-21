@@ -33,8 +33,8 @@ from pydantic import Field, field_validator, model_validator
 
 from mace_core.clebsch_gordan.irreps import Irrep, Irreps, IrrepsError
 from mace_core.config.base import ConfigSection
-from mace_core.graph.layout import input_field
-from mace_core.graph.schema import FLOAT, GRAPH_CORE
+from mace_core.graph.layout import check_core_input, input_field
+from mace_core.graph.schema import GRAPH_CORE
 from mace_core.heads import DEFAULT_HEAD, HeadName
 from mace_core.kernels.canonical import gate_irreps_problem
 from mace_core.observables import (
@@ -653,19 +653,17 @@ class ModelConfig(ConfigSection):
 
     @model_validator(mode="after")
     def _declared_inputs_are_fields(self) -> "ModelConfig":
-        """Each declared input is a floating graph field or one a batch can
-        carry: a name of its own, and a default name at the level and shape
-        the data stores it with."""
+        """Each declared input is a field of the graph core, declared as that
+        field is, or one a batch can carry: a name of its own, and a default
+        name at the level and shape the data stores it with."""
         for spec in self.observables.inputs:
-            field = GRAPH_CORE.get(spec.name)
-            if field is None:
-                _batched_field(spec)
-            elif field.dtype != FLOAT:
-                raise ValueError(
-                    f"observables.inputs: input {spec.name!r} is the graph "
-                    f"field of that name, which is not floating, so nothing "
-                    f"can be differentiated against it."
-                )
+            try:
+                if spec.name in GRAPH_CORE:
+                    check_core_input(spec)
+                else:
+                    input_field(spec)
+            except ValueError as error:
+                raise ValueError(f"observables.inputs: {error}") from None
         return self
 
     @model_validator(mode="after")
@@ -905,14 +903,6 @@ _DIPOLE_CHARGES_READ: dict[DipoleCharges, tuple[_Read, ...]] = {
         _Read("input", "total_charge", "0e", per_atom=False),
     ),
 }
-
-
-def _batched_field(spec: InputSpec) -> None:
-    """Refuse a declared input no batch can carry, naming the setting."""
-    try:
-        input_field(spec)
-    except ValueError as error:
-        raise ValueError(f"observables.inputs: {error}") from None
 
 
 def _require(
