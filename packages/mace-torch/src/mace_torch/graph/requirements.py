@@ -78,9 +78,11 @@ def _dtype_kind(value: Any) -> str:
         return np.asarray(value).dtype.kind
     if value.dtype == torch.bool:
         return "b"
+    if value.dtype.is_complex:
+        return "c"
     if value.dtype.is_floating_point:
         return "f"
-    return "u" if value.dtype == torch.uint8 else "i"
+    return "i" if value.dtype.is_signed else "u"
 
 
 #: The hooks that build requirements on a torch batch: fields go to the

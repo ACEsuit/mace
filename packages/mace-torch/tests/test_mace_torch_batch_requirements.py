@@ -301,6 +301,24 @@ def test_the_torch_build_matches_the_numpy_reference(float_dtype):
 
 
 @pytest.mark.parametrize(
+    "index_dtype", [torch.complex64, torch.float32, torch.bool], ids=str
+)
+def test_a_torch_build_in_another_dtype_class_is_refused(monkeypatch, index_dtype):
+    """A build may return tensors; an index of another dtype class is refused
+    as the numpy reference refuses it, never cast."""
+    build = StructurePairs.build
+
+    def other_class(self, view, budgets):
+        built = build(self, view, budgets)
+        index = torch.as_tensor(built["structure_pairs_index"]).to(index_dtype)
+        return {**built, "structure_pairs_index": index}
+
+    monkeypatch.setattr(StructurePairs, "build", other_class)
+    with pytest.raises(BatchRequirementError, match="declared int64"):
+        BatchBuilder(_pairs_layout(), NoPadding())(STRUCTURES[:3])
+
+
+@pytest.mark.parametrize(
     ("structures", "policy", "rows"),
     [
         (STRUCTURES[2:3], NoPadding(), 0),

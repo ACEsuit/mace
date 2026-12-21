@@ -294,7 +294,7 @@ class BatchFramework:
         on_host: Whether an ``edge_index`` of the batch is on the host, where
             a requirement's own ``build`` reads it.
         dtype_kind: The numpy dtype kind of an array a build returned:
-            ``"f"``, ``"i"``, ``"u"`` or ``"b"``.
+            ``"f"``, ``"i"``, ``"u"``, ``"b"`` or ``"c"``.
         place: ``(fields, specs, batch)`` to the fields as the batch holds
             them, on its device and in the dtypes ``specs`` declare: floating
             fields in the dtype of ``positions``.
