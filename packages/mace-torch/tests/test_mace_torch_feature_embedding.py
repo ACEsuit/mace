@@ -32,13 +32,17 @@ from mace_torch.kernels import (
     initialize_model_weights,
     load_canonical_state,
 )
-from mace_torch.nn.backbone import LocalityInfo, MACEBackbone
+from mace_torch.nn.backbone import MACEBackbone
 from mace_torch.nn.feature_embedding import JointFeatureEmbedding
-from test_mace_torch_backbone import _exchange
+from test_mace_torch_backbone import (
+    assert_same_features,
+    domain_of,
+    run_steps,
+    whole_run_exchange,
+)
 from test_mace_torch_output_layer import (
     BACKEND,
     DIPOLE,
-    _config,
     _model,
     _run,
     _two_structures,
@@ -372,32 +376,21 @@ def test_the_energy_read_out_of_the_embedding_is_in_the_atoms_and_the_total():
     assert not torch.allclose(total, plain.total_energy)
 
 
+def test_forward_is_the_steps_in_order_with_embedding_features():
+    backbone, _ = _featured_model(from_embedding=True)
+    graph = _with_features(_two_structures())
+    assert_same_features(backbone(graph), run_steps(backbone, graph))
+
+
 def test_a_domain_with_ghosts_reads_its_local_atoms_embedding_energy():
-    """Under a locality split the embedding holds the local atoms only, as
-    every layer does, and their energies are the whole run's."""
+    """A caller that owns the first three atoms gets the embedding of those
+    only, as it does every layer, and their energies are the whole run's."""
     backbone, outputs = _featured_model(from_embedding=True)
     graph = _with_features(cluster(5), charges=(1.0,), temperatures=(0.4,))
     whole = backbone(graph)
-    hook, _ = _exchange(whole.layers)
-    domain = MACEBackbone(
-        BACKEND,
-        _config(
-            FEATURED_CATALOGUE,
-            embedding_features=(CHARGE, TEMPERATURE),
-            readout=ReadoutConfig(mlp_irreps="8x0e", from_embedding=True),
-        ),
-        ELEMENTS,
-        avg_num_neighbors=3.0,
-        precision=precision(),
-        ghost_exchange=hook,
-        input_moments=MOMENTS,
-    )
-    domain.load_state_dict(backbone.state_dict())
-    local = dict(graph)
-    keep = graph["edge_index"][1] < 3
-    local["edge_index"] = graph["edge_index"][:, keep]
-    local["shifts"] = graph["shifts"][keep]
-    features = domain(local, LocalityInfo(n_local=3, n_ghost=3))
+    exchange, _ = whole_run_exchange(whole.layers, num_local=3)
+    local = domain_of(graph, 3)
+    features = run_steps(backbone, local, num_local=3, exchange=exchange)
     assert torch.equal(features.embedding, whole.embedding[:3])
     ours = outputs(local, features).node_energies
     theirs = outputs(graph, whole).node_energies
