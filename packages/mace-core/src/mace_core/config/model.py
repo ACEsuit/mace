@@ -37,6 +37,7 @@ from mace_core.graph.layout import input_field
 from mace_core.graph.schema import GRAPH_CORE
 from mace_core.heads import DEFAULT_HEAD, HeadName
 from mace_core.kernels.canonical import gate_irreps_problem
+from mace_core.kernels.specs import EnvelopePlacement
 from mace_core.observables import (
     DEFAULT_CATALOGUE,
     InputSpec,
@@ -499,7 +500,7 @@ class AgnosticInteractionConfig(ConfigSection):
     kind: Literal["agnostic"] = "agnostic"
     density: bool = False
     residual: bool = True
-    envelope: Literal["basis", "output"] = "basis"
+    envelope: EnvelopePlacement = "basis"
 
 
 class NonlinearInteractionConfig(ConfigSection):

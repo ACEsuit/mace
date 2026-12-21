@@ -49,6 +49,7 @@ from mace_core.kernels import (
     BackendCapabilities,
     ChannelwiseTPConvSpec,
     DistanceTransformSpec,
+    NormalizedSiluMLPSpec,
     RadialBasisSpec,
     RadialMLPSpec,
     SphericalHarmonicsSpec,
@@ -904,8 +905,9 @@ def test_every_span_request_names_a_distance_transform(transform, kind):
 
 
 def test_each_layer_records_its_envelope_placement_on_its_radial_network():
-    """Per layer and nowhere else: the radial basis does not say, and a span
-    reads the placement from the network that makes the path weights."""
+    """Per agnostic layer and nowhere else: the radial basis does not say,
+    and a span reads the placement from the network that makes the path
+    weights. The nonlinear layer's network has no placement to record."""
     backend = _Recording()
     model = _backbone(
         backend,
@@ -914,10 +916,10 @@ def test_each_layer_records_its_envelope_placement_on_its_radial_network():
         ),
     )
     placements = [
-        {m.envelope for m in members if isinstance(m, RadialMLPSpec)}
+        {m.envelope for m in members if isinstance(m, NormalizedSiluMLPSpec)}
         for members in backend.spans
     ]
-    assert placements == [{"basis"}, {"output"}, {"output"}]
+    assert placements == [{"basis"}, {"output"}, set()]
     assert not hasattr(model.radial_embedding.kernel_spec, "apply_cutoff")
     for block in model.interactions:
         assert not hasattr(block, "envelope_outside")

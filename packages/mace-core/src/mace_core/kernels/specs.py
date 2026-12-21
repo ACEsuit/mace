@@ -547,23 +547,14 @@ class _RadialMLP(KernelSpec):
         channels: The layer widths, input first and output last. The input is
             the radial embedding's width. No activation follows the last layer,
             so the output is unbounded.
-        envelope: Where the interaction this network belongs to multiplies
-            the cutoff envelope in. ``"basis"``: into the radial basis the
-            network reads, which is smooth at the cutoff only for a network
-            that reads the basis alone. ``"output"``: into what the network
-            returns, and into the edge density after its ``tanh``. The op
-            never multiplies: the interaction does, and a span that fuses the
-            interaction reads the placement here.
     """
 
     op: ClassVar[str] = "radial_mlp"
 
     channels: tuple[int, ...] = (8, 64, 64, 64)
-    envelope: EnvelopePlacement = "basis"
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        _require_member("envelope", self.envelope, get_args(EnvelopePlacement))
         # A list from a configuration file would make the kernel specification
         # unhashable, and a kernel specification is a cache key.
         object.__setattr__(self, "channels", tuple(self.channels))
@@ -589,7 +580,22 @@ class NormalizedSiluMLPSpec(_RadialMLP):
     """``e3nn``'s ``FullyConnectedNet``, used by every interaction block but
     one: unbiased layers scaled by ``1 / sqrt(fan_in)``, and a SiLU scaled to
     unit second moment between them. :mod:`~mace_core.kernels.canonical`
-    states it exactly."""
+    states it exactly.
+
+    Attributes:
+        envelope: Where the interaction this network belongs to multiplies
+            the cutoff envelope in. ``"basis"``: into the radial basis the
+            network reads. ``"output"``: into what the network returns, and
+            into the edge density after its ``tanh``. The op never
+            multiplies: the interaction does, and a span that fuses the
+            interaction reads the placement here.
+    """
+
+    envelope: EnvelopePlacement = "basis"
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        _require_member("envelope", self.envelope, get_args(EnvelopePlacement))
 
     @property
     def weight_numel(self) -> int:
@@ -600,7 +606,8 @@ class NormalizedSiluMLPSpec(_RadialMLP):
 @dataclass(frozen=True)
 class LayerNormSiluMLPSpec(_RadialMLP):
     """The nonlinear residual block's network: biased layers with a layer
-    norm and a SiLU between them. :mod:`~mace_core.kernels.canonical` states
+    norm and a SiLU between them, whose interaction multiplies the cutoff
+    envelope into what it returns. :mod:`~mace_core.kernels.canonical` states
     it exactly."""
 
     @property

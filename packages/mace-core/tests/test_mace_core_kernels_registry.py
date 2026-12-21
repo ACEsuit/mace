@@ -216,13 +216,15 @@ def test_each_radial_basis_kind_carries_only_the_fields_it_reads():
         assert spec.op == "radial_basis"
 
 
-def test_a_radial_network_records_where_its_interaction_puts_the_envelope():
-    """On the radial basis the network reads by default, the legacy default; a span that
-    fuses the interaction reads the placement here."""
+def test_the_normalized_network_records_where_its_interaction_puts_the_envelope():
+    """A span that fuses the interaction reads the placement here."""
+    assert NormalizedSiluMLPSpec().envelope == "basis"
+    assert NormalizedSiluMLPSpec(envelope="output").envelope == "output"
+    assert NormalizedSiluMLPSpec() != NormalizedSiluMLPSpec(envelope="output")
+    assert "envelope" not in {
+        field.name for field in dataclasses.fields(LayerNormSiluMLPSpec)
+    }
     for spec in (NormalizedSiluMLPSpec, LayerNormSiluMLPSpec):
-        assert spec().envelope == "basis"
-        assert spec(envelope="output").envelope == "output"
-        assert spec() != spec(envelope="output")
         assert isinstance(spec(), RadialMLPSpec)
 
 

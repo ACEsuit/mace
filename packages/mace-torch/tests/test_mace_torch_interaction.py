@@ -188,9 +188,6 @@ def test_the_two_envelope_placements_are_two_functions():
 def test_the_nonlinear_block_puts_the_envelope_on_its_networks_output():
     """It has no choice to make: its networks read the element embeddings,
     which do not vanish at the cutoff."""
-    block = _block(NonLinearInteractionBlock, irreps_skip_out="0e+1o")
-    assert block.radial_mlp.kernel_spec.envelope == "output"
-    assert block.density_mlp.kernel_spec.envelope == "output"
     with pytest.raises(TypeError, match="envelope"):
         _block(NonLinearInteractionBlock, irreps_skip_out="0e+1o", envelope="basis")
 

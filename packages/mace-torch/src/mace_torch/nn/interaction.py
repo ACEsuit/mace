@@ -474,12 +474,10 @@ class NonLinearInteractionBlock(nn.Module):
         # the networks return and never what they read.
         weights = LayerNormSiluMLPSpec(
             channels=(conditioned, *radial_hidden, self.num_paths * num_up_features),
-            envelope="output",
             precision=precision,
         )
         density = LayerNormSiluMLPSpec(
             channels=(conditioned, *_NONLINEAR_DENSITY_HIDDEN, 1),
-            envelope="output",
             precision=precision,
         )
         self.radial_mlp = require_built(backend, weights)
