@@ -14,7 +14,7 @@ from mace_torch.physics import compute_outputs
 
 FORCES, _ = DEFAULT_CATALOGUE.requested_derivatives()
 
-POSITIONS = InputSpec(name="pos", irreps="1o", per_atom=True, units="Å")
+POSITIONS = InputSpec(name="positions", irreps="1o", per_atom=True, units="Å")
 
 
 def _catalogue(*observables):
@@ -27,7 +27,7 @@ def _scalar(name, irreps="0e"):
         irreps=irreps,
         per_atom=False,
         units="eV",
-        derivatives=({"wrt": "pos"},),
+        derivatives=({"wrt": "positions"},),
     )
 
 

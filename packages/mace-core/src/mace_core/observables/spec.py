@@ -119,12 +119,12 @@ def _check_output_name(value: str, kind: str) -> str:
 class InputSpec(ConfigSection):
     """Something a derivative can be taken against.
 
-    ``pos`` and ``strain`` are the two every model has. Anything else is
+    ``positions`` and ``strain`` are the two every model has. Anything else is
     declared the same way, which is what makes ``d_energy_d_<feature>``
     reachable for a new feature without touching code.
 
     An input is a leaf of the derivative graph, not necessarily a field read
-    from the data. ``pos`` is both. ``strain`` is only the first: the
+    from the data. ``positions`` is both. ``strain`` is only the first: the
     derivative engine materialises it as zeros around the model call and
     applies it to the positions and the cell, so nothing reads a strain from a
     dataset and none is stored.
@@ -192,7 +192,7 @@ class DerivativeRequest(ConfigSection):
     @model_validator(mode="before")
     @classmethod
     def _accept_bare_name(cls, value: object) -> object:
-        """``derivatives: [pos, strain]`` is the same as spelling out ``wrt``."""
+        """``derivatives: [positions, strain]`` is the same as spelling out ``wrt``."""
         if isinstance(value, str):
             return {"wrt": value}
         return value

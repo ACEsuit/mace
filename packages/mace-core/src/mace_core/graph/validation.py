@@ -99,7 +99,7 @@ def check_layout(
     come all together or not at all, the latter while a device search has
     still to join its edges, and so do the fields of each batch requirement,
     which are built on the padded batch after collation. ``head`` and
-    ``displacement`` may be present.
+    ``strain`` may be present.
 
     Raises:
         GraphValidationError: naming the first key that breaks a rule.

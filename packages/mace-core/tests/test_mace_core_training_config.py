@@ -15,14 +15,14 @@ from mace_core.config import (
 from pydantic import ValidationError
 
 #: The default catalogue's positions, which a test catalogue extends.
-POSITIONS = {"name": "pos", "irreps": "1o", "per_atom": True, "units": "Å"}
+POSITIONS = {"name": "positions", "irreps": "1o", "per_atom": True, "units": "Å"}
 
 ENERGY = {
     "name": "energy",
     "irreps": "0e",
     "per_atom": False,
     "units": "eV",
-    "derivatives": [{"wrt": "pos", "name": "forces", "sign": -1}],
+    "derivatives": [{"wrt": "positions", "name": "forces", "sign": -1}],
 }
 
 
@@ -120,7 +120,7 @@ def test_a_weight_on_the_derivative_of_a_quantity_that_is_not_a_scalar_is_refuse
         "irreps": "1o",
         "per_atom": False,
         "units": "1",
-        "derivatives": [{"wrt": "pos"}],
+        "derivatives": [{"wrt": "positions"}],
     }
     model = {"observables": _catalogue(ENERGY, moment)}
     derivatives = ModelConfig.model_validate(model).observables.requested_derivatives()

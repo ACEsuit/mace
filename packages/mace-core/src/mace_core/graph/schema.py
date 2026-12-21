@@ -167,9 +167,7 @@ GRAPH_CORE: Mapping[str, FieldSpec] = MappingProxyType(
         "head": FieldSpec(shape=(GRAPH_LEVEL,), dtype="int64", required=False),
         # A caller-supplied strain, used in place of the zero strain the
         # derivative engine otherwise creates. Transported only.
-        "displacement": FieldSpec(
-            shape=(GRAPH_LEVEL, 3, 3), dtype=FLOAT, required=False
-        ),
+        "strain": FieldSpec(shape=(GRAPH_LEVEL, 3, 3), dtype=FLOAT, required=False),
     }
 )
 

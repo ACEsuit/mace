@@ -166,19 +166,17 @@ def test_the_virials_are_minus_the_stress_times_the_volume(dtype):
 
 
 @fp64_only
-def test_a_supplied_displacement_is_the_strain_the_model_is_called_at(dtype):
+def test_the_symmetric_part_of_a_supplied_strain_is_what_the_model_is_called_at(dtype):
     graph = crystals(0)
-    displacement = 0.01 * torch.randn(
-        2, 3, 3, generator=torch.Generator().manual_seed(0)
-    )
-    strain = (displacement + displacement.transpose(1, 2)) / 2
-    strained = apply_strain(graph, displacement)
+    supplied = 0.01 * torch.randn(2, 3, 3, generator=torch.Generator().manual_seed(0))
+    strain = (supplied + supplied.transpose(1, 2)) / 2
+    strained = apply_strain(graph, supplied)
     for g in range(2):
         atoms = graph["batch"] == g
         one = deformed(graph, torch.eye(3) + strain[g])
         assert_close(strained["positions"][atoms], one["positions"][atoms])
         assert_close(strained["cell"][g], one["cell"][g])
-    output = computed(springs, {**graph, "displacement": displacement}, [STRESS])
+    output = computed(springs, {**graph, "strain": supplied}, [STRESS])
     assert_close(output["energy"], springs(strained).total_energy)
 
 
@@ -227,7 +225,7 @@ def test_the_forces_and_the_stress_can_be_differentiated_again(dtype):
         output = engine_function(
             model,
             graph,
-            {"positions": positions, "displacement": strain},
+            {"positions": positions, "strain": strain},
             [FORCES, STRESS],
             differentiated_twice=True,
         )

@@ -40,7 +40,7 @@ from mace_torch.train import CHECKPOINT_NAME, WeightedLoss, train, training_load
 FEATURES = {
     "observables": {
         "inputs": [
-            {"name": "pos", "irreps": "1o", "per_atom": True, "units": "Å"},
+            {"name": "positions", "irreps": "1o", "per_atom": True, "units": "Å"},
             {"name": "total_charge", "irreps": "0e", "per_atom": False, "units": "e"},
             {"name": "elec_temp", "irreps": "0e", "per_atom": False, "units": "K"},
         ],
@@ -50,7 +50,7 @@ FEATURES = {
                 "irreps": "0e",
                 "per_atom": False,
                 "units": "eV",
-                "derivatives": [{"wrt": "pos", "name": "forces", "sign": -1}],
+                "derivatives": [{"wrt": "positions", "name": "forces", "sign": -1}],
             }
         ],
     },
@@ -71,7 +71,9 @@ FEATURES = {
 DIPOLE = {
     "last_layer_irreps": "0e+1o",
     "observables": {
-        "inputs": [{"name": "pos", "irreps": "1o", "per_atom": True, "units": "Å"}],
+        "inputs": [
+            {"name": "positions", "irreps": "1o", "per_atom": True, "units": "Å"}
+        ],
         "observables": [
             FEATURES["observables"]["observables"][0],
             {"name": "dipole", "irreps": "1o", "per_atom": False, "units": "e*Å"},

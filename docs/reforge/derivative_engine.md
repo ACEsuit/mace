@@ -9,14 +9,14 @@ The model predicts its observables and never calls autograd. The engine prepares
 ```python
 def compute_outputs(model, graph, derivatives, *, differentiated_twice):
     refuse_uncomputable(derivatives)
-    leaves = ...      # the differentiated graph fields, detached, requiring gradients
+    leaves = ...      # the differentiated inputs' graph fields, detached, requiring gradients
     return engine_function(model, graph, leaves, derivatives,
                            differentiated_twice=differentiated_twice)
 
 def engine_function(model, graph, leaves, derivatives, *, differentiated_twice):
     graph = {**graph, **leaves}                 # the model reads the leaves
-    if "displacement" in leaves:
-        graph = apply_strain(graph, leaves["displacement"])
+    if "strain" in leaves:
+        graph = apply_strain(graph, leaves["strain"])
     output = model(graph)
     ...               # one autograd.grad per differentiated quantity
     return output
@@ -24,11 +24,11 @@ def engine_function(model, graph, leaves, derivatives, *, differentiated_twice):
 
 `compute_outputs` only checks and makes leaves. `engine_function` is what BKD-2 compiles: it creates no leaf and keeps no state, and `derivatives` and `differentiated_twice` are constants of it.
 
-An input's leaf is its graph field, and it replaces that field before the model runs. Two inputs are named differently in the graph today, `pos` (`positions`) and `strain` (`displacement`); one small function, `_graph_key`, holds both and is deleted once the names agree. Strain has two extras: a batch without a `displacement` gets zeros, and the geometry is strained after the replacement. The graph the caller passed is never written.
+An input has the name of its graph field. Its leaf is made from that field and replaces it before the model runs. Strain has two extras: a batch without a `strain` gets zeros, and the geometry is strained after the replacement. The graph the caller passed is never written.
 
 ## Strain
 
-The strain leaf is the `displacement` D. With ε = (D + Dᵀ) / 2 and row vectors, `apply_strain` returns a new graph with:
+The `strain` leaf is a general matrix D, of which only the symmetric part is applied. With ε = (D + Dᵀ) / 2 and row vectors, `apply_strain` returns a new graph with:
 
 1. positions r′ = r + rε, each atom with its own structure's ε,
 2. cell C′ = C + Cε,

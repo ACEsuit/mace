@@ -363,7 +363,7 @@ def test_the_energy_is_differentiated_against_an_embedded_input(dtype):
     structure's temperature moved at once."""
     backbone, outputs = _featured_model()
     graph = _with_features(_two_structures())
-    forces = FEATURED_CATALOGUE.derivative("energy", "pos")
+    forces = FEATURED_CATALOGUE.derivative("energy", "positions")
     slope = forces.model_copy(
         update={"wrt": "elec_temp", "name": "d_energy_d_elec_temp", "sign": 1}
     )

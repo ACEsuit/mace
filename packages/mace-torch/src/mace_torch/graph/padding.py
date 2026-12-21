@@ -142,7 +142,7 @@ def _append(
                 f"which dimension to pad. Declare it, or leave it out of the batch."
             )
         # A padding structure carries every declared field except the
-        # caller's ``displacement``, which is per structure and zero there.
+        # caller's ``strain``, which is per structure and zero there.
         extra = (
             padding[key]
             if key in padding

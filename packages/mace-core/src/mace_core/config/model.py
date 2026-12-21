@@ -389,7 +389,7 @@ class OutputsConfig(ConfigSection):
 #: input it is taken against and its sign, as :mod:`mace_core.units` states
 #: the conventions.
 _ENERGY_DERIVATIVE_FIELDS: dict[str, tuple[str, int]] = {
-    "forces": ("pos", -1),
+    "forces": ("positions", -1),
     "stress": ("strain", +1),
     "virials": ("strain", -1),
 }

@@ -50,11 +50,11 @@ def compute_outputs(
         reason = uncomputable_reason(derivative)
         if reason is not None:
             raise NotImplementedError(reason)
-    keys = list(dict.fromkeys(_graph_key(d.wrt) for d in derivatives))
-    if "displacement" in keys:
-        # The one field a batch may leave out: no displacement is zero strain.
-        graph = {"displacement": torch.zeros_like(graph["cell"]), **graph}
-    leaves = {key: graph[key].detach().requires_grad_(True) for key in keys}
+    inputs = list(dict.fromkeys(derivative.wrt for derivative in derivatives))
+    if "strain" in inputs:
+        # The one field a batch may leave out, which then is zero.
+        graph = {"strain": torch.zeros_like(graph["cell"]), **graph}
+    leaves = {name: graph[name].detach().requires_grad_(True) for name in inputs}
     return engine_function(
         model, graph, leaves, derivatives, differentiated_twice=differentiated_twice
     )
@@ -74,42 +74,43 @@ def engine_function(
     and ``derivatives`` and ``differentiated_twice`` are constants of it.
 
     Args:
-        leaves: The tensors to differentiate against, by graph field.
+        leaves: The tensors to differentiate against, by input, which is
+            also the graph field each replaces.
     """
     # The model reads the leaves in place of the fields they were made from.
     graph = {**graph, **leaves}
-    if "displacement" in leaves:
-        graph = apply_strain(graph, leaves["displacement"])
+    if "strain" in leaves:
+        graph = apply_strain(graph, leaves["strain"])
 
     output = model(graph)
     if not derivatives:
         return output
 
     # One backward pass per differentiated quantity, against all its inputs.
-    keys_of: dict[str, list[str]] = {}
+    inputs_of: dict[str, list[str]] = {}
     for derivative in derivatives:
-        keys = keys_of.setdefault(derivative.of, [])
-        if _graph_key(derivative.wrt) not in keys:
-            keys.append(_graph_key(derivative.wrt))
+        inputs = inputs_of.setdefault(derivative.of, [])
+        if derivative.wrt not in inputs:
+            inputs.append(derivative.wrt)
     gradients = {}
-    for index, (quantity, keys) in enumerate(keys_of.items()):
+    for index, (quantity, inputs) in enumerate(inputs_of.items()):
         value = output.get(quantity)
         assert value is not None, f"the model did not output {quantity!r}"
         grads = torch.autograd.grad(
             value.sum(),
-            [leaves[key] for key in keys],
+            [leaves[name] for name in inputs],
             create_graph=differentiated_twice,
-            retain_graph=differentiated_twice or index < len(keys_of) - 1,
+            retain_graph=differentiated_twice or index < len(inputs_of) - 1,
             allow_unused=True,
         )
-        for key, grad in zip(keys, grads, strict=True):
+        for name, grad in zip(inputs, grads, strict=True):
             # An input the quantity does not depend on has a zero gradient.
-            gradients[quantity, key] = (
-                torch.zeros_like(leaves[key]) if grad is None else grad
+            gradients[quantity, name] = (
+                torch.zeros_like(leaves[name]) if grad is None else grad
             )
 
     for derivative in derivatives:
-        value = derivative.sign * gradients[derivative.of, _graph_key(derivative.wrt)]
+        value = derivative.sign * gradients[derivative.of, derivative.wrt]
         if derivative.name == "stress":
             value = _per_volume(value, graph["cell"], graph["pbc"])
         output.set(derivative.name, value)
@@ -123,19 +124,10 @@ def engine_function(
     return output
 
 
-def _graph_key(wrt: str) -> str:
-    """The graph field of an input: its own name, but for the two the graph
-    names differently. We should get rid of this in the future by making
-    these names consistent."""
-    return {"pos": "positions", "strain": "displacement"}.get(wrt, wrt)
+def apply_strain(graph: Mapping[str, Tensor], strain: Tensor) -> dict[str, Tensor]:
+    """A new graph with the symmetric part of ``strain`` applied.
 
-
-def apply_strain(
-    graph: Mapping[str, Tensor], displacement: Tensor
-) -> dict[str, Tensor]:
-    """A new graph with the symmetric part of ``displacement`` applied.
-
-    With row vectors and ``strain = (displacement + displacement^T) / 2``:
+    With row vectors and ``strain`` its own symmetric part:
     ``positions + positions @ strain``, ``cell + cell @ strain``, and
     ``shifts = unit_shifts @ cell`` from the strained cell, so the strain
     reaches every edge vector, periodic images included.
@@ -143,9 +135,9 @@ def apply_strain(
     Args:
         graph: Reads ``positions``, ``cell``, ``unit_shifts``, ``batch`` and
             ``edge_index``.
-        displacement: ``[n_graphs, 3, 3]``, dimensionless.
+        strain: ``[n_graphs, 3, 3]``, dimensionless.
     """
-    strain = (displacement + displacement.transpose(-1, -2)) / 2
+    strain = (strain + strain.transpose(-1, -2)) / 2
     positions, unit_shifts = graph["positions"], graph["unit_shifts"]
     cell = graph["cell"] + graph["cell"] @ strain
     if cell.shape[0] == 1:

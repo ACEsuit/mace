@@ -79,7 +79,8 @@ __all__ = [
 #: A run's floating dtype, by name.
 FloatDtype = Literal["float16", "bfloat16", "float32", "float64"]
 
-#: Inputs the derivative engine creates around the model call; never batched.
+#: Inputs the derivative engine handles around the model call; never declared
+#: as batched data.
 ENGINE_INPUTS: frozenset[str] = frozenset(
     spec.name for spec in DEFAULT_CATALOGUE.inputs
 )
@@ -88,8 +89,8 @@ ENGINE_INPUTS: frozenset[str] = frozenset(
 def engine_input_message(name: str, kind: str) -> str:
     """Why ``name``, one of :data:`ENGINE_INPUTS`, is refused as a ``kind``."""
     return (
-        f"{kind} {name!r} is created by the derivative engine around the model "
-        f"call and never read from a batch, so it can be neither batched nor "
+        f"{kind} {name!r} is an input the derivative engine handles around the "
+        f"model call, so it can be neither declared as batched data nor "
         f"embedded."
     )
 
@@ -170,8 +171,8 @@ def input_field(spec: InputSpec, classes: tuple[int, int] | None = None) -> Fiel
     embeds as a class.
 
     Raises:
-        ValueError: if the name is ``pos`` or ``strain``, is a key of the
-            graph core or a field of a structure, or is a default property
+        ValueError: if the name is a key of the graph core or a field of a
+            structure, or is a default property
             declared with another shape or level than the data stores it with.
     """
     shape = _value_shape(spec.name, spec.irreps)
@@ -184,8 +185,6 @@ def _check_input_field(name: str, field: FieldSpec) -> None:
     """Raises if ``name`` cannot be the batch key of an input, or ``field``
     is not a float per atom or per structure in the shape the data stores a
     default property with."""
-    if name in ENGINE_INPUTS:
-        raise ValueError(engine_input_message(name, "input"))
     check_graph_key(name, "input")
     if name in RESERVED_PROPERTY_NAMES:
         raise ValueError(
@@ -254,8 +253,6 @@ def _check_feature(name: str, spec: FieldSpec) -> None:
     """A feature is named apart from the default properties, floating, per atom
     or per structure, of a positive width, and carried by every structure with
     nothing to stand in for it."""
-    if name in ENGINE_INPUTS:
-        raise ValueError(engine_input_message(name, "feature"))
     if name in _CONVENTION_FIELDS:
         raise ValueError(
             f"feature {name!r} is named like a default property. Give the "
