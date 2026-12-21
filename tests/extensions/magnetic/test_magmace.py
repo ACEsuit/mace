@@ -1111,6 +1111,31 @@ def test_magnetic_calculator_runs_under_a_foreign_global_dtype():
     assert np.isfinite(energy)
 
 
+def test_magnetic_calculator_preserves_float64_under_float32_default():
+    """Result tensors for a float64 magnetic model must not truncate under ambient float32."""
+    with default_dtype(torch.float64):
+        model = _tiny_magnetic_model()
+
+    calc = MagneticMACECalculator(
+        models=[model], device="cpu", default_dtype="float64", magmom_key="REF_magmom"
+    )
+    with default_dtype(torch.float64):
+        calc.calculate(_fe_dimer())
+        expected = {k: np.array(v, copy=True) for k, v in calc.results.items()}
+
+    with default_dtype(torch.float32):
+        calc.calculate(_fe_dimer())
+        actual = dict(calc.results)
+
+    for key in ("node_energy", "forces", "stress"):
+        assert actual[key].dtype == np.float64, (key, actual[key].dtype)
+    for key in ("energy", "free_energy", "node_energy", "forces", "stress"):
+        atol = 1e-13 * max(1.0, float(np.abs(expected[key]).max()))
+        np.testing.assert_allclose(
+            actual[key], expected[key], rtol=0, atol=atol, err_msg=key
+        )
+
+
 class _NoStressModel(torch.nn.Module):
     """Wraps a magnetic model and drops stress from its output."""
 
