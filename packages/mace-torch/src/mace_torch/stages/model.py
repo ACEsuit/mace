@@ -1,12 +1,14 @@
 """The model stage of a training run: the built model, with its weights.
 
 It decides how the model gets its weights and constructs nothing itself:
-:func:`~mace_torch.models.build.build` constructs, then either the learned
-weights are drawn or a checkpoint is loaded.
+:func:`~mace_torch.models.build.build` makes a model from the data and its
+weights are drawn, or :func:`~mace_torch.models.build.load` makes the model a
+checkpoint holds.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, assert_never
 
@@ -16,12 +18,14 @@ from mace_core.config import (
     RandomWeights,
     TrainingConfig,
 )
-from mace_core.data import FittedValues
+from mace_core.data import ModelConstants
+from mace_core.kernels.protocol import KernelBackend
 from mace_core.metadata import ModelMetadata
+from pydantic import ValidationError
 
-from mace_torch.kernels import initialize_model_weights, load_canonical_state
+from mace_torch.kernels import initialize_model_weights
 from mace_torch.kernels.dtypes import ModelDtypes
-from mace_torch.models.build import build
+from mace_torch.models.build import build, load
 from mace_torch.models.checkpoint import read_checkpoint
 from mace_torch.models.model import MACEModel
 
@@ -30,37 +34,42 @@ __all__ = ["model_stage"]
 
 def model_stage(
     config: TrainingConfig,
-    fitted: FittedValues,
+    constants: ModelConstants,
     *,
-    backend,
+    backend: KernelBackend,
     dtypes: ModelDtypes,
 ) -> MACEModel:
-    """The run's model, built from ``config.model`` and ``fitted``, with the
-    weights ``config.weights`` names.
+    """The run's model, with the weights ``config.weights`` names.
+
+    A model with random weights is built from ``config.model`` and
+    ``constants``. A model from a checkpoint is the saved one, built from the
+    checkpoint's own constants, which may cover more elements than this run's
+    data.
 
     Args:
         config: The run's config. ``weights`` says where the weights come
             from, and ``runtime.seed`` seeds the ones that are drawn.
-        fitted: What the data stage measured.
+        constants: What the data stage measured.
         backend: The kernel backend.
         dtypes: The dtypes the model is built with and its device.
 
     Raises:
         OSError: if the checkpoint cannot be read.
-        ValueError: if the checkpoint's model section is not the run's,
-            naming the keys that differ, or its state does not fit the model
-            built from this run's data.
+        ValueError: if the checkpoint's model section cannot be read or is
+            not the run's, naming the keys that differ, its state does not
+            fit that section, or its model lacks an element of the run's
+            data.
     """
     weights = config.weights
     match weights:
         case RandomWeights():
-            model = build(config.model, fitted, backend=backend, dtypes=dtypes)
+            model = build(config.model, constants, backend=backend, dtypes=dtypes)
             initialize_model_weights(model, config.runtime.seed)
         case CheckpointWeights():
             checkpoint = read_checkpoint(weights.path)
             _check_saved_model(config.model, checkpoint.metadata, weights.path)
-            model = build(config.model, fitted, backend=backend, dtypes=dtypes)
-            load_canonical_state(model, checkpoint.state)
+            model = load(config.model, checkpoint.state, backend=backend, dtypes=dtypes)
+            _check_covers(model, constants.elements, weights.path)
         case _:
             assert_never(weights)
     return model
@@ -73,7 +82,14 @@ def _check_saved_model(model: ModelConfig, metadata: ModelMetadata, path: Path) 
     saved_sections: dict[str, Any] = metadata.config.resolved
     if "model" not in saved_sections:
         raise ValueError(f"weights.path {path} records no model section.")
-    saved = ModelConfig.model_validate(saved_sections["model"]).model_dump(mode="json")
+    try:
+        saved_model = ModelConfig.model_validate(saved_sections["model"])
+    except ValidationError as error:
+        raise ValueError(
+            f"weights.path {path} records a model section this version cannot "
+            f"read: {error}"
+        ) from error
+    saved = saved_model.model_dump(mode="json")
     current = model.model_dump(mode="json")
     differing_keys = sorted(
         key
@@ -85,4 +101,16 @@ def _check_saved_model(model: ModelConfig, metadata: ModelMetadata, path: Path) 
             f"weights.path {path} holds a model whose section differs from this "
             f"run's model section in {differing_keys}; a checkpoint loads into "
             f"the model it was saved with."
+        )
+
+
+def _check_covers(model: MACEModel, elements: Iterable[int], path: Path) -> None:
+    """Refuse a checkpoint whose element table lacks an element of the run's
+    data, before a batch of that data is built."""
+    covered = model.backbone.element_embedding.atomic_numbers.tolist()
+    uncovered = sorted(set(elements) - set(covered))
+    if uncovered:
+        raise ValueError(
+            f"the run's data holds the elements {uncovered}, which the model in "
+            f"weights.path {path} does not cover; it covers {covered}."
         )

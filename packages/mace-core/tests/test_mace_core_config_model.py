@@ -22,12 +22,14 @@ from mace_core.config import (
     ModelConfig,
     NoDistanceTransformConfig,
     NonlinearInteractionConfig,
+    NoPairRepulsionConfig,
     OutputsConfig,
     PolynomialCutoffConfig,
     RadialBasisConfig,
     ReadoutConfig,
     ScaleShiftConfig,
     SoftTransformConfig,
+    ZBLPairRepulsionConfig,
 )
 from mace_core.observables import (
     DEFAULT_CATALOGUE,
@@ -1040,3 +1042,49 @@ def test_a_continuous_feature_is_standardized_unless_it_says_none():
         ContinuousFeatureConfig.model_validate(
             {"name": "elec_temp", "embedding_dim": 4, "normalization": "minmax"}
         )
+
+
+def test_a_model_has_no_pair_repulsion_unless_it_names_one():
+    assert ModelConfig(r_max=5.0).pair_repulsion == NoPairRepulsionConfig()
+
+
+@pytest.mark.parametrize("scaled", [False, True])
+def test_the_zbl_repulsion_round_trips_with_where_it_is_added(scaled):
+    config = ModelConfig(r_max=5.0, pair_repulsion={"kind": "zbl", "scaled": scaled})
+    assert config.pair_repulsion == ZBLPairRepulsionConfig(scaled=scaled)
+    assert ModelConfig.model_validate(config.model_dump(mode="json")) == config
+
+
+def test_a_pair_repulsion_of_an_unknown_kind_is_refused():
+    with pytest.raises(ValidationError, match="pair_repulsion"):
+        ModelConfig(r_max=5.0, pair_repulsion={"kind": "lennard_jones"})
+
+
+def test_a_pair_repulsion_needs_a_declared_energy():
+    dipole = ObservableSpec(name="dipole", irreps="1o", per_atom=False, units="e*A")
+    with pytest.raises(ValidationError, match=r"pair_repulsion: .*energy"):
+        ModelConfig(
+            r_max=5.0,
+            max_L=1,
+            observables=ObservableCatalogue(observables=(dipole,)),
+            pair_repulsion={"kind": "zbl"},
+        )
+
+
+@pytest.mark.parametrize(
+    ("radial_basis", "option"),
+    [
+        (BesselBasisConfig(num_basis=6, trainable=True), "trainable"),
+        (GaussianBasisConfig(num_basis=6, trainable=True), "trainable"),
+        (ChebyshevBasisConfig(num_basis=6, include_constant=True), "include_constant"),
+    ],
+    ids=lambda value: getattr(value, "kind", value),
+)
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_every_radial_basis_gives_its_kernel_spec(radial_basis, option, precision):
+    spec = radial_basis.kernel_spec(cutoff=4.5, cutoff_order=4, precision=precision)
+    assert type(spec).__name__.lower() == f"{radial_basis.kind}basisspec"
+    assert (spec.cutoff, spec.cutoff_order) == (4.5, 4)
+    assert spec.num_basis == 6
+    assert getattr(spec, option) is True
+    assert spec.precision == precision

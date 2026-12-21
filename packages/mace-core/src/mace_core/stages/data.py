@@ -15,14 +15,16 @@ from typing import assert_never
 
 from mace_core.config.data import HeadDataConfig, ValidationFile, ValidationFraction
 from mace_core.config.training import TrainingConfig
-from mace_core.data.fitted import FittedValues
 from mace_core.data.keys import KeySpecification
+from mace_core.data.model_constants import InputStandardization, ModelConstants
 from mace_core.data.registry import open_dataset
+from mace_core.data.scale_shift import resolve_scale_shift
 from mace_core.data.splitting import HeadSplit, random_train_valid_split
 from mace_core.data.statistics import (
     InputMoments,
     collect_atomic_numbers,
     compute_statistics,
+    joint_avg_num_neighbors,
     joint_input_moments,
     measure_input_moments,
 )
@@ -53,17 +55,18 @@ class DataBundle:
 
     Attributes:
         heads: One entry per head, in the order the config declares them.
-        fitted: What the model is built from: its elements (every element in
-            any head's structures, training and validation alike, as legacy
-            builds its element table), each head's statistics over its
-            training structures and isolated-atom energies, and the moments
-            of each input the model standardizes.
+        constants: What the model is built from: its elements (every element
+            in any head's structures, training and validation alike, as legacy
+            builds its element table), the average neighbour count, each
+            head's isolated-atom energies, scale and shift, and the mean and
+            standard deviation of each input the model standardizes, all
+            measured over the training structures.
         neighbor_backend: The neighbour-list backend the statistics were
             measured with, which the loaders build their graphs with too.
     """
 
     heads: tuple[HeadData, ...]
-    fitted: FittedValues
+    constants: ModelConstants
     neighbor_backend: NeighborListBackend
 
     def __post_init__(self) -> None:
@@ -125,11 +128,15 @@ def load_data_bundle(
     }
     return DataBundle(
         heads=heads,
-        fitted=FittedValues(
+        constants=ModelConstants(
             elements=model_elements(e0_inputs),
-            statistics=statistics,
+            avg_num_neighbors=joint_avg_num_neighbors(list(statistics.values())),
             e0s=e0s,
-            input_moments=_input_moments(config, heads),
+            scale_shift=resolve_scale_shift(config.model.scale_shift, statistics),
+            input_standardization={
+                name: InputStandardization(mean=moments.mean, std=moments.std)
+                for name, moments in _input_moments(config, heads).items()
+            },
         ),
         neighbor_backend=neighbor_backend,
     )

@@ -19,7 +19,6 @@ from mace_core.config import (
     ChebyshevBasisConfig,
     GaussianBasisConfig,
     NoDistanceTransformConfig,
-    PolynomialCutoffConfig,
     SoftTransformConfig,
 )
 from mace_core.data import Configuration
@@ -32,7 +31,7 @@ from mace_torch.backends.radial import (
     PolynomialCutoff,
 )
 from mace_torch.backends.reference import ReferenceBackend
-from mace_torch.models.build import build_distance_transform, radial_basis_spec
+from mace_torch.models.build import build_distance_transform
 from mace_torch.nn.embedding import (
     EdgeEmbedding,
     ElementEmbedding,
@@ -64,13 +63,11 @@ def _embedding_inputs():
     return lengths, node_atomic_numbers, edge_index
 
 
-def _radial_op(config, cutoff=None, r_max=EMBEDDING_R_MAX):
-    """The reference backend's op for the basis and envelope the sections name."""
-    spec = radial_basis_spec(
-        config,
-        cutoff or PolynomialCutoffConfig(polynomial_order=6),
-        r_max,
-        precision=precision(),
+def _radial_op(config, cutoff_order=6, r_max=EMBEDDING_R_MAX):
+    """The reference backend's op for the basis the section names, under an
+    envelope of ``cutoff_order``."""
+    spec = config.kernel_spec(
+        cutoff=r_max, cutoff_order=cutoff_order, precision=precision()
     )
     return ReferenceBackend().make_radial_basis(spec)
 
@@ -412,9 +409,7 @@ def test_the_kind_none_builds_the_transform_that_changes_nothing():
 
 
 def test_the_cutoff_config_builds_the_envelope_at_the_given_radius():
-    built = _radial_op(
-        BesselBasisConfig(), PolynomialCutoffConfig(polynomial_order=3), r_max=4.0
-    ).cutoff
+    built = _radial_op(BesselBasisConfig(), cutoff_order=3, r_max=4.0).cutoff
     _assert_same_module(
         built,
         PolynomialCutoff(
@@ -458,11 +453,8 @@ def test_an_edge_embedding_refuses_harmonics_of_another_precision():
         EdgeEmbedding(
             ReferenceBackend(),
             SphericalHarmonicsSpec(lmax=2, precision=other),
-            radial_basis_spec(
-                BesselBasisConfig(),
-                PolynomialCutoffConfig(),
-                EMBEDDING_R_MAX,
-                precision=precision(),
+            BesselBasisConfig().kernel_spec(
+                cutoff=EMBEDDING_R_MAX, cutoff_order=5, precision=precision()
             ),
             IdentityTransform(),
         )

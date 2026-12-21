@@ -10,7 +10,9 @@ from mace_core.data import (
     HeadSplit,
     InMemoryBackend,
     compute_statistics,
+    joint_avg_num_neighbors,
     random_train_valid_split,
+    resolve_scale_shift,
 )
 from mace_core.data.keys import KeySpecification
 from mace_core.data.xyz import configuration_from_atoms
@@ -111,14 +113,12 @@ def test_the_bundle_holds_each_head_in_the_declared_order(tmp_path, neighbor_bac
     }
     bundle = _load(_config(tmp_path / "run", heads), neighbor_backend)
     assert [head.name for head in bundle.heads] == ["pbe", "mp2"]
-    assert list(bundle.fitted.statistics) == ["pbe", "mp2"]
-    assert bundle.fitted.elements == frozenset(E0S)
+    assert bundle.constants.heads == ("pbe", "mp2")
+    assert bundle.constants.elements == frozenset(E0S)
     assert bundle.neighbor_backend is neighbor_backend
     for head in bundle.heads:
         assert len(head.split.train_indices) + len(head.split.valid_indices) == 12
-        statistics = bundle.fitted.statistics[head.name]
-        assert statistics.cutoff == 3.0
-        assert statistics.atomic_energies == bundle.fitted.e0s.values[head.name]
+        assert set(bundle.constants.e0s.values[head.name]) == set(E0S)
 
 
 def test_a_validation_file_leaves_the_whole_training_file_to_train(
@@ -185,7 +185,7 @@ def test_a_validation_element_is_in_the_model_and_needs_an_energy(
         ),
         neighbor_backend,
     )
-    assert bundle.fitted.elements == frozenset(E0S)
+    assert bundle.constants.elements == frozenset(E0S)
     with pytest.raises(
         ValueError,
         match=r"data\.heads\.water\.e0s fits .*holds elements \[8\]",
@@ -235,7 +235,8 @@ def test_the_statistics_are_measured_over_the_training_split_only(
     for index in valid_indices:
         structures[index].info["REF_energy"] += 50.0
     head = _head(_write(tmp_path / "train.xyz", structures), e0s=E0S_TABLE)
-    bundle = _load(_config(tmp_path / "run", {"water": head}), neighbor_backend)
+    config = _config(tmp_path / "run", {"water": head})
+    bundle = _load(config, neighbor_backend)
     split = bundle.heads[0].split
     assert sorted(split.valid_indices) == sorted(valid_indices)
     expected = compute_statistics(
@@ -246,7 +247,11 @@ def test_the_statistics_are_measured_over_the_training_split_only(
         e0_source="table",
         neighbor_backend=neighbor_backend,
     )
-    assert bundle.fitted.statistics["water"] == expected
+    constants = bundle.constants
+    assert constants.avg_num_neighbors == joint_avg_num_neighbors([expected])
+    assert constants.scale_shift == resolve_scale_shift(
+        config.model.scale_shift, {"water": expected}
+    )
 
 
 def test_a_standardized_input_is_joined_over_every_head_training_split(
@@ -268,10 +273,9 @@ def test_a_standardized_input_is_joined_over_every_head_training_split(
             for index in head.split.train_indices
         ]
     )
-    moments = bundle.fitted.input_moments["elec_temp"]
-    assert moments.count == len(trained)
-    assert moments.mean == pytest.approx(trained.mean())
-    assert moments.std == pytest.approx(trained.std())
+    standardization = bundle.constants.input_standardization["elec_temp"]
+    assert standardization.mean == pytest.approx(trained.mean())
+    assert standardization.std == pytest.approx(trained.std())
 
 
 def test_a_standardized_input_no_training_structure_carries_is_refused(

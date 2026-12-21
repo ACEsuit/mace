@@ -21,7 +21,7 @@ from mace_core.config import (
     ModelConfig,
     ReadoutConfig,
 )
-from mace_core.data import InputMoments, KeySpecification
+from mace_core.data import InputStandardization, KeySpecification
 from mace_core.data.xyz import read_configurations
 from mace_core.graph import GRAPH_CORE, graph_layout
 from mace_core.graph.layout import input_field
@@ -69,9 +69,9 @@ TEMPERATURE = ContinuousFeatureConfig(name="elec_temp", embedding_dim=3)
 LABEL = CategoricalFeatureConfig(name="label", num_classes=2, embedding_dim=3)
 QUANTITY = ContinuousFeatureConfig(name="field", embedding_dim=3)
 
-#: The moments every standardized feature of these tests is scaled by.
-MOMENTS = {
-    name: InputMoments(count=10, mean=0.5, std=0.25)
+#: What every standardized feature of these tests is scaled by.
+STANDARDIZATION = {
+    name: InputStandardization(mean=0.5, std=0.25)
     for name in (
         "elec_temp",
         "field",
@@ -103,7 +103,7 @@ def _embedding(features, seed=0, inputs=None):
         [(feature, input_field(inputs[feature.name])) for feature in features],
         4,
         precision(),
-        MOMENTS,
+        STANDARDIZATION,
     )
     initialize_model_weights(embedding, seed)
     return embedding
@@ -136,7 +136,9 @@ def test_a_structure_input_is_each_of_its_atoms_input():
     batch = torch.tensor([0, 0, 1, 1, 1])
     weight_in = structure.embeddings[0].weight_in
     weight_out = structure.embeddings[0].weight_out
-    standardized = (value[batch] - MOMENTS["field"].mean) / MOMENTS["field"].std
+    standardized = (value[batch] - STANDARDIZATION["field"].mean) / STANDARDIZATION[
+        "field"
+    ].std
     hidden = torch.nn.functional.silu(
         standardized.unsqueeze(-1) @ weight_in + structure.embeddings[0].bias_in
     )
@@ -200,8 +202,8 @@ def test_it_saves_every_table_map_and_bias():
         "embeddings.3": continuous,
     }
     assert state["embeddings.3"]["weight_in"].shape == (1, 3)
-    assert state["embeddings.3"]["mean"].item() == MOMENTS["field"].mean
-    assert state["embeddings.3"]["std"].item() == MOMENTS["field"].std
+    assert state["embeddings.3"]["mean"].item() == STANDARDIZATION["field"].mean
+    assert state["embeddings.3"]["std"].item() == STANDARDIZATION["field"].std
     assert state[""]["projection"].shape == (12, 4)
 
 
@@ -214,7 +216,7 @@ def _drawn(seed):
         [(feature, input_field(INPUTS[feature.name])) for feature in (label, quantity)],
         16,
         precision(),
-        MOMENTS,
+        STANDARDIZATION,
     )
     initialize_model_weights(embedding, seed)
     return canonical_state(embedding)
@@ -259,9 +261,9 @@ def test_a_map_without_bias_saves_none():
     assert set(state["embeddings.0"]) == {"weight_in", "weight_out", "mean", "std"}
 
 
-def test_a_standardized_value_is_the_raw_value_scaled_by_its_moments():
+def test_a_standardized_value_is_the_raw_value_scaled_by_its_standardization():
     """``standard`` reads ``(value - mean) / std`` where ``none`` reads the
-    value, with the same weights, and the moments load with them."""
+    value, with the same weights, and the mean and standard deviation load with them."""
     raw = ContinuousFeatureConfig(
         name="elec_temp", embedding_dim=3, normalization="none"
     )
@@ -277,7 +279,7 @@ def test_a_standardized_value_is_the_raw_value_scaled_by_its_moments():
     )
     batch = torch.tensor([0, 0, 1])
     value = torch.tensor([300.0, 900.0])
-    moments = InputMoments(count=2, mean=600.0, std=300.0)
+    standardization = InputStandardization(mean=600.0, std=300.0)
     rebuilt = _embedding([TEMPERATURE], seed=7)
     load_canonical_state(
         rebuilt,
@@ -285,8 +287,8 @@ def test_a_standardized_value_is_the_raw_value_scaled_by_its_moments():
         | {
             "embeddings.0": state["embeddings.0"]
             | {
-                "mean": torch.tensor(moments.mean),
-                "std": torch.tensor(moments.std),
+                "mean": torch.tensor(standardization.mean),
+                "std": torch.tensor(standardization.std),
             }
         },
     )
@@ -295,22 +297,22 @@ def test_a_standardized_value_is_the_raw_value_scaled_by_its_moments():
 
 
 @pytest.mark.parametrize(
-    ("moments", "message"),
+    ("standardization", "message"),
     [
-        ({}, "no moments of its input were given"),
+        ({}, "no mean and standard deviation of its input were given"),
         (
-            {"elec_temp": InputMoments(count=3, mean=300.0, std=0.0)},
+            {"elec_temp": InputStandardization(mean=300.0, std=0.0)},
             "takes the one value 300",
         ),
     ],
 )
-def test_a_standardized_feature_without_a_spread_is_refused(moments, message):
+def test_a_standardized_feature_without_a_spread_is_refused(standardization, message):
     with pytest.raises(ValueError, match=message):
         JointFeatureEmbedding(
             [(TEMPERATURE, input_field(INPUTS["elec_temp"]))],
             4,
             precision(),
-            moments,
+            standardization,
         )
 
 
@@ -333,7 +335,7 @@ def _featured_model(from_embedding=False, num_heads=1):
         num_heads=num_heads,
         embedding_features=(CHARGE, TEMPERATURE),
         readout=ReadoutConfig(mlp_irreps="8x0e", from_embedding=from_embedding),
-        input_moments=MOMENTS,
+        input_standardization=STANDARDIZATION,
     )
 
 
@@ -441,7 +443,7 @@ def test_an_energy_read_out_with_others_reads_the_embedding_too():
         readout=ReadoutConfig(
             mlp_irreps="8x0e", from_embedding=True, groups=(("energy", "dipole"),)
         ),
-        input_moments=MOMENTS,
+        input_standardization=STANDARDIZATION,
     )
     graph = _with_features(_two_structures())
     output = _run(model, graph)
@@ -516,7 +518,9 @@ def test_an_embedded_input_reads_from_a_file_to_the_model(tmp_path):
     """A structure without a value carries the input's absent value, as
     one given 0 does."""
     backbone, _ = _model(
-        FIELD_CATALOGUE, embedding_features=FIELD_FEATURES, input_moments=MOMENTS
+        FIELD_CATALOGUE,
+        embedding_features=FIELD_FEATURES,
+        input_standardization=STANDARDIZATION,
     )
     layout = graph_layout(
         backbone.element_embedding.atomic_numbers,
@@ -541,7 +545,7 @@ def _featured_backbone(config, seed=None):
         ELEMENTS,
         avg_num_neighbors=3.0,
         precision=precision(),
-        input_moments=MOMENTS,
+        input_standardization=STANDARDIZATION,
         backend=BACKEND,
     )
     if seed is not None:

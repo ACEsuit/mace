@@ -37,7 +37,13 @@ from mace_core.graph.layout import input_field
 from mace_core.graph.schema import GRAPH_CORE
 from mace_core.heads import DEFAULT_HEAD, HeadName
 from mace_core.kernels.canonical import gate_irreps_problem
-from mace_core.kernels.specs import EnvelopePlacement
+from mace_core.kernels.precision import Precision
+from mace_core.kernels.specs import (
+    BesselBasisSpec,
+    ChebyshevBasisSpec,
+    EnvelopePlacement,
+    GaussianBasisSpec,
+)
 from mace_core.observables import (
     DEFAULT_CATALOGUE,
     InputSpec,
@@ -69,8 +75,10 @@ __all__ = [
     "LayerConfig",
     "ModelConfig",
     "NoDistanceTransformConfig",
+    "NoPairRepulsionConfig",
     "NonlinearInteractionConfig",
     "OutputsConfig",
+    "PairRepulsionConfig",
     "PolynomialCutoffConfig",
     "RadialBasisConfig",
     "ReadoutConfig",
@@ -78,6 +86,7 @@ __all__ = [
     "ScalingMethod",
     "ShiftMethod",
     "SoftTransformConfig",
+    "ZBLPairRepulsionConfig",
 ]
 
 # ---------------------------------------------------------------------------
@@ -93,6 +102,20 @@ class BesselBasisConfig(ConfigSection):
     #: Learn the frequencies instead of fixing them at `n * pi / r_max`.
     trainable: bool = False
 
+    def kernel_spec(
+        self, *, cutoff: float, cutoff_order: int, precision: Precision
+    ) -> BesselBasisSpec:
+        """The kernel specification of this basis under the polynomial
+        envelope of order ``cutoff_order`` that ends at ``cutoff``, in
+        Angstrom."""
+        return BesselBasisSpec(
+            num_basis=self.num_basis,
+            cutoff=cutoff,
+            cutoff_order=cutoff_order,
+            trainable=self.trainable,
+            precision=precision,
+        )
+
 
 class GaussianBasisConfig(ConfigSection):
     """Gaussians on evenly spaced centres in `[0, r_max]`."""
@@ -103,6 +126,20 @@ class GaussianBasisConfig(ConfigSection):
     #: Learn the centres instead of fixing them.
     trainable: bool = False
 
+    def kernel_spec(
+        self, *, cutoff: float, cutoff_order: int, precision: Precision
+    ) -> GaussianBasisSpec:
+        """The kernel specification of this basis under the polynomial
+        envelope of order ``cutoff_order`` that ends at ``cutoff``, in
+        Angstrom."""
+        return GaussianBasisSpec(
+            num_basis=self.num_basis,
+            cutoff=cutoff,
+            cutoff_order=cutoff_order,
+            trainable=self.trainable,
+            precision=precision,
+        )
+
 
 class ChebyshevBasisConfig(ConfigSection):
     """Chebyshev polynomials of the raw length; the input is not rescaled by
@@ -111,6 +148,20 @@ class ChebyshevBasisConfig(ConfigSection):
     kind: Literal["chebyshev"] = "chebyshev"
     num_basis: int = Field(default=8, ge=1)
     include_constant: bool = False  #: Start at `T_0 = 1` instead of `T_1`.
+
+    def kernel_spec(
+        self, *, cutoff: float, cutoff_order: int, precision: Precision
+    ) -> ChebyshevBasisSpec:
+        """The kernel specification of this basis under the polynomial
+        envelope of order ``cutoff_order`` that ends at ``cutoff``, in
+        Angstrom. The envelope uses ``cutoff``; the basis itself does not."""
+        return ChebyshevBasisSpec(
+            num_basis=self.num_basis,
+            cutoff=cutoff,
+            cutoff_order=cutoff_order,
+            include_constant=self.include_constant,
+            precision=precision,
+        )
 
 
 RadialBasisConfig = Annotated[
@@ -153,6 +204,36 @@ class SoftTransformConfig(ConfigSection):
 
 DistanceTransformConfig = Annotated[
     NoDistanceTransformConfig | AgnesiTransformConfig | SoftTransformConfig,
+    Field(discriminator="kind"),
+]
+
+# ---------------------------------------------------------------------------
+# Pair repulsion
+# ---------------------------------------------------------------------------
+
+
+class NoPairRepulsionConfig(ConfigSection):
+    """The energy has no pair repulsion term."""
+
+    kind: Literal["none"] = "none"
+
+
+class ZBLPairRepulsionConfig(ConfigSection):
+    """The Ziegler-Biersack-Littmark screened Coulomb repulsion, added to the
+    energy. Its envelope has the polynomial order of `cutoff`.
+
+    * `scaled` multiplies the repulsion by the head's scale before it is
+      added. The repulsion is already in eV, so unscaled is the physical
+      choice; a model converted from a legacy `ScaleShiftMACE` or
+      `PolarMACE` was trained with it scaled.
+    """
+
+    kind: Literal["zbl"] = "zbl"
+    scaled: bool = False
+
+
+PairRepulsionConfig = Annotated[
+    NoPairRepulsionConfig | ZBLPairRepulsionConfig,
     Field(discriminator="kind"),
 ]
 
@@ -604,6 +685,8 @@ class ModelConfig(ConfigSection):
     radial_basis: RadialBasisConfig = BesselBasisConfig()
     distance_transform: DistanceTransformConfig = NoDistanceTransformConfig()
     cutoff: PolynomialCutoffConfig = PolynomialCutoffConfig()
+    #: A short-range repulsion between each pair of atoms, added to the energy.
+    pair_repulsion: PairRepulsionConfig = NoPairRepulsionConfig()
     #: The hidden widths of every interaction's radial network.
     radial_mlp: tuple[int, ...] = (64, 64, 64)
     #: Share the product basis's weights across elements.
@@ -862,6 +945,12 @@ class ModelConfig(ConfigSection):
                     f"is taken against it, which no derivative passes through; "
                     f"embed it as continuous, or drop the derivative."
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _a_pair_repulsion_is_added_to_a_declared_energy(self) -> "ModelConfig":
+        if not isinstance(self.pair_repulsion, NoPairRepulsionConfig):
+            _require(self.observables, "pair_repulsion", "observable", ENERGY)
         return self
 
     @model_validator(mode="after")

@@ -12,16 +12,12 @@ from conftest import (
     precision,
     small_config,
     tiny_model,
-    tiny_statistics,
 )
 from mace_core.config import (
     AgnesiTransformConfig,
     AgnosticInteractionConfig,
     BesselBasisConfig,
-    ChebyshevBasisConfig,
-    GaussianBasisConfig,
     ModelConfig,
-    PolynomialCutoffConfig,
 )
 from mace_core.kernels.precision import Precision
 from mace_core.kernels.specs import DistanceTransformSpec, SphericalHarmonicsSpec
@@ -32,7 +28,6 @@ from mace_torch.models.build import (
     build_backbone,
     build_edge_embedding,
     layer_shapes,
-    radial_basis_spec,
 )
 from mace_torch.nn.backbone import MACEBackbone
 from mace_torch.nn.interaction import Convolution
@@ -43,23 +38,6 @@ from mace_torch.nn.normalization import (
 from mace_torch.nn.product_basis import EquivariantProductBasisBlock
 
 BACKEND = ReferenceBackend()
-
-
-def test_the_neighbour_normalisation_is_taken_over_every_head():
-    """Summed counts, not the mean of the heads' means: 40 + 20 edges over
-    10 + 20 receivers is 2, where the mean of 4 and 1 would be 2.5."""
-    model = tiny_model(
-        statistics={
-            "pbe": tiny_statistics(n_edges=40, n_receivers=10),
-            "mp2": tiny_statistics(n_edges=20, n_receivers=20),
-        }
-    )
-    normalisations = {
-        float(buffer)
-        for name, buffer in model.named_buffers()
-        if name.endswith(".neighbours")
-    }
-    assert normalisations == {2.0}
 
 
 def test_the_model_is_built_on_the_device_its_dtypes_name():
@@ -152,28 +130,13 @@ def test_the_edge_embedding_says_what_it_gives_and_what_a_span_starts_from():
     assert embedding.num_radial == 5
     assert embedding.precision == precision()
     radial, harmonics, transform = embedding.kernel_specs
-    assert radial == radial_basis_spec(
-        config.radial_basis, config.cutoff, config.r_max, precision=precision()
+    assert radial == config.radial_basis.kernel_spec(
+        cutoff=config.r_max,
+        cutoff_order=config.cutoff.polynomial_order,
+        precision=precision(),
     )
     assert harmonics == SphericalHarmonicsSpec(lmax=2, precision=precision())
     assert transform == DistanceTransformSpec(kind="agnesi", precision=precision())
-
-
-@pytest.mark.parametrize(
-    "radial_basis",
-    [BesselBasisConfig(), GaussianBasisConfig(), ChebyshevBasisConfig()],
-    ids=lambda config: config.kind,
-)
-def test_every_radial_basis_takes_the_cutoff_and_its_order(radial_basis):
-    spec = radial_basis_spec(
-        radial_basis,
-        PolynomialCutoffConfig(polynomial_order=4),
-        4.5,
-        precision=precision(),
-    )
-    assert (spec.cutoff, spec.cutoff_order) == (4.5, 4)
-    assert spec.num_basis == radial_basis.num_basis
-    assert spec.precision == precision()
 
 
 @pytest.mark.parametrize("envelope", ["basis", "output"])

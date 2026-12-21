@@ -17,13 +17,14 @@ from mace_core.config import (
     ModelConfig,
     PolynomialCutoffConfig,
     ScaleShiftConfig,
+    ZBLPairRepulsionConfig,
 )
 from mace_core.data import ResolvedE0s, ResolvedScaleShift
 from mace_core.observables import DEFAULT_CATALOGUE
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.kernels.dtypes import model_dtypes
 from mace_torch.models import EnergyObservable, MACEOutputs
-from mace_torch.models.build import build_backbone
+from mace_torch.models.build import build_backbone, build_outputs
 from mace_torch.nn.radial import ZBLBasis
 from torch import nn
 
@@ -144,8 +145,8 @@ def perturb(model, seed: int, size: float = 0.1):
 
 def energy_values_from(legacy, precision: str = "float64") -> dict:
     """The legacy model's energy constants and its pair repulsion, as the
-    keyword arguments :class:`~mace_torch.models.MACEOutputs` builds the
-    energy from.
+    keyword arguments :func:`~mace_torch.models.build.build_outputs` builds
+    the energy from.
 
     A `ScaleShiftMACE` places the pair repulsion inside its scale and shift
     and accumulates the per-atom energies in float64; a plain `MACE` has no
@@ -237,15 +238,34 @@ class V1Model:
             backend=BACKEND,
         )
         carry_weights(legacy, self.backbone)
-        values = (
-            energy_values_from(legacy)
-            | {"atomic_numbers": self.backbone.element_embedding.atomic_numbers}
-            if "energy" in names
-            else {}
-        )
+        if "energy" in names:
+            values = energy_values_from(legacy)
+        else:
+            heads = heads_of(legacy)
+            table = self.backbone.element_embedding.atomic_numbers.tolist()
+            values = {
+                "e0s": ResolvedE0s(
+                    values={head: dict.fromkeys(table, 0.0) for head in heads},
+                    provenance=dict.fromkeys(heads, "table"),
+                ),
+                "scale_shift": ResolvedScaleShift(
+                    heads=heads, scale=[1.0] * len(heads), shift=[0.0] * len(heads)
+                ),
+            }
+        values.pop("atomic_numbers", None)
         dtypes = values.pop("dtypes", model_dtypes("float64", "float64", "cpu"))
-        self.outputs = MACEOutputs(
-            BACKEND, config, self.backbone.layer_irreps, dtypes, **values
+        scaled = values.pop("zbl_in_scale_shift", False)
+        if values.pop("pair_repulsion", None) is not None:
+            config = config.model_copy(
+                update={"pair_repulsion": ZBLPairRepulsionConfig(scaled=scaled)}
+            )
+        self.outputs = build_outputs(
+            config,
+            self.backbone.layer_irreps,
+            self.backbone.element_embedding.atomic_numbers,
+            backend=BACKEND,
+            dtypes=dtypes,
+            **values,
         )
         for observable in self.outputs.observables.values():
             carry_readout(legacy, observable.readout)
