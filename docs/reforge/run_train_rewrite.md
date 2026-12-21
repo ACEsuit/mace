@@ -55,7 +55,7 @@ TrainingConfig ──▶ load_data_bundle ──▶ DataBundle ──▶ model_s
 
 The data stage lives in `mace_core` (it reads files and measures statistics, framework-free); the
 model stage, `build` and `train` live in `mace_torch`, since they make tensors. The rule is the
-package's: `mace_core` holds what needs no framework (the config, the data stage, `FittedValues`),
+package's: `mace_core` holds what needs no framework (the config, the data stage, `ModelConstants`),
 and a framework package holds what makes tensors or modules.
 
 - **`TrainingConfig` (CFG-1, CORE-2).** One Pydantic object with `model / data / loss /
@@ -71,18 +71,20 @@ and a framework package holds what makes tensors or modules.
   `Configuration`s (RFC-05), the split, the element table, **E0 resolution as a typed union** (`E0sTable`, `E0sAverage`; RFC-07, replacing
   the six stringly-typed `--E0s` paths and their silent fallbacks), statistics (avg neighbors,
   mean/std) via the single `mace_core` implementation. Everything the model takes from the data
-  is one frozen record, `DataBundle.fitted` (`FittedValues`: the elements, each head's statistics
-  and E0s, the input moments), which checks once that the statistics were measured against the
-  E0s it holds. It builds no graphs: graph building and
+  is one frozen record, `DataBundle.constants` (`ModelConstants`: the elements, the average
+  neighbour count, each head's E0s, scale and shift, and each standardized input's mean and
+  standard deviation), resolved once from the statistics. It builds no graphs: graph building and
   collation sit in the training loop's loaders, once above the backend (RFC-03), since their
   layout comes from the built model's element table. Later, pseudolabel generation is a
   **callable stage** here (RFC-06, FT-2), not `requires_grad` juggling welded into training.
 - **`model_stage` → `MACEModel`.** One `match` on `weights`: `build` then
-  `initialize_model_weights`, or `build` then `load_canonical_state`. A checkpoint whose model
+  `initialize_model_weights`, or `load`, which builds from the checkpoint's own constants and
+  loads its state. A checkpoint whose model
   section is not the run's is refused, naming the keys.
-- **`build(config, fitted, *, backend, dtypes)` → `MACEModel`.** The successor to
-  `configure_model`: the model section and `DataBundle.fitted` → a `MACEBackbone` +
-  `MACEOutputs`. It reads the statistics from the bundle and recomputes nothing.
+- **`build(config, constants, *, backend, dtypes)` → `MACEModel`.** The successor to
+  `configure_model`: the model section and `DataBundle.constants` → a `MACEBackbone` +
+  `MACEOutputs`. It resolves and recomputes nothing. `load(config, state, *, backend, dtypes)`
+  is `build` from `ModelConstants.from_canonical_state(config, state)` followed by the state.
   **Observables are declared, not hand-set**: the `args.compute_*` ladder (§1) disappears;
   declaring `energy, forces, dipole` in config creates the heads (ARCH-3, CORE-1). Backend
   dispatch resolves once, before the build (RFC-01); the in-place cueq/oeq conversion goes away.
@@ -105,7 +107,7 @@ and a framework package holds what makes tensors or modules.
 | z-table + atomic energies + E0s + padding (`:329-495`) | `E0sTable` / `E0sAverage` + `resolve_e0s`; silent fallbacks become hard errors | RFC-07, CFG-1 |
 | Pseudolabels (`:595`) | callable `generate_pseudolabels` stage, rank-0, persisted artifact | RFC-06, FT-2 |
 | `args.compute_*` set by model-class string (`:536-573`) | declarative observables → automatic heads | CORE-1, ARCH-3 |
-| `configure_model` (`:755`) | `build` (model section + statistics → `MACEModel`) | TRN-1, ARCH-2/3 |
+| `configure_model` (`:755`) | `build` (model section + `ModelConstants` → `MACEModel`); `load` for a saved state | TRN-1, ARCH-2/3 |
 | cueq/oeq in-place conversion (`:806`) | backend resolved once before the build; no conversion CLIs | RFC-01, BKD-1/3 |
 | optimizer / LRScheduler / SWA / EMA / resume (`:780-890`) | `train` setup, per-stage schedules | TRN-1/2 |
 | `tools.train(...)` + checkpoint + save (`:942…`) | explicit loop, safetensors checkpoint, resolved-config metadata | TRN-1/4 |
@@ -130,4 +132,4 @@ and a framework package holds what makes tensors or modules.
   in the broader CLI redesign, not here — this note only covers the training driver.
 - **Decided:** `build` returns `MACEModel` and `train` a checkpoint path, rather than the
   `BuiltModel` and `TrainedModel` the plan named. The data stage measures each head's statistics
-  once per run, and `build` reads them from `DataBundle.fitted` without recomputing.
+  once per run, resolves them into `DataBundle.constants`, and `build` reads them from there.
