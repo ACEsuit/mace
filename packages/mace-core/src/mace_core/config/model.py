@@ -782,10 +782,7 @@ class ModelConfig(ConfigSection):
         node features.
 
         `0e` for an energy model, `0e+1o` with a dipole declared too, and
-        every irrep of `max_L = 2` with a dipole and a polarizability. It is
-        derived and not a setting: whatever builds a model from the config,
-        from data or from a saved state, reads it here, so a last layer never
-        keeps an irrep no head reads and never drops one a head reads.
+        every irrep of `max_L = 2` with a dipole and a polarizability.
 
         Without a declared scalar the last layer has none either, and the
         gated readout of a model of more than one layer has nothing to act
@@ -1014,13 +1011,11 @@ class ModelConfig(ConfigSection):
         return self
 
 
-def _declared_irreps(observables: ObservableCatalogue) -> set[Irrep]:
+def _declared_irreps(observables: ObservableCatalogue) -> frozenset[Irrep]:
     """Every irrep some declared observable has."""
-    return {
-        irrep
-        for spec in observables.observables
-        for _, irrep in Irreps.parse(spec.irreps).terms
-    }
+    return frozenset().union(
+        *(Irreps.parse(spec.irreps).distinct for spec in observables.observables)
+    )
 
 
 def _per(per_atom: bool) -> str:

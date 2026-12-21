@@ -212,8 +212,15 @@ def test_the_two_first_layer_spellings_are_two_models(fp64):
     legacy = anchors.load_anchor("tiny_mace")
     config = ModelConfig(**ANCHOR_CONFIG | {"layers": layers(RESIDUAL, RESIDUAL)})
     backbone = build_backbone(
-        config, list(ELEMENTS), precision="float64", backend=BACKEND
+        config,
+        list(ELEMENTS),
+        avg_num_neighbors=1.0,
+        precision="float64",
+        backend=BACKEND,
     )
+    legacy_skip = legacy.interactions[0].skip_tp
+    skip = backbone.interactions[0].skip.kernel_spec
+    assert str(legacy_skip.irreps_in1) != skip.irreps_in1
     with pytest.raises(AssertionError):
         carry_weights(legacy, backbone)
 

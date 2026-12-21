@@ -3,7 +3,6 @@ and the typed output. Its numbers against the frozen tree are in
 tests/parity/test_output_layer_parity.py."""
 
 import re
-from typing import Any
 
 import pytest
 import torch
@@ -16,11 +15,11 @@ from conftest import (
     layers,
     precision,
     rotation_matrix,
+    small_config,
     transform_features,
 )
 from mace_core.clebsch_gordan import symmetric_matrix_basis
 from mace_core.config import (
-    ModelConfig,
     OutputsConfig,
     ReadoutConfig,
     ScaleShiftConfig,
@@ -83,16 +82,8 @@ def _dtypes():
 
 
 def _config(observables=DEFAULT_CATALOGUE, num_heads=1, readout=None, **config):
-    options: dict[str, Any] = {
-        "r_max": 3.0,
-        "layers": layers(RESIDUAL, RESIDUAL, correlation=2),
-        "num_channels": 4,
-        "max_L": 2,
-        "max_ell": 3,
-        "radial_mlp": (8,),
-    } | config
-    return ModelConfig(
-        **options,
+    return small_config(
+        **config,
         observables=observables,
         readout=readout or ReadoutConfig(mlp_irreps="8x0e"),
         scale_shift={head: ScaleShiftConfig() for head in HEADS[:num_heads]},

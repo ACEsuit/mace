@@ -101,7 +101,7 @@ def test_radial_embedding_block_parity(
     v1 = RadialEmbeddingBlock(
         radial_basis=ReferenceBackend().make_radial_basis(spec),
         distance_transform=build_distance_transform(
-            V1_TRANSFORM_CONFIG[distance_transform](), "float64"
+            V1_TRANSFORM_CONFIG[distance_transform](), precision="float64"
         ),
     )
     legacy_radial, legacy_cutoff = legacy(lengths, node_attrs, edge_index, SPECIES)

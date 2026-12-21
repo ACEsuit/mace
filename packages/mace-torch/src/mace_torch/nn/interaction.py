@@ -1,30 +1,25 @@
 """Message passing: the interaction blocks, on the kernel backend's ops.
 
-Every equivariant operation is an op the backend built from a kernel specification when
-the block was constructed: the linears, the convolution, the skip connection,
-the radial networks and the reduction. Nothing resolves in ``forward``, nothing
-branches on how the backend fused its kernels, and no tensor product is
-written out here.
+Every equivariant operation is an op the backend built from a kernel
+specification when the block was constructed: the linears, the convolution,
+the skip connection, the radial networks and the reduction.
 
-Three standard blocks and one nonlinear block, each a different function that
-a trained model depends on:
+Two standard blocks and one nonlinear block, each a different function:
 
 * :class:`InteractionBlock` applies its skip connection **to the message**,
-  which replaces it. It is the plain first layer.
+  which replaces it.
 * :class:`ResidualInteractionBlock` takes its skip from the **input** and
   hands it onward, for the product basis to add after its contraction.
-* Either divides its messages by what it is built with, one of
-  :mod:`mace_torch.nn.normalization`'s two: the average neighbour count, or
-  a density learned per atom.
+* Either divides its message by the normalization it is built with, one of
+  :mod:`mace_torch.nn.normalization`'s two.
 * :class:`NonLinearInteractionBlock` is a convolution conditioned on both
   elements, normalized by a learned density and two trained scalars, and
-  gated. Its docstring says how.
+  gated.
 
-Three things are the format rather than a choice. **The linears mix
-channels**: they map between declarations that carry multiplicity. **The
-convolution keeps its paths apart**, and the linear after it mixes them with
-independent weights. **The normalization comes after that linear**, and it is
-the average itself, not its square root.
+**Conventions of the standard blocks.** The linears mix channels: they map
+between declarations that carry multiplicity. The convolution keeps its paths
+apart, and the linear after it mixes them with independent weights. The
+normalization comes after that linear.
 
 Features are grouped by irrep between ops, the canonical ``mul_ir`` over the
 declaration expanded to the channel count.
@@ -33,7 +28,8 @@ declaration expanded to the channel count.
 parts fit: ``irreps_in``, the node features it reads, and ``irreps_out``, the
 message it returns, both whole :class:`~mace_core.clebsch_gordan.irreps.Irreps`
 with their channel count; ``edge_attribute_irreps`` and ``num_radial``, the
-harmonics and the radial embedding it reads off the edges; and ``precision``.
+harmonics and the radial embedding it reads off the edges; ``irreps_carried``,
+the skip it hands to the product basis, or ``None``; and ``precision``.
 """
 
 from __future__ import annotations
@@ -41,6 +37,7 @@ from __future__ import annotations
 import torch
 from mace_core.clebsch_gordan.irreps import Irrep, Irreps
 from mace_core.kernels.precision import Precision
+from mace_core.kernels.protocol import KernelBackend
 from mace_core.kernels.specs import (
     ChannelwiseTPConvSpec,
     EnvelopePlacement,
@@ -61,33 +58,36 @@ from mace_torch.nn.gate import Gate, gate_input_irreps
 from mace_torch.nn.normalization import Normalization
 
 __all__ = [
+    "Convolution",
     "Interaction",
     "InteractionBlock",
     "NonLinearInteractionBlock",
     "ResidualInteractionBlock",
 ]
 
-#: The hidden width of the nonlinear block's density network, a fixed part of
-#: the block: a trained model's weights have this shape.
+#: The hidden width of the nonlinear block's density network. Fixed: it is
+#: the shape of saved weights.
 _NONLINEAR_DENSITY_HIDDEN = (64,)
 
-#: Where the nonlinear block's weights start. Its normalization
-#: ``alpha + beta * density`` starts at ``alpha``, a softened constant
-#: neighbour count.
+#: The initial ``alpha`` of the nonlinear block's normalization
+#: ``alpha + beta * density``.
 _INITIAL_ALPHA = 20.0
 
-#: The spread of the nonlinear block's element embeddings at the start, so that
-#: the radial networks begin nearly blind to the elements.
+#: The initial element embeddings of the nonlinear block are uniform on
+#: plus or minus this bound.
 _ELEMENT_EMBEDDING_BOUND = 1e-3
 
 
-def _ask_for_span(backend, members: tuple[KernelSpec, ...]) -> object | None:
+def _ask_for_span(
+    backend: KernelBackend, members: tuple[KernelSpec, ...]
+) -> object | None:
     """The backend's answer for a whole edge convolution, asked once at build.
 
-    ``None``, the normal answer and the reference's, builds the block op by
-    op. An accepted span is held but not run here: when and how it runs is the
-    span contract's. It must hold no state, so that a block's checkpoint is the
-    same whatever the backend answered.
+    ``None`` builds the block op by op. An accepted span must hold no state,
+    so that a block's checkpoint is the same whatever the backend answered.
+
+    Raises:
+        ValueError: If the span holds state.
     """
     span = backend.make_interaction_layer(members)
     if isinstance(span, nn.Module) and (held := list(span.state_dict())):
@@ -99,16 +99,33 @@ def _ask_for_span(backend, members: tuple[KernelSpec, ...]) -> object | None:
     return span
 
 
-class _Convolution(nn.Module):
+class Convolution(nn.Module):
     """What the standard blocks share: up, convolve, mix, normalize.
 
-    Held apart from the blocks so that the difference between them, where the
-    skip goes, is visible as the one thing it is.
+    Args:
+        backend: The kernel backend.
+        irreps_node: One channel's node features.
+        irreps_edge: The edge attributes, the spherical harmonics.
+        irreps_target: One channel's message, the irreps the convolution keeps.
+        num_radial: The radial embedding's width.
+        num_features: The channel count.
+        radial_hidden: The radial network's hidden widths.
+        envelope: Where the cutoff envelope is multiplied in: ``"basis"``,
+            into the radial basis the radial network reads, or ``"output"``,
+            into what it returns. Recorded on the radial network's
+            specification, where a fused span reads it.
+        normalization: What divides the message.
+        edge_members: The kernel specifications of the radial basis, the
+            harmonics and the distance transform the convolution starts from.
+        precision: The dtype name every op is built at.
+
+    Raises:
+        ValueError: If ``normalization`` was built in another precision.
     """
 
     def __init__(
         self,
-        backend,
+        backend: KernelBackend,
         *,
         irreps_node: str,
         irreps_edge: str,
@@ -122,6 +139,11 @@ class _Convolution(nn.Module):
         precision: Precision,
     ) -> None:
         super().__init__()
+        if normalization.precision != precision:
+            raise ValueError(
+                f"the convolution is built in {precision!r} and its "
+                f"normalization in {normalization.precision!r}."
+            )
         convolution = ChannelwiseTPConvSpec(
             irreps_node=irreps_node,
             irreps_edge=irreps_edge,
@@ -130,6 +152,7 @@ class _Convolution(nn.Module):
             precision=precision,
         )
         self.precision: Precision = precision
+        self.envelope: EnvelopePlacement = envelope
         self.num_features = num_features
         self.num_paths = len(convolution.paths)
         self.irreps_in = Irreps.parse(irreps_node).with_channels(num_features)
@@ -147,9 +170,6 @@ class _Convolution(nn.Module):
             envelope=envelope,
             precision=precision,
         )
-        #: Where the envelope is multiplied in, as the specification of the
-        #: network that makes the path weights records it.
-        self.envelope: EnvelopePlacement = weights.envelope
         self.radial_mlp = require_built(backend, weights)
         self.linear = backend.make_linear(
             LinearSpec(
@@ -194,93 +214,35 @@ class _Convolution(nn.Module):
         return self.normalization(self.linear(message), edges, receiver, num_nodes)
 
 
-class _ConvolutionProperties(nn.Module):
-    """What a block built around one :class:`_Convolution` says about
-    itself, read off that convolution. It holds nothing of its own."""
-
-    body: _Convolution
-
-    @property
-    def precision(self) -> Precision:
-        return self.body.precision
-
-    @property
-    def irreps_in(self) -> Irreps:
-        return self.body.irreps_in
-
-    @property
-    def irreps_out(self) -> Irreps:
-        return self.body.irreps_out
-
-    @property
-    def edge_attribute_irreps(self) -> Irreps:
-        return self.body.edge_attribute_irreps
-
-    @property
-    def num_radial(self) -> int:
-        return self.body.num_radial
-
-
-class InteractionBlock(_ConvolutionProperties):
+class InteractionBlock(nn.Module):
     """The plain block: the skip is applied to the message and replaces it.
 
     Args:
-        backend: The kernel backend. Consulted at construction only.
-        irreps_node: One channel's node features.
-        irreps_edge: The edge attributes, the spherical harmonics.
-        irreps_target: One channel's message, the irreps the convolution keeps.
-        num_radial: The radial embedding's width.
-        num_features: The channel count.
+        backend: The kernel backend.
+        convolution: The convolution, built for this block. Saved as ``body``.
         num_elements: How many elements, the skip's second input.
-        radial_hidden: The radial network's hidden widths.
-        envelope: Where the cutoff envelope is multiplied in: ``"basis"``,
-            into the radial basis the radial network reads, or ``"output"``,
-            into what it returns. Recorded on the radial network's
-            specification, where a fused span reads it.
-        normalization: What divides the message, built for this block.
-        edge_members: The kernel specifications of the radial basis, the
-            harmonics and the distance transform this block's edge
-            convolution starts from.
-        precision: The dtype name every op is built at.
     """
 
+    #: It carries no skip to the product basis.
+    irreps_carried: None = None
+
     def __init__(
-        self,
-        backend,
-        *,
-        irreps_node: str,
-        irreps_edge: str,
-        irreps_target: str,
-        num_radial: int,
-        num_features: int,
-        num_elements: int,
-        radial_hidden: tuple[int, ...],
-        envelope: EnvelopePlacement,
-        normalization: Normalization,
-        edge_members: tuple[KernelSpec, ...],
-        precision: Precision,
+        self, backend: KernelBackend, convolution: Convolution, *, num_elements: int
     ) -> None:
         super().__init__()
-        self.body = _Convolution(
-            backend,
-            irreps_node=irreps_node,
-            irreps_edge=irreps_edge,
-            irreps_target=irreps_target,
-            num_radial=num_radial,
-            num_features=num_features,
-            radial_hidden=radial_hidden,
-            envelope=envelope,
-            normalization=normalization,
-            edge_members=edge_members,
-            precision=precision,
-        )
-        message_irreps = str(self.body.irreps_out)
+        self.body = convolution
+        self.precision: Precision = convolution.precision
+        self.irreps_in = convolution.irreps_in
+        self.irreps_out = convolution.irreps_out
+        self.edge_attribute_irreps = convolution.edge_attribute_irreps
+        self.num_radial = convolution.num_radial
+        message_irreps = str(convolution.irreps_out)
         self.skip = backend.make_fully_connected_tp(
             FullyConnectedTPSpec(
                 irreps_in1=message_irreps,
                 irreps_in2=f"{num_elements}x0e",
                 irreps_out=message_irreps,
-                precision=precision,
+                precision=convolution.precision,
             )
         )
 
@@ -298,57 +260,45 @@ class InteractionBlock(_ConvolutionProperties):
         return self.skip(message, node_attrs), None
 
 
-class ResidualInteractionBlock(_ConvolutionProperties):
+class ResidualInteractionBlock(nn.Module):
     """The residual block: the skip is taken from the input and carried onward.
 
-    The product basis adds it after its contraction, which is where a trained
-    model puts it, so the skip's output declaration is the product basis's.
+    The product basis adds it after its contraction, so the skip's output
+    declaration is the product basis's.
 
     Args:
+        backend: The kernel backend.
+        convolution: The convolution, built for this block. Saved as ``body``.
         irreps_skip_out: One channel's declaration of what the skip produces,
-            the product basis's output. The remaining arguments are
-            :class:`InteractionBlock`'s.
+            the product basis's output.
+        num_elements: How many elements, the skip's second input.
     """
 
     def __init__(
         self,
-        backend,
+        backend: KernelBackend,
+        convolution: Convolution,
         *,
-        irreps_node: str,
-        irreps_edge: str,
-        irreps_target: str,
         irreps_skip_out: str,
-        num_radial: int,
-        num_features: int,
         num_elements: int,
-        radial_hidden: tuple[int, ...],
-        envelope: EnvelopePlacement,
-        normalization: Normalization,
-        edge_members: tuple[KernelSpec, ...],
-        precision: Precision,
     ) -> None:
         super().__init__()
-        self.body = _Convolution(
-            backend,
-            irreps_node=irreps_node,
-            irreps_edge=irreps_edge,
-            irreps_target=irreps_target,
-            num_radial=num_radial,
-            num_features=num_features,
-            radial_hidden=radial_hidden,
-            envelope=envelope,
-            normalization=normalization,
-            edge_members=edge_members,
-            precision=precision,
+        self.body = convolution
+        self.precision: Precision = convolution.precision
+        self.irreps_in = convolution.irreps_in
+        self.irreps_out = convolution.irreps_out
+        self.edge_attribute_irreps = convolution.edge_attribute_irreps
+        self.num_radial = convolution.num_radial
+        #: What the skip carries to the product basis, with its channel count.
+        self.irreps_carried = Irreps.parse(irreps_skip_out).with_channels(
+            convolution.num_features
         )
         self.skip = backend.make_fully_connected_tp(
             FullyConnectedTPSpec(
-                irreps_in1=str(self.body.irreps_in),
+                irreps_in1=str(convolution.irreps_in),
                 irreps_in2=f"{num_elements}x0e",
-                irreps_out=str(
-                    Irreps.parse(irreps_skip_out).with_channels(num_features)
-                ),
-                precision=precision,
+                irreps_out=str(self.irreps_carried),
+                precision=convolution.precision,
             )
         )
 
@@ -370,8 +320,7 @@ class ResidualInteractionBlock(_ConvolutionProperties):
 class NonLinearInteractionBlock(nn.Module):
     """A convolution conditioned on both elements, with a gated output.
 
-    Four things set it apart from the standard blocks, each a set of weights a
-    trained model carries:
+    Four things set it apart from the standard blocks:
 
     * **It convolves at its own width.** The node features are mapped to
       ``irreps_up`` at ``num_up_features`` channels, convolved there, and the
@@ -379,19 +328,18 @@ class NonLinearInteractionBlock(nn.Module):
     * **Its radial networks see both elements.** Their input is the radial
       embedding with an embedding of the sender's element and one of the
       receiver's appended, and they are layer-normalized networks. The
-      cutoff envelope multiplies what they return, never what they read:
-      the element embeddings do not vanish at the cutoff.
+      cutoff envelope multiplies what they return: the element embeddings
+      they read do not vanish at the cutoff.
     * **Its normalization is learned**: the message is divided by
       ``alpha + beta * density``, the density learned per atom as in the
       density blocks and ``alpha``, ``beta`` two trained scalars.
     * **It ends in a nonlinearity**: a residual from the up-projection is
       added, the gate applied, and a last linear taken.
 
-    The skip is a linear map of the input, carried to the product basis as
-    the residual block carries its own, in the first layer too.
+    The skip is a linear map of the input, carried to the product basis.
 
     Args:
-        backend: The kernel backend. Consulted at construction only.
+        backend: The kernel backend.
         irreps_node: One channel's node features.
         irreps_up: One channel's declaration of what is convolved.
         irreps_edge: The edge attributes.
@@ -411,7 +359,7 @@ class NonLinearInteractionBlock(nn.Module):
 
     def __init__(
         self,
-        backend,
+        backend: KernelBackend,
         *,
         irreps_node: str,
         irreps_up: str,
@@ -453,21 +401,17 @@ class NonLinearInteractionBlock(nn.Module):
             )
 
         embedding = linear(f"{num_elements}x0e", f"{element_scalars}x0e")
-        self.skip = backend.make_linear(
-            linear(
-                node_flat,
-                str(Irreps.parse(irreps_skip_out).with_channels(num_features)),
-            )
-        )
+        #: What the skip carries to the product basis, with its channel count.
+        self.irreps_carried = Irreps.parse(irreps_skip_out).with_channels(num_features)
+        self.skip = backend.make_linear(linear(node_flat, str(self.irreps_carried)))
         self.linear_up = backend.make_linear(linear(node_flat, up_flat))
         self.linear_residual = backend.make_linear(linear(up_flat, nonlinear_flat))
         self.sender_embedding = backend.make_linear(embedding)
         self.receiver_embedding = backend.make_linear(embedding)
         self.convolution = backend.make_channelwise_tp_conv(convolution)
         conditioned = num_radial + 2 * element_scalars
-        # The networks read the element embeddings beside the radial basis,
-        # which do not vanish at the cutoff, so the envelope multiplies what
-        # the networks return and never what they read.
+        # The element embeddings the networks read do not vanish at the
+        # cutoff, so the envelope multiplies what the networks return.
         weights = LayerNormSiluMLPSpec(
             channels=(conditioned, *radial_hidden, self.num_paths * num_up_features),
             precision=precision,
@@ -542,12 +486,9 @@ class NonLinearInteractionBlock(nn.Module):
         return self.linear_out(self.gate(message + residual)), carried
 
     def initialize_weights(self, seed: int) -> None:
-        """The frozen tree's start for what is the block's own.
-
-        ``alpha`` at 20 and ``beta`` at 0, and the two element embeddings
-        uniform on ``[-1e-3, 1e-3]`` rather than at the standard normal their
-        ops draw. Called after the ops have drawn, so this overrides them.
-        """
+        """``alpha`` at 20, ``beta`` at 0, and the two element embeddings
+        uniform on ``[-1e-3, 1e-3]``. Called after the ops have drawn their
+        weights, and overrides them for the embeddings."""
         with torch.no_grad():
             self.alpha.fill_(_INITIAL_ALPHA)
             self.beta.zero_()

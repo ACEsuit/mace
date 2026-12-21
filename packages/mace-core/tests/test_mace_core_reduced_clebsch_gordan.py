@@ -314,3 +314,7 @@ def test_a_mixed_request_keeps_the_irreps_that_do_have_paths():
     assert basis["1e"].shape[0] == 0
     assert basis["0e"].shape[0] == 1
     assert basis["2e"].shape[0] == 1
+
+
+def test_the_distinct_irreps_ignore_multiplicity_order_and_repeats():
+    assert Irreps.parse("4x1o+2x0e+1o").distinct == {Irrep(1, -1), Irrep(0, 1)}

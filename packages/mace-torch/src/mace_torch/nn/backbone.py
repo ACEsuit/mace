@@ -1,36 +1,25 @@
-"""The backbone: node features in, node features out.
+"""The backbone: a graph in, every layer's node features out.
 
-The first of the two layers the architecture is split into. It is a learned
-descriptor and nothing else: **no readouts, no heads, no scale and shift, no
-gradient calls**. Forces and stress are taken by a derivative engine around it,
-which is what keeps a compiled graph whole. The model that holds it beside the
-output layer is a separate class.
+A learned descriptor. Readouts, heads, scale and shift belong to the output
+layer, and forces and stress are taken by a derivative engine around the
+model.
 
-Four things it does not do, each replacing something the frozen tree does:
-
-* It resolves no backend in ``forward``. Every op is built once from a
-  kernel specification and held.
-* It branches on no fusion attribute. A block asks the backend for a fused
-  span once, at build, and the answer changes nothing it computes here.
-* It holds nothing of a domain decomposition. ``forward`` is a function of
-  a graph whose nodes it owns. A caller that splits a system across domains
-  runs the same layers one at a time, through :meth:`MACEBackbone.embed`,
-  :meth:`MACEBackbone.layer` and :meth:`MACEBackbone.collect`, with the ghost
-  atoms as trailing node slots, and exchanges their features between the
-  layers itself.
-* It writes nothing into the graph it is given.
+**Domain decomposition.** ``forward`` is a function of a graph whose nodes it
+owns. A caller that splits a system across domains runs the same layers one
+at a time, through :meth:`MACEBackbone.embed`, :meth:`MACEBackbone.layer` and
+:meth:`MACEBackbone.collect`, with the ghost atoms as trailing node slots, and
+exchanges their features between the layers itself.
 
 **What it saves** is what :func:`mace_torch.kernels.canonical_state`
-collects from it: the element table and the learned weights, and the average
-neighbour count in every convolution normalized by it. What the config fixes
-is rebuilt from it.
+collects from it: the element table, the learned weights, and the average
+neighbour count of every convolution normalized by it.
 
-**The graph.** A flat dict, read and never written. The backbone reads
-``positions``, ``node_atomic_numbers``, ``edge_index`` and ``shifts``, and
-with declared embedding features ``batch`` and each embedded input by name,
-nothing else. The element one-hot is formed here from the atomic numbers, and
-the edge vectors from the positions and the shifts, so a strain applied to
-both upstream reaches every edge quantity.
+**The graph** is a flat dict, read only. The backbone reads ``positions``,
+``node_atomic_numbers``, ``edge_index`` and ``shifts``, and with declared
+embedding features ``batch`` and each embedded input by name. The element
+one-hot is formed here from the atomic numbers, and the edge vectors from the
+positions and the shifts, so a strain applied to both upstream reaches every
+edge quantity.
 """
 
 from __future__ import annotations
@@ -77,8 +66,6 @@ class LayerInputs:
         embedding: ``[n_nodes, num_channels]``, what the first layer reads.
         num_nodes: The node count, the number of rows every layer's input
             has.
-
-    Fields are tensors, so two instances compare by identity.
     """
 
     edges: EdgeInputs
@@ -105,10 +92,8 @@ class NodeFeatures:
         embedding: ``[n_nodes, num_channels]``, what the first layer reads:
             the element embedding, with the feature embedding added.
 
-    What reads the elements after the backbone reads ``node_attrs`` and
-    ``element_index`` and forms no lookup of its own. From a caller that
-    ran the layers with ``num_local``, every field holds the local nodes
-    only. Fields are tensors, so two instances compare by identity.
+    From a caller that ran the layers with ``num_local``, every field holds
+    the local nodes only.
     """
 
     layers: tuple[Tensor, ...]
@@ -120,10 +105,9 @@ class NodeFeatures:
 class MACEBackbone(nn.Module):
     """The equivariant message-passing backbone, a learned descriptor.
 
-    It builds nothing. It takes its parts built, checks that they fit, holds
-    them and runs them: :meth:`forward` is :meth:`embed`, :meth:`layer` once
-    per layer and :meth:`collect`. What makes the parts from a configuration
-    is :mod:`mace_torch.models.build`.
+    It takes its parts built by :mod:`mace_torch.models.build`, checks that
+    they fit, and runs them: :meth:`forward` is :meth:`embed`, :meth:`layer`
+    once per layer and :meth:`collect`.
 
     * **Edges.** The spherical harmonics and the radial embedding of every
       edge vector, computed once and read by every layer.
@@ -145,7 +129,8 @@ class MACEBackbone(nn.Module):
     Raises:
         ValueError: If the parts do not fit, naming both sides: the two lists
             differ in length; a part reads something other than what the part
-            before it returns; an interaction reads other harmonics or
+            before it returns; an interaction carries a skip the product
+            basis does not return; an interaction reads other harmonics or
             another radial width than the edge embedding gives; the feature
             embedding and the element embedding differ in width; or the
             parts were built in different precisions.
@@ -171,7 +156,7 @@ class MACEBackbone(nn.Module):
         self.interactions = nn.ModuleList(interactions)
         self.products = nn.ModuleList(products)
         #: The channel count of the element embedding, and of every layer.
-        self.num_features = element_embedding.weight.shape[1]
+        self.num_features = element_embedding.num_channels
         #: Each layer's output declaration, grouped. The last is what the
         #: heads read, and each head checks what it reads against it.
         self.layer_irreps = tuple(str(product.irreps_out) for product in products)
@@ -184,7 +169,7 @@ class MACEBackbone(nn.Module):
         """Every layer's node features, for a graph whose nodes are all local.
 
         Args:
-            graph: The flat dict. Read, never written.
+            graph: The flat dict.
         """
         features, inputs = self.embed(graph)
         layers = []
@@ -197,14 +182,14 @@ class MACEBackbone(nn.Module):
     # The steps of forward. A caller that owns only some of the graph's
     # nodes runs them itself and exchanges between the layers: ``embed``,
     # then for each layer past the first its exchange followed by ``layer``,
-    # then ``collect``. The steps are differentiable and detach nothing.
+    # then ``collect``. The steps are differentiable.
     # ------------------------------------------------------------------
 
     def embed(self, graph: Mapping[str, Tensor]) -> tuple[Tensor, LayerInputs]:
         """What the first layer reads, and what every layer reads.
 
         Args:
-            graph: The flat dict. Read, never written. Ghost atoms are its
+            graph: The flat dict. Ghost atoms are its
                 trailing node slots, with every edge into a local node.
 
         Returns:
@@ -360,9 +345,9 @@ def _check_parts_fit(
 ) -> None:
     """Refuse parts that do not make one backbone, naming both sides.
 
-    It reads what each part says about itself, ``irreps_in``, ``irreps_out``,
-    ``edge_attribute_irreps``, ``num_radial`` and ``precision``, and never an
-    op inside a block, so it is the same check for every kind of block.
+    It reads what each part says about itself: ``irreps_in``, ``irreps_out``,
+    ``irreps_carried``, ``edge_attribute_irreps``, ``num_radial`` and
+    ``precision``.
     """
     if len(interactions) != len(products) or not interactions:
         raise ValueError(
@@ -391,6 +376,12 @@ def _check_parts_fit(
             raise ValueError(
                 f"interaction {index} reads '{interaction.irreps_in}', and "
                 f"{previous} returns '{features}'."
+            )
+        carried = interaction.irreps_carried
+        if carried is not None and carried != product.irreps_out:
+            raise ValueError(
+                f"interaction {index} carries the skip '{carried}' to product "
+                f"basis {index}, which returns '{product.irreps_out}'."
             )
         if product.irreps_in != interaction.irreps_out:
             raise ValueError(

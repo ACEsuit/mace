@@ -8,15 +8,13 @@ Two ways to divide that out, each a module with the same call:
 * :class:`LearnedDensityNormalization` divides by ``1 + sum over the edges of
   tanh(f(r)^2)``, ``f`` one linear map of the radial embedding: each atom's
   own count, softened and learned.
-
-The nonlinear block's normalization, two trained scalars around a density that
-also reads the elements, is that block's own.
 """
 
 from __future__ import annotations
 
 import torch
 from mace_core.kernels.precision import Precision
+from mace_core.kernels.protocol import KernelBackend
 from mace_core.kernels.specs import (
     EnvelopePlacement,
     KernelSpec,
@@ -41,33 +39,30 @@ class AverageNeighbourNormalization(nn.Module):
 
     Args:
         avg_num_neighbors: The average, measured over the training data.
-            ``None`` holds the placeholder 1, for a model whose saved state
-            brings the count.
         precision: The dtype name the count is held in.
     """
 
     #: The average neighbour count, a scalar.
     neighbours: Tensor
-    #: It builds no op, so it adds nothing to a fused span's members.
+    #: The kernel specifications it adds to the block's fused span.
     kernel_specs: tuple[KernelSpec, ...] = ()
 
-    def __init__(self, avg_num_neighbors: float | None, precision: Precision) -> None:
+    def __init__(self, avg_num_neighbors: float, precision: Precision) -> None:
         super().__init__()
         self.precision: Precision = precision
-        count = 1.0 if avg_num_neighbors is None else float(avg_num_neighbors)
         self.register_buffer(
-            "neighbours", torch.tensor(count, dtype=TORCH_DTYPES[precision])
+            "neighbours",
+            torch.tensor(float(avg_num_neighbors), dtype=TORCH_DTYPES[precision]),
         )
 
     def forward(
         self, message: Tensor, edges: EdgeInputs, receiver: Tensor, num_nodes: int
     ) -> Tensor:
-        """``message`` is ``[n_nodes, dim]``; the edges are not read."""
+        """``message`` is ``[n_nodes, dim]``."""
         return message / self.neighbours
 
     def to_canonical(self) -> dict[str, Tensor]:
-        """The count, which comes from the data and not from the config, so
-        it is saved with the weights."""
+        """The count. It is fitted from the data, so it is saved."""
         return {"neighbours": self.neighbours.detach()}
 
     def load_canonical(self, state: dict[str, Tensor]) -> None:
@@ -79,7 +74,7 @@ class LearnedDensityNormalization(nn.Module):
     """Divide by a density learned per atom, ``1 + sum of tanh(f(r)^2)``.
 
     Args:
-        backend: The kernel backend. Consulted at construction only.
+        backend: The kernel backend.
         num_radial: The radial embedding's width, what ``f`` reads.
         envelope: Where the cutoff envelope is multiplied in, the placement
             of the block's own radial network: ``"basis"``, into what ``f``
@@ -90,7 +85,7 @@ class LearnedDensityNormalization(nn.Module):
 
     def __init__(
         self,
-        backend,
+        backend: KernelBackend,
         num_radial: int,
         envelope: EnvelopePlacement,
         precision: Precision,

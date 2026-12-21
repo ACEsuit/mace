@@ -10,7 +10,6 @@ radial features and the smooth cutoff envelope that goes with them.
 from __future__ import annotations
 
 import math
-import operator
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import SupportsIndex
@@ -18,12 +17,14 @@ from typing import SupportsIndex
 import torch
 from mace_core.clebsch_gordan.irreps import Irreps
 from mace_core.kernels.precision import Precision
+from mace_core.kernels.protocol import KernelBackend
 from mace_core.kernels.specs import (
     DistanceTransformSpec,
     KernelSpec,
     RadialBasisSpec,
     SphericalHarmonicsSpec,
 )
+from mace_core.quantities import element_table
 from torch import Tensor
 
 from mace_torch.backends import require_built
@@ -45,7 +46,6 @@ DistanceTransform = IdentityTransform | AgnesiTransform | SoftTransform
 
 
 #: The heaviest element an element table may hold.
-_LAST_ELEMENT = 118
 
 
 @dataclass(frozen=True)
@@ -68,17 +68,13 @@ class ElementEncoding:
 class ElementEmbedding(torch.nn.Module):
     """The model's element table and the learned embedding of each element.
 
-    It saves both: the table is fitted from the data or inherited from a
-    foundation model, and the embedding is learned. The table holds the
-    elements it is built with in ascending atomic number, each once, and its
-    order is the order of the weight's rows. A node's column is
-    found by searching the table, so the table this module holds, built with or
-    loaded, is the one every forward uses, and nothing is derived from it and
-    kept. Atomic number 0, a padding atom, sorts below every element and takes
-    the first column.
+    It saves both. The table holds the elements it is built with in ascending
+    atomic number, each once, and its order is the order of the weight's
+    rows. A node's column is found by searching the table on every forward,
+    so a loaded table takes effect at once. Atomic number 0, a padding atom,
+    sorts below every element and takes the first column.
 
-    The embedding is ``one_hot @ weight / sqrt(n_elements)``, legacy's
-    equivariant linear map on scalars with its fan-in applied in the forward.
+    The embedding is ``one_hot @ weight / sqrt(n_elements)``.
 
     Args:
         atomic_numbers: The elements, in any order and with any repeats.
@@ -99,6 +95,7 @@ class ElementEmbedding(torch.nn.Module):
         table = element_table(atomic_numbers)
         self.precision: Precision = precision
         self.num_elements = len(table)
+        self.num_channels = num_channels
         #: What the first layer reads: ``num_channels`` scalars.
         self.irreps_out = Irreps.parse(f"{num_channels}x0e")
         self.normalization = 1.0 / math.sqrt(self.num_elements)
@@ -138,7 +135,7 @@ class ElementEmbedding(torch.nn.Module):
                 once. It is refused rather than sorted, since the saved
                 weight's rows follow it. Nothing of this module is loaded then.
         """
-        _check_saved_table(state["atomic_numbers"], "atomic_numbers")
+        _check_saved_table(state["atomic_numbers"])
         with torch.no_grad():
             self.atomic_numbers.copy_(state["atomic_numbers"])
             self.weight.copy_(state["weight"])
@@ -150,92 +147,16 @@ class ElementEmbedding(torch.nn.Module):
         )
 
 
-def element_table(atomic_numbers: Iterable[SupportsIndex]) -> tuple[int, ...]:
-    """The elements ``atomic_numbers`` names, ascending and each once.
-
-    Raises:
-        ValueError: Naming ``atomic_numbers``, for the reasons
-            :func:`_element_table` gives.
-    """
-    try:
-        return _element_table(atomic_numbers)
-    except ValueError as error:
-        raise ValueError(f"atomic_numbers: {error}") from None
-
-
-def _element_table(atomic_numbers: Iterable[SupportsIndex]) -> tuple[int, ...]:
-    """The elements ``atomic_numbers`` names, ascending and each once.
-
-    Raises:
-        ValueError: If ``atomic_numbers`` is not an iterable of atomic
-            numbers, names no element, or holds an entry that is not an
-            integer from 1 to 118. Zero marks a padding atom and is never an
-            element, and a boolean is not an integer here. A mapping, a string
-            and bytes are refused rather than read as their keys, characters
-            or bytes.
-    """
-    if isinstance(atomic_numbers, Tensor):
-        atomic_numbers = atomic_numbers.tolist()
-    if isinstance(atomic_numbers, (Mapping, str, bytes)):
-        raise ValueError(
-            f"the element table is a sequence of atomic numbers, not a "
-            f"{type(atomic_numbers).__name__}."
-        )
-    try:
-        entries = list(atomic_numbers)
-    except TypeError:
-        raise ValueError(
-            f"the element table is a sequence of atomic numbers, not "
-            f"{atomic_numbers!r}."
-        ) from None
-    invalid = [entry for entry in entries if not _is_integer(entry)]
-    if invalid:
-        raise ValueError(
-            f"the element table {entries!r} holds {invalid!r}, which are not "
-            f"atomic numbers."
-        )
-    numbers = [operator.index(entry) for entry in entries]
-    if not numbers:
-        raise ValueError(
-            "the element table is empty; a model names at least one element."
-        )
-    outside = [z for z in numbers if not 1 <= z <= _LAST_ELEMENT]
-    if outside:
-        raise ValueError(
-            f"the element table {numbers} holds {outside}, outside the atomic "
-            f"numbers 1 to {_LAST_ELEMENT}. Padding atoms carry 0, which is "
-            f"never an element."
-        )
-    return tuple(sorted(set(numbers)))
-
-
-def _is_integer(entry: object) -> bool:
-    """Whether ``entry`` has an exact integer value through ``__index__``, as a
-    numpy integer does, and is not a boolean."""
-    if isinstance(entry, bool):
-        return False
-    try:
-        operator.index(entry)  # ty: ignore[invalid-argument-type]
-    except TypeError:
-        return False
-    return True
-
-
-def _check_saved_table(table: Tensor, name: str) -> None:
-    """Raise, naming ``name``, unless a saved ``table`` is ascending with each
-    element once."""
+def _check_saved_table(table: Tensor) -> None:
+    """Raise unless a saved ``table`` is ascending with each element once."""
     entries = table.tolist()
-    try:
-        elements = _element_table(entries)
-        if list(entries) != list(elements):
-            raise ValueError(
-                f"the element table {entries} is not strictly ascending, so "
-                f"no model saved it. It is refused rather than sorted: the "
-                f"saved weight's rows follow it, and sorting it would move "
-                f"each row to another element."
-            )
-    except ValueError as error:
-        raise ValueError(f"{name}: {error}") from None
+    if list(entries) != list(element_table(entries)):
+        raise ValueError(
+            f"atomic_numbers: the element table {entries} is not strictly "
+            f"ascending, so no model saved it. It is refused rather than "
+            f"sorted: the saved weight's rows follow it, and sorting it would "
+            f"move each row to another element."
+        )
 
 
 class RadialEmbeddingBlock(torch.nn.Module):
@@ -247,9 +168,9 @@ class RadialEmbeddingBlock(torch.nn.Module):
     distance transform, which the model holds.
 
     The envelope is computed on the **raw** edge lengths and the basis on the
-    transformed ones. Both are returned, always, and never their product: the
-    radial features ``[n_edges, num_basis]`` and the envelope ``[n_edges, 1]``.
-    Each interaction multiplies the envelope in where its kind says.
+    transformed ones. Both are returned, separately: the radial features
+    ``[n_edges, num_basis]`` and the envelope ``[n_edges, 1]``. Each
+    interaction multiplies the envelope in where its kind says.
     """
 
     def __init__(
@@ -283,13 +204,11 @@ class EdgeEmbedding(torch.nn.Module):
     """What every layer reads off the edges: the spherical harmonics and the
     radial embedding.
 
-    It builds its two ops from their kernel specifications and owns them, as
-    an interaction block owns its own. One forward gives one
-    :class:`~mace_torch.nn.edges.EdgeInputs`, which computes each quantity
-    the first time a layer reads it.
+    One forward gives one :class:`~mace_torch.nn.edges.EdgeInputs`, which
+    computes each quantity the first time a layer reads it.
 
     Args:
-        backend: The kernel backend. Consulted at construction only.
+        backend: The kernel backend.
         harmonics: The spherical harmonics of the edge directions.
         radial: The radial basis with its cutoff envelope.
         distance_transform: The transform of the lengths the basis is
@@ -298,7 +217,7 @@ class EdgeEmbedding(torch.nn.Module):
 
     def __init__(
         self,
-        backend,
+        backend: KernelBackend,
         harmonics: SphericalHarmonicsSpec,
         radial: RadialBasisSpec,
         distance_transform: DistanceTransform,
@@ -309,11 +228,10 @@ class EdgeEmbedding(torch.nn.Module):
         self.edge_attribute_irreps = Irreps.spherical_harmonics(harmonics.lmax)
         #: The radial embedding's width.
         self.num_radial = radial.num_basis
-        #: The kernel specifications of what every edge convolution starts
-        #: from: the radial basis with its envelope, the harmonics and the
-        #: distance transform, which is the kind ``none`` when the lengths
-        #: are left as they are. An interaction hands them to the span
-        #: factory with its own.
+        #: The kernel specifications every edge convolution starts from:
+        #: the radial basis with its envelope, the harmonics and the distance
+        #: transform. An interaction hands them to the span factory with its
+        #: own.
         self.kernel_specs: tuple[KernelSpec, ...] = (
             radial,
             harmonics,

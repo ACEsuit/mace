@@ -80,7 +80,7 @@ def _block(
     return RadialEmbeddingBlock(
         radial_basis=_radial_op(RADIAL_BASES[radial_basis]),
         distance_transform=build_distance_transform(
-            DISTANCE_TRANSFORMS[distance_transform], precision()
+            DISTANCE_TRANSFORMS[distance_transform], precision=precision()
         ),
     )
 
@@ -393,14 +393,16 @@ def test_a_basis_config_builds_the_module_it_names(config, expected_module):
 )
 def test_a_transform_config_builds_the_module_it_names(config, expected_module):
     _assert_same_module(
-        build_distance_transform(config, precision()), expected_module()
+        build_distance_transform(config, precision=precision()), expected_module()
     )
 
 
 def test_the_kind_none_builds_the_transform_that_changes_nothing():
     """No transform is a transform, so nothing downstream asks whether there
     is one. It holds nothing and saves nothing."""
-    transform = build_distance_transform(NoDistanceTransformConfig(), precision())
+    transform = build_distance_transform(
+        NoDistanceTransformConfig(), precision=precision()
+    )
     assert isinstance(transform, IdentityTransform)
     lengths, node_atomic_numbers, edge_index = _embedding_inputs()
     assert transform(lengths, node_atomic_numbers, edge_index) is lengths

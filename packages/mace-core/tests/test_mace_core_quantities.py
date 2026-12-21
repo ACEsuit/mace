@@ -6,7 +6,14 @@ import numpy as np
 import pytest
 from mace_core.config import apply_overrides, parse_overrides
 from mace_core.config.model import ModelConfig
-from mace_core.quantities import AtomicNumberKey, Cutoff, ElementTable, as_cutoff
+from mace_core.quantities import (
+    AtomicNumberKey,
+    Cutoff,
+    ElementTable,
+    as_cutoff,
+    atomic_numbers_of,
+    element_table,
+)
 from pydantic import TypeAdapter, ValidationError
 
 CUTOFF = TypeAdapter(Cutoff)
@@ -77,3 +84,47 @@ def test_an_element_table_is_an_ascending_tuple(table):
 def test_an_element_table_that_is_not_ascending_integers_is_refused(table):
     with pytest.raises(ValidationError):
         ELEMENTS.validate_python(table)
+
+
+@pytest.mark.parametrize(
+    "atomic_numbers",
+    [
+        (8, 1, 6),
+        [6, 8, 1, 1],
+        frozenset({1, 6, 8}),
+        iter((8, 6, 1)),
+        np.array([8, 1, 6]),
+    ],
+    ids=["tuple", "repeated", "set", "iterator", "array"],
+)
+def test_an_element_table_is_made_ascending_with_each_element_once(atomic_numbers):
+    table = element_table(atomic_numbers)
+    assert table == (1, 6, 8)
+    assert all(type(number) is int for number in table)
+    assert ELEMENTS.validate_python(table) == table
+
+
+def test_atomic_numbers_are_read_in_the_order_given():
+    assert atomic_numbers_of(np.array([8, 1, 1])) == (8, 1, 1)
+
+
+@pytest.mark.parametrize(
+    ("atomic_numbers", "message"),
+    [
+        ((), "is empty"),
+        ((0, 1), r"holds \[0\], outside the atomic numbers 1 to 118"),
+        ((1, 119), r"holds \[119\]"),
+        ((1.5, 8), r"holds \[1.5\], which are not atomic numbers"),
+        ((True, 8), r"holds \[True\]"),
+        (("8",), r"holds \['8'\]"),
+        ("18", "not a str"),
+        ({1: 0.0}, "not a dict"),
+        (8, "not 8"),
+    ],
+)
+@pytest.mark.parametrize("read", [atomic_numbers_of, element_table])
+def test_what_is_not_a_table_of_elements_is_refused_by_name(
+    read, atomic_numbers, message
+):
+    with pytest.raises(ValueError, match=f"^atomic_numbers: .*{message}"):
+        read(atomic_numbers)

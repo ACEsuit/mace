@@ -1,15 +1,12 @@
 """Building a model from its config and what the data stage measured, and the
 graph layout its batches are built with.
 
-Everything that turns configuration into kernel specifications and modules is
-here, one builder per part, each a closed ``match`` on the configuration
-class where the part has kinds. The modules themselves build nothing from a
-configuration: :class:`~mace_torch.nn.backbone.MACEBackbone` takes its parts
-built and checks that they fit. A new kind of block is a configuration
-variant and a case in its builder, and never a change to the backbone.
+One builder per part turns configuration into kernel specifications and
+modules, with a closed ``match`` on the configuration class where the part
+has kinds. A new kind of block is a configuration variant and a case in its
+builder.
 
-Nothing here draws a weight or reads a file. A built model has every learned
-weight at zero, and
+A built model has every learned weight at zero.
 :func:`~mace_torch.kernels.initialize_model_weights` or
 :func:`~mace_torch.kernels.load_canonical_state` fills it.
 """
@@ -62,6 +59,7 @@ from mace_torch.nn.backbone import MACEBackbone
 from mace_torch.nn.embedding import DistanceTransform, EdgeEmbedding, ElementEmbedding
 from mace_torch.nn.feature_embedding import JointFeatureEmbedding
 from mace_torch.nn.interaction import (
+    Convolution,
     Interaction,
     InteractionBlock,
     NonLinearInteractionBlock,
@@ -79,12 +77,11 @@ __all__ = [
     "LayerShape",
     "build",
     "build_backbone",
+    "build_convolution",
     "build_distance_transform",
     "build_edge_embedding",
-    "build_element_embedding",
     "build_feature_embedding",
     "build_interaction",
-    "build_normalization",
     "build_product",
     "layer_shapes",
     "model_layout",
@@ -146,11 +143,12 @@ def build(
 
 @dataclass(frozen=True)
 class LayerShape:
-    """What one layer reads and returns, one channel of each. Derived from
-    the layer's position and the declared observables, never configured.
+    """What one layer reads and returns, one channel of each, derived from
+    the layer's position and the declared observables.
 
     Attributes:
-        index: The layer's position, from 0.
+        first: Whether it is the first layer, which reads the element
+            embedding.
         irreps_in: The node features it reads: the element embedding's
             scalars in the first layer, every irrep of ``max_L`` after it.
         irreps_message: What its interaction returns and its product basis
@@ -160,7 +158,7 @@ class LayerShape:
             ``max_L``, and in the last layer the irreps the heads read.
     """
 
-    index: int
+    first: bool
     irreps_in: str
     irreps_message: str
     irreps_out: str
@@ -172,7 +170,7 @@ def layer_shapes(config: ModelConfig) -> tuple[LayerShape, ...]:
     message = str(Irreps.spherical_harmonics(config.max_ell))
     return tuple(
         LayerShape(
-            index=index,
+            first=index == 0,
             irreps_in="0e" if index == 0 else hidden,
             irreps_message=message,
             irreps_out=irreps_out,
@@ -185,7 +183,7 @@ def build_backbone(
     config: ModelConfig,
     atomic_numbers: Iterable[SupportsIndex],
     *,
-    avg_num_neighbors: float | None = None,
+    avg_num_neighbors: float,
     input_moments: Mapping[str, InputMoments] | None = None,
     backend: KernelBackend,
     precision: Precision,
@@ -198,18 +196,13 @@ def build_backbone(
         atomic_numbers: The elements, in any order. The element embedding
             holds them ascending, each once, and saves that table.
         avg_num_neighbors: The dataset's average neighbour count, the
-            normalization of every block without a learned density. ``None``
-            builds the placeholder, for a model whose saved state brings the
-            count.
+            normalization of every block without a learned density.
         input_moments: The moments over the training data of the input of
             every standardized embedding feature, by name.
-        backend: The kernel backend. Consulted here and by the blocks at
-            construction, and not held.
+        backend: The kernel backend.
         precision: The dtype name every part is built and computes in.
     """
-    element_embedding = build_element_embedding(
-        config, atomic_numbers, precision=precision
-    )
+    element_embedding = ElementEmbedding(atomic_numbers, config.num_channels, precision)
     edge_embedding = build_edge_embedding(config, backend=backend, precision=precision)
     interactions, products = [], []
     for layer, shape in zip(config.layers, layer_shapes(config), strict=True):
@@ -244,17 +237,6 @@ def build_backbone(
     )
 
 
-def build_element_embedding(
-    config: ModelConfig,
-    atomic_numbers: Iterable[SupportsIndex],
-    *,
-    precision: Precision,
-) -> ElementEmbedding:
-    """The element table of ``atomic_numbers`` and an embedding of
-    ``config.num_channels`` scalars per element."""
-    return ElementEmbedding(atomic_numbers, config.num_channels, precision)
-
-
 def build_edge_embedding(
     config: ModelConfig, *, backend: KernelBackend, precision: Precision
 ) -> EdgeEmbedding:
@@ -267,7 +249,7 @@ def build_edge_embedding(
         radial_basis_spec(
             config.radial_basis, config.cutoff, config.r_max, precision=precision
         ),
-        build_distance_transform(config.distance_transform, precision),
+        build_distance_transform(config.distance_transform, precision=precision),
     )
 
 
@@ -299,7 +281,7 @@ def build_interaction(
     edge_embedding: EdgeEmbedding,
     *,
     num_elements: int,
-    avg_num_neighbors: float | None,
+    avg_num_neighbors: float,
     backend: KernelBackend,
     precision: Precision,
 ) -> Interaction:
@@ -314,11 +296,11 @@ def build_interaction(
             its radial width and the kernel specifications a fused span starts
             from.
         num_elements: How many elements the element table has.
-        avg_num_neighbors: The normalization of a block without a learned
-            density, or ``None`` for the placeholder.
+        avg_num_neighbors: The dataset's average neighbour count, the
+            normalization of a block without a learned density.
+        backend: The kernel backend.
+        precision: The dtype name the block is built and computes in.
     """
-    edge_irreps = str(edge_embedding.edge_attribute_irreps)
-    radial_hidden = tuple(config.radial_mlp)
     match interaction:
         case NonlinearInteractionConfig():
             irreps_up, num_up_features = interaction.convolved(
@@ -329,83 +311,87 @@ def build_interaction(
                 backend,
                 irreps_node=shape.irreps_in,
                 irreps_up=irreps_up,
-                irreps_edge=edge_irreps,
+                irreps_edge=str(edge_embedding.edge_attribute_irreps),
                 irreps_target=shape.irreps_message,
                 irreps_skip_out=shape.irreps_out,
                 num_radial=edge_embedding.num_radial,
                 num_features=config.num_channels,
                 num_up_features=num_up_features,
                 num_elements=num_elements,
-                radial_hidden=radial_hidden,
+                radial_hidden=tuple(config.radial_mlp),
                 edge_members=edge_embedding.kernel_specs,
                 precision=precision,
             )
         case AgnosticInteractionConfig(residual=True):
             return ResidualInteractionBlock(
                 backend,
-                irreps_node=shape.irreps_in,
-                irreps_edge=edge_irreps,
-                irreps_target=shape.irreps_message,
-                irreps_skip_out=shape.irreps_out,
-                num_radial=edge_embedding.num_radial,
-                num_features=config.num_channels,
-                num_elements=num_elements,
-                radial_hidden=radial_hidden,
-                envelope=interaction.envelope,
-                normalization=build_normalization(
+                build_convolution(
                     interaction,
+                    shape,
+                    config,
                     edge_embedding,
-                    avg_num_neighbors,
+                    avg_num_neighbors=avg_num_neighbors,
                     backend=backend,
                     precision=precision,
                 ),
-                edge_members=edge_embedding.kernel_specs,
-                precision=precision,
+                irreps_skip_out=shape.irreps_out,
+                num_elements=num_elements,
             )
         case AgnosticInteractionConfig():
             return InteractionBlock(
                 backend,
-                irreps_node=shape.irreps_in,
-                irreps_edge=edge_irreps,
-                irreps_target=shape.irreps_message,
-                num_radial=edge_embedding.num_radial,
-                num_features=config.num_channels,
-                num_elements=num_elements,
-                radial_hidden=radial_hidden,
-                envelope=interaction.envelope,
-                normalization=build_normalization(
+                build_convolution(
                     interaction,
+                    shape,
+                    config,
                     edge_embedding,
-                    avg_num_neighbors,
+                    avg_num_neighbors=avg_num_neighbors,
                     backend=backend,
                     precision=precision,
                 ),
-                edge_members=edge_embedding.kernel_specs,
-                precision=precision,
+                num_elements=num_elements,
             )
         case _ as unreachable:
             assert_never(unreachable)
 
 
-def build_normalization(
+def build_convolution(
     interaction: AgnosticInteractionConfig,
+    shape: LayerShape,
+    config: ModelConfig,
     edge_embedding: EdgeEmbedding,
-    avg_num_neighbors: float | None,
     *,
+    avg_num_neighbors: float,
     backend: KernelBackend,
     precision: Precision,
-) -> Normalization:
-    """What divides a standard block's message: a density learned per atom
-    when the section asks for one, the average neighbour count otherwise.
+) -> Convolution:
+    """The convolution of a standard block of ``shape``, with its
+    normalization: a density learned per atom when the section asks for one,
+    the average neighbour count otherwise.
 
-    The learned density takes the envelope placement of the block's own
-    radial network, so the two cannot disagree.
+    ``interaction.envelope`` places the envelope for both the convolution's
+    radial network and a learned density's.
     """
+    normalization: Normalization
     if interaction.density:
-        return LearnedDensityNormalization(
+        normalization = LearnedDensityNormalization(
             backend, edge_embedding.num_radial, interaction.envelope, precision
         )
-    return AverageNeighbourNormalization(avg_num_neighbors, precision)
+    else:
+        normalization = AverageNeighbourNormalization(avg_num_neighbors, precision)
+    return Convolution(
+        backend,
+        irreps_node=shape.irreps_in,
+        irreps_edge=str(edge_embedding.edge_attribute_irreps),
+        irreps_target=shape.irreps_message,
+        num_radial=edge_embedding.num_radial,
+        num_features=config.num_channels,
+        radial_hidden=tuple(config.radial_mlp),
+        envelope=interaction.envelope,
+        normalization=normalization,
+        edge_members=edge_embedding.kernel_specs,
+        precision=precision,
+    )
 
 
 def build_product(
@@ -428,7 +414,8 @@ def build_product(
         irreps_in=shape.irreps_message,
         irreps_out=shape.irreps_out,
         correlation=correlation,
-        num_elements=1 if config.use_agnostic_product else num_elements,
+        num_elements=num_elements,
+        share_weights=config.use_agnostic_product,
         num_features=config.num_channels,
         basis=config.clebsch_gordan_basis,
         precision=precision,
@@ -440,7 +427,7 @@ def radial_basis_spec(
     cutoff: PolynomialCutoffConfig,
     r_max: float,
     *,
-    precision: Precision = "float64",
+    precision: Precision,
 ) -> RadialBasisSpec:
     """The kernel specification of the basis and envelope the sections describe.
 
@@ -479,7 +466,7 @@ def radial_basis_spec(
 
 
 def build_distance_transform(
-    config: DistanceTransformConfig, precision: Precision
+    config: DistanceTransformConfig, *, precision: Precision
 ) -> DistanceTransform:
     """The transform a config section describes, holding its constants in
     ``precision``. The kind ``none`` is the transform that changes nothing."""

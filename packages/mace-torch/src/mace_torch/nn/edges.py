@@ -3,9 +3,7 @@
 The backbone forms the edge vectors once, from the positions, the edge index
 and the shifts, and hands every interaction block one :class:`EdgeInputs`.
 Everything derived from the vectors is computed the first time something reads
-it and cached for that forward, so a quantity no op reads is never allocated.
-A backend's fused span, for instance, reads the vectors and computes the
-harmonics and the radial embedding inside its kernel.
+it and cached for that forward.
 """
 
 from __future__ import annotations
@@ -33,8 +31,7 @@ def edge_vectors(
 class EdgeInputs:
     """The edges' inputs to the interactions, for one forward.
 
-    Built by the backbone and never by a block. Read-only for its consumers:
-    the cached values are shared by every layer.
+    Read-only for its consumers: the cached values are shared by every layer.
 
     Args:
         vectors: ``[n_edges, 3]`` in Angstrom, receiver minus sender plus the

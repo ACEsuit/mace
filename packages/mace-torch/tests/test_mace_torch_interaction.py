@@ -22,6 +22,7 @@ from mace_torch.kernels import initialize_model_weights
 from mace_torch.nn.edges import EdgeInputs
 from mace_torch.nn.gate import Gate, gate_input_irreps
 from mace_torch.nn.interaction import (
+    Convolution,
     InteractionBlock,
     NonLinearInteractionBlock,
     ResidualInteractionBlock,
@@ -99,29 +100,37 @@ def _block(
     envelope="basis",
     **options,
 ):
-    common = {
+    shared = {
         "irreps_node": "0e+1o",
         "irreps_edge": "0e+1o+2e",
         "irreps_target": "0e+1o+2e",
         "num_radial": 5,
         "num_features": 3,
-        "num_elements": 2,
         "radial_hidden": (8,),
         "edge_members": EDGE_MEMBERS,
         "precision": precision(),
     }
-    common.update(options)
     if kind is NonLinearInteractionBlock:
-        common.setdefault("irreps_up", "0e+1o")
-        common.setdefault("num_up_features", 2)
-    else:
-        common["envelope"] = envelope
-        common["normalization"] = (
-            LearnedDensityNormalization(backend, 5, envelope, precision())
-            if learned_density
-            else AverageNeighbourNormalization(avg_num_neighbors, precision())
+        block = kind(
+            backend,
+            irreps_up="0e+1o",
+            num_up_features=2,
+            num_elements=2,
+            **shared,
+            **options,
         )
-    block = kind(backend, **common)
+    else:
+        convolution = Convolution(
+            backend,
+            envelope=envelope,
+            normalization=(
+                LearnedDensityNormalization(backend, 5, envelope, precision())
+                if learned_density
+                else AverageNeighbourNormalization(avg_num_neighbors, precision())
+            ),
+            **shared,
+        )
+        block = kind(backend, convolution, num_elements=2, **options)
     initialize_model_weights(block, 1)
     return block
 
@@ -177,7 +186,7 @@ def test_the_residual_block_carries_the_skip_of_its_input():
     assert message.shape[1] == 3 * Irreps.parse("0e+1o+2e").dimension
 
 
-def test_the_average_normalization_divides_after_the_linear():
+def test_the_average_normalization_divides_the_message_by_the_count():
     block = _block(
         ResidualInteractionBlock, irreps_skip_out="0e", avg_num_neighbors=1.0
     )
@@ -192,6 +201,58 @@ def test_a_learned_density_replaces_the_average():
     block = _block(ResidualInteractionBlock, irreps_skip_out="0e", learned_density=True)
     assert isinstance(block.body.normalization, LearnedDensityNormalization)
     assert not [key for key in block.state_dict() if key.endswith("neighbours")]
+
+
+@pytest.mark.parametrize("envelope", ["basis", "output"])
+def test_the_learned_density_is_one_plus_the_sum_over_an_atoms_edges(envelope):
+    """``1 + sum of tanh(f(r)^2)`` over the edges an atom receives, the
+    envelope multiplied into what ``f`` reads or into each edge's term."""
+    normalization = LearnedDensityNormalization(BACKEND, 5, envelope, precision())
+    initialize_model_weights(normalization, 3)
+    _, edges, _, _, receiver, num_nodes = _inputs(3, "0e+1o", envelope=0.5)
+    message = torch.ones(num_nodes, 2)
+    network = normalization.density_mlp
+    if envelope == "basis":
+        per_edge = torch.tanh(network(edges.radial * 0.5) ** 2)
+    else:
+        per_edge = torch.tanh(network(edges.radial) ** 2) * 0.5
+    density = torch.ones(num_nodes, 1).index_add_(0, receiver, per_edge)
+    assert_close(
+        normalization(message, edges, receiver, num_nodes),
+        message / density,
+        "divided by the learned density",
+    )
+    assert float(per_edge.abs().max()) > 0.0
+
+
+def test_the_two_placements_of_a_learned_density_are_two_functions():
+    results = []
+    for envelope in ("basis", "output"):
+        normalization = LearnedDensityNormalization(BACKEND, 5, envelope, precision())
+        initialize_model_weights(normalization, 3)
+        _, edges, _, _, receiver, num_nodes = _inputs(3, "0e+1o", envelope=0.5)
+        results.append(
+            normalization(torch.ones(num_nodes, 2), edges, receiver, num_nodes)
+        )
+    assert not torch.allclose(*results)
+
+
+def test_a_convolution_refuses_a_normalization_of_another_precision():
+    other = "float32" if precision() == "float64" else "float64"
+    with pytest.raises(ValueError, match=f"normalization in '{other}'"):
+        Convolution(
+            BACKEND,
+            irreps_node="0e+1o",
+            irreps_edge="0e+1o+2e",
+            irreps_target="0e+1o+2e",
+            num_radial=5,
+            num_features=3,
+            radial_hidden=(8,),
+            envelope="basis",
+            normalization=AverageNeighbourNormalization(1.0, other),
+            edge_members=EDGE_MEMBERS,
+            precision=precision(),
+        )
 
 
 @pytest.mark.parametrize("envelope", ["basis", "output"])
@@ -235,15 +296,28 @@ def test_the_nonlinear_block_starts_where_the_frozen_tree_does():
         assert weight.abs().max() > 0
 
 
-def test_the_nonlinear_block_reads_both_elements():
+@pytest.mark.parametrize(
+    ("silenced", "reads_an_element"),
+    [
+        (("receiver_embedding",), True),
+        (("sender_embedding",), True),
+        (("sender_embedding", "receiver_embedding"), False),
+    ],
+    ids=["sender", "receiver", "neither"],
+)
+def test_the_nonlinear_block_reads_the_element_of_each_end(silenced, reads_an_element):
+    """With one end's element embedding at zero the other end's still
+    reaches the message; with both at zero no element does."""
     block = _block(NonLinearInteractionBlock, irreps_skip_out="0e+1o")
     block.load_canonical({"alpha": torch.tensor(1.0), "beta": torch.tensor(0.5)})
+    for name in silenced:
+        for parameter in getattr(block, name).parameters():
+            parameter.zero_()
     inputs = list(_inputs(3, "0e+1o"))
     before, _ = block(*inputs)
-    swapped = inputs[2].flip(-1)
-    inputs[2] = swapped
+    inputs[2] = inputs[2].flip(-1)
     after, _ = block(*inputs)
-    assert not torch.allclose(before, after)
+    assert torch.allclose(before, after) != reads_an_element
 
 
 def test_the_gate_scales_each_copy_by_its_own_gate():

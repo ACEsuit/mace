@@ -34,6 +34,9 @@ from conftest import (
     rotation_matrix,
     transform_features,
 )
+from conftest import (
+    small_config as _config,
+)
 from mace_core.config import (
     AgnesiTransformConfig,
     AgnosticInteractionConfig,
@@ -112,19 +115,6 @@ DIPOLE_ALONE = ObservableCatalogue(
         ObservableSpec(name="dipole", irreps="1o", per_atom=False, units="e*A"),
     )
 )
-
-
-def _config(**overrides: Any) -> ModelConfig:
-    options: dict[str, Any] = {
-        "r_max": R_MAX,
-        "layers": layers(RESIDUAL, RESIDUAL, correlation=2),
-        "num_channels": 4,
-        "max_L": 2,
-        "max_ell": 3,
-        "radial_mlp": (8,),
-    }
-    options.update(overrides)
-    return ModelConfig(**options)
 
 
 def _backbone(
@@ -399,7 +389,11 @@ def test_each_layer_applies_its_own_envelope_placement(placements, density):
 def test_no_kind_is_dispatched_by_a_string_or_a_table():
     """A config union and a specification kind are matched on their class,
     so a kind added without its case is a type error and not a fallback."""
-    sources = [*sorted(NN.glob("*.py")), NN.parent / "backends" / "reference.py"]
+    sources = [
+        *sorted(NN.glob("*.py")),
+        NN.parent / "backends" / "reference.py",
+        NN.parent / "models" / "build.py",
+    ]
     found = []
     for path in sources:
         for node in ast.walk(ast.parse(path.read_text())):
@@ -503,7 +497,11 @@ def test_the_element_table_is_checked_at_build(atomic_numbers, message):
     """The check itself is the element embedding's, tested there."""
     with pytest.raises(ValueError, match=message):
         build_backbone(
-            _config(), atomic_numbers, precision="float64", backend=ReferenceBackend()
+            _config(),
+            atomic_numbers,
+            avg_num_neighbors=1.0,
+            precision="float64",
+            backend=ReferenceBackend(),
         )
 
 
@@ -518,10 +516,18 @@ def test_nothing_the_backbone_keeps_beyond_its_saved_state_depends_on_the_table(
         }
 
     first = build_backbone(
-        _config(), (1, 6, 8), precision="float64", backend=ReferenceBackend()
+        _config(),
+        (1, 6, 8),
+        avg_num_neighbors=1.0,
+        precision="float64",
+        backend=ReferenceBackend(),
     )
     second = build_backbone(
-        _config(), (3, 29, 79), precision="float64", backend=ReferenceBackend()
+        _config(),
+        (3, 29, 79),
+        avg_num_neighbors=1.0,
+        precision="float64",
+        backend=ReferenceBackend(),
     )
     first_kept, second_kept = kept(first), kept(second)
     assert first_kept.keys() == second_kept.keys()
@@ -572,6 +578,7 @@ def test_a_backbone_built_from_a_saved_table_loads_its_state():
     target = build_backbone(
         _config(**VARIANTS["residual"]),
         state["element_embedding"]["atomic_numbers"],
+        avg_num_neighbors=1.0,
         precision=precision(),
         backend=ReferenceBackend(),
     )
@@ -706,6 +713,7 @@ def test_one_saved_state_builds_with_any_backend():
     target = build_backbone(
         _config(**VARIANTS["residual"]),
         ELEMENTS,
+        avg_num_neighbors=1.0,
         precision=precision(),
         backend=_DerivedBackend(),
     )
@@ -718,7 +726,11 @@ def test_one_saved_state_builds_with_any_backend():
 
 def test_the_element_embedding_draws_its_weights_with_the_ops():
     model = build_backbone(
-        _config(), ELEMENTS, precision="float64", backend=ReferenceBackend()
+        _config(),
+        ELEMENTS,
+        avg_num_neighbors=1.0,
+        precision="float64",
+        backend=ReferenceBackend(),
     )
     assert "element_embedding" in initialize_model_weights(model, 0)
     assert float(model.element_embedding.weight.abs().max()) > 0.0
@@ -731,13 +743,22 @@ def test_the_neighbour_count_is_saved_where_it_is_read():
     assert float(
         plain["interactions.1.body.normalization"]["neighbours"]
     ) == pytest.approx(3.7)
-    assert not [path for path in density if path.endswith(".body")]
+    assert not [path for path, saved in density.items() if "neighbours" in saved]
 
 
 def test_untrained_constants_are_not_saved():
     """A basis or transform built without ``trainable`` is rebuilt from the config."""
     state = canonical_state(_backbone(distance_transform=AgnesiTransformConfig()))
-    assert not [path for path in state if path.startswith("radial_embedding")]
+    assert not [path for path in state if path.startswith("edge_embedding")]
+
+
+def test_trained_constants_are_saved():
+    state = canonical_state(
+        _backbone(distance_transform=AgnesiTransformConfig(trainable=True))
+    )
+    assert [path for path in state if path.startswith("edge_embedding")] == [
+        "edge_embedding.radial_embedding.distance_transform"
+    ]
 
 
 def test_a_table_its_module_refuses_is_reported_under_the_modules_path():
@@ -775,8 +796,8 @@ def _state_without(state, path, name):
             "extra: no module here saves state",
         ),
         (
-            lambda state: {**state, "radial_embedding": {}},
-            "radial_embedding: no module here saves state",
+            lambda state: {**state, "edge_embedding.radial_embedding": {}},
+            "edge_embedding.radial_embedding: no module here saves state",
         ),
         (
             lambda state: {**state, "": {}},
@@ -873,7 +894,17 @@ def test_the_forward_builds_and_resolves_nothing():
     assert len(backend.calls) == made
 
 
-def test_the_blocks_carry_no_dispatch_probe_or_layout_move():
+#: The modules a model's forward runs through that hold no kernel of their
+#: own: every module of ``nn`` but the radial and gate arithmetic.
+BLOCK_MODULES = sorted(
+    path.name
+    for path in NN.glob("*.py")
+    if path.name not in ("__init__.py", "radial.py")
+)
+
+
+@pytest.mark.parametrize("name", BLOCK_MODULES)
+def test_the_blocks_carry_no_dispatch_probe_or_layout_move(name):
     """The frozen tree's dispatch lives inside its blocks; none of it may."""
     forbidden = (
         "conv_fusion",
@@ -884,20 +915,19 @@ def test_the_blocks_carry_no_dispatch_probe_or_layout_move():
         ".transpose(",
         "forward =",
     )
-    for name in (
-        "backbone.py",
-        "interaction.py",
-        "product_basis.py",
-        "gate.py",
-        "edges.py",
-    ):
-        source = (NN / name).read_text(encoding="utf-8")
-        for token in forbidden:
-            assert token not in source, f"{name} contains {token!r}"
+    source = (NN / name).read_text(encoding="utf-8")
+    assert [token for token in forbidden if token in source] == []
 
 
-def test_every_block_takes_the_edges_as_one_object():
-    expected = [
+def test_the_block_modules_are_the_ones_a_model_is_made_of():
+    assert {"backbone.py", "interaction.py", "normalization.py"} <= set(BLOCK_MODULES)
+
+
+@pytest.mark.parametrize(
+    "block", [InteractionBlock, ResidualInteractionBlock, NonLinearInteractionBlock]
+)
+def test_every_block_takes_the_edges_as_one_object(block):
+    assert list(inspect.signature(block.forward).parameters)[1:] == [
         "node_features",
         "edges",
         "node_attrs",
@@ -905,13 +935,6 @@ def test_every_block_takes_the_edges_as_one_object():
         "receiver",
         "num_nodes",
     ]
-    for block in (
-        InteractionBlock,
-        ResidualInteractionBlock,
-        NonLinearInteractionBlock,
-    ):
-        parameters = list(inspect.signature(block.forward).parameters)[1:]
-        assert parameters == expected, block.__name__
 
 
 # ---------------------------------------------------------------------------
@@ -1072,7 +1095,11 @@ def test_the_basis_reaches_every_contraction_unchanged(basis):
     config = _config(clebsch_gordan_basis=basis)
     assert ModelConfig.model_validate(config.model_dump(mode="json")) == config
     model = build_backbone(
-        config, ELEMENTS, precision=precision(), backend=ReferenceBackend()
+        config,
+        ELEMENTS,
+        avg_num_neighbors=1.0,
+        precision=precision(),
+        backend=ReferenceBackend(),
     )
     products = cast(list[EquivariantProductBasisBlock], list(model.products))
     assert [product.contraction.kernel_spec.basis for product in products] == [
@@ -1093,8 +1120,25 @@ def test_a_full_basis_model_builds_only_on_a_backend_that_declares_it():
 # ---------------------------------------------------------------------------
 
 
-def test_a_padded_batch_gives_identical_features_on_the_real_slots():
-    model = _backbone(**VARIANTS["density"])
+#: Each place an envelope is multiplied in, which is what makes padding inert.
+PADDED_VARIANTS: dict[str, dict[str, Any]] = {
+    **VARIANTS,
+    "residual_output_envelope": {
+        "layers": layers(OUTPUT_ENVELOPE, OUTPUT_ENVELOPE, correlation=2)
+    },
+    "density_output_envelope": {
+        "layers": layers(
+            AgnosticInteractionConfig(density=True, envelope="output"),
+            AgnosticInteractionConfig(density=True, envelope="output"),
+            correlation=2,
+        )
+    },
+}
+
+
+@pytest.mark.parametrize("variant", sorted(PADDED_VARIANTS))
+def test_a_padded_batch_gives_identical_features_on_the_real_slots(variant):
+    model = _backbone(**PADDED_VARIANTS[variant])
     water = ([8, 1, 1], [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]])
     methane_fragment = ([6, 1], [[0.0, 0.0, 0.0], [1.1, 0.0, 0.0]])
     batch = graph_of([water, methane_fragment])
