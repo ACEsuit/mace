@@ -196,7 +196,16 @@ class KernelBackend(Protocol):
         ...
 
     def make_radial_basis(self, kernel_spec: RadialBasisSpec) -> Any | None:
-        """The radial embedding, or ``None`` to leave it to the reference."""
+        """The radial embedding, or ``None`` to leave it to the reference.
+
+        The op is called as ``op(lengths, raw_lengths)``, both
+        ``[n_edges, 1]`` in Angstrom, and returns the bare basis on
+        ``lengths``, ``[n_edges, num_basis]``, and the cutoff envelope on
+        ``raw_lengths``, ``[n_edges, 1]``. The two differ under a distance
+        transform, which changes what the basis sees and never the cutoff's
+        argument. It never returns their product: each interaction multiplies
+        the envelope in where its radial network's specification says.
+        """
         ...
 
     def make_radial_mlp(self, kernel_spec: RadialMLPSpec) -> Any | None:

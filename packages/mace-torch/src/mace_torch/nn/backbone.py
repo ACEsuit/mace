@@ -46,7 +46,6 @@ from mace_core.config.model import (
     DistanceTransformConfig,
     LayerConfig,
     ModelConfig,
-    NoDistanceTransformConfig,
     NonlinearInteractionConfig,
 )
 from mace_core.data import InputMoments
@@ -163,14 +162,15 @@ def _edge_members(
     """The specifications of what every edge convolution starts from.
 
     The radial basis with its envelope, the harmonics, and the distance
-    transform when there is one. The radial basis states whether the envelope
-    multiplies the basis or the radial networks' output, so a backend that
-    handles only one of the two declines the other.
+    transform, which is the kind ``none`` when the lengths are left as they
+    are. Where the envelope is multiplied in is each interaction's, on its
+    radial network's specification.
     """
-    members: tuple[KernelSpec, ...] = (radial, harmonics)
-    if not isinstance(transform, NoDistanceTransformConfig):
-        members += (DistanceTransformSpec(kind=transform.kind, precision=precision),)
-    return members
+    return (
+        radial,
+        harmonics,
+        DistanceTransformSpec(kind=transform.kind, precision=precision),
+    )
 
 
 class MACEBackbone(nn.Module):
@@ -226,7 +226,6 @@ class MACEBackbone(nn.Module):
             config.radial_basis,
             config.cutoff,
             config.r_max,
-            apply_cutoff=config.apply_cutoff,
             precision=precision,
         )
         self.spherical_harmonics = require_built(backend, harmonics)
@@ -321,7 +320,6 @@ class MACEBackbone(nn.Module):
             "num_elements": self.element_embedding.num_elements,
             "radial_hidden": tuple(config.radial_mlp),
             "precision": self.precision,
-            "envelope_outside": not config.apply_cutoff,
             "edge_members": edge_members,
         }
         match layer.interaction:
@@ -342,6 +340,7 @@ class MACEBackbone(nn.Module):
                     irreps_skip_out=irreps_out,
                     avg_num_neighbors=avg_num_neighbors,
                     learned_density=agnostic.density,
+                    envelope=agnostic.envelope,
                     **common,
                 )
             case AgnosticInteractionConfig() as agnostic:
@@ -349,6 +348,7 @@ class MACEBackbone(nn.Module):
                     backend,
                     avg_num_neighbors=avg_num_neighbors,
                     learned_density=agnostic.density,
+                    envelope=agnostic.envelope,
                     **common,
                 )
             case _ as unreachable:

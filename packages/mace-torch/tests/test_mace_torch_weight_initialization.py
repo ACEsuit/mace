@@ -19,8 +19,9 @@ from mace_core.kernels.canonical import SILU_SECOND_MOMENT_SCALE
 from mace_core.kernels.protocol import INTERNAL_WEIGHT_OPS, InternalWeights
 from mace_core.kernels.specs import (
     FullyConnectedTPSpec,
+    LayerNormSiluMLPSpec,
     LinearSpec,
-    RadialMLPSpec,
+    NormalizedSiluMLPSpec,
     SymmetricContractionSpec,
 )
 from mace_torch.backends.reference import ReferenceBackend, ReferenceLayerNormSiluMLP
@@ -34,8 +35,8 @@ SKIP = FullyConnectedTPSpec(
 CONTRACTION = SymmetricContractionSpec(
     irreps_in="0e+1o", irreps_out="0e", correlation=2, num_elements=2, num_features=4
 )
-RADIAL_MLP = RadialMLPSpec(channels=(8, 16, 12))
-LAYER_NORM_MLP = RadialMLPSpec(channels=(8, 16, 12), kind="layer_norm_silu")
+RADIAL_MLP = NormalizedSiluMLPSpec(channels=(8, 16, 12))
+LAYER_NORM_MLP = LayerNormSiluMLPSpec(channels=(8, 16, 12))
 
 
 def built() -> dict[str, Any]:
@@ -183,13 +184,13 @@ def test_the_normalized_radial_mlp_forward_applies_the_fan_in():
     """64 inputs of one through weights of one is 64, divided by ``sqrt(64)``.
     The draw is a standard normal, unscaled, for the same reason as the
     linear's."""
-    mlp = BACKEND.make_radial_mlp(RadialMLPSpec(channels=(64, 1)))
+    mlp = BACKEND.make_radial_mlp(NormalizedSiluMLPSpec(channels=(64, 1)))
     with torch.no_grad():
         mlp.weights[0].fill_(1.0)
     assert float(mlp(torch.ones(1, 64, dtype=torch.float64))[0, 0]) == pytest.approx(
         8.0
     )
-    wide = BACKEND.make_radial_mlp(RadialMLPSpec(channels=(64, 64, 64)))
+    wide = BACKEND.make_radial_mlp(NormalizedSiluMLPSpec(channels=(64, 64, 64)))
     wide.initialize_weights(3)
     for weight in wide.weights:
         assert float(weight.detach().std()) == pytest.approx(1.0, rel=0.1)
@@ -198,7 +199,7 @@ def test_the_normalized_radial_mlp_forward_applies_the_fan_in():
 def test_the_normalized_radial_mlp_scales_its_hidden_activation():
     """Widths of one and weights of one leave only the activation, which is a
     SiLU times the pinned second-moment scale."""
-    mlp = BACKEND.make_radial_mlp(RadialMLPSpec(channels=(1, 1, 1)))
+    mlp = BACKEND.make_radial_mlp(NormalizedSiluMLPSpec(channels=(1, 1, 1)))
     with torch.no_grad():
         for weight in mlp.weights:
             weight.fill_(1.0)
@@ -229,9 +230,7 @@ def test_the_layer_norm_radial_mlp_starts_as_zero_matrices_and_identity_norms():
 def test_the_layer_norm_radial_mlp_draws_like_a_torch_linear():
     """Weight and bias uniform on ``1 / sqrt(fan_in)``; the norms stay the
     identity; and the same seed gives the same draw."""
-    mlp = BACKEND.make_radial_mlp(
-        RadialMLPSpec(channels=(64, 64, 64), kind="layer_norm_silu")
-    )
+    mlp = BACKEND.make_radial_mlp(LayerNormSiluMLPSpec(channels=(64, 64, 64)))
     assert isinstance(mlp, ReferenceLayerNormSiluMLP)
     mlp.initialize_weights(5)
     bound = 64**-0.5
@@ -330,12 +329,10 @@ def built_narrow() -> dict[str, Any]:
             )
         ),
         "radial_mlp": BACKEND.make_radial_mlp(
-            RadialMLPSpec(channels=(8, 16, 12), precision="float32")
+            NormalizedSiluMLPSpec(channels=(8, 16, 12), precision="float32")
         ),
         "radial_mlp_layer_norm": BACKEND.make_radial_mlp(
-            RadialMLPSpec(
-                channels=(8, 16, 12), kind="layer_norm_silu", precision="float32"
-            )
+            LayerNormSiluMLPSpec(channels=(8, 16, 12), precision="float32")
         ),
     }
 

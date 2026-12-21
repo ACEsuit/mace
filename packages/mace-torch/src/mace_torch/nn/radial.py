@@ -28,6 +28,7 @@ from mace_torch.kernels.dtypes import TORCH_DTYPES
 
 __all__ = [
     "AgnesiTransform",
+    "IdentityTransform",
     "SoftTransform",
     "ZBLBasis",
 ]
@@ -165,6 +166,20 @@ class ZBLBasis(TrainableConstants):
 # ---------------------------------------------------------------------------
 # Distance transforms
 # ---------------------------------------------------------------------------
+
+
+class IdentityTransform(torch.nn.Module):
+    """No transform: the radial basis is evaluated on the lengths as they
+    are. It holds nothing, so it saves nothing."""
+
+    def forward(
+        self,
+        edge_lengths: torch.Tensor,
+        node_atomic_numbers: torch.Tensor,
+        edge_index: torch.Tensor,
+    ) -> torch.Tensor:
+        """``[n_edges, 1]`` distances, returned unchanged."""
+        return edge_lengths
 
 
 class AgnesiTransform(TrainableConstants):

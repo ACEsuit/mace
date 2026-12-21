@@ -22,6 +22,7 @@ from typing import Literal
 from pydantic.dataclasses import dataclass
 
 from mace_core.kernels.specs import (
+    GaussianBasisSpec,
     KernelSpec,
     RadialBasisSpec,
     SymmetricContractionSpec,
@@ -137,7 +138,7 @@ class BackendCapabilities:
         if isinstance(kernel_spec, RadialBasisSpec):
             if kernel_spec.num_basis < 1:
                 return f"a radial basis of {kernel_spec.num_basis} functions is empty"
-            if kernel_spec.kind == "gaussian" and kernel_spec.num_basis < 2:
+            if isinstance(kernel_spec, GaussianBasisSpec) and kernel_spec.num_basis < 2:
                 return (
                     "a gaussian basis needs at least two functions: its width "
                     "is the spacing between centres, cutoff / (num_basis - 1), "

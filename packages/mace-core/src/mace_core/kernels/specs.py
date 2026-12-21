@@ -22,11 +22,17 @@ from mace_core.kernels.precision import PRECISIONS, Precision
 
 __all__ = [
     "CLEBSCH_GORDAN_BASES",
+    "BesselBasisSpec",
     "ChannelwiseTPConvSpec",
+    "ChebyshevBasisSpec",
     "DistanceTransformSpec",
+    "EnvelopePlacement",
     "FullyConnectedTPSpec",
+    "GaussianBasisSpec",
     "KernelSpec",
+    "LayerNormSiluMLPSpec",
     "LinearSpec",
+    "NormalizedSiluMLPSpec",
     "RadialBasisSpec",
     "RadialMLPSpec",
     "SegmentReduceSpec",
@@ -433,44 +439,70 @@ class SphericalHarmonicsSpec(KernelSpec):
         return self.lmax
 
 
-RadialBasisKind = Literal["bessel", "gaussian", "chebyshev"]
-
-
 @dataclass(frozen=True)
-class RadialBasisSpec(KernelSpec):
-    """The radial embedding of the edge lengths.
+class _RadialBasis(KernelSpec):
+    """What every radial basis kind states: the embedding of the edge lengths
+    and the cutoff envelope that goes with it.
+
+    The op returns the bare basis and the envelope, always, and never their
+    product: where the envelope is multiplied in belongs to each interaction,
+    which records it on its radial network's specification.
 
     Attributes:
-        kind: Which basis. Lowercase names, matching the configuration.
         num_basis: How many functions.
         cutoff: The cutoff radius, in Angstrom.
         cutoff_order: The order ``p`` of the polynomial cutoff envelope. The
             default is the envelope's own module default, not a model's: the
             legacy command line defaults ``--num_cutoff_basis`` to 5, so a
             model always passes the order it was configured with.
-        trainable: Train the Bessel frequencies or the Gaussian centres.
-        include_constant: Start a Chebyshev basis at the constant ``T_0``.
-        apply_cutoff: Multiply the basis by the envelope. Without it the
-            envelope multiplies the radial networks' output instead, which is
-            the interaction's business, and the op returns the bare basis.
     """
 
     op: ClassVar[str] = "radial_basis"
 
-    kind: RadialBasisKind = "bessel"
     num_basis: int = 8
     cutoff: float = 5.0
     cutoff_order: int = 6
+
+
+@dataclass(frozen=True)
+class BesselBasisSpec(_RadialBasis):
+    """Bessel functions of the edge lengths.
+
+    Attributes:
+        trainable: Train the frequencies.
+    """
+
     trainable: bool = False
+
+
+@dataclass(frozen=True)
+class GaussianBasisSpec(_RadialBasis):
+    """Gaussians with evenly spaced centres up to the cutoff.
+
+    Attributes:
+        trainable: Train the centres.
+    """
+
+    trainable: bool = False
+
+
+@dataclass(frozen=True)
+class ChebyshevBasisSpec(_RadialBasis):
+    """Chebyshev polynomials of the edge lengths, which do not use the cutoff.
+
+    Attributes:
+        include_constant: Start at the constant ``T_0``.
+    """
+
     include_constant: bool = False
-    apply_cutoff: bool = True
-
-    def __post_init__(self) -> None:
-        super().__post_init__()
-        _require_member("kind", self.kind, get_args(RadialBasisKind))
 
 
-DistanceTransformKind = Literal["agnesi", "soft"]
+#: The radial basis kinds, one class each, so that a backend matches on the
+#: class and no specification carries a field its kind does not read.
+RadialBasisSpec = BesselBasisSpec | GaussianBasisSpec | ChebyshevBasisSpec
+
+
+DistanceTransformKind = Literal["none", "agnesi", "soft"]
 
 
 @dataclass(frozen=True)
@@ -481,29 +513,31 @@ class DistanceTransformSpec(KernelSpec):
     pair's covalent radii, and the model holds it. It is named so that an
     interaction can hand it to the span factory with the rest of its edge
     convolution, since a span that computes the radial basis has to apply the
-    transform first. Its parameters stay in the model, in canonical form, and
-    a span is handed them on every call.
+    transform first. Every edge convolution names one: no transform is the
+    kind ``"none"``, not an absent member. Its parameters stay in the model,
+    in canonical form, and a span is handed them on every call.
 
     Attributes:
-        kind: Which transform. ``"agnesi"`` is ACEpotentials.jl's, ``"soft"``
-            the tanh clamp; both read the pair's covalent radii by atomic
-            number. The cutoff envelope is never transformed.
+        kind: Which transform. ``"none"`` leaves the lengths as they are,
+            ``"agnesi"`` is ACEpotentials.jl's and ``"soft"`` the tanh clamp;
+            the last two read the pair's covalent radii by atomic number. The
+            cutoff envelope is never transformed.
     """
 
     op: ClassVar[str] = "distance_transform"
 
-    kind: DistanceTransformKind = "agnesi"
+    kind: DistanceTransformKind = "none"
 
     def __post_init__(self) -> None:
         super().__post_init__()
         _require_member("kind", self.kind, get_args(DistanceTransformKind))
 
 
-RadialMLPKind = Literal["normalized_silu", "layer_norm_silu"]
+EnvelopePlacement = Literal["basis", "output"]
 
 
 @dataclass(frozen=True)
-class RadialMLPSpec(KernelSpec):
+class _RadialMLP(KernelSpec):
     """The dense network that turns a radial embedding into per-edge weights.
 
     One per interaction, feeding the convolution its path weights, and the same
@@ -513,23 +547,23 @@ class RadialMLPSpec(KernelSpec):
         channels: The layer widths, input first and output last. The input is
             the radial embedding's width. No activation follows the last layer,
             so the output is unbounded.
-        kind: Which of the two networks the frozen tree trains.
-            ``"normalized_silu"`` is ``e3nn``'s ``FullyConnectedNet``, used by
-            every interaction block but one: unbiased layers scaled by
-            ``1 / sqrt(fan_in)``, and a SiLU scaled to unit second moment
-            between them. ``"layer_norm_silu"`` is the nonlinear residual
-            block's: biased layers with a layer norm and a SiLU between them.
-            :mod:`~mace_core.kernels.canonical` states both exactly.
+        envelope: Where the interaction this network belongs to multiplies
+            the cutoff envelope in. ``"basis"``: into the radial basis the
+            network reads, which is smooth at the cutoff only for a network
+            that reads the basis alone. ``"output"``: into what the network
+            returns, and into the edge density after its ``tanh``. The op
+            never multiplies: the interaction does, and a span that fuses the
+            interaction reads the placement here.
     """
 
     op: ClassVar[str] = "radial_mlp"
 
     channels: tuple[int, ...] = (8, 64, 64, 64)
-    kind: RadialMLPKind = "normalized_silu"
+    envelope: EnvelopePlacement = "basis"
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        _require_member("kind", self.kind, get_args(RadialMLPKind))
+        _require_member("envelope", self.envelope, get_args(EnvelopePlacement))
         # A list from a configuration file would make the kernel specification
         # unhashable, and a kernel specification is a cache key.
         object.__setattr__(self, "channels", tuple(self.channels))
@@ -545,12 +579,37 @@ class RadialMLPSpec(KernelSpec):
             )
 
     @property
+    def layer_widths(self) -> tuple[tuple[int, int], ...]:
+        """``(fan_in, fan_out)`` of every layer, input first."""
+        return tuple(zip(self.channels[:-1], self.channels[1:], strict=True))
+
+
+@dataclass(frozen=True)
+class NormalizedSiluMLPSpec(_RadialMLP):
+    """``e3nn``'s ``FullyConnectedNet``, used by every interaction block but
+    one: unbiased layers scaled by ``1 / sqrt(fan_in)``, and a SiLU scaled to
+    unit second moment between them. :mod:`~mace_core.kernels.canonical`
+    states it exactly."""
+
+    @property
     def weight_numel(self) -> int:
-        """Every matrix entry, plus the biases and the layer norms that the
-        ``"layer_norm_silu"`` kind carries."""
-        layers = list(zip(self.channels[:-1], self.channels[1:], strict=True))
-        total = sum(fan_in * fan_out for fan_in, fan_out in layers)
-        if self.kind == "layer_norm_silu":
-            total += sum(fan_out for _, fan_out in layers)
-            total += 2 * sum(self.channels[1:-1])
-        return total
+        """Every matrix entry."""
+        return sum(fan_in * fan_out for fan_in, fan_out in self.layer_widths)
+
+
+@dataclass(frozen=True)
+class LayerNormSiluMLPSpec(_RadialMLP):
+    """The nonlinear residual block's network: biased layers with a layer
+    norm and a SiLU between them. :mod:`~mace_core.kernels.canonical` states
+    it exactly."""
+
+    @property
+    def weight_numel(self) -> int:
+        """Every matrix entry, plus the biases and the layer norms."""
+        matrices = sum(fan_in * fan_out for fan_in, fan_out in self.layer_widths)
+        biases = sum(fan_out for _, fan_out in self.layer_widths)
+        return matrices + biases + 2 * sum(self.channels[1:-1])
+
+
+#: The radial network kinds, one class each.
+RadialMLPSpec = NormalizedSiluMLPSpec | LayerNormSiluMLPSpec

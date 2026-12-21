@@ -490,17 +490,27 @@ class AgnosticInteractionConfig(ConfigSection):
       without neighbours has zero node features.
     * `density` on, the messages are divided by a density learned per atom
       instead of the average neighbour count.
+    * `envelope` says where the cutoff envelope is multiplied in: `basis`,
+      into the radial basis the radial network reads, or `output`, into what
+      the network returns. Both are smooth at the cutoff, since the network
+      reads the basis alone and maps zero to zero.
     """
 
     kind: Literal["agnostic"] = "agnostic"
     density: bool = False
     residual: bool = True
+    envelope: Literal["basis", "output"] = "basis"
 
 
 class NonlinearInteractionConfig(ConfigSection):
     """The interaction that conditions its radial network on both elements,
     normalizes by a learned density with two trained scalars, and ends in a
     gate. It carries its skip to the product basis, in the first layer too.
+
+    The cutoff envelope always multiplies what its radial network returns.
+    The network also reads the element embeddings, which do not vanish at the
+    cutoff, so with the envelope on its input the energy would jump as an
+    edge leaves the cutoff. That combination has no spelling here.
     """
 
     kind: Literal["nonlinear"] = "nonlinear"
@@ -582,9 +592,6 @@ class ModelConfig(ConfigSection):
     radial_basis: RadialBasisConfig = BesselBasisConfig()
     distance_transform: DistanceTransformConfig = NoDistanceTransformConfig()
     cutoff: PolynomialCutoffConfig = PolynomialCutoffConfig()
-    #: Multiply the envelope into the radial basis. Off, every interaction
-    #: multiplies it into what its radial networks produce instead.
-    apply_cutoff: bool = True
     #: The hidden widths of every interaction's radial network.
     radial_mlp: tuple[int, ...] = (64, 64, 64)
     #: Share the product basis's weights across elements.

@@ -12,7 +12,7 @@ import math
 import operator
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import SupportsIndex, cast
+from typing import SupportsIndex, assert_never, cast
 
 import torch
 from mace_core.config import (
@@ -27,15 +27,17 @@ from mace_core.config import (
     SoftTransformConfig,
 )
 from mace_core.kernels.precision import Precision
-from mace_core.kernels.specs import RadialBasisSpec
+from mace_core.kernels.specs import (
+    BesselBasisSpec,
+    ChebyshevBasisSpec,
+    GaussianBasisSpec,
+    RadialBasisSpec,
+)
 from torch import Tensor
 
 from mace_torch.kernels.dtypes import TORCH_DTYPES
 from mace_torch.kernels.initialization import standard_normal_like
-from mace_torch.nn.radial import (
-    AgnesiTransform,
-    SoftTransform,
-)
+from mace_torch.nn.radial import AgnesiTransform, IdentityTransform, SoftTransform
 
 __all__ = [
     "DistanceTransform",
@@ -47,7 +49,8 @@ __all__ = [
     "radial_basis_spec",
 ]
 
-DistanceTransform = AgnesiTransform | SoftTransform
+DistanceTransform = IdentityTransform | AgnesiTransform | SoftTransform
+
 
 #: The heaviest element an element table may hold.
 _LAST_ELEMENT = 118
@@ -241,31 +244,23 @@ def _check_saved_table(table: Tensor, name: str) -> None:
 
 
 class RadialEmbeddingBlock(torch.nn.Module):
-    """The radial basis and the cutoff envelope of every edge, with an optional
+    """The radial basis and the cutoff envelope of every edge, with the
     distance transform.
 
-    The basis and its envelope are one op, the one the backend built from a
-    :class:`~mace_core.kernels.specs.RadialBasisSpec`; the block adds the
-    distance transform, which the model holds, and hands the envelope on to the
-    interaction blocks.
+    The basis and the envelope are one op, the one the backend built from a
+    :data:`~mace_core.kernels.specs.RadialBasisSpec`; the block adds the
+    distance transform, which the model holds.
 
-    The forward runs three steps in a fixed order that is load-bearing:
-
-    1. the cutoff envelope is computed on the **raw** edge lengths;
-    2. the distance transform, if there is one, is applied to the lengths;
-    3. the basis is evaluated on the (transformed) lengths.
-
-    Both results are returned, always: the radial features ``[n_edges, num_basis]``
-    and the envelope ``[n_edges, 1]``. With ``apply_cutoff`` (legacy's
-    ``--apply_cutoff``, the default) the features are already ``basis * cutoff``;
-    without it they are the bare basis and the consumer multiplies the envelope
-    in later, after its radial MLP.
+    The envelope is computed on the **raw** edge lengths and the basis on the
+    transformed ones. Both are returned, always, and never their product: the
+    radial features ``[n_edges, num_basis]`` and the envelope ``[n_edges, 1]``.
+    Each interaction multiplies the envelope in where its kind says.
     """
 
     def __init__(
         self,
         radial_basis: torch.nn.Module,
-        distance_transform: DistanceTransform | None,
+        distance_transform: DistanceTransform,
     ):
         super().__init__()
         self.radial = radial_basis
@@ -276,15 +271,6 @@ class RadialEmbeddingBlock(torch.nn.Module):
     def num_basis(self) -> int:
         return self.kernel_spec.num_basis
 
-    @property
-    def apply_cutoff(self) -> bool:
-        return self.kernel_spec.apply_cutoff
-
-    @property
-    def cutoff(self) -> torch.nn.Module:
-        """The envelope, which the forward evaluates on the raw lengths."""
-        return cast(torch.nn.Module, self.radial.cutoff)
-
     def forward(
         self,
         edge_lengths: torch.Tensor,
@@ -293,21 +279,14 @@ class RadialEmbeddingBlock(torch.nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """``edge_lengths`` is ``[n_edges, 1]`` in Angstrom.
 
-        Returns ``(edge_radial_features, edge_cutoff)``: the basis on the
-        (transformed) lengths, ``[n_edges, num_basis]``, multiplied by the
-        envelope when ``apply_cutoff`` is set, and the envelope on the raw
-        lengths, ``[n_edges, 1]``.
+        Returns ``(edge_radial_features, edge_cutoff)``: the bare basis on
+        the transformed lengths, ``[n_edges, num_basis]``, and the envelope on
+        the raw lengths, ``[n_edges, 1]``.
         """
-        edge_cutoff = self.cutoff(edge_lengths)  # on the raw lengths, always
-        if self.distance_transform is not None:
-            edge_lengths = self.distance_transform(
-                edge_lengths, node_atomic_numbers, edge_index
-            )
-        edge_radial_features = self.radial(edge_lengths, envelope=edge_cutoff)
-        return edge_radial_features, edge_cutoff
-
-    def extra_repr(self) -> str:
-        return f"apply_cutoff={self.apply_cutoff}"
+        transformed = self.distance_transform(
+            edge_lengths, node_atomic_numbers, edge_index
+        )
+        return self.radial(transformed, edge_lengths)
 
 
 # ---------------------------------------------------------------------------
@@ -320,7 +299,6 @@ def radial_basis_spec(
     cutoff: PolynomialCutoffConfig,
     r_max: float,
     *,
-    apply_cutoff: bool = True,
     precision: Precision = "float64",
 ) -> RadialBasisSpec:
     """The kernel specification of the basis and envelope the sections describe.
@@ -329,34 +307,44 @@ def radial_basis_spec(
     Every option of the basis section reaches the specification, so a backend
     sees the whole radial embedding it is asked to build.
     """
-    return RadialBasisSpec(
-        kind=radial_basis.kind,
-        num_basis=radial_basis.num_basis,
-        cutoff=r_max,
-        cutoff_order=cutoff.polynomial_order,
-        trainable=(
-            radial_basis.trainable
-            if isinstance(radial_basis, BesselBasisConfig | GaussianBasisConfig)
-            else False
-        ),
-        include_constant=(
-            radial_basis.include_constant
-            if isinstance(radial_basis, ChebyshevBasisConfig)
-            else False
-        ),
-        apply_cutoff=apply_cutoff,
-        precision=precision,
-    )
+    num_basis, order = radial_basis.num_basis, cutoff.polynomial_order
+    match radial_basis:
+        case BesselBasisConfig():
+            return BesselBasisSpec(
+                num_basis=num_basis,
+                cutoff=r_max,
+                cutoff_order=order,
+                trainable=radial_basis.trainable,
+                precision=precision,
+            )
+        case GaussianBasisConfig():
+            return GaussianBasisSpec(
+                num_basis=num_basis,
+                cutoff=r_max,
+                cutoff_order=order,
+                trainable=radial_basis.trainable,
+                precision=precision,
+            )
+        case ChebyshevBasisConfig():
+            return ChebyshevBasisSpec(
+                num_basis=num_basis,
+                cutoff=r_max,
+                cutoff_order=order,
+                include_constant=radial_basis.include_constant,
+                precision=precision,
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def build_distance_transform(
     config: DistanceTransformConfig, precision: Precision
-) -> DistanceTransform | None:
+) -> DistanceTransform:
     """The transform a config section describes, holding its constants in
-    ``precision``; ``None`` for the kind ``none``."""
+    ``precision``. The kind ``none`` is the transform that changes nothing."""
     match config:
         case NoDistanceTransformConfig():
-            return None
+            return IdentityTransform()
         case AgnesiTransformConfig():
             return AgnesiTransform(
                 exponent_q=config.exponent_q,
@@ -371,7 +359,5 @@ def build_distance_transform(
                 trainable=config.trainable,
                 precision=precision,
             )
-        case _:
-            raise TypeError(
-                f"no distance transform is built from {type(config).__name__}"
-            )
+        case _ as unreachable:
+            assert_never(unreachable)
