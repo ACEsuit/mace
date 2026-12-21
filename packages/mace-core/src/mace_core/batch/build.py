@@ -117,12 +117,16 @@ def _requirement_budgets(
     under ``NoPadding``, where each takes its real size: the ``budgets`` its
     ``build`` is handed. The policy is the one the batch was padded under.
 
-    ``FixedPadding`` reads ``extra_budgets``, which ``pad_batch`` checked name
-    exactly the layout's own dimensions, each at least its floor;
-    ``AutoPadding`` applies its edge rule, headroom then a multiple, and
-    raises it to the floor.
+    ``FixedPadding`` reads ``extra_budgets``. ``pad_batch`` checked them
+    against the layout it padded for, but the requirements built here are
+    passed apart from it, so each budget is checked again: present, and at
+    least its floor. ``AutoPadding`` applies its edge rule, headroom then a
+    multiple, and raises it to the floor.
 
     Raises:
+        BatchRequirementError: naming the requirement and the dimension, for
+            a fixed policy that budgets no rows for it or fewer than its
+            floor: the batch was padded for another layout.
         PaddingOverflowError: naming the dimension, for a fixed budget the
             batch does not fit under ``on_overflow="error"``.
     """
@@ -135,11 +139,17 @@ def _requirement_budgets(
         if isinstance(policy, AutoPadding):
             budgets[dimension] = max(auto_padded_size(size, policy), floor)
             continue
+        budget = policy.extra_budgets.get(dimension)
+        if budget is None or budget < floor:
+            given = "no budget" if budget is None else f"a budget of {budget}"
+            raise BatchRequirementError(
+                f"{requirement!r} has {given} for {dimension!r} in "
+                f"FixedPadding.extra_budgets, whose floor is {floor}. The batch "
+                f"was padded for a layout without this requirement: build the "
+                f"requirements of the layout passed to pad_batch."
+            )
         budgets[dimension] = fixed_padded_size(
-            f"rows along {dimension!r}",
-            size,
-            policy.extra_budgets[dimension],
-            policy,
+            f"rows along {dimension!r}", size, budget, policy
         )
     return budgets
 
@@ -228,8 +238,10 @@ def build_requirements(
 
     Raises:
         BatchRequirementError: for a requirement reading a key the batch does
-            not carry yet, an unpadded batch, a build breaking its
-            declaration, or, with ``validate``, values the checks refuse.
+            not carry yet, an unpadded batch, a fixed policy without a
+            budget for an own dimension or with one below its floor, a build
+            breaking its declaration, or, with ``validate``, values the
+            checks refuse.
         PaddingOverflowError: for an own dimension over its fixed budget under
             ``on_overflow="error"``.
     """

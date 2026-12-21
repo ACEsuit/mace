@@ -906,6 +906,32 @@ def test_an_own_dimension_over_its_fixed_budget_raises_naming_it():
     }
 
 
+@pytest.mark.parametrize(
+    ("extra_budgets", "given"),
+    [({}, "no budget"), ({"pairs:count": 1}, "a budget of 1")],
+    ids=["missing", "below-floor"],
+)
+def test_a_fixed_budget_missing_or_below_the_floor_is_refused_naming_it(
+    extra_budgets, given
+):
+    """``pad_batch`` checked the policy against its own layout; requirements
+    passed apart from it are checked again rather than read blindly."""
+    policy = FixedPadding(
+        nodes_budget=10, edges_budget=0, graphs_budget=4, extra_budgets=extra_budgets
+    )
+    with pytest.raises(BatchRequirementError, match=f"{given} for 'pairs:count'"):
+        _requirement_budgets(Pairs(), {"pairs:count": 0}, _padded_under(policy))
+
+
+def test_requirements_of_another_layout_than_the_padded_one_are_refused(registered):
+    del registered
+    plain = graph_layout(ELEMENTS, cutoff=CUTOFF)
+    policy = FixedPadding(nodes_budget=10, edges_budget=40, graphs_budget=5)
+    graph, info = _padded(STRUCTURES, plain, policy)
+    with pytest.raises(BatchRequirementError, match="padded for a layout without"):
+        build_requirements(graph, info, _layout().requirements)
+
+
 def _padded_under(policy):
     return PaddingInfo(1, 0, 1, policy)
 
