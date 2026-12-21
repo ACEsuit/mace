@@ -70,7 +70,6 @@ __all__ = [
 #: The entry point group framework-free neighbour-list providers register in.
 NEIGHBOR_BACKEND_GROUP = "mace.neighbor_backends"
 
-
 #: The backend used when the config names none and no framework passes its
 #: own default. It ships with ``mace-core`` and needs nothing beyond numpy.
 DEFAULT_NEIGHBOR_BACKEND = "all_pairs"
@@ -86,7 +85,6 @@ class NeighborListBackend(Protocol):
     the config section's ``settings`` against it and calls the factory with
     the validated section. A factory without one is called with no arguments
     and accepts no settings.
-
     """
 
     def search(
