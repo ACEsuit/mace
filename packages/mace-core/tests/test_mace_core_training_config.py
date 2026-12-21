@@ -114,20 +114,6 @@ def test_a_loss_weight_names_a_quantity_the_catalogue_declares():
         TrainingConfig.from_dict(document)
 
 
-def test_a_weight_on_a_derivative_against_an_input_the_engine_skips_is_refused():
-    """The default catalogue declares the stress, which the engine does not
-    differentiate yet, so the refusal comes before any data is read."""
-    document = _document(loss={"weights": {"energy": 1.0, "stress": 1.0}})
-    with pytest.raises(
-        ValidationError,
-        match=r"loss\.weights\.stress trains a derivative the engine cannot compute: "
-        r"'stress' is the derivative of 'energy' with respect to 'strain', and the "
-        r"derivative engine differentiates only with respect to \['pos'\] so far\. "
-        r"Drop the weight\.",
-    ):
-        TrainingConfig.from_dict(document)
-
-
 def test_a_weight_on_the_derivative_of_a_quantity_that_is_not_a_scalar_is_refused():
     moment = {
         "name": "moment",

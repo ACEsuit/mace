@@ -233,11 +233,6 @@ class DerivativeRequest(ConfigSection):
         return self
 
 
-#: The inputs the derivative engine differentiates with respect to today, a
-#: subset of the graph's engine inputs, read by :func:`uncomputable_reason`.
-_DIFFERENTIATED_INPUTS: frozenset[str] = frozenset({"pos"})
-
-
 class DerivativeSpec(BaseModel):
     """A derivative, as resolved by the catalogue. Never declared directly."""
 
@@ -482,13 +477,6 @@ def uncomputable_reason(derivative: DerivativeSpec) -> str | None:
     reason, before any data is read, and the engine refuses to compute one
     with it too.
     """
-    if derivative.wrt not in _DIFFERENTIATED_INPUTS:
-        return (
-            f"{derivative.name!r} is the derivative of {derivative.of!r} with "
-            f"respect to {derivative.wrt!r}, and the derivative engine "
-            f"differentiates only with respect to "
-            f"{sorted(_DIFFERENTIATED_INPUTS)} so far."
-        )
     if derivative.irreps is None:
         return (
             f"{derivative.name!r} differentiates {derivative.of!r}, which is not "

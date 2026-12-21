@@ -34,6 +34,7 @@ from mace_torch.kernels import (
 )
 from mace_torch.nn.backbone import MACEBackbone
 from mace_torch.nn.feature_embedding import JointFeatureEmbedding
+from mace_torch.physics import compute_outputs
 from test_mace_torch_backbone import (
     assert_same_features,
     domain_of,
@@ -353,6 +354,37 @@ def test_the_features_are_added_to_what_the_first_layer_reads():
     assert_close(features.embedding, element + added, "embedding")
     changed = backbone(_with_features(graph, charges=(0.0, 2.0)))
     assert not torch.allclose(changed.layers[-1], features.layers[-1])
+
+
+@fp64_only
+def test_the_energy_is_differentiated_against_an_embedded_input(dtype):
+    """The derivative engine names no input: the electronic temperature is
+    differentiated against as the positions are. Central differences, every
+    structure's temperature moved at once."""
+    backbone, outputs = _featured_model()
+    graph = _with_features(_two_structures())
+    forces = FEATURED_CATALOGUE.derivative("energy", "pos")
+    slope = forces.model_copy(
+        update={"wrt": "elec_temp", "name": "d_energy_d_elec_temp", "sign": 1}
+    )
+
+    def model(graph):
+        return outputs(graph, backbone(graph))
+
+    with torch.enable_grad():
+        output = compute_outputs(
+            model, graph, [forces, slope], differentiated_twice=False
+        )
+    step = 1e-5
+    plus, minus = (
+        model({**graph, "elec_temp": graph["elec_temp"] + sign * step}).total_energy
+        for sign in (1, -1)
+    )
+    actual = output.get(slope.name)
+    assert actual is not None and actual.abs().min() > 1e-6
+    torch.testing.assert_close(
+        actual, (plus - minus) / (2 * step), atol=1e-7, rtol=1e-6
+    )
 
 
 def test_a_model_without_features_reads_the_element_embedding():

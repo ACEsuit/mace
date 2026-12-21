@@ -8,13 +8,11 @@ from mace_core.observables import (
     InputSpec,
     ObservableCatalogue,
     ObservableSpec,
-    uncomputable_reason,
 )
 from mace_core.outputs import MACEOutput
 from mace_torch.physics import compute_outputs
-from mace_torch.physics import outputs as engine
 
-FORCES, STRESS = DEFAULT_CATALOGUE.requested_derivatives()
+FORCES, _ = DEFAULT_CATALOGUE.requested_derivatives()
 
 POSITIONS = InputSpec(name="pos", irreps="1o", per_atom=True, units="Å")
 
@@ -90,12 +88,6 @@ def test_without_derivatives_the_model_output_is_returned_as_it_is():
     assert_close(energy.detach(), expected.detach())
 
 
-def test_a_derivative_against_the_strain_is_refused_by_name():
-    model, graph = tiny_model(), clusters(0)
-    with pytest.raises(NotImplementedError, match=r"'stress'.*'strain'"):
-        compute_outputs(model, graph, [STRESS], differentiated_twice=False)
-
-
 @pytest.mark.parametrize("differentiated_twice", [False, True])
 def test_two_differentiated_scalars_each_get_their_own_gradient(differentiated_twice):
     derivatives = _catalogue(
@@ -120,6 +112,27 @@ def test_two_differentiated_scalars_each_get_their_own_gradient(differentiated_t
     )
 
 
+def test_any_declared_input_the_graph_carries_is_differentiated_against():
+    field = InputSpec(name="field", irreps="1o", per_atom=False, units="V/Å")
+    energy = ObservableSpec(
+        name="energy",
+        irreps="0e",
+        per_atom=False,
+        units="eV",
+        derivatives=({"wrt": "field", "name": "polarization", "sign": -1},),
+    )
+    (polarization,) = ObservableCatalogue(
+        inputs=(POSITIONS, field), observables=(energy,)
+    ).requested_derivatives()
+    graph = {"field": torch.tensor([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]])}
+
+    def model(graph):
+        return MACEOutput(total_energy=graph["field"].square().sum(-1))
+
+    output = compute_outputs(model, graph, [polarization], differentiated_twice=False)
+    assert_close(output.get("polarization"), -2 * graph["field"])
+
+
 def test_a_derivative_of_a_quantity_that_is_not_a_scalar_is_refused_by_name():
     (derivative,) = _catalogue(_scalar("moment", irreps="1o")).requested_derivatives()
     with pytest.raises(NotImplementedError, match=r"'moment'.*not a single scalar"):
@@ -129,16 +142,3 @@ def test_a_derivative_of_a_quantity_that_is_not_a_scalar_is_refused_by_name():
             [derivative],
             differentiated_twice=False,
         )
-
-
-def test_the_engine_differentiates_against_exactly_the_inputs_core_accepts():
-    """The core predicate is torch-free and the engine holds the leaves: a
-    widened predicate without a leaf, or a leaf the predicate refuses, fails
-    here rather than computing the wrong gradient."""
-    accepted = {
-        spec.name
-        for spec in DEFAULT_CATALOGUE.inputs
-        if uncomputable_reason(DEFAULT_CATALOGUE.derivative("energy", spec.name))
-        is None
-    }
-    assert accepted == set(engine._LEAVES)
