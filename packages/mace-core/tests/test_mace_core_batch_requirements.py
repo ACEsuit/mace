@@ -598,10 +598,14 @@ def test_one_requirement_given_for_a_list_of_them_is_refused():
         graph_layout(
             ELEMENTS,
             cutoff=CUTOFF,
-            requirements=Unregistered(),
+            requirements=Unregistered(),  # ty: ignore[invalid-argument-type]
         )
-    with pytest.raises(TypeError, match="not a collection"):
-        collect_requirements(Unregistered())
+    with pytest.raises(BatchRequirementError, match="not a collection"):
+        collect_requirements(Unregistered())  # ty: ignore[invalid-argument-type]
+
+
+def test_a_requirement_iterates_as_a_pydantic_model():
+    assert dict(Pairs(max_atoms=5)) == {"max_atoms": 5}
 
 
 def test_a_layout_refuses_requirements_that_are_not_a_list():

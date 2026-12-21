@@ -19,7 +19,7 @@ import json
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, ClassVar, Literal, NoReturn, get_args, get_origin
+from typing import Any, ClassVar, Literal, get_args, get_origin
 
 import numpy as np
 from pydantic import ConfigDict, ValidationInfo, field_validator
@@ -80,9 +80,7 @@ class BatchRequirement(ConfigSection):
     ``float`` is held as a float. A float is never NaN, which equals nothing,
     and ``-0.0`` is held as ``0.0``, so equal requirements are collected once
     and record the same way. A collection whose order means nothing is a
-    tuple the subclass puts in a canonical order. A requirement is not a
-    collection: iterating one raises, so a single requirement passed where a
-    list of them is expected is refused instead of read as its parameters.
+    tuple the subclass puts in a canonical order.
 
     Attributes:
         kind: Names the requirement, the entry point name in
@@ -119,12 +117,6 @@ class BatchRequirement(ConfigSection):
                     f"A requirement holds plain values only ({_PLAIN_TYPES}), so "
                     f"it pickles without code and is recorded with the layout."
                 )
-
-    def __iter__(self) -> NoReturn:
-        raise TypeError(
-            f"{self!r} is one batch requirement, not a collection of them; pass "
-            f"a list of requirements."
-        )
 
     @field_validator("*", mode="after")
     @classmethod
@@ -227,12 +219,19 @@ def collect_requirements(
     """The requirements of a run: equal ones once, in a canonical order.
 
     Raises:
-        BatchRequirementError: for a value that is not a requirement, a field
+        BatchRequirementError: for one requirement given in place of the
+            collection (a pydantic model iterates over its parameters), a
+            value that is not a requirement, a field
             or own dimension named outside its prefix, a field named as a key
             of the graph core, a field naming an undeclared dimension, two
             kinds sharing a prefix, or two requirements declaring the same
             field or the same own dimension; the message names both.
     """
+    if isinstance(requirements, BatchRequirement):
+        raise BatchRequirementError(
+            f"{requirements!r} is one batch requirement, not a collection of "
+            f"them; pass a list of requirements."
+        )
     unique = set()
     for requirement in requirements:
         if not isinstance(requirement, BatchRequirement):
