@@ -781,16 +781,65 @@ class _BatchesInAnotherOrder(AllPairsBackend):
         ]
 
 
+class _BatchPoisonsSearch(AllPairsBackend):
+    """Drops an edge in search_batch and serves the same wrong edges to every
+    later search of a structure it batched."""
+
+    def __init__(self):
+        self.batched = {}
+
+    def search(self, positions, cutoff, geometry):
+        held = self.batched.get(np.asarray(positions).tobytes())
+        return held if held is not None else super().search(positions, cutoff, geometry)
+
+    def search_batch(self, positions, cutoff, geometries):
+        found = []
+        for p, g in zip(positions, geometries, strict=True):
+            edge_index, unit_shifts = super().search(p, cutoff, g)
+            self.batched[np.asarray(p).tobytes()] = (edge_index[:, 1:], unit_shifts[1:])
+            found.append(self.batched[np.asarray(p).tobytes()])
+        return found
+
+
+class _OrderFollowsHistory(AllPairsBackend):
+    """A stateful provider whose edge order depends on how many searches it
+    has run; its search_batch gives what search gives on a fresh instance."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def search(self, positions, cutoff, geometry):
+        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
+        self.calls += 1
+        if self.calls % 2 == 0:
+            return edge_index[:, ::-1], unit_shifts[::-1]
+        return edge_index, unit_shifts
+
+    def search_batch(self, positions, cutoff, geometries):
+        return [
+            AllPairsBackend.search(self, p, cutoff, g)
+            for p, g in zip(positions, geometries, strict=True)
+        ]
+
+
 @pytest.mark.parametrize(
     ("broken", "message"),
     [
         (_DropsAnEdge, "not the all-pairs edge set"),
         (_ReversesWhileSorted, "declares sorted_by_sender and its senders decrease"),
         (_KeepsItsFirstAnswer, "step [1-9]: not the all-pairs edge set"),
-        (_BatchesInAnotherOrder, "search_batch gives structure"),
+        (_BatchesInAnotherOrder, "search_batch gives .* in another order"),
+        (_BatchPoisonsSearch, "search_batch .*not the all-pairs edge set"),
         (_ReusesItsBuffer, "changed when it searched other structures"),
     ],
-    ids=["drops_an_edge", "reverses_while_sorted", "stale", "batch_order", "reuse"],
+    ids=[
+        "drops_an_edge",
+        "reverses_while_sorted",
+        "stale",
+        "batch_order",
+        "batch_poisons_search",
+        "reuse",
+    ],
 )
 def test_the_neighbour_contract_check_catches_each_broken_part(broken, message):
     with pytest.raises(AssertionError, match=message):
@@ -799,3 +848,9 @@ def test_the_neighbour_contract_check_catches_each_broken_part(broken, message):
 
 def test_the_neighbour_contract_check_passes_the_reference():
     check_neighbor_search("all_pairs", AllPairsBackend)
+
+
+def test_the_batch_order_is_compared_with_a_search_without_history():
+    """search_batch matches search on a fresh instance; the order a stateful
+    provider gives after other calls is its own."""
+    check_neighbor_search("order_follows_history", _OrderFollowsHistory)

@@ -14,8 +14,8 @@ the same way kernel backends do, so one can live in its own distribution. The
 providers registered there return numpy arrays and import no framework.
 
 A provider may also implement :class:`BatchedNeighborListBackend`, which
-searches several structures in one call and returns, for each, the edges of
-``search`` in the same order. It is optional.
+searches several structures in one call and returns, for each, the edges
+``search`` gives it on a fresh instance, in the same order. It is optional.
 
 **Discovery records failures; resolution raises.** A backend whose import fails
 is listed with the reason. Asking for it by name raises with that reason,
@@ -143,8 +143,8 @@ class BatchedNeighborListBackend(Protocol):
         cutoff: float,
         geometries: Sequence[SearchGeometry],
     ) -> Sequence[tuple[np.ndarray, np.ndarray]]:
-        """``(edge_index, unit_shifts)`` per structure, each the edges of
-        ``search`` in the same order."""
+        """``(edge_index, unit_shifts)`` per structure, each the edges
+        ``search`` gives it on a fresh instance, in the same order."""
         ...
 
 

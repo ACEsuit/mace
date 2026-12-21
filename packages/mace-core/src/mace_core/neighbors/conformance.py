@@ -164,7 +164,8 @@ def check_neighbor_search(name: str, make_backend: Callable[[], Any]) -> None:
     One instance takes every case in turn, each along a sequence of
     displacements, and every search must give the all-pairs edge set and the
     features it declares. A provider with ``search_batch`` returns, per
-    structure, the edges of ``search`` in the same order. What each call
+    structure, the all-pairs edge set in the order ``search`` gives it on a
+    fresh instance. What each call
     returned must be unchanged once the instance has searched the others, as
     :func:`check_returned_edges_kept` states it.
 
@@ -187,7 +188,7 @@ def check_neighbor_search(name: str, make_backend: Callable[[], Any]) -> None:
                     f"on {case!r}"
                 )
     if isinstance(backend, BatchedNeighborListBackend):
-        _check_search_batch(name, backend)
+        _check_search_batch(name, make_backend)
     check_returned_edges_kept(name, make_backend())
 
 
@@ -251,17 +252,36 @@ def _by_cutoff() -> dict[float, list[tuple[str, np.ndarray, Any]]]:
     return grouped
 
 
-def _check_search_batch(name: str, backend: Any) -> None:
+def _check_search_batch(name: str, make_backend: Callable[[], Any]) -> None:
+    """Assert that ``search_batch`` gives each structure its all-pairs edge
+    set, in the order ``search`` gives it. Both run on fresh instances, so
+    neither reads the other's state and no earlier call sets the order."""
+    reference = AllPairsBackend()
     for cutoff, cases in _by_cutoff().items():
         structures = [
-            (positions, *CONFORMANCE_CASES[case][2:]) for case, positions, _ in cases
+            (case, positions, *CONFORMANCE_CASES[case][2:])
+            for case, positions, _ in cases
         ]
-        batched = list(get_neighborhoods(structures, cutoff, backend=backend))
-        for index, (positions, pbc, cell) in enumerate(structures):
-            single = get_neighborhood(positions, cutoff, pbc, cell, backend=backend)
-            assert np.array_equal(batched[index].edge_index, single.edge_index) and (
-                np.array_equal(batched[index].unit_shifts, single.unit_shifts)
+        batched = list(
+            get_neighborhoods(
+                [structure[1:] for structure in structures],
+                cutoff,
+                backend=make_backend(),
+            )
+        )
+        for found, (case, positions, pbc, cell) in zip(
+            batched, structures, strict=True
+        ):
+            expected = get_neighborhood(positions, cutoff, pbc, cell, backend=reference)
+            assert canonical_edges(found.edge_index, found.unit_shifts) == (
+                canonical_edges(expected.edge_index, expected.unit_shifts)
+            ), f"{name!r}: search_batch on {case!r}: not the all-pairs edge set"
+            single = get_neighborhood(
+                positions, cutoff, pbc, cell, backend=make_backend()
+            )
+            assert np.array_equal(found.edge_index, single.edge_index) and (
+                np.array_equal(found.unit_shifts, single.unit_shifts)
             ), (
-                f"{name!r}: search_batch gives structure {index} at cutoff {cutoff} "
-                f"other edges, or another order, than search"
+                f"{name!r}: search_batch gives {case!r} at cutoff {cutoff} its "
+                f"edges in another order than search on a fresh instance"
             )
