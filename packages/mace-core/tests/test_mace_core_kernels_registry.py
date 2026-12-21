@@ -47,7 +47,7 @@ from mace_core.kernels import (
     fully_connected_tp_path_normalization,
     get_backend,
     linear_path_normalization,
-    normalized_silu_layer_normalization,
+    normalized_silu_weight_scale,
     radial_mlp_initial_bound,
     symmetric_contraction_initial_scale,
 )
@@ -523,7 +523,7 @@ def test_the_silu_scale_is_the_estimate_trained_models_carry():
 
 
 def test_the_normalized_radial_mlp_scales_a_layer_by_its_fan_in():
-    assert normalized_silu_layer_normalization(64) == 0.125
+    assert normalized_silu_weight_scale(64) == 0.125
 
 
 def test_the_layer_norm_radial_mlp_draws_like_a_torch_linear():

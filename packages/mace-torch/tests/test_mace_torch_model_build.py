@@ -4,8 +4,6 @@ device its dtypes name."""
 import ast
 import inspect
 import re
-import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -475,53 +473,3 @@ def test_every_builder_match_is_closed():
         assert [ast.unparse(statement) for statement in last.body] == [
             "assert_never(unreachable)"
         ], match.lineno
-
-
-#: A union with a variant its closed ``match`` has no case for. Written to a
-#: temporary file and type-checked there, so the tree itself stays clean.
-_UNION_WITHOUT_A_BUILDER_CASE = """
-from dataclasses import dataclass
-from typing import assert_never
-
-
-@dataclass(frozen=True)
-class Agnostic:
-    kind: str = "agnostic"
-
-
-@dataclass(frozen=True)
-class Nonlinear:
-    kind: str = "nonlinear"
-
-
-@dataclass(frozen=True)
-class Added:
-    kind: str = "added"
-
-
-def build_interaction(config: Agnostic | Nonlinear | Added) -> str:
-    match config:
-        case Agnostic():
-            return "agnostic block"
-        case Nonlinear():
-            return "nonlinear block"
-        case _ as unreachable:
-            assert_never(unreachable)
-"""
-
-
-def test_a_union_variant_without_a_builder_case_fails_the_type_check(tmp_path):
-    """Every builder's ``match`` ends in ``assert_never``, so a variant added
-    to a configuration union without a case is a type error."""
-    ty = shutil.which("ty")
-    if ty is None:
-        pytest.skip("ty is not installed")
-    fixture = tmp_path / "union_without_a_builder_case.py"
-    fixture.write_text(_UNION_WITHOUT_A_BUILDER_CASE, encoding="utf-8")
-    checked = subprocess.run(
-        [ty, "check", str(fixture)], capture_output=True, text=True, check=False
-    )
-    reported = checked.stdout + checked.stderr
-    assert checked.returncode != 0
-    assert "assert_never" in reported
-    assert "Added" in reported

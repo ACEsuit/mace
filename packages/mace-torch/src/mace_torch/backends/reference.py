@@ -31,7 +31,7 @@ from mace_core.kernels.canonical import (
     SILU_SECOND_MOMENT_SCALE,
     fully_connected_tp_path_normalization,
     linear_path_normalization,
-    normalized_silu_layer_normalization,
+    normalized_silu_weight_scale,
     symmetric_contraction_initial_scale,
 )
 from mace_core.kernels.capabilities import BackendCapabilities
@@ -711,7 +711,7 @@ class ReferenceNormalizedSiluMLP(nn.Module):
         self.register_buffer(
             "layer_normalization",
             torch.tensor(
-                [normalized_silu_layer_normalization(fan_in) for fan_in, _ in widths],
+                [normalized_silu_weight_scale(fan_in) for fan_in, _ in widths],
                 dtype=dtype,
             ),
             persistent=False,

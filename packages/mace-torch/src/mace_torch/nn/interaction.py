@@ -15,8 +15,8 @@ Two standard blocks and one nonlinear block, each a different function:
   gated.
 
 The two standard blocks hold one :class:`Convolution`, which divides its
-message by the normalization it is built with, one of
-:mod:`mace_torch.nn.normalization`'s two.
+message by one of :mod:`mace_torch.nn.normalization`'s two normalizations,
+built with its own precision and envelope placement.
 
 **The cutoff envelope** is multiplied in once per radial network, where that
 network's specification places it (:func:`~mace_torch.nn.edges.envelope_of`):
@@ -40,6 +40,8 @@ the skip it hands to the product basis, or ``None``; and ``precision``.
 
 from __future__ import annotations
 
+from typing import assert_never
+
 import torch
 from mace_core.clebsch_gordan.irreps import Irrep, Irreps
 from mace_core.kernels.precision import Precision
@@ -61,7 +63,14 @@ from mace_torch.kernels.dtypes import TORCH_DTYPES
 from mace_torch.kernels.initialization import uniform_like
 from mace_torch.nn.edges import EdgeInputs, envelope_of
 from mace_torch.nn.gate import Gate, gate_input_irreps
-from mace_torch.nn.normalization import Normalization
+from mace_torch.nn.normalization import (
+    AverageNeighbourNormalization,
+    AverageNeighbours,
+    LearnedDensity,
+    LearnedDensityNormalization,
+    Normalization,
+    NormalizationChoice,
+)
 
 __all__ = [
     "Convolution",
@@ -120,14 +129,11 @@ class Convolution(nn.Module):
             into the radial basis the radial network reads, or ``"output"``,
             into what it returns. Recorded on the radial network's
             specification, where a fused span reads it.
-        normalization: What divides the message.
+        normalization: What divides the message. A learned density places
+            the envelope where the radial network does.
         edge_members: The kernel specifications of the radial basis, the
             harmonics and the distance transform the convolution starts from.
         precision: The dtype name every op is built at.
-
-    Raises:
-        ValueError: If ``normalization`` was built in another precision, or
-            its density network places the envelope elsewhere.
     """
 
     def __init__(
@@ -141,16 +147,11 @@ class Convolution(nn.Module):
         num_features: int,
         radial_hidden: tuple[int, ...],
         envelope: EnvelopePlacement,
-        normalization: Normalization,
+        normalization: NormalizationChoice,
         edge_members: tuple[KernelSpec, ...],
         precision: Precision,
     ) -> None:
         super().__init__()
-        if normalization.precision != precision:
-            raise ValueError(
-                f"the convolution is built in {precision!r} and its "
-                f"normalization in {normalization.precision!r}."
-            )
         convolution = ChannelwiseTPConvSpec(
             irreps_node=irreps_node,
             irreps_edge=irreps_edge,
@@ -158,17 +159,6 @@ class Convolution(nn.Module):
             num_features=num_features,
             precision=precision,
         )
-        elsewhere = [
-            spec.envelope
-            for spec in normalization.kernel_specs
-            if isinstance(spec, NormalizedSiluMLPSpec) and spec.envelope != envelope
-        ]
-        if elsewhere:
-            raise ValueError(
-                f"the convolution places the envelope on the {envelope} and its "
-                f"normalization's density network on the {elsewhere[0]}; an "
-                f"interaction has one placement."
-            )
         self.precision: Precision = precision
         self.num_features = num_features
         self.num_paths = len(convolution.paths)
@@ -198,12 +188,23 @@ class Convolution(nn.Module):
                 precision=precision,
             )
         )
-        self.normalization = normalization
+        self.normalization: Normalization
+        match normalization:
+            case AverageNeighbours(avg_num_neighbors=avg_num_neighbors):
+                self.normalization = AverageNeighbourNormalization(
+                    avg_num_neighbors, precision
+                )
+            case LearnedDensity():
+                self.normalization = LearnedDensityNormalization(
+                    backend, num_radial, envelope, precision
+                )
+            case _ as unreachable:
+                assert_never(unreachable)
         self.span_members = (
             *edge_members,
             weights,
             convolution,
-            *normalization.kernel_specs,
+            *self.normalization.kernel_specs,
         )
         #: The backend's fused op for the whole convolution, or ``None``. Held
         #: for the backend; the forward here runs op by op.

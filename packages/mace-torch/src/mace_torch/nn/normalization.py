@@ -13,6 +13,9 @@ Two ways to divide that out, each a module with the same call:
 
 from __future__ import annotations
 
+import math
+from dataclasses import dataclass
+
 import torch
 from mace_core.kernels.precision import Precision
 from mace_core.kernels.protocol import KernelBackend
@@ -30,9 +33,28 @@ from mace_torch.nn.edges import EdgeInputs, envelope_of
 
 __all__ = [
     "AverageNeighbourNormalization",
+    "AverageNeighbours",
+    "LearnedDensity",
     "LearnedDensityNormalization",
     "Normalization",
+    "NormalizationChoice",
 ]
+
+
+@dataclass(frozen=True)
+class AverageNeighbours:
+    """Divide by the dataset's average neighbour count."""
+
+    avg_num_neighbors: float
+
+
+@dataclass(frozen=True)
+class LearnedDensity:
+    """Divide by a density learned per atom."""
+
+
+#: Which normalization a standard block builds.
+NormalizationChoice = AverageNeighbours | LearnedDensity
 
 
 class AverageNeighbourNormalization(nn.Module):
@@ -41,6 +63,9 @@ class AverageNeighbourNormalization(nn.Module):
     Args:
         avg_num_neighbors: The average, measured over the training data.
         precision: The dtype name the count is held in.
+
+    Raises:
+        ValueError: If ``avg_num_neighbors`` is not finite and positive.
     """
 
     #: The average neighbour count, a scalar.
@@ -50,6 +75,11 @@ class AverageNeighbourNormalization(nn.Module):
 
     def __init__(self, avg_num_neighbors: float, precision: Precision) -> None:
         super().__init__()
+        if not math.isfinite(avg_num_neighbors) or avg_num_neighbors <= 0:
+            raise ValueError(
+                f"avg_num_neighbors={avg_num_neighbors!r} divides every message; "
+                f"it is a finite, positive neighbour count."
+            )
         self.precision: Precision = precision
         self.register_buffer(
             "neighbours",

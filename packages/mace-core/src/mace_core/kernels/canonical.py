@@ -83,7 +83,7 @@ __all__ = [
     "gate_irreps_problem",
     "gate_order",
     "linear_path_normalization",
-    "normalized_silu_layer_normalization",
+    "normalized_silu_weight_scale",
     "radial_mlp_initial_bound",
     "symmetric_contraction_initial_scale",
 ]
@@ -220,7 +220,7 @@ def exact_silu_second_moment_scale() -> float:
     return float(np.sum(weights * activated**2) ** -0.5)
 
 
-def normalized_silu_layer_normalization(fan_in: int) -> float:
+def normalized_silu_weight_scale(fan_in: int) -> float:
     """``1 / sqrt(fan_in)``, the factor a layer of a
     :class:`~mace_core.kernels.specs.NormalizedSiluMLPSpec` network applies,
     in the forward, to its weight."""

@@ -66,9 +66,8 @@ from mace_torch.nn.interaction import (
     ResidualInteractionBlock,
 )
 from mace_torch.nn.normalization import (
-    AverageNeighbourNormalization,
-    LearnedDensityNormalization,
-    Normalization,
+    AverageNeighbours,
+    LearnedDensity,
 )
 from mace_torch.nn.product_basis import EquivariantProductBasisBlock
 from mace_torch.nn.radial import AgnesiTransform, IdentityTransform, SoftTransform
@@ -364,13 +363,6 @@ def build_convolution(
     ``interaction.envelope`` places the envelope for both the convolution's
     radial network and a learned density's.
     """
-    normalization: Normalization
-    if interaction.density:
-        normalization = LearnedDensityNormalization(
-            backend, edge_embedding.num_radial, interaction.envelope, precision
-        )
-    else:
-        normalization = AverageNeighbourNormalization(avg_num_neighbors, precision)
     return Convolution(
         backend,
         irreps_node=shape.irreps_in,
@@ -380,7 +372,11 @@ def build_convolution(
         num_features=config.num_channels,
         radial_hidden=tuple(config.radial_mlp),
         envelope=interaction.envelope,
-        normalization=normalization,
+        normalization=(
+            LearnedDensity()
+            if interaction.density
+            else AverageNeighbours(avg_num_neighbors)
+        ),
         edge_members=edge_embedding.kernel_specs,
         precision=precision,
     )

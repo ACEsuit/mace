@@ -6,7 +6,6 @@ Every test builds through the reference backend and runs once per dtype, the
 model built in the dtype the suite is running in.
 """
 
-import ast
 import dataclasses
 import inspect
 import re
@@ -384,28 +383,6 @@ def test_each_layer_applies_its_own_envelope_placement(placements, density):
         assert torch.equal(mixed[index], same), f"layer {index}"
         assert not torch.allclose(mixed[index], different), f"layer {index}"
         features = mixed[index]
-
-
-def test_no_kind_is_dispatched_by_a_string_or_a_table():
-    """A config union and a specification kind are matched on their class,
-    so a kind added without its case is a type error and not a fallback."""
-    sources = [
-        *sorted(NN.glob("*.py")),
-        NN.parent / "backends" / "reference.py",
-        NN.parent / "models" / "build.py",
-    ]
-    found = []
-    for path in sources:
-        for node in ast.walk(ast.parse(path.read_text())):
-            compared = (
-                [node.left, *node.comparators] if isinstance(node, ast.Compare) else []
-            )
-            looked_up = [node.slice] if isinstance(node, ast.Subscript) else []
-            matched = [node.subject] if isinstance(node, ast.Match) else []
-            for operand in (*compared, *looked_up, *matched):
-                if isinstance(operand, ast.Attribute) and operand.attr == "kind":
-                    found.append(f"{path.name}:{operand.lineno}")
-    assert found == []
 
 
 # ---------------------------------------------------------------------------

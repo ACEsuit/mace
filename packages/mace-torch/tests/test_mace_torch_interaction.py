@@ -6,6 +6,7 @@ equivariance among them, are in the backbone's suite.
 """
 
 import inspect
+import math
 
 import pytest
 import torch
@@ -29,6 +30,8 @@ from mace_torch.nn.interaction import (
 )
 from mace_torch.nn.normalization import (
     AverageNeighbourNormalization,
+    AverageNeighbours,
+    LearnedDensity,
     LearnedDensityNormalization,
 )
 
@@ -124,9 +127,9 @@ def _block(
             backend,
             envelope=envelope,
             normalization=(
-                LearnedDensityNormalization(backend, 5, envelope, precision())
+                LearnedDensity()
                 if learned_density
-                else AverageNeighbourNormalization(avg_num_neighbors, precision())
+                else AverageNeighbours(avg_num_neighbors)
             ),
             **shared,
         )
@@ -237,22 +240,42 @@ def test_the_two_placements_of_a_learned_density_are_two_functions():
     assert not torch.allclose(*results)
 
 
-def test_a_convolution_refuses_a_normalization_of_another_precision():
-    other = "float32" if precision() == "float64" else "float64"
-    with pytest.raises(ValueError, match=f"normalization in '{other}'"):
-        Convolution(
-            BACKEND,
-            irreps_node="0e+1o",
-            irreps_edge="0e+1o+2e",
-            irreps_target="0e+1o+2e",
-            num_radial=5,
-            num_features=3,
-            radial_hidden=(8,),
-            envelope="basis",
-            normalization=AverageNeighbourNormalization(1.0, other),
-            edge_members=EDGE_MEMBERS,
-            precision=precision(),
-        )
+def _convolution(normalization, envelope="basis"):
+    return Convolution(
+        BACKEND,
+        irreps_node="0e+1o",
+        irreps_edge="0e+1o+2e",
+        irreps_target="0e+1o+2e",
+        num_radial=5,
+        num_features=3,
+        radial_hidden=(8,),
+        envelope=envelope,
+        normalization=normalization,
+        edge_members=EDGE_MEMBERS,
+        precision=precision(),
+    )
+
+
+@pytest.mark.parametrize("envelope", ["basis", "output"])
+def test_a_convolution_builds_its_normalization_in_its_precision_and_placement(
+    envelope,
+):
+    density = _convolution(LearnedDensity(), envelope).normalization
+    assert isinstance(density, LearnedDensityNormalization)
+    assert density.precision == precision()
+    assert [spec.envelope for spec in density.kernel_specs] == [envelope]
+    average = _convolution(AverageNeighbours(2.0)).normalization
+    assert isinstance(average, AverageNeighbourNormalization)
+    assert average.precision == precision()
+    assert float(average.neighbours) == 2.0
+
+
+@pytest.mark.parametrize("count", [0.0, -1.0, math.nan, math.inf])
+def test_an_average_neighbour_count_that_is_not_finite_and_positive_is_refused(
+    count,
+):
+    with pytest.raises(ValueError, match="finite, positive neighbour count"):
+        _convolution(AverageNeighbours(count))
 
 
 @pytest.mark.parametrize("envelope", ["basis", "output"])
@@ -366,25 +389,6 @@ def test_an_odd_scalar_cannot_be_gated():
 def test_an_unsorted_gate_output_is_refused(irreps_out):
     with pytest.raises(ValueError, match="sorted"):
         Gate(irreps_out)
-
-
-def test_a_convolution_refuses_a_density_that_places_the_envelope_elsewhere():
-    with pytest.raises(ValueError, match="an interaction has one placement"):
-        Convolution(
-            BACKEND,
-            irreps_node="0e+1o",
-            irreps_edge="0e+1o+2e",
-            irreps_target="0e+1o+2e",
-            num_radial=5,
-            num_features=3,
-            radial_hidden=(8,),
-            envelope="basis",
-            normalization=LearnedDensityNormalization(
-                BACKEND, 5, "output", precision()
-            ),
-            edge_members=EDGE_MEMBERS,
-            precision=precision(),
-        )
 
 
 @pytest.mark.parametrize(
