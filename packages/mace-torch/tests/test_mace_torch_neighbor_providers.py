@@ -42,10 +42,12 @@ class VerletPairs:
             self._key != key
             or self._origin is None
             or self._candidates is None
-            or np.linalg.norm(positions - self._origin, axis=1).max() >= self.skin / 2
+            or np.linalg.norm(positions - self._origin, axis=1).max(initial=0.0)
+            >= self.skin / 2
         ):
+            candidates = _all_pairs(positions, cutoff + self.skin, geometry)
             self._key, self._origin = key, positions.copy()
-            self._candidates = _all_pairs(positions, cutoff + self.skin, geometry)
+            self._candidates = candidates
         edge_index, unit_shifts = self._candidates
         vectors = (
             positions[edge_index[1]]
@@ -79,6 +81,35 @@ def test_the_verlet_provider_searches_again_once_an_atom_moves_half_its_skin():
     assert before.edge_index.size == 0
     found = get_neighborhood(moved, cutoff, pbc, cell, backend=verlet)
     assert found.edge_index.tolist() == [[0, 1], [1, 0]]
+
+
+def test_the_verlet_provider_searches_an_empty_structure_twice():
+    empty = np.zeros((0, 3))
+    verlet = VerletPairs()
+    for _ in range(2):
+        found = get_neighborhood(empty, 3.0, (False,) * 3, None, backend=verlet)
+        assert found.edge_index.shape == (2, 0)
+
+
+def test_a_failed_verlet_rebuild_keeps_no_state_of_the_structure(monkeypatch):
+    """The candidates of the structure before stay paired with its own origin,
+    so the next search of the failed one rebuilds instead of reusing them."""
+    cutoff, pbc = 3.0, (False,) * 3
+    apart = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [10.0, 0.0, 0.0]])
+    close = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.5, 0.0, 0.0]])
+    verlet = VerletPairs()
+    get_neighborhood(apart, cutoff, pbc, None, backend=verlet)
+
+    def fails(*args):
+        raise RuntimeError("rebuild failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(f"{__name__}._all_pairs", fails)
+        with pytest.raises(RuntimeError, match="rebuild failed"):
+            get_neighborhood(close, cutoff, pbc, None, backend=verlet)
+    found = get_neighborhood(close, cutoff, pbc, None, backend=verlet)
+    expected = get_neighborhood(close, cutoff, pbc, None, backend=AllPairsBackend())
+    assert found.edge_index.shape[1] == expected.edge_index.shape[1] == 6
 
 
 def test_every_framework_free_provider_passes_conformance():
