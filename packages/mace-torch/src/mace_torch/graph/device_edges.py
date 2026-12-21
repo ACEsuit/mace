@@ -191,7 +191,11 @@ def check_edge_tensors(
     Raises:
         ValueError: naming ``where`` and the first array that differs.
     """
-    n_edges = edge_index.shape[-1] if isinstance(edge_index, torch.Tensor) else -1
+    n_edges = (
+        edge_index.shape[-1]
+        if isinstance(edge_index, torch.Tensor) and edge_index.ndim
+        else -1
+    )
     for key, value, shape in (
         ("edge_index", edge_index, (2, n_edges)),
         ("unit_shifts", unit_shifts, (n_edges, 3)),

@@ -207,6 +207,12 @@ class _ShortIndices(TorchPairsOneByOne):
         return edge_index.to(torch.int32), unit_shifts
 
 
+class _ScalarIndices(TorchPairsOneByOne):
+    def search(self, positions, cutoff, geometry):
+        _, unit_shifts = super().search(positions, cutoff, geometry)
+        return torch.tensor(0), unit_shifts
+
+
 class _OnAnotherDevice(TorchPairsOneByOne):
     def search(self, positions, cutoff, geometry):
         edge_index, unit_shifts = super().search(positions, cutoff, geometry)
@@ -254,6 +260,7 @@ class _RefillsOneBuffer(TorchPairsOneByOne):
     ("broken", "message"),
     [
         ("_ShortIndices", "int64"),
+        ("_ScalarIndices", r"edge_index as torch.int64 of shape \(\)"),
         ("_RefillsOneBuffer", "changed when it searched other structures"),
         ("_KeepsSelfPairs", "zero-shift self pair of atom"),
         ("_OnAnotherDevice", "meta"),
