@@ -395,8 +395,8 @@ def _unchanged(entry: ErrorDetails) -> InitErrorDetails:
     """An error entry as it was, to rebuild a ValidationError with.
 
     A built-in entry is rebuilt from its type and context, so it renders,
-    pickles and compares as pydantic's own. Any other keeps its type and
-    rendered message.
+    pickles and compares as pydantic's own. Any other keeps its type, its
+    rendered message and its context.
     """
     error_type = entry["type"]
     if error_type in _BUILT_IN_ERROR_TYPES:
@@ -410,7 +410,9 @@ def _unchanged(entry: ErrorDetails) -> InitErrorDetails:
         return rebuilt
     return {
         "type": PydanticCustomError(
-            cast(LiteralString, error_type), cast(LiteralString, entry["msg"])
+            cast(LiteralString, error_type),
+            cast(LiteralString, entry["msg"]),
+            entry.get("ctx"),
         ),
         "loc": entry["loc"],
         "input": entry["input"],

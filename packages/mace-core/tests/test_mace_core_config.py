@@ -261,7 +261,9 @@ def test_an_unknown_key_with_no_close_key_keeps_the_plain_message():
 
 def _count_is_not_negative(count: int) -> int:
     if count < 0:
-        raise PydanticCustomError("negative_count", "count {count} is negative")
+        raise PydanticCustomError(
+            "negative_count", "count {count} is negative", {"count": count}
+        )
     return count
 
 
