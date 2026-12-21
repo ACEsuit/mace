@@ -93,7 +93,7 @@ def model_layout(
         cutoff=config.r_max,
         heads=tuple(config.scale_shift),
         float_dtype=precision,
-        inputs=config.batched_inputs(),
+        inputs=config.data_inputs(),
         classes=config.input_classes(),
         targets=targets,
     )

@@ -721,7 +721,6 @@ def test_a_declared_scalar_input_can_be_embedded(declared):
             [_TEMPERATURE | {"name": "forces"}],
             "The declared inputs that can be embedded are ['elec_temp']",
         ),
-        ([], [_TEMPERATURE | {"name": "positions"}], "derivative engine"),
         ([_TEMPERATURE_IN], [_TEMPERATURE] * 2, "declared more than once"),
         ([], [{"kind": "ordinal", "name": "x", "embedding_dim": 4}], "ordinal"),
         ([], [{"kind": "categorical", "name": "x", "embedding_dim": 4}], "num_classes"),
@@ -752,8 +751,8 @@ def test_a_feature_the_model_cannot_embed_is_refused(inputs, features, message):
 @pytest.mark.parametrize(
     ("declared", "message"),
     [
-        (_input("batch"), "named like a key of the graph core"),
-        (_input("head"), "named like a key of the graph core"),
+        (_input("batch"), "which is not floating"),
+        (_input("head"), "which is not floating"),
         (_input("energy_weight"), "ends like a presence flag or a loss weight"),
         (_input("x_present"), "ends like a presence flag or a loss weight"),
         (_input("weight"), "named like a field of a structure"),

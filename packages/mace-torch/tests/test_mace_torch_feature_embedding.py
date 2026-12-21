@@ -23,8 +23,8 @@ from mace_core.config import (
 )
 from mace_core.data import InputMoments, KeySpecification
 from mace_core.data.xyz import read_configurations
-from mace_core.graph import graph_layout
-from mace_core.graph.layout import ENGINE_INPUTS, input_field
+from mace_core.graph import GRAPH_CORE, graph_layout
+from mace_core.graph.layout import input_field
 from mace_core.observables import DEFAULT_CATALOGUE, InputSpec, ObservableCatalogue
 from mace_torch.graph import build_batch, pad_batch
 from mace_torch.kernels import (
@@ -521,9 +521,7 @@ def test_an_embedded_input_reads_from_a_file_to_the_model(tmp_path):
     layout = graph_layout(
         backbone.element_embedding.atomic_numbers,
         cutoff=3.0,
-        inputs=[
-            spec for spec in FIELD_CATALOGUE.inputs if spec.name not in ENGINE_INPUTS
-        ],
+        inputs=[spec for spec in FIELD_CATALOGUE.inputs if spec.name not in GRAPH_CORE],
         float_dtype=precision(),
     )
     labelled = _water_atoms(fermi_level=0.3, electrode_potential=0.2)

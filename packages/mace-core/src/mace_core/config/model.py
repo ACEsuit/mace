@@ -33,11 +33,8 @@ from pydantic import Field, field_validator, model_validator
 
 from mace_core.clebsch_gordan.irreps import Irrep, Irreps, IrrepsError
 from mace_core.config.base import ConfigSection
-from mace_core.graph.layout import (
-    ENGINE_INPUTS,
-    engine_input_message,
-    input_field,
-)
+from mace_core.graph.layout import input_field
+from mace_core.graph.schema import FLOAT, GRAPH_CORE
 from mace_core.heads import DEFAULT_HEAD, HeadName
 from mace_core.kernels.canonical import gate_irreps_problem
 from mace_core.observables import (
@@ -655,12 +652,20 @@ class ModelConfig(ConfigSection):
         return self
 
     @model_validator(mode="after")
-    def _declared_inputs_are_batched(self) -> "ModelConfig":
-        """Each declared input other than the engine's is one a batch can
+    def _declared_inputs_are_fields(self) -> "ModelConfig":
+        """Each declared input is a floating graph field or one a batch can
         carry: a name of its own, and a default name at the level and shape
         the data stores it with."""
-        for spec in self.batched_inputs():
-            _batched_field(spec)
+        for spec in self.observables.inputs:
+            field = GRAPH_CORE.get(spec.name)
+            if field is None:
+                _batched_field(spec)
+            elif field.dtype != FLOAT:
+                raise ValueError(
+                    f"observables.inputs: input {spec.name!r} is the graph "
+                    f"field of that name, which is not floating, so nothing "
+                    f"can be differentiated against it."
+                )
         return self
 
     @model_validator(mode="after")
@@ -674,22 +679,18 @@ class ModelConfig(ConfigSection):
 
     @model_validator(mode="after")
     def _a_feature_is_a_declared_input(self) -> "ModelConfig":
-        """A feature embeds a declared input, which a batch carries, of one
-        '0e' number."""
-        declared = {spec.name: spec for spec in self.observables.inputs}
+        """A feature embeds a declared input read from the data, of one '0e'
+        number."""
+        declared = {spec.name: spec for spec in self.data_inputs()}
         for feature in self.embedding_features:
-            if feature.name in ENGINE_INPUTS:
-                raise ValueError(
-                    engine_input_message(feature.name, "embedding feature")
-                )
             spec = declared.get(feature.name)
             if spec is None:
-                embeddable = sorted(set(declared) - ENGINE_INPUTS)
                 raise ValueError(
-                    f"embedding feature {feature.name!r} embeds an input, and "
-                    f"{feature.name!r} is not declared in observables.inputs; "
-                    f"declare it there with its irreps and per_atom. The "
-                    f"declared inputs that can be embedded are {embeddable}."
+                    f"embedding feature {feature.name!r} embeds an input read "
+                    f"from the data, and {feature.name!r} is not declared in "
+                    f"observables.inputs as one; declare it there with its "
+                    f"irreps and per_atom. The declared inputs that can be "
+                    f"embedded are {sorted(declared)}."
                 )
             if parse_irreps(spec.irreps) != parse_irreps("0e"):
                 raise ValueError(
@@ -713,11 +714,12 @@ class ModelConfig(ConfigSection):
             if isinstance(feature, CategoricalFeatureConfig)
         }
 
-    def batched_inputs(self) -> tuple[InputSpec, ...]:
-        """The declared inputs a batch carries as data, every one but the
-        engine's own."""
+    def data_inputs(self) -> tuple[InputSpec, ...]:
+        """The declared inputs except for those the graph core defines a field
+        for, as it does for the positions and the strain. Each is read from
+        the data and added to the batch as a field of its own."""
         return tuple(
-            spec for spec in self.observables.inputs if spec.name not in ENGINE_INPUTS
+            spec for spec in self.observables.inputs if spec.name not in GRAPH_CORE
         )
 
     def standardized_inputs(self) -> tuple[str, ...]:

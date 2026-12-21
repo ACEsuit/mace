@@ -60,16 +60,13 @@ from mace_core.graph.schema import (
 )
 from mace_core.heads import DEFAULT_HEAD, HeadName
 from mace_core.observables import DerivativeSpec, InputSpec, ObservableSpec
-from mace_core.observables.defaults import DEFAULT_CATALOGUE
 from mace_core.observables.grammar import irreps_dimension, parse_irreps
 from mace_core.quantities import Cutoff, ElementTable
 
 __all__ = [
-    "ENGINE_INPUTS",
     "FloatDtype",
     "GraphLayout",
     "check_graph_key",
-    "engine_input_message",
     "feature_field",
     "graph_layout",
     "input_field",
@@ -78,22 +75,6 @@ __all__ = [
 
 #: A run's floating dtype, by name.
 FloatDtype = Literal["float16", "bfloat16", "float32", "float64"]
-
-#: Inputs the derivative engine handles around the model call; never declared
-#: as batched data.
-ENGINE_INPUTS: frozenset[str] = frozenset(
-    spec.name for spec in DEFAULT_CATALOGUE.inputs
-)
-
-
-def engine_input_message(name: str, kind: str) -> str:
-    """Why ``name``, one of :data:`ENGINE_INPUTS`, is refused as a ``kind``."""
-    return (
-        f"{kind} {name!r} is an input the derivative engine handles around the "
-        f"model call, so it can be neither declared as batched data nor "
-        f"embedded."
-    )
-
 
 #: The structure-level loss weight every target set carries.
 STRUCTURE_WEIGHT = "weight"
