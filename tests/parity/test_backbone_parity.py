@@ -23,7 +23,10 @@ from mace import modules
 from mace.tools import utils
 from mace_core.config import (
     AgnesiTransformConfig,
+    InteractionConfig,
+    LayerConfig,
     ModelConfig,
+    NonlinearInteractionConfig,
 )
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.descriptors import aggregate_atomic_descriptors
@@ -31,7 +34,15 @@ from mace_torch.nn.backbone import MACEBackbone
 
 from tests.golden import anchors, harness
 from tests.golden.harness import tolerance
-from tests.parity.legacy_models import ANCHOR_CONFIG, v1_graph
+from tests.parity.legacy_models import (
+    ANCHOR_CONFIG,
+    DENSITY,
+    DENSITY_RESIDUAL,
+    PLAIN,
+    RESIDUAL,
+    layers,
+    v1_graph,
+)
 from tests.parity.legacy_weights import LEGACY_CLASS, carry_weights
 
 FP64 = tolerance("fp64_cpu_reference")
@@ -44,8 +55,31 @@ FIXTURES = ("water_cluster", "triclinic_bulk", "dimer_short")
 # ---------------------------------------------------------------------------
 
 
+def _legacy_block(interaction: InteractionConfig) -> str:
+    """The legacy class an interaction reproduces."""
+    if isinstance(interaction, NonlinearInteractionConfig):
+        return LEGACY_CLASS["nonlinear"]
+    density = "density" if interaction.density else ""
+    residual = "residual" if interaction.residual else ""
+    return LEGACY_CLASS["_".join(filter(None, (density, residual))) or "plain"]
+
+
 def _legacy_model(config: ModelConfig, avg_num_neighbors: float, seed: int):
-    """A live legacy model of ``config``'s architecture, weights perturbed."""
+    """A live legacy model of ``config``'s architecture, weights perturbed.
+
+    The legacy constructor names the first layer's block and one block for
+    every later layer, and one ``edge_irreps`` for the nonlinear ones.
+    """
+    first, *later = [_legacy_block(layer.interaction) for layer in config.layers]
+    (later_block,) = set(later) or {first}
+    nonlinear = [
+        layer.interaction
+        for layer in config.layers
+        if isinstance(layer.interaction, NonlinearInteractionConfig)
+    ]
+    (edge_irreps,) = {
+        section.edge_irreps for section in nonlinear if section.edge_irreps
+    } or {None}
     torch.manual_seed(seed)
     hidden = o3.Irreps(
         " + ".join(
@@ -59,11 +93,9 @@ def _legacy_model(config: ModelConfig, avg_num_neighbors: float, seed: int):
         num_bessel=config.radial_basis.num_basis,
         num_polynomial_cutoff=config.cutoff.polynomial_order,
         max_ell=config.max_ell,
-        interaction_cls=modules.interaction_classes[LEGACY_CLASS[config.interaction]],
-        interaction_cls_first=modules.interaction_classes[
-            LEGACY_CLASS[config.interaction_of(0)]
-        ],
-        num_interactions=config.num_interactions,
+        interaction_cls=modules.interaction_classes[later_block],
+        interaction_cls_first=modules.interaction_classes[first],
+        num_interactions=len(config.layers),
         num_elements=len(ELEMENTS),
         hidden_irreps=hidden,
         MLP_irreps=o3.Irreps("8x0e"),
@@ -71,15 +103,15 @@ def _legacy_model(config: ModelConfig, avg_num_neighbors: float, seed: int):
         atomic_energies=torch.zeros(len(ELEMENTS)),
         avg_num_neighbors=avg_num_neighbors,
         atomic_numbers=list(ELEMENTS),
-        correlation=config.correlation,
+        correlation=[layer.correlation for layer in config.layers],
         radial_type="bessel",
         distance_transform="None" if transform == "none" else transform.capitalize(),
         apply_cutoff=config.apply_cutoff,
         radial_MLP=list(config.radial_mlp),
-        edge_irreps=None
-        if config.edge_irreps is None
-        else o3.Irreps(config.edge_irreps),
-        use_edge_irreps_first=config.use_edge_irreps_first,
+        edge_irreps=None if edge_irreps is None else o3.Irreps(edge_irreps),
+        use_edge_irreps_first=any(
+            section.use_edge_irreps_first for section in nonlinear
+        ),
         use_agnostic_product=config.use_agnostic_product,
         use_reduced_cg=False,
     )
@@ -143,9 +175,7 @@ def fixture_fixtures():
 def test_the_backbone_reproduces_an_anchor_layer_by_layer(fp64, fixtures, anchor):
     legacy = anchors.load_anchor(anchor)
     assert type(legacy.interactions[0]).__name__ == LEGACY_CLASS["plain"]
-    config = ModelConfig(
-        interaction_first="plain", interaction="residual", **ANCHOR_CONFIG
-    )
+    config = ModelConfig(**ANCHOR_CONFIG)
     table = utils.AtomicNumberTable([int(z) for z in legacy.atomic_numbers])
     backbone = MACEBackbone(
         BACKEND,
@@ -161,9 +191,7 @@ def test_the_two_first_layer_spellings_are_two_models(fp64):
     """The residual first layer cannot even hold the plain anchor's weights:
     one skip reads the message, the other the element embedding."""
     legacy = anchors.load_anchor("tiny_mace")
-    config = ModelConfig(
-        interaction_first="residual", interaction="residual", **ANCHOR_CONFIG
-    )
+    config = ModelConfig(**ANCHOR_CONFIG | {"layers": layers(RESIDUAL, RESIDUAL)})
     backbone = MACEBackbone(BACKEND, config, list(ELEMENTS))
     with pytest.raises(AssertionError):
         carry_weights(legacy, backbone)
@@ -174,32 +202,49 @@ def test_the_two_first_layer_spellings_are_two_models(fp64):
 # ---------------------------------------------------------------------------
 
 LIVE_CASES = {
-    "residual_first": {"interaction_first": "residual", "interaction": "residual"},
-    "density": {"interaction_first": "density", "interaction": "density_residual"},
-    "plain_then_plain": {"interaction_first": "plain", "interaction": "plain"},
+    "residual_first": {"layers": layers(RESIDUAL, RESIDUAL)},
+    "density": {"layers": layers(DENSITY, DENSITY_RESIDUAL)},
+    "plain_then_plain": {"layers": layers(PLAIN, PLAIN)},
     "nonlinear": {
-        "interaction_first": "nonlinear",
-        "interaction": "nonlinear",
-        "edge_irreps": "8x0e+8x1o",
+        "layers": layers(
+            NonlinearInteractionConfig(),
+            NonlinearInteractionConfig(edge_irreps="8x0e+8x1o"),
+        )
     },
     "nonlinear_edge_irreps_first": {
-        "interaction_first": "nonlinear",
-        "interaction": "nonlinear",
-        "edge_irreps": "8x0e+8x1o",
-        "use_edge_irreps_first": True,
+        "layers": layers(
+            NonlinearInteractionConfig(
+                edge_irreps="8x0e+8x1o", use_edge_irreps_first=True
+            ),
+            NonlinearInteractionConfig(edge_irreps="8x0e+8x1o"),
+        )
     },
     "nonlinear_first_then_residual": {
-        "interaction_first": "nonlinear",
-        "interaction": "residual",
+        "layers": layers(NonlinearInteractionConfig(), RESIDUAL)
     },
-    "agnostic_product": {"use_agnostic_product": True},
+    "agnostic_product": {
+        "layers": layers(RESIDUAL, RESIDUAL),
+        "use_agnostic_product": True,
+    },
     "envelope_after_the_radial_networks": {
         "apply_cutoff": False,
-        "interaction_first": "density",
-        "interaction": "nonlinear",
+        "layers": layers(DENSITY, NonlinearInteractionConfig()),
     },
-    "agnesi_transform": {"distance_transform": AgnesiTransformConfig()},
-    "three_layers_max_L_2": {"num_interactions": 3, "max_L": 2, "num_channels": 8},
+    "agnesi_transform": {
+        "layers": layers(RESIDUAL, RESIDUAL),
+        "distance_transform": AgnesiTransformConfig(),
+    },
+    "three_layers_max_L_2": {
+        "layers": layers(RESIDUAL, RESIDUAL, RESIDUAL),
+        "max_L": 2,
+        "num_channels": 8,
+    },
+    "a_correlation_per_layer": {
+        "layers": (
+            LayerConfig(interaction=RESIDUAL, correlation=3),
+            LayerConfig(interaction=RESIDUAL, correlation=2),
+        )
+    },
 }
 
 
@@ -218,12 +263,7 @@ def test_either_basis_reproduces_the_anchor(fp64, fixtures, basis):
     """The basis is a recorded choice of weight coordinates, not of function:
     a legacy model carries into either."""
     legacy = anchors.load_anchor("tiny_mace")
-    config = ModelConfig(
-        interaction_first="plain",
-        interaction="residual",
-        clebsch_gordan_basis=basis,
-        **ANCHOR_CONFIG,
-    )
+    config = ModelConfig(clebsch_gordan_basis=basis, **ANCHOR_CONFIG)
     backbone = MACEBackbone(BACKEND, config, list(ELEMENTS), avg_num_neighbors=8.0)
     assert {p.contraction.kernel_spec.basis for p in backbone.products} == {basis}
     carry_weights(legacy, backbone)
@@ -246,9 +286,7 @@ def test_the_descriptors_are_the_legacy_calculators(
 
     legacy = anchors.load_anchor("tiny_mace")
     calculator = MACECalculator(models=legacy, device="cpu", default_dtype="float64")
-    config = ModelConfig(
-        interaction_first="plain", interaction="residual", **ANCHOR_CONFIG
-    )
+    config = ModelConfig(**ANCHOR_CONFIG)
     backbone = MACEBackbone(BACKEND, config, list(ELEMENTS), avg_num_neighbors=8.0)
     carry_weights(legacy, backbone)
     for name in FIXTURES:
@@ -276,9 +314,7 @@ def test_the_aggregations_are_the_eval_command_lines(fp64, fixtures):
     """``mean`` and ``per_element_mean`` as the legacy eval command line
     computes them from the per-atom descriptors, one structure at a time."""
     legacy = anchors.load_anchor("tiny_mace")
-    config = ModelConfig(
-        interaction_first="plain", interaction="residual", **ANCHOR_CONFIG
-    )
+    config = ModelConfig(**ANCHOR_CONFIG)
     backbone = MACEBackbone(BACKEND, config, list(ELEMENTS), avg_num_neighbors=8.0)
     carry_weights(legacy, backbone)
     structures = [fixtures[name] for name in FIXTURES]

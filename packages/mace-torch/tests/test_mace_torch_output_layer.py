@@ -9,9 +9,11 @@ import pytest
 import torch
 from conftest import (
     ELEMENTS,
+    RESIDUAL,
     assert_close,
     cluster,
     clusters,
+    layers,
     precision,
     rotation_matrix,
     transform_features,
@@ -71,6 +73,9 @@ def _energy_values(num_heads=1):
     }
 
 
+ONE_LAYER = layers(RESIDUAL, correlation=2)
+
+
 def _dtypes():
     return model_dtypes(precision(), "float64", "cpu")
 
@@ -78,11 +83,10 @@ def _dtypes():
 def _config(observables=DEFAULT_CATALOGUE, num_heads=1, readout=None, **config):
     options: dict[str, Any] = {
         "r_max": 3.0,
-        "num_interactions": 2,
+        "layers": layers(RESIDUAL, RESIDUAL, correlation=2),
         "num_channels": 4,
         "max_L": 2,
         "max_ell": 3,
-        "correlation": 2,
         "radial_mlp": (8,),
     } | config
     return ModelConfig(
@@ -161,23 +165,23 @@ def test_the_last_layer_alone_can_be_read_out():
 
 
 def test_a_one_layer_model_reads_out_linearly():
-    _, outputs = _model(num_interactions=1)
+    _, outputs = _model(layers=ONE_LAYER)
     readout = outputs.observables["energy"].readout
     assert readout.used_layer_indices == (0,)
     assert not hasattr(readout.heads[0].maps[0], "linear_in")
 
 
-@pytest.mark.parametrize("num_interactions", [1, 2])
-def test_every_layer_can_be_read_out_through_the_gate(num_interactions):
+@pytest.mark.parametrize("num_layers", [1, 2])
+def test_every_layer_can_be_read_out_through_the_gate(num_layers):
     readout = (
         _model(
             readout=ReadoutConfig(mlp_irreps="8x0e", layers="all_gated"),
-            num_interactions=num_interactions,
+            layers=layers(*[RESIDUAL] * num_layers, correlation=2),
         )[1]
         .observables["energy"]
         .readout
     )
-    assert readout.used_layer_indices == tuple(range(num_interactions))
+    assert readout.used_layer_indices == tuple(range(num_layers))
     assert all(
         hasattr(readout_map, "linear_in") for readout_map in readout.heads[0].maps
     )
@@ -211,7 +215,7 @@ def test_a_model_of_one_layer_has_no_gated_middle_to_blame():
         inputs=DEFAULT_CATALOGUE.inputs, observables=(VECTOR,)
     )
     with pytest.raises(ValueError, match="Widen the node features, or") as error:
-        _model(catalogue, max_L=0, num_interactions=1)
+        _model(catalogue, max_L=0, layers=ONE_LAYER)
     assert "middle" not in str(error.value)
 
 
@@ -221,9 +225,9 @@ def test_gated_layers_alone_cannot_give_what_only_earlier_layers_carry():
     )
     _, outputs = _model(catalogue)
     assert outputs.observables["moment"].readout.used_layer_indices == (0,)
-    for layers in ("last", "all_gated"):
+    for read in ("last", "all_gated"):
         with pytest.raises(ValueError, match="read more layers linearly"):
-            _model(catalogue, readout=ReadoutConfig(mlp_irreps="8x0e", layers=layers))
+            _model(catalogue, readout=ReadoutConfig(mlp_irreps="8x0e", layers=read))
 
 
 def test_the_energy_values_are_given_exactly_when_the_energy_is_declared():

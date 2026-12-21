@@ -56,6 +56,7 @@ from mace_core.units import dipole_unit
 
 __all__ = [
     "AgnesiTransformConfig",
+    "AgnosticInteractionConfig",
     "BesselBasisConfig",
     "CategoricalFeatureConfig",
     "ChebyshevBasisConfig",
@@ -63,9 +64,11 @@ __all__ = [
     "DistanceTransformConfig",
     "EmbeddingFeatureConfig",
     "GaussianBasisConfig",
-    "InteractionKind",
+    "InteractionConfig",
+    "LayerConfig",
     "ModelConfig",
     "NoDistanceTransformConfig",
+    "NonlinearInteractionConfig",
     "OutputsConfig",
     "PolynomialCutoffConfig",
     "RadialBasisConfig",
@@ -475,29 +478,133 @@ def _check_reported_names(
 # The model
 # ---------------------------------------------------------------------------
 
-#: The interaction blocks. Each is a different function and a trained model
-#: depends on which one each layer has. The first layer reads only the element
-#: embedding, and published models choose its block separately, so it can be
-#: set apart from the rest.
-#:
-#: * `plain` applies the skip connection to the message, which replaces it.
-#: * `residual` takes the skip from the layer's input and adds it after the
-#:   product basis.
-#: * `density` and `density_residual` are those two, dividing the messages by
-#:   a density learned per atom instead of the average neighbour count.
-#: * `nonlinear` conditions its radial network on both elements, normalizes
-#:   by a learned density with two trained scalars, and ends in a gate. It
-#:   carries its skip to the product basis, in the first layer too.
-InteractionKind = Literal[
-    "plain", "residual", "density", "density_residual", "nonlinear"
+
+class AgnosticInteractionConfig(ConfigSection):
+    """The interaction whose radial network reads the radial basis alone.
+
+    Two choices, each a different function a trained model depends on:
+
+    * `residual` off, the skip connection is applied to the message, which
+      replaces it. On, the skip is taken from the layer's input and added
+      after the product basis.
+    * `density` on, the messages are divided by a density learned per atom
+      instead of the average neighbour count.
+    """
+
+    kind: Literal["agnostic"] = "agnostic"
+    density: bool = False
+    residual: bool = True
+
+
+class NonlinearInteractionConfig(ConfigSection):
+    """The interaction that conditions its radial network on both elements,
+    normalizes by a learned density with two trained scalars, and ends in a
+    gate. It carries its skip to the product basis, in the first layer too.
+    """
+
+    kind: Literal["nonlinear"] = "nonlinear"
+    #: What the layer convolves, a whole declaration with one multiplicity
+    #: for every term, such as `128x0e+128x1o`. Unset, the node features at
+    #: their own width.
+    edge_irreps: str | None = None
+    #: In the first layer, which reads scalars only, convolve the scalars of
+    #: `edge_irreps`.
+    use_edge_irreps_first: bool = False
+
+    @model_validator(mode="after")
+    def _edge_irreps_are_channels_of_one_declaration(
+        self,
+    ) -> "NonlinearInteractionConfig":
+        if self.edge_irreps is None:
+            if self.use_edge_irreps_first:
+                raise ValueError(
+                    "use_edge_irreps_first convolves the scalars of edge_irreps, "
+                    "and edge_irreps is not set."
+                )
+            return self
+        edge_irreps = _parse_irreps(self.edge_irreps, "edge_irreps")
+        multiplicities = sorted({mul for mul, _ in edge_irreps.terms})
+        if len(multiplicities) != 1:
+            raise ValueError(
+                f"edge_irreps={self.edge_irreps!r} has the multiplicities "
+                f"{multiplicities}; every term needs the same one, such as "
+                f"'128x0e+128x1o', since the convolution has one radial "
+                f"weight per path and channel."
+            )
+        if self.use_edge_irreps_first and not edge_irreps.multiplicity(Irrep(0, 1)):
+            raise ValueError(
+                f"use_edge_irreps_first convolves the scalars of edge_irreps, "
+                f"and edge_irreps={self.edge_irreps!r} has no '0e' term."
+            )
+        return self
+
+    def unread_setting(self, *, first: bool) -> str | None:
+        """The field this section sets that a layer at this position does not
+        read, or None. The first layer reads `edge_irreps` only with
+        `use_edge_irreps_first`, and only the first layer reads that."""
+        if first and self.edge_irreps is not None and not self.use_edge_irreps_first:
+            return "edge_irreps"
+        if not first and self.use_edge_irreps_first:
+            return "use_edge_irreps_first"
+        return None
+
+    def convolved(
+        self, *, first: bool, irreps_node: str, num_features: int
+    ) -> tuple[str, int]:
+        """What the layer convolves: one channel's irreps and the width.
+
+        Args:
+            first: Whether this is the model's first layer.
+            irreps_node: One channel of the node features the layer reads.
+            num_features: Their width.
+
+        Three cases:
+
+        * Without `edge_irreps`, the node features as they come in.
+        * In the first layer, the scalars of `edge_irreps` only.
+        * In every later layer, `edge_irreps` whole.
+        """
+        if self.edge_irreps is None:
+            return irreps_node, num_features
+        edge_irreps = Irreps.parse(self.edge_irreps)
+        if first:
+            return "0e", edge_irreps.multiplicity(Irrep(0, 1))
+        one_channel, num_channels = edge_irreps.split_channels()
+        return str(one_channel), num_channels
+
+
+#: The interaction of one layer. Each kind is a different function, and a
+#: trained model depends on which one each layer has.
+InteractionConfig = Annotated[
+    AgnosticInteractionConfig | NonlinearInteractionConfig,
+    Field(discriminator="kind"),
 ]
+
+
+class LayerConfig(ConfigSection):
+    """One layer: its interaction block and its product basis. What every
+    layer shares, such as the width and the radial embedding, is the model
+    section's."""
+
+    interaction: InteractionConfig = AgnosticInteractionConfig()
+    #: The body order of the product basis.
+    correlation: int = Field(default=3, ge=1)
+
+
+#: The legacy default model: a first layer without an input skip, so an
+#: isolated atom's node features are zero, and a residual second layer.
+_DEFAULT_LAYERS = (
+    LayerConfig(interaction=AgnosticInteractionConfig(residual=False)),
+    LayerConfig(),
+)
 
 
 class ModelConfig(ConfigSection):
     """The model: the backbone's architecture, what it reads out and how,
     and each head's scale and shift.
 
-    Defaults are the legacy command-line defaults. The node features of every
+    Defaults are the legacy command-line defaults, and the default layers
+    what the legacy `--model MACE` builds. The node features of every
     layer but the last carry `num_channels` copies of each irrep up to `max_L`
     with natural parity, `0e+1o+2e+...`; the last carries `num_channels`
     copies of the irreps `last_layer_irreps` names.
@@ -506,14 +613,14 @@ class ModelConfig(ConfigSection):
     #: The cutoff radius in Angstrom, shared by the radial basis, the envelope
     #: and the neighbour list.
     r_max: Cutoff = 5.0
-    num_interactions: int = Field(default=2, ge=1)
+    #: The layers, first to last. An interaction is built as written at any
+    #: position, the first included.
+    layers: tuple[LayerConfig, ...] = Field(default=_DEFAULT_LAYERS, min_length=1)
     num_channels: int = Field(default=128, ge=1)
     #: The highest degree of the node features.
     max_L: int = Field(default=1, ge=0)
     #: The highest degree of the edge spherical harmonics.
     max_ell: int = Field(default=3, ge=0)
-    #: The body order of the product basis.
-    correlation: int = Field(default=3, ge=1)
     radial_basis: RadialBasisConfig = BesselBasisConfig()
     distance_transform: DistanceTransformConfig = NoDistanceTransformConfig()
     cutoff: PolynomialCutoffConfig = PolynomialCutoffConfig()
@@ -522,18 +629,6 @@ class ModelConfig(ConfigSection):
     apply_cutoff: bool = True
     #: The hidden widths of every interaction's radial network.
     radial_mlp: tuple[int, ...] = (64, 64, 64)
-    #: The interaction block of every layer, the first included unless
-    #: `interaction_first` names another.
-    interaction: InteractionKind = "residual"
-    #: The interaction block of the first layer, when it differs from
-    #: `interaction`.
-    interaction_first: InteractionKind | None = None
-    #: What a `nonlinear` layer convolves, a whole declaration with one
-    #: multiplicity for every term, such as `128x0e+128x1o`. Unset, the node
-    #: features at their own width.
-    edge_irreps: str | None = None
-    #: Convolve only the scalars of `edge_irreps` in a `nonlinear` first layer.
-    use_edge_irreps_first: bool = False
     #: Share the product basis's weights across elements.
     use_agnostic_product: bool = False
     #: The Clebsch-Gordan basis the symmetric contraction's weights are written
@@ -797,38 +892,20 @@ class ModelConfig(ConfigSection):
         return self
 
     @model_validator(mode="after")
-    def _edge_irreps_need_a_nonlinear_layer(self) -> "ModelConfig":
-        """`edge_irreps` and `use_edge_irreps_first` are read by `nonlinear`
-        layers only, and a setting nothing reads is refused rather than kept."""
-        later_nonlinear = self.num_interactions > 1 and self.interaction == "nonlinear"
-        first_nonlinear = self.interaction_of(0) == "nonlinear"
-        first_reads = first_nonlinear and self.use_edge_irreps_first
-        if self.edge_irreps is not None and not (later_nonlinear or first_reads):
-            raise ValueError(
-                "edge_irreps is set but no layer reads it: a 'nonlinear' layer "
-                "after the first does, and a 'nonlinear' first layer does with "
-                "use_edge_irreps_first."
-            )
-        if self.use_edge_irreps_first and (
-            self.edge_irreps is None or not first_nonlinear
-        ):
-            raise ValueError(
-                "use_edge_irreps_first needs edge_irreps and a 'nonlinear' first layer."
-            )
-        if self.edge_irreps is not None:
-            edge_irreps = _parse_irreps(self.edge_irreps, "edge_irreps")
-            multiplicities = sorted({mul for mul, _ in edge_irreps.terms})
-            if len(multiplicities) != 1:
+    def _every_nonlinear_setting_is_read(self) -> "ModelConfig":
+        """A setting no layer reads is refused rather than kept."""
+        for index, layer in enumerate(self.layers):
+            interaction = layer.interaction
+            if not isinstance(interaction, NonlinearInteractionConfig):
+                continue
+            unread = interaction.unread_setting(first=index == 0)
+            if unread is not None:
                 raise ValueError(
-                    f"edge_irreps={self.edge_irreps!r} has the multiplicities "
-                    f"{multiplicities}; every term needs the same one, such as "
-                    f"'128x0e+128x1o', since the convolution has one radial "
-                    f"weight per path and channel."
-                )
-            if self.use_edge_irreps_first and not edge_irreps.multiplicity(Irrep(0, 1)):
-                raise ValueError(
-                    f"use_edge_irreps_first convolves the scalars of edge_irreps, "
-                    f"and edge_irreps={self.edge_irreps!r} has no '0e' term."
+                    f"layers.{index}.interaction sets {unread}, which a layer "
+                    f"at its place does not read: the first layer reads "
+                    f"edge_irreps only with use_edge_irreps_first, for its "
+                    f"scalars, and only the first layer reads "
+                    f"use_edge_irreps_first. Leave it out."
                 )
         return self
 
@@ -848,7 +925,7 @@ class ModelConfig(ConfigSection):
                 "declare at least one, or leave `observables` out for the "
                 "default catalogue."
             )
-        if self.readout.layers == "last" and self.num_interactions == 1:
+        if self.readout.layers == "last" and len(self.layers) == 1:
             raise ValueError(
                 "readout.layers='last' reads the last layer only, and a model "
                 "of one layer has nothing else to leave out; use "
@@ -891,19 +968,6 @@ class ModelConfig(ConfigSection):
                     f"energy writes; declare it under another name."
                 )
         return self
-
-    def interaction_of(self, layer: int) -> InteractionKind:
-        """The interaction block layer `layer` builds, counting from 0."""
-        if isinstance(layer, bool) or not isinstance(layer, int):
-            raise TypeError(f"layer is an integer, not {layer!r}.")
-        if not 0 <= layer < self.num_interactions:
-            raise ValueError(
-                f"layer {layer} is not one of the {self.num_interactions} layers "
-                f"of this model, 0 to {self.num_interactions - 1}."
-            )
-        if layer == 0 and self.interaction_first is not None:
-            return self.interaction_first
-        return self.interaction
 
 
 def _per(per_atom: bool) -> str:

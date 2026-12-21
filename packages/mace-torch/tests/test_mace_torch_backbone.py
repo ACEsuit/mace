@@ -17,13 +17,18 @@ import numpy as np
 import pytest
 import torch
 from conftest import (
+    DENSITY,
+    DENSITY_RESIDUAL,
     ELEMENTS,
+    PLAIN,
     R_MAX,
+    RESIDUAL,
     assert_close,
     cluster,
     clusters,
     fp64_only,
     graph_of,
+    layers,
     precision,
     rotation_matrix,
     transform_features,
@@ -34,6 +39,7 @@ from mace_core.config import (
     ChebyshevBasisConfig,
     GaussianBasisConfig,
     ModelConfig,
+    NonlinearInteractionConfig,
     SoftTransformConfig,
 )
 from mace_core.kernels import (
@@ -70,14 +76,17 @@ NN = Path(backbone_module.__file__).parent
 
 #: Every interaction variant in scope, as the two layer kinds that build it.
 VARIANTS: dict[str, dict[str, Any]] = {
-    "plain_then_residual": {"interaction_first": "plain", "interaction": "residual"},
-    "residual": {"interaction_first": "residual", "interaction": "residual"},
-    "density": {"interaction_first": "density", "interaction": "density_residual"},
+    "plain_then_residual": {"layers": layers(PLAIN, RESIDUAL, correlation=2)},
+    "residual": {"layers": layers(RESIDUAL, RESIDUAL, correlation=2)},
+    "density": {"layers": layers(DENSITY, DENSITY_RESIDUAL, correlation=2)},
     "nonlinear": {
-        "interaction_first": "nonlinear",
-        "interaction": "nonlinear",
-        "edge_irreps": "4x0e+4x1o",
-        "use_edge_irreps_first": True,
+        "layers": layers(
+            NonlinearInteractionConfig(
+                edge_irreps="4x0e+4x1o", use_edge_irreps_first=True
+            ),
+            NonlinearInteractionConfig(edge_irreps="4x0e+4x1o"),
+            correlation=2,
+        )
     },
 }
 
@@ -88,11 +97,10 @@ pytestmark = pytest.mark.usefixtures("no_gradients")
 def _config(**overrides: Any) -> ModelConfig:
     options: dict[str, Any] = {
         "r_max": R_MAX,
-        "num_interactions": 2,
+        "layers": layers(RESIDUAL, RESIDUAL, correlation=2),
         "num_channels": 4,
         "max_L": 2,
         "max_ell": 3,
-        "correlation": 2,
         "radial_mlp": (8,),
     }
     options.update(overrides)
@@ -443,7 +451,7 @@ def test_a_backbone_built_from_a_saved_table_loads_its_state():
         },
         {"distance_transform": AgnesiTransformConfig()},
         {"radial_basis": ChebyshevBasisConfig()},
-        {"interaction_first": "nonlinear", "interaction": "density"},
+        {"layers": layers(NonlinearInteractionConfig(), DENSITY, correlation=2)},
     ],
     ids=["bessel", "gaussian_soft", "agnesi", "chebyshev", "nonlinear_density"],
 )
@@ -977,8 +985,8 @@ def assert_same_features(ours: NodeFeatures, theirs: NodeFeatures) -> None:
 STEP_CASES: dict[str, dict[str, Any]] = {
     **VARIANTS,
     "agnostic_product": {"use_agnostic_product": True},
-    "three_layers": {"num_interactions": 3},
-    "one_layer": {"num_interactions": 1},
+    "three_layers": {"layers": layers(RESIDUAL, RESIDUAL, RESIDUAL, correlation=2)},
+    "one_layer": {"layers": layers(RESIDUAL, correlation=2)},
 }
 
 
@@ -1160,13 +1168,26 @@ def test_a_layer_does_not_refuse_an_exchanged_tensor_on_its_width():
     assert_close(model.layer(1, wider, inputs), expected.layers[1], "wider")
 
 
+def test_the_default_layers_give_an_isolated_atom_no_features():
+    """The default first layer has no input skip, so nothing reaches an atom
+    without neighbours and its energy is its isolated-atom energy. A residual
+    first layer carries the element embedding to it."""
+    alone = graph_of([([8], [[0.0, 0.0, 0.0]])])
+    assert alone["edge_index"].shape[1] == 0
+    default = _backbone(seed=3, layers=ModelConfig().layers)
+    for layer in default(alone).layers:
+        assert torch.count_nonzero(layer) == 0
+    residual_first = _backbone(seed=3, layers=layers(RESIDUAL, RESIDUAL))
+    assert all(layer.abs().max() > 0 for layer in residual_first(alone).layers)
+
+
 # ---------------------------------------------------------------------------
 # Descriptors
 # ---------------------------------------------------------------------------
 
 
 def test_the_invariant_descriptors_are_each_layers_scalars():
-    model = _backbone(num_interactions=3)
+    model = _backbone(layers=layers(RESIDUAL, RESIDUAL, RESIDUAL, correlation=2))
     features = model(cluster())
     channels = model.num_features
     every = model.atomic_descriptors(features)
@@ -1201,9 +1222,10 @@ def test_a_layer_without_scalars_gives_no_invariant_descriptors():
     descriptors = model.atomic_descriptors(features)
     assert torch.equal(descriptors, features.layers[0][:, : model.num_features])
     with pytest.raises(ValueError, match="carries scalars"):
-        _backbone(num_interactions=1, last_layer_irreps="1o").atomic_descriptors(
-            _backbone(num_interactions=1, last_layer_irreps="1o")(cluster())
+        one_layer = _backbone(
+            layers=layers(RESIDUAL, correlation=2), last_layer_irreps="1o"
         )
+        one_layer.atomic_descriptors(one_layer(cluster()))
 
 
 def test_a_layer_count_out_of_range_is_refused():

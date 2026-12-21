@@ -40,8 +40,11 @@ from tests.golden import anchors, harness
 from tests.parity.legacy_models import (
     ANCHOR_CONFIG,
     ELEMENTS,
+    PLAIN,
+    RESIDUAL,
     V1Model,
     forces,
+    layers,
     live_model,
     perturb,
 )
@@ -246,9 +249,7 @@ def test_a_fractional_class_the_frozen_tree_truncates_is_refused():
 
 def _v1(legacy) -> V1Model:
     config = ModelConfig(
-        **ANCHOR_CONFIG | {"correlation": 2},
-        interaction_first="plain",
-        interaction="residual",
+        **ANCHOR_CONFIG | {"layers": layers(PLAIN, RESIDUAL, correlation=2)},
         observables=ObservableCatalogue(
             inputs=(*DEFAULT_CATALOGUE.inputs, *_v1_inputs(GRAPH_SPECS)),
             observables=DEFAULT_CATALOGUE.observables,
