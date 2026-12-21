@@ -2,6 +2,9 @@
 the construction path :func:`build` and :func:`load` share, with every value
 the data decided either measured or brought by the saved state."""
 
+import re
+from pathlib import Path
+
 import pytest
 import torch
 from conftest import (
@@ -17,7 +20,9 @@ from conftest import (
     tiny_model,
 )
 from mace_core.config import (
+    AgnesiTransformConfig,
     AgnosticInteractionConfig,
+    BesselBasisConfig,
     ContinuousFeatureConfig,
     LayerConfig,
     NonlinearInteractionConfig,
@@ -312,6 +317,69 @@ def test_the_saved_paths_are_the_checkpoint_format():
         path.startswith("outputs.observables.energy.readout.heads.0.maps.")
         for path in readouts
     )
+
+
+#: The table of saved paths in the target layout, the checkpoint format's
+#: documentation.
+TARGET_LAYOUT = Path(__file__).resolve().parents[3] / "docs/reforge/target_layout.md"
+
+
+def _documented_paths() -> list[re.Pattern[str]]:
+    """Each path of the table's first column, a placeholder such as ``{N}``
+    standing for one path component."""
+    rows = [
+        line.split("|")[1]
+        for line in TARGET_LAYOUT.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| `backbone.") or line.startswith("| `outputs.")
+    ]
+    return [
+        re.compile(re.sub(r"\\\{\w+\\\}", r"[^.]+", re.escape(path)) + "$")
+        for row in rows
+        for path in re.findall(r"`([^`]+)`", row)
+    ]
+
+
+def test_every_saved_path_of_a_full_model_is_documented():
+    """A model with every kind of part: a learned density, an average, a
+    nonlinear layer, a trainable basis and transform, a standardized feature
+    and a gated readout."""
+    config = tiny_config(
+        observables=TEMPERATURE_CATALOGUE,
+        layers=(
+            LayerConfig(
+                interaction=AgnosticInteractionConfig(residual=False, density=True)
+            ),
+            LayerConfig(interaction=AgnosticInteractionConfig()),
+            LayerConfig(interaction=NonlinearInteractionConfig()),
+        ),
+        radial_basis=BesselBasisConfig(trainable=True),
+        distance_transform=AgnesiTransformConfig(trainable=True),
+        embedding_features=(
+            ContinuousFeatureConfig(name="elec_temp", embedding_dim=3),
+        ),
+    )
+    model = build(
+        config,
+        tiny_constants(input_standardization=STANDARDIZATION),
+        backend=BACKEND,
+        dtypes=tiny_dtypes(),
+    )
+    documented = _documented_paths()
+    paths = set(canonical_state(model))
+    assert {
+        "backbone.edge_embedding.radial_embedding.radial.basis",
+        "backbone.edge_embedding.radial_embedding.distance_transform",
+        "backbone.interactions.0.body.normalization.density_mlp",
+        "backbone.interactions.1.body.normalization",
+        "backbone.feature_embedding.embeddings.0",
+    } <= paths
+    undocumented = sorted(
+        path for path in paths if not any(rule.match(path) for rule in documented)
+    )
+    assert undocumented == []
+    contraction = canonical_state(model)["backbone.products.0.contraction"]
+    assert set(contraction) == {"weight", "path_counts"}
+    assert "`path_counts`" in TARGET_LAYOUT.read_text(encoding="utf-8")
 
 
 @fp64_only

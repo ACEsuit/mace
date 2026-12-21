@@ -78,12 +78,15 @@ packages/mace-core/
 │   │   └── build.py                    # build_requirements, the one loop every framework runs through its hooks: host views, checks
 │   │
 │   ├── edges.py                        # the EdgeOrder requirement: the edge runs a kernel backend reads (DATA-4)
-│   ├── data_spec/
+│   ├── data/
 │   │   ├── configuration.py            # Configuration (raw parsed structure; mirror of data/utils.py without torch)
 │   │   ├── xyz.py                       # XYZ / extxyz parser → Configuration (E0s, energy/forces/stress keys)
 │   │   ├── statistics.py               # avg_num_neighbors, energy-forces mean/std; statistics.json format
-│   │   ├── model_constants.py          # ModelConstants, InputStandardization: what a model holds that is neither learned nor configured
-│   │   └── shard_format.py             # HDF5/LMDB shard spec (schema, not torch I/O)
+│   │   └── model_constants.py          # ModelConstants, InputStandardization: what a model holds that is neither learned nor configured
+│   │
+│   ├── data_spec/
+│   │   ├── shard_format.py             # HDF5/LMDB shard spec (schema, not torch I/O)
+│   │   └── shard_writer.py             # writes shards of that schema
 │   │
 │   ├── weights/
 │   │   ├── neutral_format.py           # neutral safetensors + JSON format (stable spec; basis for the FM converter)
@@ -264,14 +267,14 @@ Module paths are the checkpoint format: a key of the saved state is the module's
 | Path | Holds |
 |---|---|
 | `backbone.element_embedding` | `atomic_numbers` (constant) and `weight` (learned) |
-| `backbone.edge_embedding.radial_embedding.radial`, `backbone.edge_embedding.radial_embedding.distance_transform` | their constants when trainable, nothing otherwise |
+| `backbone.edge_embedding.radial_embedding.radial.basis`, `backbone.edge_embedding.radial_embedding.distance_transform` | their constants when trainable, nothing otherwise |
 | `backbone.feature_embedding`, `backbone.feature_embedding.embeddings.{F}` | the projection; each feature's weights, and `mean` and `std` of a standardized one |
 | `backbone.interactions.{N}.body.{op}`, `backbone.interactions.{N}.skip` | on an agnostic layer: each op's weights (`linear_up`, `radial_mlp`, `linear`) and the skip's weight |
 | `backbone.interactions.{N}.body.normalization` | `neighbours`, the average neighbour count, on a block without a learned density |
 | `backbone.interactions.{N}.body.normalization.density_mlp` | the density network's weights, on a block with a learned density |
 | `backbone.interactions.{N}.{op}`, `backbone.interactions.{N}` | on a nonlinear layer: each op's weights (`skip`, `linear_up`, `linear_residual`, `sender_embedding`, `receiver_embedding`, `radial_mlp`, `density_mlp`, `linear_mix`, `linear_out`), and `alpha` and `beta` on the block |
-| `backbone.products.{N}.{op}` | the contraction's and the linear's weights |
-| `outputs.observables.{name}`, `outputs.observables.{name}.readout.heads.{H}.maps.{M}` | per observable, its readouts' weights; on `energy` also `e0_table`, `scale` and `shift` |
+| `backbone.products.{N}.{op}` | the contraction's `weight` and `path_counts`, and the linear's weights |
+| `outputs.observables.{name}`, `outputs.observables.{name}.readout.heads.{H}.maps.{M}`, `outputs.observables.{name}.readout.heads.{H}.maps.{M}.{op}` | per observable, its readouts' weights, a gated map's in `linear_in` and `linear_out`; on `energy` also `e0_table`, `scale` and `shift` |
 
 ### 1.3 `packages/mace-jax/` — parallel destination, off the critical path
 
