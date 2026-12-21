@@ -65,7 +65,24 @@ def test_a_stress_is_compared_as_it_is():
         "stress": torch.zeros(2, 3, 3),
         weight_key("stress"): torch.ones(2),
     }
-    assert weighted_loss(output, GRAPH, targets, [(STRESS, 1.0)]) == pytest.approx(1.0)
+    graph = {**GRAPH, "pbc": torch.ones(2, 3, dtype=torch.bool)}
+    assert weighted_loss(output, graph, targets, [(STRESS, 1.0)]) == pytest.approx(1.0)
+
+
+def test_a_stress_label_of_a_structure_with_no_periodic_axis_does_not_train():
+    """The engine reports no stress for it, so its label has nothing to be
+    compared with. One periodic axis is enough."""
+    output = MACEOutput(stress=torch.ones(2, 3, 3))
+    targets = {
+        STRUCTURE_WEIGHT: torch.ones(2),
+        "stress": torch.zeros(2, 3, 3),
+        weight_key("stress"): torch.ones(2),
+    }
+    pbc = torch.tensor([[False, False, True], [False, False, False]])
+    graph = {**GRAPH, "pbc": pbc}
+    assert weighted_loss(output, graph, targets, [(STRESS, 1.0)]) == pytest.approx(0.5)
+    targets["stress"][1] = 7.0
+    assert weighted_loss(output, graph, targets, [(STRESS, 1.0)]) == pytest.approx(0.5)
 
 
 DIPOLE = ObservableSpec(name="dipole", irreps="1o", per_atom=False, units="e*Å")

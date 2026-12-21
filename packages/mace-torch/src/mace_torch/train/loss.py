@@ -85,7 +85,8 @@ def weighted_loss(
 
     Args:
         output: What the model and the derivative engine computed.
-        graph: The batch. Reads ``ptr`` and ``batch``.
+        graph: The batch. Reads ``ptr`` and ``batch``, and ``pbc`` for a
+            stress.
         targets: The batch's labels, presence flags and weights.
         terms: Each fitted quantity's declaration and loss weight.
     """
@@ -99,6 +100,9 @@ def weighted_loss(
         # Both weights are held per structure; a per-atom label takes its
         # structure's.
         label_weights = targets[weight_key(declaration.name)]
+        if declaration.name in PER_VOLUME:
+            # No stress is reported for a structure with no periodic axis.
+            label_weights = label_weights * graph["pbc"].any(dim=-1)
         entry_structure_weights, entry_label_weights = (
             structure_weights,
             label_weights,

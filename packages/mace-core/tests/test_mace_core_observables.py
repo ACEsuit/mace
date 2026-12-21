@@ -616,6 +616,8 @@ def test_the_engine_computes_only_the_derivative_of_a_scalar_per_structure():
         inputs=DEFAULT_CATALOGUE.inputs, observables=(site_energy,)
     )
     (derivative,) = catalogue.requested_derivatives()
-    assert "not a single scalar per structure" in uncomputable_reason(derivative)
+    reason = uncomputable_reason(derivative)
+    assert reason is not None
+    assert "not a single scalar per structure" in reason
     for derivative in DEFAULT_CATALOGUE.requested_derivatives():
         assert uncomputable_reason(derivative) is None
