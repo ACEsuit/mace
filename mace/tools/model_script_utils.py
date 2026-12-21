@@ -410,7 +410,6 @@ def _build_model(
 
     if args.model == "AtomicDielectricMACE":
         args.error_table = "DipolePolarRMSE"
-        # std_df = modules.scaling_classes["rms_dipoles_scaling"](train_loader)
         assert (
             args.loss == "dipole_polar"
         ), "Use dipole_polar loss with AtomicDielectricMACE model"

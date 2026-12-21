@@ -1,6 +1,6 @@
 from contextlib import contextmanager
 from functools import wraps
-from typing import Any, Callable, Dict, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Optional, Union
 
 try:
     import torch._dynamo as dynamo
@@ -13,7 +13,6 @@ from torch.fx import symbolic_trace
 from torch.torch_version import TorchVersion
 
 ModuleFactory = Callable[..., nn.Module]
-TypeTuple = Tuple[type, ...]
 
 
 def compile_kwargs(

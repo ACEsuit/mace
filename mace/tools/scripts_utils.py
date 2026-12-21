@@ -1272,15 +1272,6 @@ class LRScheduler:
         return getattr(self.lr_scheduler, name)
 
 
-def check_folder_subfolder(folder_path):
-    entries = os.listdir(folder_path)
-    for entry in entries:
-        full_path = os.path.join(folder_path, entry)
-        if os.path.isdir(full_path):
-            return True
-    return False
-
-
 def check_path_ase_read(filename: Optional[str]) -> bool:
     if filename is None:
         return False
@@ -1307,11 +1298,3 @@ def check_path_ase_read(filename: Optional[str]) -> bool:
     if filepath.suffix in (".h5", ".hdf5", ".lmdb", ".aselmdb", ".mdb"):
         return False
     return True
-
-
-def dict_to_namespace(dictionary):
-    # Convert the dictionary into an argparse.Namespace
-    namespace = argparse.Namespace()
-    for key, value in dictionary.items():
-        setattr(namespace, key, value)
-    return namespace

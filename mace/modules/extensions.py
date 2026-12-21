@@ -58,8 +58,6 @@ from .blocks import (
     EquivariantProductBasisWithSelfMagmomBlock,
     InteractionBlock,
     LinearNodeEmbeddingBlock,
-    LinearReadoutBlock,
-    NonLinearReadoutBlock,
     RadialEmbeddingBlock,
     ScaleShiftBlock,
 )
@@ -222,7 +220,6 @@ class MACELES(ScaleShiftMACE):
             )
             if self.use_dipoles:
                 self.les_u_readouts.append(
-                    # _copy_mace_readout(readout,  change_irrep_out="1x1o", cueq_config=cueq_config)
                     _copy_mace_readout(
                         self.readouts[0],
                         change_irrep_out="1x1o",
@@ -477,7 +474,6 @@ class MACELES(ScaleShiftMACE):
                     num_atoms_arange
                 ]  # type: ignore
                 node_us_list.append(node_us)
-                # print('dipoles', i, node_us[:3])
             if hasattr(self, "use_induced_charges") and self.use_induced_charges:
                 les_kappa_readout = self.les_kappa_readouts[i]
                 node_kappas = les_kappa_readout(node_feats_list[feat_idx], node_heads)[
@@ -603,7 +599,6 @@ class MACELES(ScaleShiftMACE):
                 torch.sum(torch.stack(node_alphas_list, dim=1), dim=1)
                 * self.les_alpha_scale
             )
-            # print('les_alpha', les_alpha.shape, les_alpha[:3])
         else:
             les_alpha = None
 
@@ -1332,8 +1327,6 @@ class PolarMACE(ScaleShiftMACE):
 
             current_fukui_sources = charge_sources_out[:, -2:]
             charge_sources = charge_sources_out[:, :-2]
-            # print("charge_sources", charge_sources)
-            # print("current_fukui_sources", current_fukui_sources)
             spin_charge_density_sources = charge_sources.view(
                 spin_charge_density.shape[0], 2, -1
             )
