@@ -27,6 +27,7 @@ from mace_core.data.splitting import HeadSplit, random_train_valid_split
 from mace_core.data.statistics import (
     InputMoments,
     collect_atomic_numbers,
+    collect_labelled_names,
     compute_statistics,
     joint_avg_num_neighbors,
     joint_input_moments,
@@ -92,6 +93,9 @@ def load_data_bundle(
         OSError: if the work directory cannot be created, before anything is
             read.
         DataBackendError: naming the structure, if one cannot be read.
+        ValueError: if a quantity ``loss.weights`` trains is carried by no
+            training structure, or by none of a head whose own ``file_keys``
+            say where to read it.
     """
     config.runtime.work_dir.mkdir(parents=True, exist_ok=True)
     splits = {
@@ -101,6 +105,7 @@ def load_data_bundle(
     heads = tuple(
         HeadData(head, split, _elements(split)) for head, split in splits.items()
     )
+    _check_trained_labels(config, heads)
     return DataBundle(heads=heads, neighbor_backend=neighbor_backend)
 
 
@@ -203,6 +208,51 @@ def _split(head: str, index_prefix: str, config: TrainingConfig) -> HeadSplit:
             return HeadSplit(train_backend, train_indices, train_backend, valid_indices)
         case _:
             assert_never(validation)
+
+
+def _check_trained_labels(config: TrainingConfig, heads: tuple[HeadData, ...]) -> None:
+    """Refuse a run that would leave a trained quantity out without saying so.
+
+    A misspelt file key reads as a missing label, and the loss skips those.
+    A head may lack a quantity another head trains. A head whose own
+    ``file_keys`` name the quantity may not, since they say its files hold it.
+
+    Raises:
+        ValueError: naming every such quantity and the file key it is read
+            from.
+    """
+    trained_names = sorted(config.loss.weights)
+    labelled_names = {
+        head_data.name: collect_labelled_names(
+            head_data.split.train_backend,
+            head_data.split.train_indices,
+            names=trained_names,
+        )
+        for head_data in heads
+    }
+    problems: list[str] = []
+    for name in trained_names:
+        if not any(name in labelled for labelled in labelled_names.values()):
+            file_keys = {
+                head: head_key_specification(config.data, head).file_key(name)
+                for head in labelled_names
+            }
+            problems.append(
+                f"loss.weights trains {name!r}, and no training structure of any "
+                f"head carries it. The file key each head reads it from is "
+                f"{file_keys}. Correct file_keys, or drop the weight."
+            )
+            continue
+        for head, labelled in labelled_names.items():
+            file_key = config.data.heads[head].file_keys.get(name)
+            if file_key is not None and name not in labelled:
+                problems.append(
+                    f"data.heads.{head}.file_keys.{name} is {file_key!r}, and no "
+                    f"training structure of the head carries it. Correct the "
+                    f"key, or drop it if the head has no {name}."
+                )
+    if problems:
+        raise ValueError(" ".join(problems))
 
 
 def _elements(split: HeadSplit) -> frozenset[int]:

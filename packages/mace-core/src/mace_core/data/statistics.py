@@ -41,6 +41,7 @@ __all__ = [
     "DatasetStatistics",
     "InputMoments",
     "collect_atomic_numbers",
+    "collect_labelled_names",
     "compute_statistics",
     "fit_atomic_energies",
     "joint_avg_num_neighbors",
@@ -221,6 +222,32 @@ def collect_atomic_numbers(
             }
         )
     )
+
+
+def collect_labelled_names(
+    backend: DataBackend,
+    indices: Sequence[int] | None = None,
+    *,
+    names: Iterable[str],
+) -> frozenset[str]:
+    """Which of ``names`` at least one of one head's structures is labelled
+    with, among those at ``indices`` or every one when ``None``.
+
+    It stops reading once every name is found, so only a name that few or no
+    structures carry costs a pass over them.
+
+    Raises:
+        DataBackendError: at the first structure of a second head it reads.
+        ValueError: for a name the backend's key specification does not
+            declare.
+    """
+    wanted = frozenset(names)
+    found: set[str] = set()
+    for _, structure in _one_head(backend, indices):
+        found.update(name for name in wanted - found if structure.is_labelled(name))
+        if len(found) == len(wanted):
+            break
+    return frozenset(found)
 
 
 def compute_statistics(
