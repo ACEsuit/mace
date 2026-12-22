@@ -45,7 +45,8 @@ BACKEND = AllPairsBackend()
 
 ENERGY = ObservableSpec(name="energy", irreps="0e", per_atom=False, units="eV")
 FORCES = ObservableSpec(name="forces", irreps="1o", per_atom=True, units="eV/Å")
-STRESS = ObservableSpec(name="stress", irreps="0e+2e", per_atom=False, units="eV/Å^3")
+# Per volume, which only the derivative says.
+STRESS = DEFAULT_CATALOGUE.derivative("energy", "strain")
 VIRIALS = ObservableSpec(name="virials", irreps="0e+2e", per_atom=False, units="eV")
 DIPOLE = ObservableSpec(name="dipole", irreps="1o", per_atom=False, units="e·Å")
 POLARIZABILITY = ObservableSpec(
@@ -239,7 +240,7 @@ def test_the_core_is_the_written_out_contract():
         "batch": (("n_nodes",), "int64", True),
         "ptr": (("n_graphs_plus_one",), "int64", True),
         "head": (("n_graphs",), "int64", False),
-        "displacement": (("n_graphs", 3, 3), "float", False),
+        "strain": (("n_graphs", 3, 3), "float", False),
     }
 
 
@@ -493,17 +494,6 @@ def test_a_default_name_declared_at_the_wrong_level_is_refused(name, irreps, per
         )
 
 
-@pytest.mark.parametrize("name", ["pos", "strain"])
-def test_the_inputs_the_derivative_engine_creates_are_never_batched(name):
-    spec = InputSpec(name=name, irreps="1o", per_atom=name == "pos", units="Å")
-    with pytest.raises(ValueError, match="derivative engine"):
-        input_field(spec)
-    with pytest.raises(ValueError, match="derivative engine"):
-        graph_layout(ELEMENTS, cutoff=CUTOFF, features={name: ("atom", (3,))})
-    with pytest.raises(ValueError, match="derivative engine"):
-        _layout(inputs={name: SCALAR_PER_STRUCTURE})
-
-
 @pytest.mark.parametrize(
     ("kind", "name", "spec", "message"),
     [
@@ -517,7 +507,12 @@ def test_the_inputs_the_derivative_engine_creates_are_never_batched(name):
         ),
         ("targets", "born", FieldSpec(shape=("n_edges",), dtype="float"), "per atom"),
         ("targets", "born", FieldSpec(shape=("n_graphs",), dtype="int64"), "per atom"),
-        ("features", "pos", FieldSpec(shape=("n_nodes", 3), dtype="float"), "engine"),
+        (
+            "features",
+            "positions",
+            FieldSpec(shape=("n_nodes", 3), dtype="float"),
+            "graph core",
+        ),
         ("features", "tag", FieldSpec(shape=("n_edges",), dtype="float"), "per atom"),
         (
             "features",
@@ -609,16 +604,23 @@ def test_a_derivative_is_batched_as_the_catalogue_resolves_it():
     assert target_field(stress).shape == ("n_graphs", 3, 3)
 
 
+def test_a_gradient_against_a_graph_field_has_the_shape_of_that_field():
+    """Under any name: the strain is six independent numbers and a matrix."""
+    _, stress = DEFAULT_CATALOGUE.requested_derivatives()
+    gradient = stress.model_copy(update={"name": "d_energy_d_strain"})
+    assert target_field(gradient).shape == ("n_graphs", 3, 3)
+
+
 def test_a_derivative_of_a_quantity_that_is_not_a_scalar_is_not_batched():
     catalogue = ObservableCatalogue(
-        inputs=(InputSpec(name="pos", irreps="1o", per_atom=True, units="Å"),),
+        inputs=(InputSpec(name="positions", irreps="1o", per_atom=True, units="Å"),),
         observables=(
             ObservableSpec(
                 name="moment",
                 irreps="1o",
                 per_atom=False,
                 units="1",
-                derivatives=({"wrt": "pos"},),
+                derivatives=({"wrt": "positions"},),
             ),
         ),
     )
@@ -632,7 +634,7 @@ def test_a_derivative_of_a_quantity_that_is_not_a_scalar_is_not_batched():
 
 def test_a_sample_is_a_graph_and_its_targets_and_the_graph_holds_no_label():
     graph, targets = _sample(_crystal(energy=-2.0, forces=np.ones((2, 3))))
-    assert set(graph) == (set(GRAPH_CORE) - {"batch", "ptr", "displacement"}) | set(
+    assert set(graph) == (set(GRAPH_CORE) - {"batch", "ptr", "strain"}) | set(
         LAYOUT.inputs
     )
     assert set(targets) == set(LAYOUT.target_fields())
@@ -711,6 +713,22 @@ def test_a_stress_label_on_a_slab_of_zero_volume_is_refused():
     )
     with pytest.raises(SampleError, match="zero volume"):
         _sample(open_slab, edges=False)
+
+
+def test_a_label_needs_a_volume_by_its_declaration_and_not_its_name():
+    cell = [[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 0.0]]
+
+    def sample(per_volume):
+        pressure = STRESS.model_copy(
+            update={"name": "pressure", "per_volume": per_volume}
+        )
+        layout = graph_layout(ELEMENTS, cutoff=CUTOFF, targets=[pressure])
+        slab = _slab(cell, layout, pressure=np.eye(3))
+        return _sample(slab, layout, edges=False)
+
+    sample(per_volume=False)
+    with pytest.raises(SampleError, match="zero volume"):
+        sample(per_volume=True)
 
 
 def test_a_stress_label_on_a_periodic_cell_of_dependent_rows_is_refused():
@@ -1251,7 +1269,7 @@ def test_the_optional_core_keys_may_be_absent_or_present(batch):
     graph, _, info = batch
     del graph["head"]
     check_layout(graph, LAYOUT, info)
-    graph["displacement"] = np.zeros((2, 3, 3))
+    graph["strain"] = np.zeros((2, 3, 3))
     check_layout(graph, LAYOUT, info)
 
 

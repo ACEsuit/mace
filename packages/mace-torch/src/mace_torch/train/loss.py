@@ -80,15 +80,13 @@ def weighted_loss(
     The mean is over every entry of the batch, as the frozen tree takes it. A
     quantity of a whole structure is divided by the structure's atom count
     before it is squared, so an extensive quantity weighs the same per atom
-    in a small and a large structure; a per-atom one is compared as it is.
-    The division suits extensive quantities and is applied to every
-    per-structure quantity today; an intensive one, such as the stress,
-    needs its own normalization, which arrives as a declared per-term
-    setting.
+    in a small and a large structure; a per-atom one is compared as it is,
+    and so is the stress, which does not grow with the structure.
 
     Args:
         output: What the model and the derivative engine computed.
-        graph: The batch. Reads ``ptr`` and ``batch``.
+        graph: The batch. Reads ``ptr`` and ``batch``, and ``pbc`` for a
+            stress.
         targets: The batch's labels, presence flags and weights.
         terms: Each fitted quantity's declaration and loss weight.
     """
@@ -102,6 +100,10 @@ def weighted_loss(
         # Both weights are held per structure; a per-atom label takes its
         # structure's.
         label_weights = targets[weight_key(declaration.name)]
+        per_volume = isinstance(declaration, DerivativeSpec) and declaration.per_volume
+        if per_volume:
+            # No stress is reported for a structure with no periodic axis.
+            label_weights = label_weights * graph["pbc"].any(dim=-1)
         entry_structure_weights, entry_label_weights = (
             structure_weights,
             label_weights,
@@ -109,7 +111,7 @@ def weighted_loss(
         if declaration.per_atom:
             entry_structure_weights = structure_weights[graph["batch"]]
             entry_label_weights = label_weights[graph["batch"]]
-        else:
+        elif not per_volume:
             error = error / _broadcast(num_atoms.to(error.dtype), error)
         squared = (
             _broadcast(entry_structure_weights, error)

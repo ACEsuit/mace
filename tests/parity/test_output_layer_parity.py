@@ -20,7 +20,9 @@ from mace import modules
 from mace.tools import torch_tools, utils
 from mace.tools.finetuning_utils import load_foundations_elements
 from mace_core.config import ModelConfig, ReadoutConfig
+from mace_core.observables import DEFAULT_CATALOGUE
 from mace_torch.kernels import canonical_state
+from mace_torch.physics import compute_outputs
 
 from tests.golden import anchors, harness
 from tests.parity.legacy_models import (
@@ -30,6 +32,7 @@ from tests.parity.legacy_models import (
     forces,
     live_model,
     perturb,
+    v1_graph,
 )
 
 CLOSED_FORM = harness.tolerance("closed_form_fp64")
@@ -91,6 +94,38 @@ def _compare(legacy, v1, graph, what):
 def test_an_anchor_is_reproduced_energy_and_forces(fp64, fixtures, anchor):
     legacy = anchors.load_anchor(anchor)
     _compare(legacy, _v1(legacy), _graph(legacy, fixtures), anchor)
+
+
+@pytest.mark.parametrize("anchor", ["tiny_scaleshift", "tiny_mace"])
+def test_the_derivative_engine_reproduces_an_anchors_derivatives(
+    fp64, fixtures, anchor
+):
+    """Forces, stress and virials of a batch with a triclinic bulk and three
+    structures without a cell, whose stress both stacks report as zero."""
+    legacy = anchors.load_anchor(anchor)
+    v1, graph = _v1(legacy), _graph(legacy, fixtures)
+    expected = legacy(
+        dict(graph), compute_force=True, compute_stress=True, compute_virials=True
+    )
+    forces, stress = DEFAULT_CATALOGUE.requested_derivatives()
+    virials = stress.model_copy(
+        update={"name": "virials", "sign": -1, "per_volume": False}
+    )
+    output = compute_outputs(
+        lambda graph: v1.outputs(graph, v1.backbone(graph)),
+        v1_graph(legacy, graph),
+        [forces, stress, virials],
+        differentiated_twice=False,
+    )
+    assert expected["stress"].abs().max() > 0
+    for name in ("forces", "stress", "virials"):
+        torch.testing.assert_close(
+            output.get(name),
+            expected[name],
+            atol=CLOSED_FORM.atol,
+            rtol=CLOSED_FORM.rtol,
+            msg=lambda message, name=name: f"{anchor}, {name}: {message}",
+        )
 
 
 def test_a_model_reading_out_only_its_last_layer_is_reproduced(fp64, fixtures):

@@ -175,7 +175,7 @@ class TrainingConfig(BaseConfig):
         """The data stage reads with the default key specification only, so a
         quantity it must read is one that specification gives a file key."""
         key_spec = self.key_specification()
-        input_names = {declaration.name for declaration in self.model.batched_inputs()}
+        input_names = {declaration.name for declaration in self.model.data_inputs()}
         trained_names = set(self.loss.weights)
         for subject, names in (
             ("model.observables declares the inputs", input_names),

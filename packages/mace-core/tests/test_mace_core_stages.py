@@ -33,7 +33,7 @@ ELEC_TEMP_MODEL = {
     "r_max": 3.0,
     "observables": {
         "inputs": [
-            {"name": "pos", "irreps": "1o", "per_atom": True, "units": "Å"},
+            {"name": "positions", "irreps": "1o", "per_atom": True, "units": "Å"},
             {"name": "elec_temp", "irreps": "0e", "per_atom": False, "units": "K"},
         ],
         "observables": [
@@ -42,7 +42,7 @@ ELEC_TEMP_MODEL = {
                 "irreps": "0e",
                 "per_atom": False,
                 "units": "eV",
-                "derivatives": [{"wrt": "pos", "name": "forces", "sign": -1}],
+                "derivatives": [{"wrt": "positions", "name": "forces", "sign": -1}],
             }
         ],
     },

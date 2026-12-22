@@ -529,7 +529,7 @@ def test_an_irreps_spelled_with_its_multiplicity_is_the_same_irreps():
     [
         ("a.b", "is not usable"),
         ("", "is not usable"),
-        ("d_dipole_d_pos", "spelled like a generated derivative"),
+        ("d_dipole_d_positions", "spelled like a generated derivative"),
     ],
 )
 def test_a_contribution_is_reported_under_a_usable_name(name, message):
@@ -576,16 +576,16 @@ def test_a_derivative_named_like_another_reported_value_is_refused(name, message
         "irreps": "0e",
         "per_atom": False,
         "units": "e",
-        "derivatives": [{"wrt": "pos", "name": name, "sign": 1}],
+        "derivatives": [{"wrt": "positions", "name": name, "sign": 1}],
     }
-    positions = {"name": "pos", "irreps": "1o", "per_atom": True, "units": "A"}
+    positions = {"name": "positions", "irreps": "1o", "per_atom": True, "units": "A"}
     with pytest.raises(ValidationError, match=re.escape(message)):
         ModelConfig.model_validate(_document([_ENERGY, charge], [positions]))
 
 
 @pytest.mark.parametrize(
     ("wrt", "name", "sign"),
-    [("pos", "stress", 1), ("strain", "forces", -1), ("pos", "forces", 1)],
+    [("positions", "stress", 1), ("strain", "forces", -1), ("positions", "forces", 1)],
 )
 def test_an_energy_derivative_fills_a_field_only_as_that_field_is_defined(
     wrt, name, sign
@@ -595,10 +595,13 @@ def test_an_energy_derivative_fills_a_field_only_as_that_field_is_defined(
         "irreps": "0e",
         "per_atom": False,
         "units": "eV",
-        "derivatives": [{"wrt": wrt, "name": name, "sign": sign}],
+        "derivatives": [
+            {"wrt": wrt, "name": name, "sign": sign}
+            | ({"per_volume": False} if wrt == "strain" else {})
+        ],
     }
     inputs = [
-        {"name": "pos", "irreps": "1o", "per_atom": True, "units": "A"},
+        {"name": "positions", "irreps": "1o", "per_atom": True, "units": "A"},
         {"name": "strain", "irreps": "0e+2e", "per_atom": False, "units": "1"},
     ]
     with pytest.raises(ValidationError, match=f"fills the output's '{name}' field"):
@@ -611,13 +614,37 @@ def test_a_derivative_named_energy_is_refused_without_an_energy():
         "irreps": "0e",
         "per_atom": False,
         "units": "e",
-        "derivatives": [{"wrt": "pos", "name": "energy", "sign": 1}],
+        "derivatives": [{"wrt": "positions", "name": "energy", "sign": 1}],
     }
-    positions = {"name": "pos", "irreps": "1o", "per_atom": True, "units": "A"}
+    positions = {"name": "positions", "irreps": "1o", "per_atom": True, "units": "A"}
     with pytest.raises(
         ValidationError, match=re.escape("fill the output's 'total_energy' field")
     ):
         ModelConfig.model_validate(_document([charge], [positions]))
+
+
+@pytest.mark.parametrize(("name", "sign"), [("stress", 1), ("virials", -1)])
+def test_the_stress_is_per_volume_and_the_virials_are_not(name, sign):
+    def validate(per_volume):
+        derivative = {
+            "wrt": "strain",
+            "name": name,
+            "sign": sign,
+            "per_volume": per_volume,
+        }
+        energy = {
+            "name": "energy",
+            "irreps": "0e",
+            "per_atom": False,
+            "units": "eV",
+            "derivatives": [derivative],
+        }
+        strain = {"name": "strain", "irreps": "0e+2e", "per_atom": False, "units": "1"}
+        ModelConfig.model_validate(_document([energy], [strain]))
+
+    validate(per_volume=name == "stress")
+    with pytest.raises(ValidationError, match=f"fills the output's '{name}' field"):
+        validate(per_volume=name != "stress")
 
 
 def test_the_energys_virials_are_its_negative_strain_derivative():
@@ -626,7 +653,9 @@ def test_the_energys_virials_are_its_negative_strain_derivative():
         "irreps": "0e",
         "per_atom": False,
         "units": "eV",
-        "derivatives": [{"wrt": "strain", "name": "virials", "sign": -1}],
+        "derivatives": [
+            {"wrt": "strain", "name": "virials", "sign": -1, "per_volume": False}
+        ],
     }
     strain = {"name": "strain", "irreps": "0e+2e", "per_atom": False, "units": "1"}
     ModelConfig.model_validate(_document([energy], [strain]))
@@ -634,13 +663,13 @@ def test_the_energys_virials_are_its_negative_strain_derivative():
 
 def test_a_contribution_named_like_a_derivative_is_refused():
     dipole = _DIPOLE | {
-        "derivatives": [{"wrt": "pos", "name": "atomic_dipoles", "sign": 1}]
+        "derivatives": [{"wrt": "positions", "name": "atomic_dipoles", "sign": 1}]
     }
     with pytest.raises(ValidationError, match="would both be reported"):
         ModelConfig.model_validate(
             _document(
                 [dipole],
-                [{"name": "pos", "irreps": "1o", "per_atom": True, "units": "A"}],
+                [{"name": "positions", "irreps": "1o", "per_atom": True, "units": "A"}],
                 atomic_contributions={"dipole": "atomic_dipoles"},
             )
         )
@@ -721,7 +750,6 @@ def test_a_declared_scalar_input_can_be_embedded(declared):
             [_TEMPERATURE | {"name": "forces"}],
             "The declared inputs that can be embedded are ['elec_temp']",
         ),
-        ([], [_TEMPERATURE | {"name": "pos"}], "created by the derivative engine"),
         ([_TEMPERATURE_IN], [_TEMPERATURE] * 2, "declared more than once"),
         ([], [{"kind": "ordinal", "name": "x", "embedding_dim": 4}], "ordinal"),
         ([], [{"kind": "categorical", "name": "x", "embedding_dim": 4}], "num_classes"),
@@ -753,11 +781,11 @@ def test_a_feature_the_model_cannot_embed_is_refused(inputs, features, message):
     ("declared", "message"),
     [
         (_input("batch"), "named like a key of the graph core"),
-        (
-            _input("positions", "1o", per_atom=True),
-            "named like a key of the graph core",
-        ),
-        (_input("head"), "named like a key of the graph core"),
+        (_input("cell", "0e+1e+2e"), "named like a key of the graph core"),
+        (_input("shifts", "1o"), "named like a key of the graph core"),
+        (_input("positions", "1e", per_atom=True), "Declare it as the default"),
+        (_input("positions", "1o"), "Declare it as the default"),
+        (_input("strain", "0e+2e", absent_value=0.0), "Declare it as the default"),
         (_input("energy_weight"), "ends like a presence flag or a loss weight"),
         (_input("x_present"), "ends like a presence flag or a loss weight"),
         (_input("weight"), "named like a field of a structure"),
@@ -775,6 +803,13 @@ def test_a_declared_input_no_batch_can_carry_is_refused(declared, message):
     feature = {"kind": "continuous", "name": declared["name"], "embedding_dim": 4}
     with pytest.raises(ValidationError, match=re.escape(message)):
         ModelConfig.model_validate(_featured([declared], [feature]))
+
+
+@pytest.mark.parametrize("irreps", ["1o", "1x1o"])
+def test_the_positions_are_declared_in_any_spelling_and_units(irreps):
+    ModelConfig.model_validate(
+        _document([_ENERGY], [_input("positions", irreps, per_atom=True)])
+    )
 
 
 def test_a_label_no_derivative_passes_through_is_refused():
@@ -795,6 +830,15 @@ def test_a_label_no_derivative_passes_through_is_refused():
         ModelConfig.model_validate(document | {"embedding_features": [charge]})
     continuous = {"kind": "continuous", "name": "total_charge", "embedding_dim": 4}
     ModelConfig.model_validate(document | {"embedding_features": [continuous]})
+    with pytest.raises(ValidationError, match="which the model does not read"):
+        ModelConfig.model_validate(document)
+
+
+@pytest.mark.parametrize("name", ["positions", "batch"])
+def test_a_feature_named_like_a_graph_field_is_refused(name):
+    feature = {"kind": "continuous", "name": name, "embedding_dim": 4}
+    with pytest.raises(ValidationError, match="which cannot be embedded"):
+        ModelConfig.model_validate(_featured([], [feature]))
 
 
 def test_an_embedding_readout_reads_out_the_energy_of_embedding_features():

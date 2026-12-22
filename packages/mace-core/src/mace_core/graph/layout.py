@@ -60,16 +60,13 @@ from mace_core.graph.schema import (
 )
 from mace_core.heads import DEFAULT_HEAD, HeadName
 from mace_core.observables import DerivativeSpec, InputSpec, ObservableSpec
-from mace_core.observables.defaults import DEFAULT_CATALOGUE
 from mace_core.observables.grammar import irreps_dimension, parse_irreps
 from mace_core.quantities import Cutoff, ElementTable
 
 __all__ = [
-    "ENGINE_INPUTS",
     "FloatDtype",
     "GraphLayout",
     "check_graph_key",
-    "engine_input_message",
     "feature_field",
     "graph_layout",
     "input_field",
@@ -78,21 +75,6 @@ __all__ = [
 
 #: A run's floating dtype, by name.
 FloatDtype = Literal["float16", "bfloat16", "float32", "float64"]
-
-#: Inputs the derivative engine creates around the model call; never batched.
-ENGINE_INPUTS: frozenset[str] = frozenset(
-    spec.name for spec in DEFAULT_CATALOGUE.inputs
-)
-
-
-def engine_input_message(name: str, kind: str) -> str:
-    """Why ``name``, one of :data:`ENGINE_INPUTS`, is refused as a ``kind``."""
-    return (
-        f"{kind} {name!r} is created by the derivative engine around the model "
-        f"call and never read from a batch, so it can be neither batched nor "
-        f"embedded."
-    )
-
 
 #: The structure-level loss weight every target set carries.
 STRUCTURE_WEIGHT = "weight"
@@ -130,10 +112,12 @@ def _value_shape(name: str, irreps: str) -> tuple[int, ...]:
     dimension = irreps_dimension(irreps, observable=name)
     if name in _CONVENTION_SHAPES:
         shape = _CONVENTION_SHAPES[name]
-        fits = dimension == math.prod(shape) or (
+        # A symmetric tensor such as the stress has 6 components and is
+        # stored as its full (3, 3) matrix.
+        fills = dimension == math.prod(shape) or (
             shape == (3, 3) and _is_symmetric_rank_two(irreps, name)
         )
-        if not fits:
+        if not fills:
             raise ValueError(
                 f"{name!r} is declared with irreps {irreps!r}, which span "
                 f"{dimension} components; its stored shape is {shape}. Declare "
@@ -170,8 +154,8 @@ def input_field(spec: InputSpec, classes: tuple[int, int] | None = None) -> Fiel
     embeds as a class.
 
     Raises:
-        ValueError: if the name is ``pos`` or ``strain``, is a key of the
-            graph core or a field of a structure, or is a default property
+        ValueError: if the name is a key of the graph core or a field of a
+            structure, or is a default property
             declared with another shape or level than the data stores it with.
     """
     shape = _value_shape(spec.name, spec.irreps)
@@ -184,8 +168,6 @@ def _check_input_field(name: str, field: FieldSpec) -> None:
     """Raises if ``name`` cannot be the batch key of an input, or ``field``
     is not a float per atom or per structure in the shape the data stores a
     default property with."""
-    if name in ENGINE_INPUTS:
-        raise ValueError(engine_input_message(name, "input"))
     check_graph_key(name, "input")
     if name in RESERVED_PROPERTY_NAMES:
         raise ValueError(
@@ -215,11 +197,15 @@ def target_field(declaration: ObservableSpec | DerivativeSpec) -> FieldSpec:
             f"a single scalar, so its label has no known shape and cannot be "
             f"batched."
         )
-    return _declared(
-        declaration.per_atom,
-        _value_shape(declaration.name, declaration.irreps),
-        0.0,
-    )
+    if isinstance(declaration, DerivativeSpec) and declaration.wrt in GRAPH_CORE:
+        # A gradient has the shape of what it is taken against.
+        shape = tuple(int(size) for size in GRAPH_CORE[declaration.wrt].shape[1:])
+    else:
+        shape = _value_shape(declaration.name, declaration.irreps)
+    field = _declared(declaration.per_atom, shape, 0.0)
+    if isinstance(declaration, DerivativeSpec) and declaration.per_volume:
+        field = field.model_copy(update={"per_volume": True})
+    return field
 
 
 def feature_field(name: str, storage: Storage, value_shape: Sequence[int]) -> FieldSpec:
@@ -254,8 +240,6 @@ def _check_feature(name: str, spec: FieldSpec) -> None:
     """A feature is named apart from the default properties, floating, per atom
     or per structure, of a positive width, and carried by every structure with
     nothing to stand in for it."""
-    if name in ENGINE_INPUTS:
-        raise ValueError(engine_input_message(name, "feature"))
     if name in _CONVENTION_FIELDS:
         raise ValueError(
             f"feature {name!r} is named like a default property. Give the "

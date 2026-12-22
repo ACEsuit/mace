@@ -172,10 +172,12 @@ def _per_head(value, num_heads: int) -> list[float]:
 
 def v1_graph(legacy, graph: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     """The legacy model's graph as v1 has it: the atomic numbers in place of
-    the element one-hot, which the backbone forms itself."""
+    the element one-hot, which the backbone forms itself, and one cell per
+    structure."""
     table = torch.tensor([int(z) for z in legacy.atomic_numbers])
     ours = {key: value for key, value in graph.items() if key != "node_attrs"}
     ours["node_atomic_numbers"] = table[graph["node_attrs"].argmax(dim=-1)]
+    ours["cell"] = graph["cell"].view(-1, 3, 3)
     return ours
 
 

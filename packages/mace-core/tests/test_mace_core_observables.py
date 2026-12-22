@@ -19,13 +19,14 @@ from mace_core.observables import (
     default_derivative_name,
     irreps_dimension,
     parse_irreps,
+    uncomputable_reason,
 )
 from pydantic import ValidationError
 
 # The two inputs every model has, written out so that the tests below can add
 # one row at a time to them.
 BASE_INPUTS = [
-    {"name": "pos", "irreps": "1o", "per_atom": True, "units": "Å"},
+    {"name": "positions", "irreps": "1o", "per_atom": True, "units": "Å"},
     {"name": "strain", "irreps": "0e+2e", "per_atom": False, "units": "1"},
 ]
 
@@ -172,9 +173,9 @@ def test_units_may_not_be_empty():
 @pytest.mark.parametrize(
     ("quantity", "wrt", "name"),
     [
-        ("dipole", "pos", "d_dipole_d_pos"),
+        ("dipole", "positions", "d_dipole_d_positions"),
         ("dipole", "strain", "d_dipole_d_strain"),
-        ("polarizability", "pos", "d_polarizability_d_pos"),
+        ("polarizability", "positions", "d_polarizability_d_positions"),
         ("energy", "elec_temp", "d_energy_d_elec_temp"),
         ("quadrupole", "magmom", "d_quadrupole_d_magmom"),
     ],
@@ -206,7 +207,7 @@ def test_an_input_that_was_not_requested_still_has_a_name():
         irreps="0e",
         per_atom=False,
         units="eV",
-        derivatives=[{"wrt": "pos", "name": "forces", "sign": -1}],
+        derivatives=[{"wrt": "positions", "name": "forces", "sign": -1}],
     )
     assert spec.derivative_name("strain") == "d_energy_d_strain"
     assert spec.derivative_sign("strain") == +1
@@ -215,25 +216,25 @@ def test_an_input_that_was_not_requested_still_has_a_name():
 def test_a_name_without_a_sign_is_refused():
     """A renamed derivative inheriting +1 in silence trains inverted forces."""
     with pytest.raises(ValidationError, match="declares no sign"):
-        DerivativeRequest(wrt="pos", name="forces")
+        DerivativeRequest(wrt="positions", name="forces")
 
 
 @pytest.mark.parametrize("sign", [0, 2, -3, True, False, 1.0, -1.0, "-1"])
 def test_a_sign_that_is_not_the_integer_plus_or_minus_one_is_refused(sign):
     """`True` and `1.0` compare equal to 1, and pydantic would coerce `"-1"`."""
     with pytest.raises(ValidationError, match="A sign is the integer \\+1 or -1"):
-        DerivativeRequest(wrt="pos", name="forces", sign=sign)
+        DerivativeRequest(wrt="positions", name="forces", sign=sign)
 
 
 def test_a_custom_name_may_not_imitate_the_generated_spelling():
     """`d_<q>_d_<x>` states which quantity was differentiated. A custom name
     wearing that spelling would be stating something that is not true."""
     with pytest.raises(ValidationError, match="spelled like the grammar"):
-        DerivativeRequest(wrt="pos", name="d_dipole_d_pos", sign=+1)
+        DerivativeRequest(wrt="positions", name="d_dipole_d_positions", sign=+1)
 
 
 def test_a_sign_alone_needs_no_name():
-    request = DerivativeRequest(wrt="pos", sign=-1)
+    request = DerivativeRequest(wrt="positions", sign=-1)
     assert request.name is None
     assert request.sign == -1
 
@@ -266,14 +267,14 @@ def test_the_default_names_and_signs_come_from_the_declaration_and_not_from_code
             request.pop("sign")
     bare = ObservableCatalogue.model_validate(stripped)
     assert {spec.name for spec in bare.requested_derivatives()} == {
-        "d_energy_d_pos",
+        "d_energy_d_positions",
         "d_energy_d_strain",
     }
-    assert [spec.name for spec in DEFAULT_CATALOGUE.inputs] == ["pos", "strain"]
+    assert [spec.name for spec in DEFAULT_CATALOGUE.inputs] == ["positions", "strain"]
 
 
 def test_the_default_forces_row_is_the_negative_position_gradient():
-    forces = DEFAULT_CATALOGUE.derivative("energy", "pos")
+    forces = DEFAULT_CATALOGUE.derivative("energy", "positions")
     assert forces.name == "forces"
     assert forces.sign == -1
     assert forces.per_atom is True
@@ -328,13 +329,13 @@ def test_a_per_atom_scalar_against_the_strain_is_per_atom():
 
 
 def test_a_per_atom_observable_against_a_per_atom_input_is_refused():
-    """d(per-atom q)/d(pos) is an (n_atoms, n_atoms, ...) block, which neither
+    """d(per-atom q)/d(positions) is an (n_atoms, n_atoms, ...) block, which neither
     classification describes. Requested, it is refused at declaration."""
     with pytest.raises(ValidationError) as caught:
-        catalogue_from([{**QUADRUPOLE_ROW, "derivatives": ["pos"]}])
+        catalogue_from([{**QUADRUPOLE_ROW, "derivatives": ["positions"]}])
     message = str(caught.value)
     assert "'quadrupole'" in message
-    assert "'pos'" in message
+    assert "'positions'" in message
     assert "n_atoms, n_atoms" in message
 
 
@@ -343,7 +344,7 @@ def test_an_unrepresentable_derivative_cannot_be_resolved_either():
     there too, or a consumer could still be handed a wrong classification."""
     catalogue = catalogue_from([QUADRUPOLE_ROW])
     with pytest.raises(ValueError, match="n_atoms, n_atoms"):
-        catalogue.derivative("quadrupole", "pos")
+        catalogue.derivative("quadrupole", "positions")
 
 
 def test_a_new_input_feature_makes_its_derivative_declarable():
@@ -381,8 +382,10 @@ def test_a_new_input_feature_makes_its_derivative_declarable():
 
 
 def test_the_bare_string_form_and_the_mapping_form_agree():
-    shorthand = catalogue_from([{**ENERGY_ROW, "derivatives": ["pos"]}])
-    assert shorthand.observable("energy").derivatives == (DerivativeRequest(wrt="pos"),)
+    shorthand = catalogue_from([{**ENERGY_ROW, "derivatives": ["positions"]}])
+    assert shorthand.observable("energy").derivatives == (
+        DerivativeRequest(wrt="positions"),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -396,18 +399,18 @@ def test_a_derivative_against_an_undeclared_input_is_an_error():
     message = str(caught.value)
     assert "energy" in message
     assert "elec_temp" in message
-    assert "['pos', 'strain']" in message
+    assert "['positions', 'strain']" in message
 
 
-@pytest.mark.parametrize("requested", [["pos"], []])
+@pytest.mark.parametrize("requested", [["positions"], []])
 def test_an_observable_may_not_wear_a_generated_derivative_name(requested):
     """Whether or not the derivative it names was requested: the spelling
-    claims the observable is d(energy)/d(pos), and a declared row is not."""
+    claims the observable is d(energy)/d(positions), and a declared row is not."""
     with pytest.raises(ValidationError) as caught:
         catalogue_from(
             [
                 {
-                    "name": "d_energy_d_pos",
+                    "name": "d_energy_d_positions",
                     "irreps": "1o",
                     "per_atom": True,
                     "units": "eV/Å",
@@ -415,16 +418,18 @@ def test_an_observable_may_not_wear_a_generated_derivative_name(requested):
                 {**ENERGY_ROW, "derivatives": requested},
             ]
         )
-    assert "'d_energy_d_pos'" in str(caught.value)
+    assert "'d_energy_d_positions'" in str(caught.value)
     assert "spelled like a generated derivative name" in str(caught.value)
 
 
 def test_an_observable_may_not_share_a_name_with_an_input():
     with pytest.raises(ValidationError) as caught:
         catalogue_from(
-            [{"name": "pos", "irreps": "1o", "per_atom": True, "units": "Å"}]
+            [{"name": "positions", "irreps": "1o", "per_atom": True, "units": "Å"}]
         )
-    assert "observable 'pos' has the name of a declared input" in str(caught.value)
+    assert "observable 'positions' has the name of a declared input" in str(
+        caught.value
+    )
 
 
 def test_a_declared_derivative_name_may_not_share_a_name_with_an_input():
@@ -433,7 +438,7 @@ def test_a_declared_derivative_name_may_not_share_a_name_with_an_input():
             [
                 {
                     **ENERGY_ROW,
-                    "derivatives": [{"wrt": "pos", "name": "strain", "sign": -1}],
+                    "derivatives": [{"wrt": "positions", "name": "strain", "sign": -1}],
                 }
             ]
         )
@@ -451,7 +456,7 @@ def test_a_name_the_output_type_reserves_is_refused(name, instead):
         ObservableSpec(name=name, irreps="0e", per_atom=False, units="eV")
     assert f"Use {instead!r} instead" in str(caught.value)
     with pytest.raises(ValidationError) as caught:
-        DerivativeRequest(wrt="pos", name=name, sign=-1)
+        DerivativeRequest(wrt="positions", name=name, sign=-1)
     assert f"Use {instead!r} instead" in str(caught.value)
 
 
@@ -463,7 +468,7 @@ def test_a_declared_name_may_not_collide_with_a_declared_observable():
                 {"name": "forces", "irreps": "1o", "per_atom": True, "units": "eV/Å"},
                 {
                     **ENERGY_ROW,
-                    "derivatives": [{"wrt": "pos", "name": "forces", "sign": -1}],
+                    "derivatives": [{"wrt": "positions", "name": "forces", "sign": -1}],
                 },
             ]
         )
@@ -478,7 +483,7 @@ def test_a_name_declared_twice_is_an_error():
 
 def test_asking_for_the_same_derivative_twice_is_an_error():
     with pytest.raises(ValidationError):
-        catalogue_from([{**ENERGY_ROW, "derivatives": ["pos", "pos"]}])
+        catalogue_from([{**ENERGY_ROW, "derivatives": ["positions", "positions"]}])
 
 
 def test_an_unknown_observable_or_input_says_what_is_declared():
@@ -488,13 +493,13 @@ def test_an_unknown_observable_or_input_says_what_is_declared():
     assert "['energy']" in str(caught.value)
     with pytest.raises(KeyError) as caught:
         catalogue.input("magmom")
-    assert "['pos', 'strain']" in str(caught.value)
+    assert "['positions', 'strain']" in str(caught.value)
 
 
 def test_a_derivative_can_be_named_without_having_been_requested():
     """Naming is a property of the pair; requesting is what says "compute it"."""
     catalogue = ObservableCatalogue(
-        inputs=[InputSpec(name="pos", irreps="1o", per_atom=True, units="Å")],
+        inputs=[InputSpec(name="positions", irreps="1o", per_atom=True, units="Å")],
         observables=[
             ObservableSpec(
                 name="dipole",
@@ -505,8 +510,8 @@ def test_a_derivative_can_be_named_without_having_been_requested():
         ],
     )
     assert catalogue.names() == ("dipole",)
-    derived = catalogue.derivative("dipole", "pos")
-    assert derived.name == "d_dipole_d_pos"
+    derived = catalogue.derivative("dipole", "positions")
+    assert derived.name == "d_dipole_d_positions"
     # The differentiated quantity is not a scalar, so the gradient's irreps are
     # a tensor product this package deliberately does not compute.
     assert derived.irreps is None
@@ -534,7 +539,7 @@ CUSTOM_CATALOGUE = {
         {
             **ENERGY_ROW,
             "derivatives": [
-                {"wrt": "pos", "name": "forces", "sign": -1, "units": "eV/Å"},
+                {"wrt": "positions", "name": "forces", "sign": -1, "units": "eV/Å"},
                 {"wrt": "magmom", "name": "magforces", "sign": -1},
                 "strain",
             ],
@@ -597,3 +602,45 @@ def test_a_catalogue_in_a_config_refuses_an_unknown_key(path):
     node["unit"] = "eV"
     with pytest.raises(ValidationError, match="extra_forbidden"):
         CatalogueConfig.from_dict(document)
+
+
+def test_the_engine_computes_only_the_derivative_of_a_scalar_per_structure():
+    site_energy = ObservableSpec(
+        name="site_energy",
+        irreps="0e",
+        per_atom=True,
+        units="eV",
+        derivatives=(DerivativeRequest(wrt="strain"),),
+    )
+    catalogue = ObservableCatalogue(
+        inputs=DEFAULT_CATALOGUE.inputs, observables=(site_energy,)
+    )
+    (derivative,) = catalogue.requested_derivatives()
+    reason = uncomputable_reason(derivative)
+    assert reason is not None
+    assert "not a single scalar per structure" in reason
+    for derivative in DEFAULT_CATALOGUE.requested_derivatives():
+        assert uncomputable_reason(derivative) is None
+
+
+def test_a_named_strain_derivative_says_whether_it_is_per_volume():
+    with pytest.raises(ValidationError, match="does not say whether it is per volume"):
+        DerivativeRequest(wrt="strain", name="cauchy_stress", sign=1)
+    for per_volume in (True, False):
+        request = DerivativeRequest(
+            wrt="strain", name="cauchy_stress", sign=1, per_volume=per_volume
+        )
+        energy = DEFAULT_CATALOGUE.observable("energy")
+        catalogue = ObservableCatalogue(
+            inputs=DEFAULT_CATALOGUE.inputs,
+            observables=(energy.model_copy(update={"derivatives": (request,)}),),
+        )
+        assert catalogue.derivative("energy", "strain").per_volume is per_volume
+
+
+def test_only_a_strain_derivative_is_per_volume():
+    with pytest.raises(ValidationError, match="Only a derivative against 'strain'"):
+        DerivativeRequest(wrt="positions", per_volume=True)
+    stress = DEFAULT_CATALOGUE.derivative("energy", "strain")
+    forces = DEFAULT_CATALOGUE.derivative("energy", "positions")
+    assert stress.per_volume and not forces.per_volume

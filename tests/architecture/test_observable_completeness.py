@@ -272,8 +272,8 @@ def test_the_renamed_derivatives_are_renamed_and_not_lost():
     second derivative and carries a Drop row.
     """
     renamed = {
-        "dmu_dr": "d_dipole_d_pos",
-        "dalpha_dr": "d_polarizability_d_pos",
+        "dmu_dr": "d_dipole_d_positions",
+        "dalpha_dr": "d_polarizability_d_positions",
     }
     for key, expected in renamed.items():
         row = DISPOSITIONS[key]

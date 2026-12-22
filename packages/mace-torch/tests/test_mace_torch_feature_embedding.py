@@ -23,8 +23,8 @@ from mace_core.config import (
 )
 from mace_core.data import InputMoments, KeySpecification
 from mace_core.data.xyz import read_configurations
-from mace_core.graph import graph_layout
-from mace_core.graph.layout import ENGINE_INPUTS, input_field
+from mace_core.graph import GRAPH_CORE, graph_layout
+from mace_core.graph.layout import input_field
 from mace_core.observables import DEFAULT_CATALOGUE, InputSpec, ObservableCatalogue
 from mace_torch.graph import build_batch, pad_batch
 from mace_torch.kernels import (
@@ -34,6 +34,7 @@ from mace_torch.kernels import (
 )
 from mace_torch.nn.backbone import MACEBackbone
 from mace_torch.nn.feature_embedding import JointFeatureEmbedding
+from mace_torch.physics import compute_outputs
 from test_mace_torch_backbone import (
     assert_same_features,
     domain_of,
@@ -355,6 +356,37 @@ def test_the_features_are_added_to_what_the_first_layer_reads():
     assert not torch.allclose(changed.layers[-1], features.layers[-1])
 
 
+@fp64_only
+def test_the_energy_is_differentiated_against_an_embedded_input(dtype):
+    """The derivative engine names no input: the electronic temperature is
+    differentiated against as the positions are. Central differences, every
+    structure's temperature moved at once."""
+    backbone, outputs = _featured_model()
+    graph = _with_features(_two_structures())
+    forces = FEATURED_CATALOGUE.derivative("energy", "positions")
+    slope = forces.model_copy(
+        update={"wrt": "elec_temp", "name": "d_energy_d_elec_temp", "sign": 1}
+    )
+
+    def model(graph):
+        return outputs(graph, backbone(graph))
+
+    with torch.enable_grad():
+        output = compute_outputs(
+            model, graph, [forces, slope], differentiated_twice=False
+        )
+    step = 1e-5
+    plus, minus = (
+        model({**graph, "elec_temp": graph["elec_temp"] + sign * step}).total_energy
+        for sign in (1, -1)
+    )
+    actual = output.get(slope.name)
+    assert actual is not None and actual.abs().min() > 1e-6
+    torch.testing.assert_close(
+        actual, (plus - minus) / (2 * step), atol=1e-7, rtol=1e-6
+    )
+
+
 def test_a_model_without_features_reads_the_element_embedding():
     backbone, _ = _model()
     graph = _two_structures()
@@ -489,9 +521,7 @@ def test_an_embedded_input_reads_from_a_file_to_the_model(tmp_path):
     layout = graph_layout(
         backbone.element_embedding.atomic_numbers,
         cutoff=3.0,
-        inputs=[
-            spec for spec in FIELD_CATALOGUE.inputs if spec.name not in ENGINE_INPUTS
-        ],
+        inputs=[spec for spec in FIELD_CATALOGUE.inputs if spec.name not in GRAPH_CORE],
         float_dtype=precision(),
     )
     labelled = _water_atoms(fermi_level=0.3, electrode_potential=0.2)

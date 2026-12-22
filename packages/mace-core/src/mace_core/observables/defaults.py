@@ -29,11 +29,11 @@ __all__ = ["DEFAULT_CATALOGUE"]
 
 #: Atomic positions. A polar vector: it changes sign under inversion, which is
 #: what makes the energy gradient taken against it a ``1o`` quantity as well.
-_POSITIONS = InputSpec(name="pos", irreps="1o", per_atom=True, units="Å")
+_POSITIONS = InputSpec(name="positions", irreps="1o", per_atom=True, units="Å")
 
 #: The symmetric strain the stress is the derivative against, not the nine cell
 #: entries: a symmetric rank-2 tensor is a scalar plus an l=2 part, six
-#: components. Unlike ``pos`` it is not read from the data. The derivative
+#: components. Unlike ``positions`` it is not read from the data. The derivative
 #: engine materialises it as zeros around the model call and applies it to the
 #: positions and the cell, which is how the frozen tree does it too.
 _STRAIN = InputSpec(name="strain", irreps="0e+2e", per_atom=False, units="1")
@@ -44,11 +44,13 @@ _ENERGY = ObservableSpec(
     per_atom=False,
     units="eV",
     derivatives=(
-        DerivativeRequest(wrt="pos", name="forces", sign=-1, units="eV/Å"),
-        # The volume division that turns the strain derivative into a stress is
-        # not a sign, and does not belong here. It is applied by whatever
-        # computes the stress.
-        DerivativeRequest(wrt="strain", name="stress", sign=+1, units="eV/Å^3"),
+        DerivativeRequest(wrt="positions", name="forces", sign=-1, units="eV/Å"),
+        # Per volume: the engine divides the strain derivative by the cell's
+        # volume, a label needs a cell that has one, and the loss does not
+        # divide by the atom count.
+        DerivativeRequest(
+            wrt="strain", name="stress", sign=+1, units="eV/Å^3", per_volume=True
+        ),
     ),
 )
 

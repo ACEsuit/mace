@@ -147,8 +147,8 @@ def _append(
                 f"{key!r} is not declared by the layout, so pad_batch cannot tell "
                 f"which dimension to pad. Declare it, or leave it out of the batch."
             )
-        # A padding structure carries every declared field except the
-        # caller's ``displacement``, which is per structure and zero there.
+        # A padding structure carries every declared field except an
+        # optional one of the core, which is per structure and zero there.
         extra = (
             padding[key]
             if key in padding

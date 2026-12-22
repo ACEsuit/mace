@@ -119,12 +119,12 @@ def _check_output_name(value: str, kind: str) -> str:
 class InputSpec(ConfigSection):
     """Something a derivative can be taken against.
 
-    ``pos`` and ``strain`` are the two every model has. Anything else is
+    ``positions`` and ``strain`` are the two every model has. Anything else is
     declared the same way, which is what makes ``d_energy_d_<feature>``
-    reachable for a new feature without touching code.
+    reachable for a new feature the model reads without touching code.
 
     An input is a leaf of the derivative graph, not necessarily a field read
-    from the data. ``pos`` is both. ``strain`` is only the first: the
+    from the data. ``positions`` is both. ``strain`` is only the first: the
     derivative engine materialises it as zeros around the model call and
     applies it to the positions and the cell, so nothing reads a strain from a
     dataset and none is stored.
@@ -188,11 +188,15 @@ class DerivativeRequest(ConfigSection):
     #: Left to the declaration. Deriving it would mean unit algebra over the
     #: quantity and the input, which this ticket does not own.
     units: str | None = None
+    #: Whether the reported value is the strain derivative over the cell's
+    #: volume, as a stress is. A named derivative against the strain has to
+    #: state it. Left out anywhere else, it is not per volume.
+    per_volume: bool | None = None
 
     @model_validator(mode="before")
     @classmethod
     def _accept_bare_name(cls, value: object) -> object:
-        """``derivatives: [pos, strain]`` is the same as spelling out ``wrt``."""
+        """``derivatives: [positions, strain]`` is the same as spelling out ``wrt``."""
         if isinstance(value, str):
             return {"wrt": value}
         return value
@@ -212,6 +216,20 @@ class DerivativeRequest(ConfigSection):
 
     @model_validator(mode="after")
     def _validate(self) -> DerivativeRequest:
+        if self.per_volume and self.wrt != "strain":
+            raise ValueError(
+                f"the derivative with respect to {self.wrt!r} declares "
+                f"`per_volume: true`. Only a derivative against 'strain' is "
+                f"divided by the cell's volume."
+            )
+        if self.name is not None and self.wrt == "strain" and self.per_volume is None:
+            raise ValueError(
+                f"the derivative with respect to 'strain' is named "
+                f"{self.name!r} but does not say whether it is per volume. "
+                f"State it: `per_volume: true` for a quantity divided by the "
+                f"cell's volume, such as a stress, `per_volume: false` for "
+                f"one that is not, such as virials."
+            )
         if self.name is not None:
             _check_output_name(self.name, "derivative")
             if self.sign is None:
@@ -233,11 +251,6 @@ class DerivativeRequest(ConfigSection):
         return self
 
 
-#: The inputs the derivative engine differentiates with respect to today, a
-#: subset of the graph's engine inputs, read by :func:`uncomputable_reason`.
-_DIFFERENTIATED_INPUTS: frozenset[str] = frozenset({"pos"})
-
-
 class DerivativeSpec(BaseModel):
     """A derivative, as resolved by the catalogue. Never declared directly."""
 
@@ -246,6 +259,8 @@ class DerivativeSpec(BaseModel):
     name: str
     #: The observable being differentiated.
     of: str
+    #: Whether that observable has one value per atom.
+    of_per_atom: bool
     #: The input it is differentiated against.
     wrt: str
     #: ``reported = sign * d(of)/d(wrt)``.
@@ -262,6 +277,8 @@ class DerivativeSpec(BaseModel):
     #: general case is a tensor product and the algebra is not this module's.
     irreps: str | None
     units: str | None
+    #: Whether it is the strain derivative over the cell's volume.
+    per_volume: bool = False
 
 
 class ObservableSpec(ConfigSection):
@@ -432,11 +449,13 @@ class ObservableCatalogue(ConfigSection):
         return DerivativeSpec(
             name=spec.derivative_name(wrt),
             of=spec.name,
+            of_per_atom=spec.per_atom,
             wrt=wrt,
             sign=spec.derivative_sign(wrt),
             per_atom=_derivative_per_atom(spec, input_spec),
             irreps=input_spec.irreps if spec.is_scalar else None,
             units=request.units,
+            per_volume=bool(request.per_volume),
         )
 
     def requested_derivatives(self) -> tuple[DerivativeSpec, ...]:
@@ -468,8 +487,7 @@ def _derivative_per_atom(observable: ObservableSpec, input_spec: InputSpec) -> b
             f"with respect to the per-atom input {input_spec.name!r} has one "
             f"block per pair of atoms, shape (n_atoms, n_atoms, ...), which "
             f"this specification cannot represent. Differentiate a per-graph "
-            f"quantity against {input_spec.name!r}, or differentiate "
-            f"{observable.name!r} against a per-graph input such as the strain."
+            f"quantity against {input_spec.name!r}."
         )
     return observable.per_atom or input_spec.per_atom
 
@@ -482,14 +500,7 @@ def uncomputable_reason(derivative: DerivativeSpec) -> str | None:
     reason, before any data is read, and the engine refuses to compute one
     with it too.
     """
-    if derivative.wrt not in _DIFFERENTIATED_INPUTS:
-        return (
-            f"{derivative.name!r} is the derivative of {derivative.of!r} with "
-            f"respect to {derivative.wrt!r}, and the derivative engine "
-            f"differentiates only with respect to "
-            f"{sorted(_DIFFERENTIATED_INPUTS)} so far."
-        )
-    if derivative.irreps is None:
+    if derivative.irreps is None or derivative.of_per_atom:
         return (
             f"{derivative.name!r} differentiates {derivative.of!r}, which is not "
             f"a single scalar per structure, and the derivative engine "

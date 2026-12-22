@@ -34,9 +34,6 @@ from mace_core.neighbors.neighborhood import NeighborList, checked_edges
 
 __all__ = ["SampleError", "graph_sample"]
 
-#: Targets a structure with a periodic axis needs a volume for.
-_VOLUME_TARGETS = frozenset({"stress"})
-
 
 class SampleError(ValueError):
     """A structure that cannot become a graph sample. The message names it."""
@@ -281,7 +278,7 @@ def _targets(
                 )
             if not np.isfinite(array).all():
                 raise SampleError(f"{where} has a non-finite value in label {name!r}.")
-            if name in _VOLUME_TARGETS and degenerate:
+            if spec.per_volume and degenerate:
                 raise SampleError(
                     f"{where} carries a {name!r} label but its cell has zero "
                     f"volume, so there is no volume to compare it against. Give "

@@ -68,7 +68,7 @@ PER_GRAPH_KINDS = frozenset(
     }
 )
 
-#: The inputs a derivative row may be taken against, by name. ``pos`` and
+#: The inputs a derivative row may be taken against, by name. ``positions`` and
 #: ``strain`` are the two every model has and come from ``DEFAULT_CATALOGUE``;
 #: ``magmom`` is the third the frozen tree actually differentiates against, and
 #: is declared by whichever configuration turns the magnetic model on.
@@ -386,7 +386,7 @@ DISPOSITIONS: dict[str, Disposition] = {
     "forces": Derivative(
         name="forces",
         of="energy",
-        wrt="pos",
+        wrt="positions",
         sign=-1,
         note="mace/modules/utils.py:115 returns `-1 * forces`.",
     ),
@@ -413,7 +413,7 @@ DISPOSITIONS: dict[str, Disposition] = {
     ),
     "dmu_dr": Derivative(
         of="dipole",
-        wrt="pos",
+        wrt="positions",
         sign=+1,
         note=(
             "mace/modules/models.py:1169 differentiates the model's own "
@@ -423,7 +423,7 @@ DISPOSITIONS: dict[str, Disposition] = {
     ),
     "dalpha_dr": Derivative(
         of="polarizability",
-        wrt="pos",
+        wrt="positions",
         sign=+1,
         note=(
             "the Cartesian polarizability flattened to nine components "
@@ -443,7 +443,7 @@ DISPOSITIONS: dict[str, Disposition] = {
             "does not rescue it, and the sign is how that shows: "
             "`compute_hessians_vmap` differentiates `-1 * forces` "
             "(mace/modules/utils.py:168), so the key holds +d2E/dpos2, which "
-            "is MINUS d(forces)/d(pos). Measured on the tiny_scaleshift anchor "
+            "is MINUS d(forces)/d(positions). Measured on the tiny_scaleshift anchor "
             "against a central difference of the forces, "
             "max|hessian[:, 0] + dF/dx| = 1.8e-10 against "
             "max|hessian[:, 0] - dF/dx| = 0.32. It is a real output and it is "

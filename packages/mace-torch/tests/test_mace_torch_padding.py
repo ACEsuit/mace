@@ -682,7 +682,7 @@ def test_an_output_the_catalogue_does_not_declare_is_refused():
 def _electrostatic_catalogue():
     """A catalogue declaring per-atom extras and a per-atom derivative of a
     per-graph observable, the shape of the Born effective charges."""
-    positions = InputSpec(name="pos", irreps="1o", per_atom=True, units="Å")
+    positions = InputSpec(name="positions", irreps="1o", per_atom=True, units="Å")
     return ObservableCatalogue(
         inputs=(positions,),
         observables=(
@@ -692,7 +692,7 @@ def _electrostatic_catalogue():
                 irreps="1o",
                 per_atom=False,
                 units="e Å",
-                derivatives=(DerivativeRequest(wrt="pos"),),
+                derivatives=(DerivativeRequest(wrt="positions"),),
             ),
             ObservableSpec(
                 name="latent_charges", irreps="0e", per_atom=True, units="e"
@@ -703,7 +703,7 @@ def _electrostatic_catalogue():
 
 def test_declared_extras_and_derivatives_are_stripped_by_their_declaration():
     catalogue = _electrostatic_catalogue()
-    born_charges = catalogue.derivative("dipole", "pos").name
+    born_charges = catalogue.derivative("dipole", "positions").name
     output = MACEOutput(total_energy=torch.zeros(2), forces=torch.zeros(9, 3))
     output.extras = {
         "latent_charges": torch.zeros(9),
@@ -725,7 +725,7 @@ def test_born_charge_forces_add_to_the_forces_after_unpadding():
     """forces += einsum(born charges, field) broadcasts only if both were
     stripped of the same padding rows."""
     catalogue = _electrostatic_catalogue()
-    born_charges = catalogue.derivative("dipole", "pos").name
+    born_charges = catalogue.derivative("dipole", "positions").name
     real = unpad_outputs(
         {"forces": torch.zeros(9, 3), born_charges: torch.ones(9, 3, 3)},
         PADDED_INFO,
@@ -734,15 +734,6 @@ def test_born_charge_forces_add_to_the_forces_after_unpadding():
     field = torch.tensor([0.1, 0.0, 0.0], dtype=real["forces"].dtype)
     total = real["forces"] + torch.einsum("nij,i->nj", real[born_charges], field)
     assert total.shape == (4, 3)
-
-
-def test_a_caller_supplied_displacement_pads_with_zero_strain(dtype):
-    graph, _, info = _collated(_structures(), LAYOUT)
-    graph["displacement"] = torch.full((info.num_graphs, 3, 3), 0.5, dtype=dtype)
-    padded, padded_info = pad_batch(graph, info, BUDGET, LAYOUT)
-    assert padded["displacement"].shape == (padded_info.num_graphs, 3, 3)
-    assert torch.all(padded["displacement"][: info.num_graphs] == 0.5)
-    assert not padded["displacement"][info.num_graphs :].any()
 
 
 def test_a_key_the_layout_does_not_declare_is_refused_by_name(dtype):
