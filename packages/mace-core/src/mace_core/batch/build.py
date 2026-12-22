@@ -230,8 +230,8 @@ def build_requirements(
         requirements: The requirements to build now. Their own dimensions are
             padded under the policy ``info`` records.
         framework: Whose batch it is; ``None`` for numpy, the reference.
-        validate: Also run each requirement's ``check_fields`` on the result, which
-            reads values: for tests, conformance and a hand-built batch.
+        validate: Also run each requirement's ``check_fields`` on a host copy
+            of the result: for tests, conformance and a hand-built batch.
 
     Raises:
         BatchRequirementError: for a requirement reading a key the batch does
@@ -249,8 +249,9 @@ def build_requirements(
         fields = _build(requirement, result, info, framework)
         result.update(framework.place(fields, requirement.batch_fields(), result))
     if validate:
+        host = {key: host_array(value) for key, value in result.items()}
         for requirement in ordered:
-            requirement.check_fields(result, info)
+            requirement.check_fields(host, info)
     return result
 
 

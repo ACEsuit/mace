@@ -413,11 +413,16 @@ class CellTrace(BatchRequirement):
         return {"cell_trace_value": np.trace(view["cell"], axis1=1, axis2=2)}
 
     def check_fields(self, graph, info):
-        del graph, info
+        del info
+        trace = np.trace(graph["cell"], axis1=1, axis2=2)
+        if not np.allclose(np.asarray(graph["cell_trace_value"]), trace, rtol=1e-2):
+            raise BatchRequirementError("'cell_trace_value' is not the trace")
 
 
 @pytest.mark.parametrize("float_dtype", ["float16", "bfloat16", "float32"])
-def test_a_half_precision_batch_is_read_on_the_host_and_checked(float_dtype):
+def test_a_half_precision_batch_is_read_on_the_host_and_checked(
+    float_dtype, monkeypatch
+):
     """numpy has no bfloat16: the host view and the batch checks read a
     two-byte float as float32, and the field lands in the batch's dtype."""
     periodic = dataclasses.replace(
@@ -432,6 +437,11 @@ def test_a_half_precision_batch_is_read_on_the_host_and_checked(float_dtype):
     assert trace.dtype == getattr(torch, float_dtype)
     expected = torch.diagonal(graph["cell"].float(), dim1=1, dim2=2).sum(-1)
     assert torch.equal(trace.float(), expected.to(trace.dtype).float())
+    del graph["cell_trace_value"]
+    apply_batch_requirements(graph, info, layout.requirements, validate=True)
+    monkeypatch.setattr(CellTrace, "build", lambda *_: {"cell_trace_value": np.ones(2)})
+    with pytest.raises(BatchRequirementError, match="not the trace"):
+        apply_batch_requirements(graph, info, layout.requirements, validate=True)
 
 
 @pytest.mark.parametrize("edges_budget", [0, 4])

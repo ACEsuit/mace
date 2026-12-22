@@ -170,6 +170,12 @@ class BatchRequirement(ConfigSection):
         tests, provider conformance and ``validate=True``, never per training
         batch.
 
+        Args:
+            graph: The built batch as host numpy arrays, for reading only,
+                whatever framework and device it lives on. A two-byte float
+                is widened to float32.
+            info: Its ``GraphInfo``.
+
         Raises:
             BatchRequirementError: naming the field and what is wrong.
         """
