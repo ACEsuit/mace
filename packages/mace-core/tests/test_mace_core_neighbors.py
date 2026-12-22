@@ -1,15 +1,15 @@
 """The neighbour list: the pinned edge set, and the parsed cell its shifts use.
 
-Every registered backend is held to the all-pairs backend's edge set on the
-characterization cases below (triclinic, a cell smaller than the cutoff, an
-aperiodic cluster, mixed periodicity with and without a zero vacuum row, and a
-structure with no edges). The all-pairs backend itself is checked against
-counts known from crystallography and against an independent oracle on the
-committed fixtures in ``tests/parity/test_graph_parity.py``.
+Every registered backend is held to the all-pairs backend's edge set on
+:data:`mace_core.neighbors.conformance.CONFORMANCE_CASES`. The all-pairs
+backend itself is checked against counts known from crystallography and
+against an independent oracle on the committed fixtures in
+``tests/parity/test_graph_parity.py``.
 """
 
 from __future__ import annotations
 
+import pickle
 import sys
 import textwrap
 from typing import Any
@@ -27,21 +27,27 @@ from mace_core.neighbors import (
     available_neighbor_backends,
     get_neighbor_backend,
     get_neighborhood,
+    get_neighborhoods,
     graph_cell,
     resolve_neighbor_backend,
     search_geometry,
 )
 from mace_core.neighbors import geometry as geometry_module
+from mace_core.neighbors.conformance import (
+    CONFORMANCE_CASES,
+    canonical_edges,
+    check_neighbor_backend,
+    check_neighbor_search,
+)
 from mace_core.neighbors.matscipy_backend import MatscipyBackend
+from mace_core.neighbors.neighborhood import StructureSearchError
 from pydantic import ValidationError
 
 MATSCIPY = MatscipyBackend()
 
 
 def _edges(neighbors):
-    """The edge set as sorted ``(sender, receiver, n0, n1, n2)`` integers."""
-    rows = np.concatenate((neighbors.edge_index.T, neighbors.unit_shifts), axis=1)
-    return sorted(map(tuple, rows.tolist()))
+    return canonical_edges(neighbors.edge_index, neighbors.unit_shifts)
 
 
 def _physical(cell):
@@ -54,59 +60,9 @@ def _cluster(n_atoms=8, spread=1.8, seed=20260810):
     return np.random.default_rng(seed).uniform(0.0, spread, size=(n_atoms, 3))
 
 
-TRICLINIC = np.array([[3.1, 0.2, 0.1], [0.9, 2.8, -0.2], [0.4, -0.3, 3.3]])
-HEXAGONAL_SLAB = np.array([[3.0, 0.0, 0.0], [1.5, 2.598, 0.0], [0.0, 0.0, 0.0]])
-
-CASES = {
-    "triclinic": (_cluster(5, 2.5, 1), 3.2, (True, True, True), TRICLINIC),
-    "cell_smaller_than_cutoff": (
-        np.zeros((1, 3)),
-        3.0,
-        (True, True, True),
-        np.eye(3) * 1.5,
-    ),
-    "aperiodic_cluster": (_cluster(), 2.0, (False, False, False), None),
-    "mixed_pbc_with_vacuum": (
-        _cluster(6, 2.0, 2),
-        3.5,
-        (True, True, False),
-        np.array([[3.0, 0.0, 0.0], [1.5, 2.598, 0.0], [0.0, 0.0, 12.0]]),
-    ),
-    "mixed_pbc_zero_vacuum_row": (
-        _cluster(6, 2.0, 3),
-        3.5,
-        (True, True, False),
-        HEXAGONAL_SLAB,
-    ),
-    "mixed_pbc_one_axis": (
-        _cluster(4, 2.0, 4),
-        3.0,
-        (True, False, False),
-        np.eye(3) * 2.7,
-    ),
-    "zero_edges": (np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]]), 2.0, None, None),
-    # Far from the origin and, for the chain and the slab, with periodic
-    # vectors that have a component along an aperiodic axis: matscipy < 1.3
-    # wrapped these along that axis unless the search moved and tilted the box.
-    "displaced_molecule": (
-        _cluster(6, 2.0, 5) + np.array([40.0, -25.0, 60.0]),
-        2.5,
-        None,
-        None,
-    ),
-    "tilted_chain_far_away": (
-        _cluster(4, 2.0, 6) + np.array([20.0, -15.0, 30.0]),
-        3.0,
-        (True, False, False),
-        np.array([[2.6, 0.8, 0.6], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]),
-    ),
-    "tilted_slab_far_away": (
-        _cluster(6, 2.0, 7) + np.array([0.0, 0.0, 40.0]),
-        3.5,
-        (True, True, False),
-        np.array([[3.0, 0.0, 0.6], [1.5, 2.598, 0.4], [0.0, 0.0, 0.0]]),
-    ),
-}
+TRICLINIC = CONFORMANCE_CASES["triclinic"][3]
+HEXAGONAL_SLAB = CONFORMANCE_CASES["mixed_pbc_zero_vacuum_row"][3]
+CASES = CONFORMANCE_CASES
 
 
 @pytest.fixture(params=sorted(CASES), name="case")
@@ -152,27 +108,6 @@ def test_all_pairs_reaches_images_of_a_strongly_skewed_cell():
 
 
 # --- the pinned edge set ------------------------------------------------------
-
-
-def test_every_registered_backend_reproduces_the_all_pairs_edge_set(case):
-    positions, cutoff, pbc, cell = case
-    expected = _edges(
-        get_neighborhood(positions, cutoff, pbc, cell, backend=AllPairsBackend())
-    )
-    for discovered in available_neighbor_backends():
-        backend = get_neighbor_backend(discovered.name)
-        neighbors = get_neighborhood(positions, cutoff, pbc, cell, backend=backend)
-        assert _edges(neighbors) == expected, discovered.name
-
-
-def test_every_backend_finds_images_along_periodic_axes_only(case):
-    positions, cutoff, pbc, cell = case
-    aperiodic = [axis for axis in range(3) if not (pbc or (False,) * 3)[axis]]
-    for discovered in available_neighbor_backends():
-        neighbors = get_neighborhood(
-            positions, cutoff, pbc, cell, backend=get_neighbor_backend(discovered.name)
-        )
-        assert not neighbors.unit_shifts[:, aperiodic].any(), discovered.name
 
 
 def test_the_list_is_full_and_directed(case):
@@ -425,7 +360,7 @@ def test_only_the_search_box_is_sized_from_the_extent():
 
     from mace_core.neighbors import all_pairs, matscipy_backend, neighborhood
 
-    assert "search_geometry(" in inspect.getsource(neighborhood.get_neighborhood)
+    assert "search_geometry(" in inspect.getsource(neighborhood._search_input)
     for module in (all_pairs, matscipy_backend, neighborhood):
         source = inspect.getsource(module)
         assert "2 * cutoff" not in source, module.__name__
@@ -670,3 +605,233 @@ def test_a_missing_matscipy_names_the_extra_to_install(monkeypatch):
     monkeypatch.delitem(sys.modules, "mace_core.neighbors.matscipy_backend")
     with pytest.raises(ImportError, match=r"mace-core\[matscipy\]"):
         importlib.import_module("mace_core.neighbors.matscipy_backend")
+
+
+class _FailsOnSecond(AllPairsBackend):
+    """Refuses, or returns a malformed list for, the second structure, or the
+    call numbered ``failing_call``."""
+
+    def __init__(self, failure, failing_call=2):
+        self.failure = failure
+        self.failing_call = failing_call
+        self.calls = 0
+
+    def search(self, positions, cutoff, geometry):
+        self.calls += 1
+        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
+        if self.calls != self.failing_call:
+            return edge_index, unit_shifts
+        if self.failure == "refused":
+            raise ValueError("the search refused this structure")
+        if self.failure == "crashed":
+            raise RuntimeError("the box matrix is not invertible")
+        return edge_index + len(positions), unit_shifts
+
+
+def test_each_structure_is_checked_before_the_next_search():
+    """A list is searched and copied as it is consumed, so a caller holds one
+    structure's search at a time, and a provider refilling one buffer does not
+    reach a list already handed out."""
+    structures = [
+        (np.array([[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [4.0, 0.0, 0.0]]), None, None),
+        (np.array([[0.0, 0.0, 0.0], [3.5, 0.0, 0.0], [4.0, 0.0, 0.0]]), None, None),
+    ]
+    counting = _FailsOnSecond("none")
+    searched = get_neighborhoods(structures, 1.0, backend=counting)
+    next(searched)
+    assert counting.calls == 1
+    reused = list(get_neighborhoods(structures, 1.0, backend=_ReusesItsBuffer()))
+    assert [n.edge_index.tolist() for n in reused] == [
+        [[0, 1], [1, 0]],
+        [[1, 2], [2, 1]],
+    ]
+
+
+@pytest.mark.parametrize("failure", ["input", "refused", "crashed", "malformed"])
+def test_a_failed_structure_is_named_and_the_error_crosses_processes(failure):
+    second = (
+        (_cluster(4), (True, True, True), None)
+        if failure == "input"
+        else (
+            _cluster(4),
+            None,
+            None,
+        )
+    )
+    structures = [(_cluster(3), None, None), second, (_cluster(2), None, None)]
+    with pytest.raises(StructureSearchError) as raised:
+        list(get_neighborhoods(structures, 2.0, backend=_FailsOnSecond(failure)))
+    error = raised.value
+    assert error.index == 1 and str(error).startswith("structure 1: ")
+    expected = RuntimeError if failure == "crashed" else ValueError
+    assert isinstance(error.__cause__, expected)
+    back = pickle.loads(pickle.dumps(error))
+    assert (type(back), back.index, str(back)) == (type(error), 1, str(error))
+
+
+class _RefusesTheBatch(AllPairsBackend):
+    def search_batch(self, positions, cutoff, geometries):
+        raise ValueError("the batch is too large")
+
+
+class _CrashesOnTheBatch(AllPairsBackend):
+    def search_batch(self, positions, cutoff, geometries):
+        raise RuntimeError("the kernel stopped")
+
+
+class _ReturnsOneList(AllPairsBackend):
+    def search_batch(self, positions, cutoff, geometries):
+        return [self.search(positions[0], cutoff, geometries[0])]
+
+
+@pytest.mark.parametrize(
+    ("backend", "message"),
+    [
+        (_RefusesTheBatch, "search_batch: the batch is too large"),
+        (_CrashesOnTheBatch, "search_batch: the kernel stopped"),
+        (_ReturnsOneList, "1 results for 2 structures"),
+    ],
+)
+def test_a_failed_batched_search_names_no_structure(backend, message):
+    structures = [(_cluster(3), None, None), (_cluster(4), None, None)]
+    with pytest.raises(StructureSearchError, match=message) as raised:
+        list(get_neighborhoods(structures, 2.0, backend=backend()))
+    assert raised.value.index is None
+    found = list(get_neighborhoods(structures, 2.0, backend=AllPairsBackend()))
+    assert [n.edge_index.shape[1] for n in found] == [
+        get_neighborhood(p, 2.0, backend=AllPairsBackend()).edge_index.shape[1]
+        for p, _, _ in structures
+    ]
+
+
+def test_the_first_structure_that_fails_is_the_one_named():
+    """A structure the search refuses is reported before an invalid input
+    that comes after it, as searching them one by one finds them."""
+    invalid = (_cluster(4), (True, True, True), None)
+    structures = [(_cluster(3), None, None), invalid]
+    with pytest.raises(StructureSearchError) as raised:
+        list(get_neighborhoods(structures, 2.0, backend=_FailsOnSecond("refused", 1)))
+    assert raised.value.index == 0
+
+
+# --- the neighbour contract check ---------------------------------------------------
+
+
+class _DropsAnEdge(AllPairsBackend):
+    def search(self, positions, cutoff, geometry):
+        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
+        return edge_index[:, 1:], unit_shifts[1:]
+
+
+class _KeepsItsFirstAnswer(AllPairsBackend):
+    """A stateful provider that never refreshes its list."""
+
+    def __init__(self):
+        self.first = None
+
+    def search(self, positions, cutoff, geometry):
+        if self.first is None:
+            self.first = super().search(positions, cutoff, geometry)
+        return self.first
+
+
+class _ReusesItsBuffer(AllPairsBackend):
+    """Returns views of one buffer that every search fills again."""
+
+    def __init__(self):
+        self.edge_index = np.empty((2, 256), dtype=np.int64)
+        self.unit_shifts = np.empty((256, 3), dtype=np.int64)
+
+    def search(self, positions, cutoff, geometry):
+        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
+        n_edges = edge_index.shape[1]
+        self.edge_index[:, :n_edges] = edge_index
+        self.unit_shifts[:n_edges] = unit_shifts
+        return self.edge_index[:, :n_edges], self.unit_shifts[:n_edges]
+
+
+class _BatchesInAnotherOrder(AllPairsBackend):
+    def search_batch(self, positions, cutoff, geometries):
+        return [
+            tuple(
+                array[..., ::-1] if array.shape[0] == 2 else array[::-1]
+                for array in self.search(p, cutoff, g)
+            )
+            for p, g in zip(positions, geometries, strict=True)
+        ]
+
+
+class _BatchPoisonsSearch(AllPairsBackend):
+    """Drops an edge in search_batch and serves the same wrong edges to every
+    later search of a structure it batched."""
+
+    def __init__(self):
+        self.batched = {}
+
+    def search(self, positions, cutoff, geometry):
+        held = self.batched.get(np.asarray(positions).tobytes())
+        return held if held is not None else super().search(positions, cutoff, geometry)
+
+    def search_batch(self, positions, cutoff, geometries):
+        found = []
+        for p, g in zip(positions, geometries, strict=True):
+            edge_index, unit_shifts = super().search(p, cutoff, g)
+            self.batched[np.asarray(p).tobytes()] = (edge_index[:, 1:], unit_shifts[1:])
+            found.append(self.batched[np.asarray(p).tobytes()])
+        return found
+
+
+class _OrderFollowsHistory(AllPairsBackend):
+    """A stateful provider whose edge order depends on how many searches it
+    has run; its search_batch gives what search gives on a fresh instance."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def search(self, positions, cutoff, geometry):
+        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
+        self.calls += 1
+        if self.calls % 2 == 0:
+            return edge_index[:, ::-1], unit_shifts[::-1]
+        return edge_index, unit_shifts
+
+    def search_batch(self, positions, cutoff, geometries):
+        return [
+            AllPairsBackend.search(self, p, cutoff, g)
+            for p, g in zip(positions, geometries, strict=True)
+        ]
+
+
+@pytest.mark.parametrize(
+    ("broken", "message"),
+    [
+        (_DropsAnEdge, "not the all-pairs edge set"),
+        (_KeepsItsFirstAnswer, "step [1-9]: not the all-pairs edge set"),
+        (_BatchesInAnotherOrder, "search_batch gives .* in another order"),
+        (_BatchPoisonsSearch, "search_batch .*not the all-pairs edge set"),
+        (_ReusesItsBuffer, "changed when it searched other structures"),
+    ],
+    ids=[
+        "drops_an_edge",
+        "stale",
+        "batch_order",
+        "batch_poisons_search",
+        "reuse",
+    ],
+)
+def test_the_neighbour_contract_check_catches_each_broken_part(broken, message):
+    with pytest.raises(AssertionError, match=message):
+        check_neighbor_search("broken", broken)
+
+
+def test_every_registered_backend_keeps_the_neighbour_contract():
+    names = [backend.name for backend in available_neighbor_backends()]
+    assert {"all_pairs", "matscipy"} <= set(names)
+    for name in names:
+        check_neighbor_backend(name)
+
+
+def test_the_batch_order_is_compared_with_a_search_without_history():
+    """search_batch matches search on a fresh instance; the order a stateful
+    provider gives after other calls is its own."""
+    check_neighbor_search("order_follows_history", _OrderFollowsHistory)

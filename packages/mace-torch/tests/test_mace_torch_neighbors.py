@@ -7,42 +7,18 @@ from typing import Any
 import numpy as np
 import pytest
 from mace_core.neighbors import (
-    AllPairsBackend,
     NeighborBackendNotAvailableError,
     SearchedNeighborListConfig,
     available_neighbor_backends,
     get_neighbor_backend,
     get_neighborhood,
 )
+from mace_core.neighbors.conformance import CONFORMANCE_CASES
 from mace_core.neighbors.matscipy_backend import MatscipyBackend
 from mace_torch.neighbors import DEFAULT_NEIGHBOR_BACKEND, resolve_neighbor_backend
 from mace_torch.neighbors.vesin_backend import VesinBackend
 
-TRICLINIC = np.array([[3.1, 0.2, 0.1], [0.9, 2.8, -0.2], [0.4, -0.3, 3.3]])
-SLAB = np.array([[3.0, 0.0, 0.0], [1.5, 2.598, 0.0], [0.0, 0.0, 12.0]])
-
-
-def _cluster(n_atoms, spread, seed):
-    return np.random.default_rng(seed).uniform(0.0, spread, size=(n_atoms, 3))
-
-
-CASES = {
-    "triclinic": (_cluster(5, 2.5, 1), 3.2, (True, True, True), TRICLINIC),
-    "cell_smaller_than_cutoff": (
-        np.zeros((1, 3)),
-        3.0,
-        (True, True, True),
-        np.eye(3) * 1.5,
-    ),
-    "aperiodic_cluster": (_cluster(8, 1.8, 2), 2.0, (False, False, False), None),
-    "slab": (_cluster(6, 2.0, 3), 3.5, (True, True, False), SLAB),
-    "unit_cube_at_sqrt_two": (np.zeros((1, 3)), np.sqrt(2), (True,) * 3, np.eye(3)),
-}
-
-
-def _edges(neighbors):
-    rows = np.concatenate((neighbors.edge_index.T, neighbors.unit_shifts), axis=1)
-    return sorted(map(tuple, rows.tolist()))
+CASES = CONFORMANCE_CASES
 
 
 def test_mace_torch_defaults_to_vesin():
@@ -59,14 +35,6 @@ def test_vesin_is_registered_from_mace_torch():
     listed = {backend.name: backend for backend in available_neighbor_backends()}
     assert listed["vesin"].loaded
     assert listed["vesin"].factory is VesinBackend
-
-
-@pytest.mark.parametrize("name", sorted(CASES))
-def test_vesin_reproduces_the_all_pairs_edge_set(name):
-    positions, cutoff, pbc, cell = CASES[name]
-    vesin = get_neighborhood(positions, cutoff, pbc, cell, backend=VesinBackend())
-    pairs = get_neighborhood(positions, cutoff, pbc, cell, backend=AllPairsBackend())
-    assert _edges(vesin) == _edges(pairs)
 
 
 def test_vesin_takes_its_thread_count_from_the_settings():

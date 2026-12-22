@@ -21,6 +21,7 @@ from mace_core.neighbors import (
     get_neighbor_backend,
     get_neighborhood,
 )
+from mace_core.neighbors.all_pairs import AllPairsBackend
 from mace_core_shard_fixtures import KEY_SPEC, configuration, write_dataset
 
 CUTOFF = 3.0
@@ -317,6 +318,28 @@ def test_the_writer_refuses_a_backend_that_cannot_search_before_writing(tmp_path
         )
     # The writer creates the parent before the first shard.
     assert not parent.exists()
+
+
+def test_a_structure_whose_search_crashes_is_named(tmp_path, monkeypatch):
+    class Crashes(AllPairsBackend):
+        def search(self, positions, cutoff, geometry):
+            if len(positions) == 3:
+                raise RuntimeError("the box matrix is not invertible")
+            return super().search(positions, cutoff, geometry)
+
+    monkeypatch.setattr(
+        "mace_core.data_spec.shard_writer.resolve_neighbor_backend",
+        lambda config: Crashes(),
+    )
+    with pytest.raises(ValueError, match="structure 2: the box matrix"):
+        write_dataset(
+            _cases(),
+            tmp_path / "out",
+            shard_size=2,
+            key_spec=KEY_SPEC,
+            cutoff=CUTOFF,
+            neighbor_list=SearchedNeighborListConfig(backend="all_pairs"),
+        )
 
 
 def test_a_shard_searched_at_another_cutoff_than_its_manifest_is_refused(tmp_path):

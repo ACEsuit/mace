@@ -30,7 +30,11 @@ from mace_core.graph import (
 )
 from mace_core.graph.collate import sample_keys
 from mace_core.graph.schema import EDGE_LEVEL, FLOAT, NODE_LEVEL, FieldSpec
-from mace_core.neighbors import NeighborList, NeighborListBackend, get_neighborhood
+from mace_core.neighbors import (
+    NeighborListBackend,
+    StructureSearchError,
+    get_neighborhoods,
+)
 
 __all__ = ["build_batch", "collate", "collate_targets"]
 
@@ -185,42 +189,44 @@ def build_batch(
 ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], GraphInfo]:
     """Parsed structures to one batched graph dict, its targets and its info.
 
-    ``neighbor_backend`` searches every structure at the layout's cutoff. The
-    caller resolves it once, with
+    ``neighbor_backend`` searches every structure at the layout's cutoff, in
+    one ``search_batch`` call when it has one. Each structure's sample is built
+    from its neighbour list as the search yields it, so a backend searching one
+    structure per call holds one list at a time. The caller resolves it once, with
     :func:`~mace_torch.neighbors.resolve_neighbor_backend` from its
     ``neighbor_list`` section, and passes the same object to every batch.
     ``check`` is :func:`collate`'s: a caller that pads next turns it off.
 
     Raises:
-        SampleError: as :func:`~mace_core.graph.graph_sample` does, or naming
-            the structure the neighbour search refuses.
+        SampleError: for the first structure that cannot be built, as
+            :func:`~mace_core.graph.graph_sample` does or naming the structure
+            the neighbour search refuses; for the batch, when a
+            ``search_batch`` fails. A backend with ``search_batch`` reads
+            every structure before searching, so an invalid input stops the
+            batch before any search.
         ValueError: as :func:`collate` does.
     """
+    searched = get_neighborhoods(
+        [(c.positions, c.pbc, c.cell) for c in configurations],
+        layout.cutoff,
+        backend=neighbor_backend,
+    )
     pairs = []
-    for index, configuration in enumerate(configurations):
-        source = f"batch position {index}"
-        neighbors = _search(configuration, source, layout, neighbor_backend)
-        pairs.append(graph_sample(configuration, neighbors, layout, source=source))
+    try:
+        for index, (configuration, neighbors) in enumerate(
+            zip(configurations, searched, strict=True)
+        ):
+            source = f"batch position {index}"
+            pairs.append(graph_sample(configuration, neighbors, layout, source=source))
+    except StructureSearchError as error:
+        where = (
+            "the batch's neighbour search"
+            if error.index is None
+            else f"the structure from batch position {error.index}"
+        )
+        raise SampleError(f"{where}: {error.reason}") from error
     graph, info = collate(
         [graph for graph, _ in pairs], layout, device=device, check=check
     )
     targets = collate_targets([targets for _, targets in pairs], layout, device=device)
     return graph, targets, info
-
-
-def _search(
-    configuration: Configuration,
-    source: str,
-    layout: GraphLayout,
-    backend: NeighborListBackend,
-) -> NeighborList:
-    try:
-        return get_neighborhood(
-            configuration.positions,
-            layout.cutoff,
-            pbc=configuration.pbc,
-            cell=configuration.cell,
-            backend=backend,
-        )
-    except ValueError as error:
-        raise SampleError(f"the structure from {source}: {error}") from None
