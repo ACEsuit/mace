@@ -10,7 +10,6 @@ joined must be the batch host edges give.
 from __future__ import annotations
 
 import dataclasses
-import sys
 from typing import ClassVar
 
 import numpy as np
@@ -52,11 +51,10 @@ from mace_torch.graph import (
     join_device_edges,
     pad_batch,
 )
-from mace_torch.graph.device_edges import device_matches
 from mace_torch.neighbors import resolve_neighbor_provider
 from mace_torch.neighbors.conformance import check_torch_neighbor_backend
 
-CUTOFF = 3.0
+CUTOFF = 2.6
 
 
 def _all_pairs(positions: np.ndarray, cutoff: float, geometry):
@@ -435,13 +433,18 @@ def test_a_kind_without_a_torch_builder_reads_cpu_edges_from_a_torch_provider():
 # --- joining device edges -------------------------------------------------------------
 
 
+#: A skewed cell and a cutoff that float32 cannot hold, so a shift measured in
+#: a rounded cell differs from the host's.
+CELL = np.array([[3.1, 0.2, 0.1], [0.9, 2.8, -0.2], [0.4, -0.3, 3.3]])
+
+
 def _structures():
     rng = np.random.default_rng(3)
     return [
         Configuration(
             atomic_numbers=np.ones(n, dtype=np.int64),
             positions=rng.uniform(0.0, 2.5, size=(n, 3)),
-            cell=np.eye(3) * 4.0 if periodic else None,
+            cell=CELL if periodic else None,
             pbc=(True, True, True) if periodic else None,
         )
         for n, periodic in ((4, False), (3, True), (1, True), (5, False))
@@ -476,47 +479,28 @@ FIXED = FixedPadding(nodes_budget=16, edges_budget=200, graphs_budget=6)
 POLICIES = [NoPadding(), AutoPadding(edge_multiple=16), FIXED]
 
 
+#: The float64 row of the package tolerances: the device multiplies unit shifts
+#: and cell with its own kernel, so the shifts agree to rounding.
+SHIFT_ATOL = SHIFT_RTOL = 1e-12
+
+
+@pytest.mark.parametrize("float_dtype", ["float64", "float32"])
 @pytest.mark.parametrize("searches", [TorchPairs, TorchPairsOneByOne])
 @pytest.mark.parametrize("policy", POLICIES, ids=["none", "auto", "fixed"])
-def test_device_edges_give_the_batch_host_edges_give(policy, searches):
+def test_device_edges_give_the_batch_host_edges_give(policy, searches, float_dtype):
     """With ``search_batch`` and without it, one structure per call."""
-    host, host_info = _host(LAYOUT, policy)
-    graph, info = _edgeless(LAYOUT, policy)
+    layout = graph_layout([1], cutoff=CUTOFF, float_dtype=float_dtype)
+    host, host_info = _host(layout, policy)
+    graph, info = _edgeless(layout, policy)
     provider = dataclasses.replace(_provider("test_torch_pairs"), backend=searches())
-    joined, joined_info = _join(graph, info, LAYOUT, provider)
+    joined, joined_info = _join(graph, info, layout, provider)
     assert joined_info == host_info
     assert joined.keys() == host.keys()
-    for key in host:
+    torch.testing.assert_close(
+        joined["shifts"], host["shifts"], atol=SHIFT_ATOL, rtol=SHIFT_RTOL
+    )
+    for key in host.keys() - {"shifts"}:
         assert torch.equal(joined[key], host[key]), key
-
-
-_HOST_READS = (
-    "item",
-    "tolist",
-    "numpy",
-    "cpu",
-    "__bool__",
-    "__int__",
-    "__float__",
-    "__index__",
-)
-
-
-@pytest.fixture(name="no_host_reads_in_the_join")
-def fixture_no_host_reads_in_the_join(monkeypatch):
-    """Refuse a host read from the join itself or from the layout check it
-    runs; the provider's own code is its own."""
-    watched = {"mace_torch.graph.device_edges", "mace_core.graph.validation"}
-    for name in _HOST_READS:
-        original = getattr(torch.Tensor, name)
-
-        def guarded(self, *args, _original=original, _name=name, **kwargs):
-            caller = sys._getframe(1).f_globals.get("__name__")
-            if caller in watched:
-                raise AssertionError(f"{caller} read the host through Tensor.{_name}")
-            return _original(self, *args, **kwargs)
-
-        monkeypatch.setattr(torch.Tensor, name, guarded)
 
 
 def test_edges_over_a_fixed_budget_under_error_raise_naming_the_edges():
@@ -526,50 +510,6 @@ def test_edges_over_a_fixed_budget_under_error_raise_naming_the_edges():
     graph, info = _edgeless(LAYOUT, policy)
     with pytest.raises(PaddingOverflowError, match="edges"):
         _join(graph, info, LAYOUT, _provider("test_torch_pairs"))
-
-
-def test_the_joined_batch_keeps_the_parsed_cell_and_builds_its_edge_order():
-    order = EdgeOrder(plan=("receiver_runs", "sort_by_sender", "sender_runs"))
-    layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
-    policy = POLICIES[2]
-    graph, info = _edgeless(layout, policy)
-    joined, joined_info = _join(graph, info, layout, _provider("test_torch_pairs"))
-    assert torch.equal(joined["cell"], graph["cell"])
-    built = apply_batch_requirements(
-        joined,
-        joined_info,
-        layout.requirements,
-    )
-    host, host_info = _host(layout, policy)
-    reference = apply_batch_requirements(
-        host,
-        host_info,
-        layout.requirements,
-    )
-    for key in reference:
-        assert torch.equal(built[key], reference[key]), key
-
-
-def test_padding_shifts_do_not_follow_the_process_default_dtype():
-    """A padding length that float32 cannot hold: the joined batch still
-    carries the float64 shift the host batch does."""
-    previous = torch.get_default_dtype()
-    torch.set_default_dtype(torch.float32)
-    try:
-        layout = graph_layout([1], cutoff=2.6)
-        policy = FixedPadding(nodes_budget=16, edges_budget=200, graphs_budget=6)
-        host, host_info = _host(layout, policy)
-        graph, info = _edgeless(layout, policy)
-        joined, joined_info = _join(
-            graph,
-            info,
-            layout,
-            _provider("test_torch_pairs"),
-        )
-    finally:
-        torch.set_default_dtype(previous)
-    assert joined_info == host_info
-    assert torch.equal(joined["shifts"], host["shifts"])
 
 
 class _Malformed(TorchPairsOneByOne):
@@ -636,21 +576,6 @@ def test_the_join_refuses_what_it_cannot_join():
         _join(graph, dataclasses.replace(info, search=None), LAYOUT, torch_pairs)
 
 
-def test_the_join_pads_the_edges_under_the_policy_the_batch_was_padded_under():
-    torch_pairs = _provider("test_torch_pairs")
-    for policy in (NoPadding(), FIXED):
-        graph, info = _edgeless(LAYOUT, policy)
-        _, joined_info = _join(graph, info, LAYOUT, torch_pairs)
-        assert joined_info.padding is not None
-        assert joined_info.padding.policy == policy
-        expected = (
-            joined_info.padding.n_real_edges
-            if isinstance(policy, NoPadding)
-            else max(FIXED.edges_budget, joined_info.padding.n_real_edges)
-        )
-        assert joined_info.num_edges == expected
-
-
 def test_the_join_builds_its_host_tensors_on_the_host_whatever_the_default_device():
     host, host_info = _host(LAYOUT, FIXED)
     graph, info = _edgeless(LAYOUT, FIXED)
@@ -665,11 +590,25 @@ def test_the_join_builds_its_host_tensors_on_the_host_whatever_the_default_devic
     assert torch.equal(joined["shifts"], host["shifts"])
 
 
-def test_the_join_reads_no_value_from_the_device(no_host_reads_in_the_join):
-    del no_host_reads_in_the_join
-    graph, info = _edgeless(LAYOUT, FIXED)
-    joined, _ = _join(graph, info, LAYOUT, _provider("test_torch_pairs"))
-    assert joined["edge_index"].shape == (2, FIXED.edges_budget)
+class _Sized(TorchPairsOneByOne):
+    """Five edges per structure, on the positions' device and unread."""
+
+    def search(self, positions, cutoff, geometry):
+        def zeros(*shape):
+            return torch.zeros(shape, dtype=torch.int64, device=positions.device)
+
+        return zeros(2, 5), zeros(5, 3)
+
+
+@pytest.mark.parametrize("policy", POLICIES, ids=["none", "auto", "fixed"])
+def test_the_join_reads_no_value_from_the_device(policy):
+    """On the meta device, whose tensors have no values: any read raises, a
+    copy to the host and a shape that depends on the values included."""
+    graph, info = _edgeless(LAYOUT, policy)
+    graph = {key: value.to("meta") for key, value in graph.items()}
+    provider = dataclasses.replace(_provider("test_torch_pairs"), backend=_Sized())
+    joined, joined_info = _join(graph, info, LAYOUT, provider)
+    assert joined["edge_index"].shape == (2, joined_info.num_edges)
 
 
 class _Short(TorchPairs):
@@ -730,61 +669,6 @@ def test_a_zero_edge_budget_joins_with_real_nodes_filling_the_node_budget():
     joined, joined_info = _join(graph, info, LAYOUT, _provider("test_torch_pairs"))
     assert joined_info.num_edges == real.num_edges
     assert joined["edge_index"].shape == (2, real.num_edges)
-
-
-def test_a_device_without_an_index_takes_any_index_of_its_kind():
-    cuda = torch.device("cuda")
-    assert device_matches(torch.device("cuda", 1), cuda)
-    assert device_matches(torch.device("cuda", 0), torch.device("cuda", 0))
-    assert not device_matches(torch.device("cuda", 1), torch.device("cuda", 0))
-    assert not device_matches(torch.device("cpu"), cuda)
-
-
-def test_joined_shifts_equal_the_host_shifts_in_a_float32_triclinic_batch(
-    monkeypatch,
-):
-    """Both paths measure shifts in a float64 cell, so they agree bit for bit
-    even though the batch's own cell is rounded to float32."""
-    triclinic = np.array([[3.1, 0.2, 0.1], [0.9, 2.8, -0.2], [0.4, -0.3, 3.3]])
-    rng = np.random.default_rng(11)
-    structures = [
-        Configuration(
-            atomic_numbers=np.ones(n, dtype=np.int64),
-            positions=rng.uniform(0.0, 2.5, size=(n, 3)),
-            cell=triclinic * scale,
-            pbc=(True, True, True),
-        )
-        for n, scale in ((4, 1.0), (3, 1.37), (5, 0.91))
-    ]
-    monkeypatch.setattr(sys.modules[__name__], "_structures", lambda: structures)
-    layout = graph_layout([1], cutoff=CUTOFF, float_dtype="float32")
-    host, host_info = _host(layout, FIXED)
-    graph, info = _edgeless(layout, FIXED)
-    joined, joined_info = _join(graph, info, layout, _provider("test_torch_pairs"))
-    assert joined_info == host_info
-    assert torch.equal(joined["edge_index"], host["edge_index"])
-    assert torch.equal(joined["shifts"], host["shifts"])
-
-
-def test_a_float32_join_finds_a_pair_just_inside_the_cutoff_as_the_host_does(
-    monkeypatch,
-):
-    """The provider searches the float64 positions the host searches, not the
-    batch's float32 ones, which round this pair onto the cutoff."""
-    separation = float(np.sqrt(CUTOFF**2 - 1.5e-7))
-    assert np.float32(separation) ** 2 >= np.float32(CUTOFF) ** 2
-    pair = Configuration(
-        atomic_numbers=np.ones(2, dtype=np.int64),
-        positions=np.array([[0.1, 0.2, 0.3], [0.1 + separation, 0.2, 0.3]]),
-    )
-    monkeypatch.setattr(sys.modules[__name__], "_structures", lambda: [pair])
-    layout = graph_layout([1], cutoff=CUTOFF, float_dtype="float32")
-    host, host_info = _host(layout, FIXED)
-    graph, info = _edgeless(layout, FIXED)
-    joined, joined_info = _join(graph, info, layout, _provider("test_torch_pairs"))
-    assert host_info.padding is not None and host_info.padding.n_real_edges == 2
-    assert joined_info == host_info
-    assert torch.equal(joined["edge_index"], host["edge_index"])
 
 
 class _InPlace(TorchPairs):

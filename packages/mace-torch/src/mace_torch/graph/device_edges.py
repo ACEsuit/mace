@@ -58,10 +58,7 @@ from mace_core.neighbors import NeighborListBackend, search_all
 
 from mace_torch.graph.collate import HOST_DEVICE
 
-__all__ = ["check_edge_tensors", "device_matches", "join_device_edges"]
-
-#: Where the join builds what it copies to the device: the host, whatever
-#: device a process sets as its default.
+__all__ = ["check_edge_tensors", "join_device_edges"]
 
 
 def join_device_edges(
@@ -123,14 +120,10 @@ def join_device_edges(
     )
     found = _search(backend, name, search, layout.cutoff, offsets, device)
     edge_index = torch.cat(
-        [edges + offset for (edges, _), offset in zip(found, offsets, strict=False)]
-        or [torch.zeros((2, 0), dtype=torch.int64, device=device)],
+        [edges + offset for (edges, _), offset in zip(found, offsets, strict=False)],
         dim=1,
     )
-    unit_shifts = torch.cat(
-        [shifts for _, shifts in found]
-        or [torch.zeros((0, 3), dtype=torch.int64, device=device)]
-    )
+    unit_shifts = torch.cat([shifts for _, shifts in found])
     n_real = int(edge_index.shape[1])
     budget = padded_edge_count(padding, n_real)
     joined = _with_edges(
@@ -142,15 +135,6 @@ def join_device_edges(
         padding=dataclasses.replace(padding, n_real_edges=n_real),
     )
     return joined, joined_info
-
-
-def _padding_node(info: GraphInfo, n_padding_edges: int) -> int:
-    """The node padding edges loop on. ``pad_batch`` reserves a padding atom
-    for a batch without edges under any policy that pads edges, and the edges
-    are padded under that same policy, so padding edges always have one."""
-    atom = padding_atom(info)
-    assert atom is not None or not n_padding_edges, "padding edges, no padding atom"
-    return 0 if atom is None else atom
 
 
 def _search(
@@ -202,7 +186,7 @@ def check_edge_tensors(
     ):
         if (
             not isinstance(value, torch.Tensor)
-            or not device_matches(value.device, device)
+            or value.device != device
             or value.dtype != torch.int64
             or tuple(value.shape) != shape
         ):
@@ -213,14 +197,6 @@ def check_edge_tensors(
                 f"int64 of shape {list(shape)} on {device}."
             )
     return cast("torch.Tensor", edge_index), cast("torch.Tensor", unit_shifts)
-
-
-def device_matches(actual: torch.device, requested: torch.device) -> bool:
-    """Whether a tensor on ``actual`` is on ``requested``: the same kind, and
-    the same index when ``requested`` names one, so ``cuda`` takes ``cuda:0``."""
-    return actual.type == requested.type and (
-        requested.index is None or actual.index == requested.index
-    )
 
 
 def _structure_cells(
@@ -264,12 +240,15 @@ def _with_edges(
     and ``shifts`` computed here, from the unit shifts and the cell of each
     edge's structure."""
     device = edge_index.device
-    node = _padding_node(info, n_padding_edges)
+    # pad_batch reserves a padding atom for a batch without edges under any
+    # policy that pads edges, and these edges are padded under that policy.
+    atom = padding_atom(info)
+    assert atom is not None or not n_padding_edges, "padding edges, no padding atom"
     padding_shift = _to_device(
         torch.tensor(PADDING_UNIT_SHIFT, dtype=torch.int64, device=HOST_DEVICE), device
     )
     edge_index = torch.cat(
-        (edge_index, edge_index.new_full((2, n_padding_edges), node)), dim=1
+        (edge_index, edge_index.new_full((2, n_padding_edges), atom or 0)), dim=1
     )
     unit_shifts = torch.cat((unit_shifts, padding_shift.expand(n_padding_edges, 3)))
     cells = _structure_cells(info, layout, search, device)

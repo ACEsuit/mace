@@ -62,7 +62,8 @@ def check_torch_neighbor_backend(
     Raises:
         AssertionError: naming the case and the part of the contract broken.
     """
-    device = torch.device(device)
+    # With its index: a tensor on "cuda" says it is on "cuda:0".
+    device = torch.empty(0, device=device).device
 
     def seen_on_host() -> _OnHost:
         backend = get_neighbor_backend(name, settings, framework="torch")
@@ -137,9 +138,10 @@ class _OnHostBatched(_OnHost):
 _JOIN_DTYPES: tuple[FloatDtype, ...] = ("float64", "float32")
 
 #: Two atoms whose float64 squared distance is 1.5e-7 inside the squared join
-#: cutoff: one edge each way in float64, none once rounded to float32.
+#: cutoff: one edge each way in float64, none once the positions are rounded
+#: to float32, whichever dtype the distance is then taken in.
 _JUST_INSIDE = np.array(
-    [[0.1, 0.2, 0.3], [0.1 + float(np.sqrt(_JOIN_CUTOFF**2 - 1.5e-7)), 0.2, 0.3]]
+    [[0.7, 0.2, 0.3], [0.7 + float(np.sqrt(_JOIN_CUTOFF**2 - 1.5e-7)), 0.2, 0.3]]
 )
 
 

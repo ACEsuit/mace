@@ -167,8 +167,7 @@ def _search_inputs(samples: Sequence[Mapping[str, Any]], cutoff: float) -> Searc
         search_geometry(p, cutoff, tuple(bool(f) for f in host_array(s["pbc"])), c)
         for p, c, s in zip(positions, cells, samples, strict=True)
     )
-    joined = np.concatenate(positions or [np.zeros((0, 3))])
-    stacked = np.stack(cells) if cells else np.zeros((0, 3, 3))
+    joined, stacked = np.concatenate(positions), np.stack(cells)
     for array in (joined, stacked):
         array.setflags(write=False)
     return SearchInputs(positions=joined, cells=stacked, geometries=geometries)
