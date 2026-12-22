@@ -45,6 +45,7 @@ from mace_torch.models.build import (
     radial_basis_spec,
 )
 from mace_torch.nn import backbone as backbone_module
+from mace_torch.nn import normalization as normalization_module
 from mace_torch.nn.backbone import MACEBackbone
 from mace_torch.nn.feature_embedding import JointFeatureEmbedding
 from mace_torch.nn.interaction import Convolution
@@ -460,12 +461,17 @@ def test_an_agnostic_product_holds_one_row_of_weights(agnostic, rows):
         assert product.contraction.kernel_spec.num_elements == rows
 
 
-def test_every_builder_match_is_closed():
+@pytest.mark.parametrize(
+    ("module", "at_least"),
+    [(build_module, 3), (normalization_module, 1)],
+    ids=["build", "normalization"],
+)
+def test_every_builder_match_is_closed(module, at_least):
     """Each ``match`` of the builders ends in an ``assert_never`` arm, which
     is what turns a variant without a case into a type error."""
-    tree = ast.parse(Path(build_module.__file__).read_text(encoding="utf-8"))
+    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
     matches = [node for node in ast.walk(tree) if isinstance(node, ast.Match)]
-    assert len(matches) >= 3
+    assert len(matches) >= at_least
     for match in matches:
         last = match.cases[-1]
         assert ast.unparse(last.pattern) == "_ as unreachable", match.lineno

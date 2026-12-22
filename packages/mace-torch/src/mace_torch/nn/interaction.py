@@ -40,8 +40,6 @@ the skip it hands to the product basis, or ``None``; and ``precision``.
 
 from __future__ import annotations
 
-from typing import assert_never
-
 import torch
 from mace_core.clebsch_gordan.irreps import Irrep, Irreps
 from mace_core.kernels.precision import Precision
@@ -63,14 +61,7 @@ from mace_torch.kernels.dtypes import TORCH_DTYPES
 from mace_torch.kernels.initialization import uniform_like
 from mace_torch.nn.edges import EdgeInputs, envelope_of
 from mace_torch.nn.gate import Gate, gate_input_irreps
-from mace_torch.nn.normalization import (
-    AverageNeighbourNormalization,
-    AverageNeighbours,
-    LearnedDensity,
-    LearnedDensityNormalization,
-    Normalization,
-    NormalizationChoice,
-)
+from mace_torch.nn.normalization import NormalizationChoice, build_normalization
 
 __all__ = [
     "Convolution",
@@ -188,18 +179,13 @@ class Convolution(nn.Module):
                 precision=precision,
             )
         )
-        self.normalization: Normalization
-        match normalization:
-            case AverageNeighbours(avg_num_neighbors=avg_num_neighbors):
-                self.normalization = AverageNeighbourNormalization(
-                    avg_num_neighbors, precision
-                )
-            case LearnedDensity():
-                self.normalization = LearnedDensityNormalization(
-                    backend, num_radial, envelope, precision
-                )
-            case _ as unreachable:
-                assert_never(unreachable)
+        self.normalization = build_normalization(
+            normalization,
+            backend=backend,
+            num_radial=num_radial,
+            envelope=envelope,
+            precision=precision,
+        )
         self.span_members = (
             *edge_members,
             weights,

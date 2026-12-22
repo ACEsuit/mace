@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import assert_never
 
 import torch
 from mace_core.kernels.precision import Precision
@@ -38,6 +39,7 @@ __all__ = [
     "LearnedDensityNormalization",
     "Normalization",
     "NormalizationChoice",
+    "build_normalization",
 ]
 
 
@@ -147,3 +149,22 @@ class LearnedDensityNormalization(nn.Module):
 
 #: Either normalization of a standard block.
 Normalization = AverageNeighbourNormalization | LearnedDensityNormalization
+
+
+def build_normalization(
+    choice: NormalizationChoice,
+    *,
+    backend: KernelBackend,
+    num_radial: int,
+    envelope: EnvelopePlacement,
+    precision: Precision,
+) -> Normalization:
+    """The normalization ``choice`` names, for a convolution of this radial
+    width, envelope placement and precision."""
+    match choice:
+        case AverageNeighbours(avg_num_neighbors=avg_num_neighbors):
+            return AverageNeighbourNormalization(avg_num_neighbors, precision)
+        case LearnedDensity():
+            return LearnedDensityNormalization(backend, num_radial, envelope, precision)
+        case _ as unreachable:
+            assert_never(unreachable)
