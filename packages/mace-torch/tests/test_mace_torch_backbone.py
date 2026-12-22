@@ -49,6 +49,7 @@ from mace_core.kernels import (
     BackendCapabilities,
     ChannelwiseTPConvSpec,
     DistanceTransformSpec,
+    EnvelopePlacement,
     NormalizedSiluMLPSpec,
     RadialBasisSpec,
     RadialMLPSpec,
@@ -94,6 +95,9 @@ VARIANTS: dict[str, dict[str, Any]] = {
 
 #: The residual interaction with the envelope on the radial network's output.
 OUTPUT_ENVELOPE = AgnosticInteractionConfig(envelope="output")
+
+#: The same with a learned density.
+DENSITY_OUTPUT_ENVELOPE = AgnosticInteractionConfig(density=True, envelope="output")
 
 
 pytestmark = pytest.mark.usefixtures("no_gradients")
@@ -290,35 +294,95 @@ def test_the_forward_never_writes_into_the_graph():
 # ---------------------------------------------------------------------------
 
 
-def _pair_at(distance: float) -> dict[str, torch.Tensor]:
-    return graph_of([([8, 1], [[0.0, 0.0, 0.0], [distance, 0.0, 0.0]])])
+def _atom_leaving_at(distance: float) -> dict[str, torch.Tensor]:
+    """A central atom with one neighbour at ``distance`` and one that stays
+    inside the cutoff. The two neighbours are never within each other's."""
+    return graph_of(
+        [([8, 1, 1], [[0.0, 0.0, 0.0], [distance, 0.0, 0.0], [-1.6, 0.0, 0.0]])]
+    )
 
 
 @fp64_only
+@pytest.mark.parametrize(
+    "radial_basis",
+    [BesselBasisConfig(num_basis=8), GaussianBasisConfig(num_basis=8)],
+    ids=["bessel", "gaussian"],
+)
 @pytest.mark.parametrize(
     "interactions",
     [
         (NonlinearInteractionConfig(), NonlinearInteractionConfig()),
         (RESIDUAL, RESIDUAL),
         (OUTPUT_ENVELOPE, OUTPUT_ENVELOPE),
+        (DENSITY, DENSITY_RESIDUAL),
+        (DENSITY_OUTPUT_ENVELOPE, DENSITY_OUTPUT_ENVELOPE),
         (DENSITY, NonlinearInteractionConfig()),
     ],
-    ids=["nonlinear", "envelope-on-the-basis", "envelope-on-the-output", "mixed"],
+    ids=[
+        "nonlinear",
+        "envelope-on-the-basis",
+        "envelope-on-the-output",
+        "density-envelope-on-the-basis",
+        "density-envelope-on-the-output",
+        "mixed",
+    ],
 )
-def test_the_features_are_continuous_as_an_edge_leaves_the_cutoff(interactions):
-    """A pair just inside the cutoff is a pair just outside it. A nonlinear
+def test_the_features_are_continuous_as_an_edge_leaves_the_cutoff(
+    interactions, radial_basis
+):
+    """An atom just inside the cutoff is an atom just outside it. A nonlinear
     layer's radial network also reads the element embeddings, which do not
     vanish at the cutoff, so it is only continuous with the envelope on the
-    network's output, the one placement it has."""
-    model = _backbone(seed=8, layers=layers(*interactions, correlation=2))
-    inside, outside = _pair_at(R_MAX * (1 - 1e-9)), _pair_at(R_MAX * (1 + 1e-9))
-    assert (inside["edge_index"].shape[1], outside["edge_index"].shape[1]) == (2, 0)
+    network's output, the one placement it has.
+
+    The neighbour that stays gives the central atom a message for its density
+    to divide, and ``beta`` is set because a nonlinear layer ignores its
+    density at the initial zero. The Bessel functions are zero at the cutoff
+    themselves; the Gaussians are not, so there only the envelope makes the
+    edge vanish."""
+    model = _backbone(
+        seed=8, layers=layers(*interactions, correlation=2), radial_basis=radial_basis
+    )
+    for block in model.interactions:
+        if isinstance(block, NonLinearInteractionBlock):
+            block.beta.fill_(0.5)
+    inside = _atom_leaving_at(R_MAX * (1 - 1e-9))
+    outside = _atom_leaving_at(R_MAX * (1 + 1e-9))
+    assert (inside["edge_index"].shape[1], outside["edge_index"].shape[1]) == (4, 2)
     for near, far in zip(model(inside).layers, model(outside).layers, strict=True):
         assert_close(near, far, "at the cutoff")
     # The edge is not invisible: well inside the cutoff the features differ.
     assert not torch.allclose(
-        model(_pair_at(0.5 * R_MAX)).layers[-1], model(outside).layers[-1]
+        model(_atom_leaving_at(0.5 * R_MAX)).layers[-1], model(outside).layers[-1]
     )
+
+
+@pytest.mark.parametrize("density", [False, True], ids=["average", "density"])
+@pytest.mark.parametrize("placements", [("basis", "output"), ("output", "basis")])
+def test_each_layer_applies_its_own_envelope_placement(placements, density):
+    """The layers share one set of edge inputs, and each still computes what
+    it computes in a model whose layers all have its placement. The placement
+    adds no weights, so models of one seed hold the same ones."""
+    graph = cluster()
+
+    def model_of(*envelopes: EnvelopePlacement) -> MACEBackbone:
+        interactions = [
+            AgnosticInteractionConfig(density=density, envelope=envelope)
+            for envelope in envelopes
+        ]
+        return _backbone(layers=layers(*interactions, correlation=2))
+
+    mixed = model_of(*placements)(graph).layers
+    features, _ = model_of(*placements).embed(graph)
+    for index, placement in enumerate(placements):
+        other = placements[1 - index]
+        same, different = (
+            uniform.layer(index, features, uniform.embed(graph)[1])
+            for uniform in (model_of(placement, placement), model_of(other, other))
+        )
+        assert torch.equal(mixed[index], same), f"layer {index}"
+        assert not torch.allclose(mixed[index], different), f"layer {index}"
+        features = mixed[index]
 
 
 def test_no_kind_is_dispatched_by_a_string_or_a_table():
