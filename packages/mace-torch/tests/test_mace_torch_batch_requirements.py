@@ -291,7 +291,8 @@ def test_the_torch_build_matches_the_numpy_reference(float_dtype):
 
 
 class _DeviceCrossings(TorchDispatchMode):
-    """Records the dtype of every tensor a copy moves to another device."""
+    """Records the dtype of every tensor a copy moves to another device. A copy
+    from ``meta``, which holds no values, gives zeros."""
 
     def __init__(self):
         super().__init__()
@@ -308,18 +309,23 @@ class _DeviceCrossings(TorchDispatchMode):
             )
             if target != source.device:
                 self.dtypes.append(source.dtype)
+                if source.device.type == "meta":
+                    return torch.zeros(source.shape, dtype=source.dtype, device=target)
         return func(*args, **kwargs)
 
 
-def test_a_float64_build_crosses_to_the_device_at_the_batch_width():
-    """A requirement field built as a float64 array is cast on the host and
-    moved at the batch's width, so a device without float64 (MPS) never
-    receives one."""
-    spec = FieldSpec(shape=(3,), dtype="float")
+def test_a_tensor_crosses_between_devices_at_the_devices_width():
+    """A device without float64 (MPS) can neither take a float64 array nor cast
+    to one: a float64 field built for a float32 batch is cast before it moves
+    there, and a float32 sample of a float64 batch after it comes from there."""
+    spec, meta = FieldSpec(shape=(3,), dtype="float"), torch.device("meta")
+    sample = torch.ones(3, dtype=torch.float32, device=meta)
     with _DeviceCrossings() as crossings:
-        placed = as_tensor(np.ones(3), spec, torch.float32, torch.device("meta"))
-    assert placed.dtype == torch.float32 and placed.device.type == "meta"
-    assert crossings.dtypes == [torch.float32]
+        placed = as_tensor(np.ones(3), spec, torch.float32, meta)
+        collated = as_tensor(sample, spec, torch.float64)
+    assert (placed.dtype, placed.device.type) == (torch.float32, "meta")
+    assert (collated.dtype, collated.device.type) == (torch.float64, "cpu")
+    assert crossings.dtypes == [torch.float32, torch.float32]
 
 
 @pytest.mark.parametrize(
