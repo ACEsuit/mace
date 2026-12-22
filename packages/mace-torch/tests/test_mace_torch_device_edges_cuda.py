@@ -2,9 +2,9 @@
 
 Every test needs CUDA and is skipped without it; the two-device test needs two
 GPUs. The batch helpers are test_mace_torch_neighbor_providers.py's.
-``test_cuda_pairs`` searches on the device. Its output is sized by the data,
-so its own search waits for the device; the tests of the join's waits replay
-lists searched beforehand, so a wait left is the join's own.
+``test_cuda_pairs`` copies the positions to the host to search them, which
+waits for the device; the tests of the join's waits replay lists searched
+beforehand, so a wait left is the join's own.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ from mace_core.neighbors import (
     NeighborListCapabilities,
     SearchedNeighborListConfig,
 )
-from mace_core.neighbors.conformance import canonical_edges
 from mace_torch.graph import edge_order as torch_edge_order
 from mace_torch.neighbors import resolve_neighbor_provider
 from mace_torch.neighbors.conformance import check_torch_neighbor_backend
@@ -40,61 +39,13 @@ LAYOUT, CUTOFF = base.LAYOUT, base.CUTOFF
 FIXED = base.FIXED
 
 
-def _candidates(positions, cutoff, geometry, start):
-    """Every (sender, shift, receiver) of one structure, sender-major, and
-    whether it is an edge. Host data reaches the device without blocking."""
-    device = positions.device
-    n_atoms = positions.shape[0]
-    cell = np.asarray(geometry.search_cell, dtype=np.float64)
-    inverse = np.linalg.inv(cell)
-    reach = [
-        int(np.ceil(cutoff * np.linalg.norm(inverse[:, axis])))
-        if geometry.pbc[axis]
-        else 0
-        for axis in range(3)
-    ]
-    grid = np.array(
-        list(itertools.product(*(range(-k, k + 1) for k in reach))), dtype=np.int64
-    )
-    shift_grid = torch.from_numpy(grid).pin_memory().to(device, non_blocking=True)
-    device_cell = torch.from_numpy(cell).pin_memory().to(device, non_blocking=True)
-    n_shifts = grid.shape[0]
-    offsets = shift_grid.to(torch.float64) @ device_cell
-    vectors = (
-        positions[None, None, :, :]
-        - positions[:, None, None, :]
-        + offsets[None, :, None, :]
-    )
-    squared_lengths = (vectors * vectors).sum(-1)
-    atoms = torch.arange(n_atoms, device=device)
-    same = (atoms[:, None, None] == atoms[None, None, :]) & (shift_grid == 0).all(1)[
-        None, :, None
-    ]
-    mask = (squared_lengths < cutoff * cutoff) & ~same
-    senders = atoms[:, None, None].expand(n_atoms, n_shifts, n_atoms) + start
-    receivers = atoms[None, None, :].expand(n_atoms, n_shifts, n_atoms) + start
-    units = shift_grid[None, :, None, :].expand(n_atoms, n_shifts, n_atoms, 3)
-    return (
-        mask.reshape(-1),
-        torch.stack((senders.reshape(-1), receivers.reshape(-1))),
-        units.reshape(-1, 3),
-        device_cell,
-    )
-
-
-class CudaPairs:
-    """All pairs searched on the device. Host data reaches it without
-    blocking; selecting the pairs within the cutoff waits for it."""
+class CudaPairs(base.TorchPairsOneByOne):
+    """The all-pairs edges of the host, given on the positions' device."""
 
     capabilities: ClassVar = NeighborListCapabilities(
         devices=frozenset({"cpu", "cuda"}),
         features=frozenset({"sorted_by_sender"}),
     )
-
-    def search(self, positions, cutoff, geometry):
-        mask, index, units, _ = _candidates(positions, cutoff, geometry, 0)
-        index, units = index[:, mask], units[mask]
-        return index, units
 
 
 class _Replay(CudaPairs):
@@ -163,23 +114,6 @@ def _replayed(device):
     return graph, info, layout, replay
 
 
-#: The float64 row of the package tolerances: shifts the device computes
-#: agree with the host's to rounding, not bit for bit.
-SHIFT_ATOL = SHIFT_RTOL = 1e-12
-
-
-def _by_edge(graph, n_real):
-    """The shifts of every edge, the real ones ordered by sender, receiver and
-    unit shift, so two searches that order their edges differently compare."""
-    keys = torch.cat(
-        (graph["edge_index"][:, :n_real].T, graph["unit_shifts"][:n_real].long()),
-        dim=1,
-    ).cpu()
-    order = torch.from_numpy(np.lexsort(keys.numpy().T[::-1]).copy())
-    real = graph["shifts"][:n_real][order.to(graph["shifts"].device)]
-    return torch.cat((real, graph["shifts"][n_real:]))
-
-
 def _cycles_per_second():
     torch.cuda.synchronize()
     torch.cuda._sleep(1_000_000)
@@ -197,32 +131,26 @@ def test_conformance_on_cuda():
     check_torch_neighbor_backend("test_cuda_pairs", device="cuda")
 
 
-def test_the_device_search_gives_the_host_edges_and_the_same_batch_otherwise():
+def _assert_the_host_batch(joined, host):
+    """Every field on the device and equal to the host's, the shifts to
+    rounding."""
+    assert joined.keys() == host.keys()
+    assert all(value.device.type == "cuda" for value in joined.values())
+    torch.testing.assert_close(
+        joined["shifts"].cpu(),
+        host["shifts"],
+        atol=base.SHIFT_ATOL,
+        rtol=base.SHIFT_RTOL,
+    )
+    for key in host.keys() - {"shifts"}:
+        assert torch.equal(joined[key].cpu(), host[key]), key
+
+
+def test_edges_on_the_device_give_the_host_batch():
     host, host_info = base._host(LAYOUT, FIXED)
     joined, info = base._join(*_prepared("cuda"))
-    assert info == host_info and info.padding is not None
-    n_real = info.padding.n_real_edges
-    assert canonical_edges(
-        joined["edge_index"][:, :n_real].cpu().numpy(),
-        joined["unit_shifts"][:n_real].cpu().numpy(),
-    ) == canonical_edges(
-        host["edge_index"][:, :n_real].numpy(), host["unit_shifts"][:n_real].numpy()
-    )
-    assert torch.equal(
-        joined["edge_index"][:, n_real:].cpu(), host["edge_index"][:, n_real:]
-    )
-    assert torch.equal(
-        joined["unit_shifts"][n_real:].cpu(), host["unit_shifts"][n_real:]
-    )
-    torch.testing.assert_close(
-        _by_edge(joined, n_real).cpu(),
-        _by_edge(host, n_real),
-        atol=SHIFT_ATOL,
-        rtol=SHIFT_RTOL,
-    )
-    for key in host.keys() - {"edge_index", "unit_shifts", "shifts"}:
-        assert joined[key].device.type == "cuda", key
-        assert torch.equal(joined[key].cpu(), host[key]), key
+    assert info == host_info
+    _assert_the_host_batch(joined, host)
 
 
 def test_device_shifts_of_a_small_triclinic_cell_agree_with_the_host(monkeypatch):
@@ -246,14 +174,8 @@ def test_device_shifts_of_a_small_triclinic_cell_agree_with_the_host(monkeypatch
     assert int(host["unit_shifts"].abs().max()) >= 3
     graph, info = base._edgeless(layout, policy)
     joined, joined_info = base._join(_moved(graph, "cuda"), info, layout, _provider())
-    assert joined_info == host_info and joined_info.padding is not None
-    n_real = joined_info.padding.n_real_edges
-    torch.testing.assert_close(
-        _by_edge(joined, n_real).cpu(),
-        _by_edge(host, n_real),
-        atol=SHIFT_ATOL,
-        rtol=SHIFT_RTOL,
-    )
+    assert joined_info == host_info
+    _assert_the_host_batch(joined, host)
 
 
 def test_the_join_builds_its_host_tensors_on_the_host_under_a_cuda_default():
