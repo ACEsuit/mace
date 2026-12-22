@@ -39,6 +39,7 @@ from mace_core.graph.validation import (
     GraphValidationError,
     check_batch_invariants,
     check_layout,
+    host_array,
 )
 
 __all__ = [
@@ -65,6 +66,7 @@ __all__ = [
     "collate_targets",
     "graph_layout",
     "graph_sample",
+    "host_array",
     "padding_budget",
     "padding_length",
     "padding_sample",

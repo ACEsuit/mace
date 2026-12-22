@@ -180,20 +180,17 @@ class EnergySingle(Single):
     field_prefix = "energy"
 
 
-class PairLengths(BatchRequirement):
-    """A requirement with an own dimension: pairs of atoms and their lengths."""
+class EdgeRanks(BatchRequirement):
+    """A requirement building two fields per edge."""
 
-    kind = "test_pair_lengths"
-    field_prefix = "pairs"
+    kind = "test_edge_ranks"
+    field_prefix = "ranks"
 
     def batch_fields(self):
         return {
-            "pairs_index": FieldSpec(shape=(2, "pairs:count"), dtype="int64"),
-            "pairs_length": FieldSpec(shape=("pairs:count",), dtype="float"),
+            "ranks_index": FieldSpec(shape=(2, "n_edges"), dtype="int64"),
+            "ranks_length": FieldSpec(shape=("n_edges",), dtype="float"),
         }
-
-    def own_dims(self):
-        return {"pairs:count": 1}
 
 
 class Marks(BatchRequirement):
@@ -213,7 +210,7 @@ class Marks(BatchRequirement):
 def _requirement_kinds(register_requirement_kinds):
     """Every requirement class here is registered, as a layout holding one
     requires."""
-    register_requirement_kinds(Single, EnergySingle, PairLengths, Marks)
+    register_requirement_kinds(Single, EnergySingle, EdgeRanks, Marks)
 
 
 def _declared(kind, name):
@@ -253,6 +250,7 @@ def test_the_core_is_the_written_out_contract():
         (("n_nodes", True), "float"),
         (("n_nodes", 3.0), "float"),
         (("n_nodes", ""), "float"),
+        (("n_nodes", "n_pairs"), "float"),
         (("n_nodes",), "float32"),
     ],
 )
@@ -1277,7 +1275,7 @@ def test_an_embedding_feature_is_checked_on_its_declared_shape():
 
 @pytest.fixture(name="with_requirements")
 def fixture_with_requirements():
-    return _with(LAYOUT, requirements=[PairLengths(), Marks()])
+    return _with(LAYOUT, requirements=[EdgeRanks(), Marks()])
 
 
 def test_a_batch_before_its_requirement_fields_are_built_passes(
@@ -1289,8 +1287,8 @@ def test_a_batch_before_its_requirement_fields_are_built_passes(
 
 def test_a_batch_with_its_requirement_fields_built_passes(batch, with_requirements):
     graph, _, info = batch
-    graph["pairs_index"] = np.zeros((2, 4), dtype=np.int64)
-    graph["pairs_length"] = np.zeros(4)
+    graph["ranks_index"] = np.zeros((2, info.num_edges), dtype=np.int64)
+    graph["ranks_length"] = np.zeros(info.num_edges)
     check_layout(graph, with_requirements, info)
 
 
@@ -1309,32 +1307,30 @@ def test_a_batch_with_its_requirement_fields_partly_built_is_refused(
     batch, with_requirements
 ):
     graph, _, info = batch
-    graph["pairs_index"] = np.zeros((2, 4), dtype=np.int64)
-    with pytest.raises(GraphValidationError, match="pairs_length"):
+    graph["ranks_index"] = np.zeros((2, info.num_edges), dtype=np.int64)
+    with pytest.raises(GraphValidationError, match="ranks_length"):
         check_layout(graph, with_requirements, info)
 
 
-def test_a_requirement_dimension_bound_twice_with_different_sizes_is_refused(
-    batch, with_requirements
-):
+def test_a_requirement_field_of_another_size_is_refused(batch, with_requirements):
     graph, _, info = batch
-    graph["pairs_index"] = np.zeros((2, 4), dtype=np.int64)
-    graph["pairs_length"] = np.zeros(5)
-    with pytest.raises(GraphValidationError, match="'pairs_length' has shape"):
+    graph["ranks_index"] = np.zeros((2, info.num_edges), dtype=np.int64)
+    graph["ranks_length"] = np.zeros(info.num_edges + 1)
+    with pytest.raises(GraphValidationError, match="'ranks_length' has shape"):
         check_layout(graph, with_requirements, info)
 
 
 def test_a_requirement_field_of_the_wrong_rank_is_named(batch, with_requirements):
     graph, _, info = batch
-    graph["pairs_index"] = np.zeros((2, 4, 2), dtype=np.int64)
-    graph["pairs_length"] = np.zeros(4)
-    with pytest.raises(GraphValidationError, match="'pairs_index' has shape"):
+    graph["ranks_index"] = np.zeros((2, info.num_edges, 2), dtype=np.int64)
+    graph["ranks_length"] = np.zeros(info.num_edges)
+    with pytest.raises(GraphValidationError, match="'ranks_index' has shape"):
         check_layout(graph, with_requirements, info)
 
 
 @pytest.mark.parametrize(
     ("key", "value"),
-    [("pairs_length", np.zeros(2)), ("marks_node", np.zeros(3)), ("marks_graph", 1.0)],
+    [("ranks_length", np.zeros(2)), ("marks_node", np.zeros(3)), ("marks_graph", 1.0)],
 )
 def test_a_sample_carrying_a_requirement_field_is_refused_by_collation(
     key, value, with_requirements

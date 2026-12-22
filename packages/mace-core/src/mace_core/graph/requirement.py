@@ -3,9 +3,10 @@
 A requirement is a frozen config section of plain values, checked strictly
 against its declared types on construction. :func:`collect_requirements`
 deduplicates a run's requirements into a canonical order and refuses those
-that would write the same field or own dimension. Also here: the keys a
-requirement may read when it is built (:data:`HOST_VIEW_KEYS`) and the
-structure it validates (:class:`StructureHostView`).
+that would write the same field. Also here: the keys a
+requirement may read when it is built (:data:`HOST_VIEW_KEYS`), the batch it
+reads them from (:class:`BatchHostView`) and the structure it validates
+(:class:`StructureHostView`).
 
 It sits below :mod:`mace_core.graph.layout`, which holds a run's
 requirements, and :func:`~mace_core.graph.graph_sample`, which validates each
@@ -17,7 +18,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, get_args, get_origin
 
@@ -25,16 +26,12 @@ import numpy as np
 from pydantic import ConfigDict, ValidationInfo, field_validator
 
 from mace_core.config.base import ConfigSection
-from mace_core.graph.schema import (
-    EDGE_LEVEL,
-    GRAPH_CORE,
-    GRAPH_LEVEL,
-    NODE_LEVEL,
-    FieldSpec,
-)
+from mace_core.graph.info import GraphInfo, PaddingInfo
+from mace_core.graph.schema import GRAPH_CORE, FieldSpec
 
 __all__ = [
     "HOST_VIEW_KEYS",
+    "BatchHostView",
     "BatchRequirement",
     "BatchRequirementError",
     "StructureHostView",
@@ -47,9 +44,6 @@ __all__ = [
 HOST_VIEW_KEYS: frozenset[str] = frozenset(
     {"ptr", "cell", "pbc", "unit_shifts", "edge_index"}
 )
-
-#: The dimensions a requirement field may name besides its own.
-_SHARED_DIMENSIONS = frozenset({NODE_LEVEL, EDGE_LEVEL, GRAPH_LEVEL})
 
 #: The parameter types a requirement record carries, as a message lists them.
 _PLAIN_TYPES = (
@@ -86,9 +80,8 @@ class BatchRequirement(ConfigSection):
         kind: Names the requirement, the entry point name in
             ``mace.batch_requirements``, which names the class.
         field_prefix: Unique across kinds. The requirement's batch fields are
-            named ``<prefix>_<name>`` and its own dimensions
-            ``<prefix>:<name>``. It names what the fields hold, which need
-            not be the kind.
+            named ``<prefix>_<name>``. It names what the fields hold, which
+            need not be the kind.
     """
 
     model_config = ConfigDict(strict=True)
@@ -129,20 +122,35 @@ class BatchRequirement(ConfigSection):
         return _canonical(value, hint, f"{cls.__name__}.{info.field_name}")
 
     def batch_fields(self) -> Mapping[str, FieldSpec]:
-        """The fields it builds, by name, each ``<prefix>_<name>``.
-        A shape may name the requirement's own dimensions beside ``n_nodes``,
-        ``n_edges`` and ``n_graphs``."""
+        """The fields it builds, by name, each ``<prefix>_<name>``."""
         raise NotImplementedError
 
-    def own_dims(self) -> Mapping[str, int]:
-        """Its own padded dimensions, each ``<prefix>:<name>``, with the floor
-        no padded batch goes below, at least 1."""
-        return {}
-
     def reads(self) -> frozenset[str]:
-        """The keys of the batch it reads when it is built: from
-        :data:`HOST_VIEW_KEYS` and the declared per-structure inputs."""
+        """The keys of the batch it reads when it is built, which its
+        :class:`BatchHostView` holds: from :data:`HOST_VIEW_KEYS` and the
+        declared per-structure inputs."""
         return frozenset()
+
+    def build(self, view: BatchHostView) -> Mapping[str, Any]:
+        """Its fields on the host batch ``view``, by name. The sizes in
+        ``view.info`` count the padding."""
+        raise NotImplementedError
+
+    def check_fields(self, graph: Mapping[str, Any], info: GraphInfo) -> None:
+        """Refuse fields whose values are inconsistent. A batch-level check:
+        tests, provider conformance and ``validate=True``, never per training
+        batch.
+
+        Args:
+            graph: The built batch as host numpy arrays, for reading only,
+                whatever framework and device it lives on. A two-byte float
+                is widened to float32.
+            info: Its ``GraphInfo``.
+
+        Raises:
+            BatchRequirementError: naming the field and what is wrong.
+        """
+        raise NotImplementedError
 
     def validate_structure(self, structure: StructureHostView) -> None:
         """Refuse one structure the requirement cannot serve. It runs per
@@ -222,10 +230,9 @@ def collect_requirements(
         BatchRequirementError: for one requirement given in place of the
             collection (a pydantic model iterates over its parameters), a
             value that is not a requirement, a field
-            or own dimension named outside its prefix, a field named as a key
-            of the graph core, a field naming an undeclared dimension, two
-            kinds sharing a prefix, or two requirements declaring the same
-            field or the same own dimension; the message names both.
+            named outside its prefix or as a key of the graph core, two kinds
+            sharing a prefix, or two requirements declaring the same field;
+            the message names both.
     """
     if isinstance(requirements, BatchRequirement):
         raise BatchRequirementError(
@@ -239,7 +246,6 @@ def collect_requirements(
         unique.add(requirement)
     ordered = tuple(sorted(unique, key=_sort_key))
     owners: dict[str, BatchRequirement] = {}
-    dimension_owners: dict[str, BatchRequirement] = {}
     prefixes: dict[str, str] = {}
     for requirement in ordered:
         seen = prefixes.setdefault(requirement.field_prefix, requirement.kind)
@@ -249,17 +255,8 @@ def collect_requirements(
                 f"prefix {requirement.field_prefix!r}; a prefix belongs to one "
                 f"kind."
             )
-        own = _checked_own_dims(requirement)
-        for dimension in own:
-            first = dimension_owners.setdefault(dimension, requirement)
-            if first is not requirement:
-                raise BatchRequirementError(
-                    f"{first!r} and {requirement!r} both declare the own dimension "
-                    f"{dimension!r}. A dimension has one size per batch, so it "
-                    f"belongs to one requirement; name each after its parameters."
-                )
         for name, spec in requirement.batch_fields().items():
-            _check_field(requirement, name, spec, own)
+            _check_field(requirement, name, spec)
             if name in owners:
                 raise BatchRequirementError(
                     f"{owners[name]!r} and {requirement!r} both declare the "
@@ -274,29 +271,7 @@ def _sort_key(requirement: BatchRequirement) -> tuple[str, str]:
     return requirement.kind, record
 
 
-def _checked_own_dims(requirement: BatchRequirement) -> dict[str, int]:
-    own = dict(requirement.own_dims())
-    for name, floor in own.items():
-        if not name.startswith(f"{requirement.field_prefix}:"):
-            raise BatchRequirementError(
-                f"{requirement!r} declares the own dimension {name!r}; its own "
-                f"dimensions are named '{requirement.field_prefix}:<name>'."
-            )
-        if type(floor) is not int or floor < 1:
-            raise BatchRequirementError(
-                f"{requirement!r} gives its dimension {name!r} the floor "
-                f"{floor!r}; a floor is an integer of at least 1, so a padded "
-                f"batch always has a row to put padding in."
-            )
-    return own
-
-
-def _check_field(
-    requirement: BatchRequirement,
-    name: str,
-    spec: FieldSpec,
-    own: Mapping[str, int],
-) -> None:
+def _check_field(requirement: BatchRequirement, name: str, spec: FieldSpec) -> None:
     if name in GRAPH_CORE:
         raise BatchRequirementError(
             f"{requirement!r} declares the field {name!r}, which is a key of the "
@@ -312,15 +287,60 @@ def _check_field(
             f"{requirement!r} declares {name!r} as {spec!r}; a requirement field "
             f"is a required FieldSpec, since its fields come all together."
         )
-    for dimension in spec.shape:
-        if isinstance(dimension, str) and not (
-            dimension in _SHARED_DIMENSIONS or dimension in own
-        ):
+
+
+@dataclass(frozen=True, eq=False)
+class BatchHostView:
+    """The host arrays of a collated, padded batch that a requirement reads,
+    and the batch's :class:`~mace_core.graph.GraphInfo`.
+
+    Sizes and padding come from ``info``, never from keys of the dict.
+
+    Attributes:
+        arrays: The keys the requirement reads, as host numpy copies.
+        info: The batch's info, with its padding set.
+    """
+
+    arrays: Mapping[str, np.ndarray]
+    info: GraphInfo
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.info, GraphInfo):
             raise BatchRequirementError(
-                f"{requirement!r} declares {name!r} over the dimension "
-                f"{dimension!r}, which is neither n_nodes, n_edges, n_graphs nor "
-                f"one of its own dimensions {sorted(own)}."
+                "a BatchHostView needs the batch's GraphInfo: a requirement "
+                "takes sizes and padding from it, never from the dict."
             )
+        padding_of(self.info)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self.arrays
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.arrays)
+
+    def __getitem__(self, key: str) -> np.ndarray:
+        if key not in self.arrays:
+            raise BatchRequirementError(
+                f"the requirement reads {key!r}, which it does not declare in "
+                f"reads(): {sorted(self.arrays)}."
+            )
+        return self.arrays[key]
+
+
+def padding_of(info: GraphInfo) -> PaddingInfo:
+    """The padding record of a batch requirements are built on.
+
+    Raises:
+        BatchRequirementError: for a batch that has not been through
+            ``pad_batch``.
+    """
+    if info.padding is None:
+        raise BatchRequirementError(
+            "the batch has not been through pad_batch, so its padding is "
+            "unknown. Requirements are built on the padded batch; pad it "
+            "first, NoPadding included."
+        )
+    return info.padding
 
 
 @dataclass(frozen=True, eq=False)

@@ -1,6 +1,6 @@
 """Where the graph dict is checked, and what a model forward may read of it.
 
-Three rules of the flat graph contract that only a whole-tree scan can hold:
+Rules of the flat graph contract that only a whole-tree scan can hold:
 
 * ``torch_geometric`` is imported nowhere under ``packages/``, vendored or not;
 * the batch checks, ``check_layout`` and ``check_batch_invariants``, run at
@@ -9,13 +9,17 @@ Three rules of the flat graph contract that only a whole-tree scan can hold:
 * the host values of a batch live in ``GraphInfo``, read outside compiled
   regions only, so no module that defines a ``forward`` names ``GraphInfo``,
   ``PaddingInfo`` or ``structure_sizes``. A compiled frame would guard on
-  their values and recompile per batch.
+  their values and recompile per batch;
+* batch requirements are built where batches are built, so no module that
+  defines a ``forward`` names the functions that build them.
 
 The scan is over syntax trees, so docstrings do not count.
 """
 
 import ast
 from pathlib import Path
+
+import pytest
 
 from tests.architecture.test_no_legacy_leak import names_used
 
@@ -24,6 +28,14 @@ PACKAGES = REPO_ROOT / "packages"
 
 BOUNDARY_ONLY = frozenset({"check_layout", "check_batch_invariants"})
 HOST_VALUES = frozenset({"GraphInfo", "PaddingInfo", "structure_sizes"})
+BATCH_BUILDING = frozenset(
+    {
+        "apply_batch_requirements",
+        "build_requirements",
+        "get_framework_builder",
+        "get_requirement_type",
+    }
+)
 
 #: The modules allowed to name a batch check: the graph contract itself, and
 #: the collation and padding that produce a batch.
@@ -80,16 +92,23 @@ def test_torch_geometric_is_imported_nowhere_in_packages():
     assert not offenders, f"torch_geometric is named in {offenders}"
 
 
-def test_no_forward_reaches_a_batch_check():
+@pytest.mark.parametrize(
+    ("names", "why"),
+    [
+        (BOUNDARY_ONLY, "Checks run at boundaries, never inside a model call."),
+        (HOST_VALUES, "Branch on GraphInfo outside the compiled region."),
+        (BATCH_BUILDING, "Declare the requirement and let the batch builders build it."),
+    ],
+    ids=["batch checks", "host values", "batch building"],
+)
+def test_no_forward_names_what_belongs_outside_it(names, why):
     offenders = []
     for path in _sources():
         source = path.read_text(encoding="utf-8")
-        if _defines_forward(ast.parse(source)) and names_used(source) & BOUNDARY_ONLY:
-            offenders.append(str(path.relative_to(REPO_ROOT)))
-    assert not offenders, (
-        f"{offenders} define a forward and name a batch check. Checks run at "
-        f"boundaries, never inside a model call."
-    )
+        hits = names_used(source) & names
+        if hits and _defines_forward(ast.parse(source)):
+            offenders.append(f"{path.relative_to(REPO_ROOT)}: {sorted(hits)}")
+    assert not offenders, f"{offenders} define a forward and name these. {why}"
 
 
 def test_only_the_listed_boundaries_name_a_batch_check():
@@ -97,22 +116,9 @@ def test_only_the_listed_boundaries_name_a_batch_check():
         str(path.relative_to(REPO_ROOT))
         for path in _sources()
         if names_used(path.read_text(encoding="utf-8"))
-        & {"check_layout", "check_batch_invariants"}
+        & BOUNDARY_ONLY
     }
     assert naming == CHECKING_MODULES, (
         f"a batch check is named by {sorted(naming - CHECKING_MODULES)} as "
         f"well. If that module is a boundary, add it to CHECKING_MODULES."
-    )
-
-
-def test_no_forward_reads_a_host_value():
-    offenders = []
-    for path in _sources():
-        source = path.read_text(encoding="utf-8")
-        hits = names_used(source) & HOST_VALUES
-        if _defines_forward(ast.parse(source)) and hits:
-            offenders.append(f"{path.relative_to(REPO_ROOT)}: {sorted(hits)}")
-    assert not offenders, (
-        f"{offenders}: a forward reads a host value. Branch on GraphInfo outside "
-        f"the compiled region."
     )

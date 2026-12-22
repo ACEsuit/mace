@@ -52,6 +52,7 @@ from mace_core.observables import (
 from mace_core.outputs import MACEOutput
 from mace_torch.backends.radial import polynomial_envelope
 from mace_torch.graph import (
+    apply_batch_requirements,
     build_batch,
     collate,
     collate_targets,
@@ -481,6 +482,10 @@ class ReceiverCounts(BatchRequirement):
     def reads(self):
         return frozenset({"edge_index"})
 
+    def build(self, view):
+        counts = np.bincount(view["edge_index"][1], minlength=view.info.num_nodes)
+        return {"receiver_counts": counts.astype(np.int64)}
+
 
 @pytest.fixture(name="receiver_counts")
 def fixture_receiver_counts(register_requirement_kinds):
@@ -769,10 +774,7 @@ def test_requirement_fields_are_built_after_padding_and_checked_once_built(
     layout = _layout(requirements=[ReceiverCounts()])
     graph, _, info = _collated(_structures(), layout)
     padded, padded_info = pad_batch(graph, info, BUDGET, layout)
-    built = dict(padded)
-    built["receiver_counts"] = torch.bincount(
-        padded["edge_index"][1], minlength=padded_info.num_nodes
-    )
+    built = apply_batch_requirements(padded, padded_info, layout.requirements)
     check_layout(built, layout, padded_info)
     built["receiver_counts"] = built["receiver_counts"][:-1]
     with pytest.raises(GraphValidationError, match="receiver_counts"):
