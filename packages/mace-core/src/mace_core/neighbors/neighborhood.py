@@ -174,9 +174,6 @@ class StructureSearchError(ValueError):
         self.reason = reason
         self.index = index
 
-    def __reduce__(self) -> tuple[type[StructureSearchError], tuple[str, int | None]]:
-        return type(self), (self.reason, self.index)
-
 
 def search_all(
     backend: NeighborListBackend,
