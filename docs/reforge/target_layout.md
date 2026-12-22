@@ -20,6 +20,8 @@ mace_jax ─┐
 > (Milestones A–B), while the legacy `mace` package is installed from `develop` at `ORACLE_COMMIT`. The optional final
 > step **REL-4** renames `packages/ → mace/` once `ORACLE_COMMIT` is deleted (§5, Milestone C);
 > import names (`mace_core`/`mace_torch`/`mace_jax`) are unaffected either way.
+>
+> In the `data/`, `nn/` and `models/` trees a file that does not exist yet is marked `planned`.
 
 ### 1.1 `packages/mace-core/` — contract + pure math, **no torch/jax/e3nn**
 
@@ -81,7 +83,14 @@ packages/mace-core/
 │   ├── data/
 │   │   ├── configuration.py            # Configuration (raw parsed structure; mirror of data/utils.py without torch)
 │   │   ├── xyz.py                       # XYZ / extxyz parser → Configuration (E0s, energy/forces/stress keys)
+│   │   ├── backend.py                  # the interface every dataset backend implements
+│   │   ├── registry.py                 # which backend opens a dataset, by name or by asking each (mace.data_backends)
+│   │   ├── conformance.py              # the checks every dataset backend passes
+│   │   ├── backends/                   # the shipped backends: xyz, hdf5 (v2 shards), lmdb, memory; parts.py is what hdf5 and lmdb share
+│   │   ├── splitting.py                # the training and validation split
 │   │   ├── statistics.py               # avg_num_neighbors, energy-forces mean/std; statistics.json format
+│   │   ├── e0s.py                      # ResolvedE0s: one isolated-atom energy per head and element
+│   │   ├── scale_shift.py              # ResolvedScaleShift: one scale and shift per head
 │   │   └── model_constants.py          # ModelConstants, InputStandardization: what a model holds that is neither learned nor configured
 │   │
 │   ├── data_spec/
@@ -127,6 +136,7 @@ packages/mace-torch/
 │   │
 │   ├── backends/
 │   │   ├── reference.py                # ReferenceBackend: implements KernelBackend in plain torch, NO e3nn (native TP/linear/contraction/radial MLP; the correctness oracle, CPU-ok)
+│   │   ├── layout.py                   # the layout boundary: a backend's own component order ↔ the canonical one
 │   │   ├── spans.py                    # InteractionSpan, SpanCapabilities: public, a span in its own wheel imports them
 │   │   ├── span_conformance.py         # run_span_conformance, oracle = the reference ops composed op by op
 │   │   ├── harmonics.py                # spherical harmonics in the e3nn convention (reference-only, non-hot)
@@ -147,13 +157,11 @@ packages/mace-torch/
 │   │   ├── interaction.py              # Convolution, InteractionBlock, ResidualInteractionBlock, NonLinearInteractionBlock (fusion-agnostic forward: calls channelwise_tp_conv)
 │   │   ├── normalization.py            # AverageNeighbourNormalization, LearnedDensityNormalization (a Convolution's message normalization)
 │   │   ├── product_basis.py            # EquivariantProductBasisBlock (uses the symmetric_contraction op; no layout torch.transpose)
-│   │   ├── symmetric_contraction.py    # SymmetricContraction as a native op (no fx.symbolic_trace, no CodeGenMixin)
 │   │   ├── edges.py                    # EdgeInputs (edge quantities, computed once per forward), the envelope placements
 │   │   ├── feature_embedding.py        # JointFeatureEmbedding: categorical and continuous inputs embedded beside the elements
 │   │   ├── gate.py                     # equivariant gates (mirror of modules/gate.py)
-│   │   ├── field.py                    # field_blocks (LES/external field)
-│   │   ├── irreps_layout.py            # reshape_irreps/transpose layout (only called by the backend boundary, not the forward)
-│   │   └── lora.py                     # LoRA adapters for fine-tuning
+│   │   ├── field.py                    # planned: field_blocks (LES/external field)
+│   │   └── lora.py                     # planned: LoRA adapters for fine-tuning
 │   │
 │   ├── models/
 │   │   ├── model.py                    # MACEModel(backbone, outputs): forward = outputs(graph, backbone(graph))
@@ -161,8 +169,9 @@ packages/mace-torch/
 │   │   ├── readouts.py                 # ObservableReadout, ObservableModule, ObservableGroup: one module per declared observable
 │   │   ├── energy.py                   # EnergyObservable: E0s, scale and shift, pair repulsion
 │   │   ├── dipole.py                   # ChargeDipole: the charge part of the dipole
-│   │   ├── electrostatics.py           # PolarMACE (ex-extensions.py; electrostatics/LES)
-│   │   └── build.py                    # build(config, constants) and load(config, state) → MACEModel; one builder per part
+│   │   ├── electrostatics.py           # planned: PolarMACE (ex-extensions.py; electrostatics/LES)
+│   │   ├── build.py                    # build(config, constants) and load(config, state) → MACEModel; one builder per part
+│   │   └── checkpoint.py               # the checkpoint file: a model's canonical state and its run's metadata
 │   │
 │   ├── physics/
 │   │   └── outputs.py                  # get_outputs torch: forces via autograd, virial/stress via strain; displacement injection (prepare_graph)
@@ -232,8 +241,8 @@ packages/mace-torch/
 
 `models/build.py` is the one place a model is constructed. `build(config, constants, *, backend,
 dtypes)` makes every part at its final shape with every learned weight at zero, and
-`load(config, state, *, backend, dtypes)` is `build` from the constants of a saved state
-(`ModelConstants.from_canonical_state`) followed by `load_canonical_state`. The modules take built
+`load(config, state, *, backend, dtypes)` is `build` for the elements of a saved state, with neutral
+constants, followed by `load_canonical_state`, which replaces every one of them. The modules take built
 parts and plain arguments; one builder per part (`build_backbone`, `build_edge_embedding`,
 `build_feature_embedding`, `build_distance_transform`, `build_interaction`, `build_convolution`,
 `build_product`, `build_outputs`, `build_pair_repulsion`) holds the closed `match` on its config section.
@@ -241,7 +250,8 @@ parts and plain arguments; one builder per part (`build_backbone`, `build_edge_e
 `ModelConstants` (`mace_core/data/model_constants.py`) is everything a model holds that is neither
 learned nor configured: the elements, the average neighbour count, each head's isolated-atom
 energies, scale and shift, and each standardized input's mean and standard deviation. The data
-stage makes it from the training data.
+stage measures it over the training data for a new model (`measure_constants`); a saved model holds
+its own in its state.
 
 The layers are a list, and each interaction is a tagged union:
 
@@ -251,7 +261,7 @@ model:
   num_channels: 128
   max_L: 1
   layers:
-    - interaction: {kind: agnostic, residual: false}
+    - interaction: {kind: agnostic, residual: true}
       correlation: 3
     - interaction: {kind: agnostic, residual: true}
       correlation: 3

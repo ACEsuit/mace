@@ -70,21 +70,22 @@ and a framework package holds what makes tensors or modules.
 - **`load_data_bundle` → `DataBundle`.** Owns everything from §1's data block: backends yield
   `Configuration`s (RFC-05), the split, the element table, **E0 resolution as a typed union** (`E0sTable`, `E0sAverage`; RFC-07, replacing
   the six stringly-typed `--E0s` paths and their silent fallbacks), statistics (avg neighbors,
-  mean/std) via the single `mace_core` implementation. Everything the model takes from the data
-  is one frozen record, `DataBundle.constants` (`ModelConstants`: the elements, the average
+  mean/std) via the single `mace_core` implementation. `load_data_bundle` opens and splits the files
+  and collects the elements. `measure_constants(config, bundle)` measures everything a new model
+  takes from the data into one frozen record (`ModelConstants`: the elements, the average
   neighbour count, each head's E0s, scale and shift, and each standardized input's mean and
-  standard deviation), resolved once from the statistics. It builds no graphs: graph building and
+  standard deviation). A model from a checkpoint holds its own, so a resumed run measures nothing.
+  The stage builds no graphs: graph building and
   collation sit in the training loop's loaders, once above the backend (RFC-03), since their
   layout comes from the built model's element table. Later, pseudolabel generation is a
   **callable stage** here (RFC-06, FT-2), not `requires_grad` juggling welded into training.
-- **`model_stage` → `MACEModel`.** One `match` on `weights`: `build` then
-  `initialize_model_weights`, or `load`, which builds from the checkpoint's own constants and
-  loads its state. A checkpoint whose model
+- **`model_stage` → `MACEModel`.** One `match` on `weights`: `measure_constants`, `build` and
+  `initialize_model_weights` for a new model, or `load` for the model a checkpoint holds. A checkpoint whose model
   section is not the run's is refused, naming the keys.
 - **`build(config, constants, *, backend, dtypes)` → `MACEModel`.** The successor to
-  `configure_model`: the model section and `DataBundle.constants` → a `MACEBackbone` +
+  `configure_model`: the model section and the `ModelConstants` → a `MACEBackbone` +
   `MACEOutputs`. It resolves and recomputes nothing. `load(config, state, *, backend, dtypes)`
-  is `build` from `ModelConstants.from_canonical_state(config, state)` followed by the state.
+  is `build` for the state's elements with neutral constants, followed by the state.
   **Observables are declared, not hand-set**: the `args.compute_*` ladder (§1) disappears;
   declaring `energy, forces, dipole` in config creates the heads (ARCH-3, CORE-1). Backend
   dispatch resolves once, before the build (RFC-01); the in-place cueq/oeq conversion goes away.
@@ -132,4 +133,4 @@ and a framework package holds what makes tensors or modules.
   in the broader CLI redesign, not here — this note only covers the training driver.
 - **Decided:** `build` returns `MACEModel` and `train` a checkpoint path, rather than the
   `BuiltModel` and `TrainedModel` the plan named. The data stage measures each head's statistics
-  once per run, resolves them into `DataBundle.constants`, and `build` reads them from there.
+  once, for a new model, and resolves them into the `ModelConstants` that `build` reads.
