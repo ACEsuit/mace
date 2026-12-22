@@ -377,7 +377,7 @@ def _build(name: str, factory: Any, settings: dict[str, Any]) -> Any:
         raise NeighborBackendNotAvailableError(
             f"the settings of the neighbour-list backend {name!r} are not "
             f"valid: {reported}"
-        ) from failure
+        ) from reported
     return factory(validated)
 
 

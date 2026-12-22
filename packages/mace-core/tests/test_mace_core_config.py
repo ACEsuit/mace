@@ -8,6 +8,7 @@ import pickle
 import re
 import subprocess
 import sys
+import traceback
 from collections.abc import Set as AbstractSet
 from typing import Annotated
 
@@ -314,21 +315,43 @@ def test_the_other_errors_of_a_load_are_kept_as_they_were(unknown_key, suggestio
 
 
 def test_a_suggested_error_survives_a_pickle_round_trip():
-    """A process pool sends a worker's error back pickled. The suggestion is
-    pydantic's own message afterwards; every entry is still there."""
+    """A process pool sends a worker's error back pickled. Without ``count``:
+    pydantic before 2.14.2 cannot unpickle any error of a custom type."""
+    document = {"rate": -1.0, "seed": "seven", "lable": 1}
     with pytest.raises(ValidationError) as excinfo:
-        Bounded.from_dict({**BOUNDED_DOCUMENT, "lable": 1})
+        Bounded.from_dict(document)
     copy = pickle.loads(pickle.dumps(pickle.loads(pickle.dumps(excinfo.value))))
     assert [(e["type"], e["loc"]) for e in copy.errors()] == [
         (e["type"], e["loc"]) for e in excinfo.value.errors()
     ]
 
 
-def test_a_key_already_set_is_not_suggested():
-    """Renaming the unknown key to a key already set would write it twice."""
+class Batching(ConfigSection):
+    batch_size: int = 10
+    valid_batch_size: int = 10
+
+
+class Batched(BaseConfig):
+    loop: Batching = Batching()
+
+
+def test_a_key_whose_closest_field_is_set_gets_no_suggestion():
+    """Renaming the unknown key to the closest field would write that field
+    twice, and the next closest field is another setting."""
+    document = {"loop": {"batch_size": 10, "batch_sze": 20}}
     with pytest.raises(ValidationError) as excinfo:
-        DemoConfig.from_dict({"seed": 1, "sead": 2})
+        Batched.from_dict(document)
     assert excinfo.value.errors()[0]["msg"] == "Extra inputs are not permitted"
+    del document["loop"]["batch_size"]
+    with pytest.raises(ValidationError, match="did you mean 'batch_size'"):
+        Batched.from_dict(document)
+
+
+def test_a_suggested_error_is_reported_once():
+    with pytest.raises(ValidationError) as excinfo:
+        DemoConfig.from_dict({"sead": 2})
+    report = "".join(traceback.format_exception(excinfo.value))
+    assert report.count("Extra inputs are not permitted") == 1
 
 
 def test_direct_construction_rejects_unknown_keys_too():
