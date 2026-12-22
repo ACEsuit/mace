@@ -23,7 +23,7 @@ from mace_core.config import TrainingConfig
 from mace_core.edges import EdgeOrder
 from mace_core.metadata import ModelMetadata
 from mace_core.stages import data as data_stage
-from mace_core.stages import load_data_bundle
+from mace_core.stages import load_data_bundle, measure_constants
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.cli import run_train
 from mace_torch.graph.collate import build_batch
@@ -162,7 +162,7 @@ def _stages(config):
         config,
         neighbor_backend=resolve_neighbor_provider(config.data.neighbor_list).backend,
     )
-    return bundle, _model(config, bundle.constants)
+    return bundle, _model(config, measure_constants(config, bundle))
 
 
 def _dtypes(config):
@@ -404,7 +404,7 @@ def test_a_constant_travels_in_the_state(trained, constant):
     """Two models drawn from one seed, one built from another constant: they
     compute different energies until the trained state is loaded."""
     config, bundle, state = trained
-    constants = bundle.constants
+    constants = measure_constants(config, bundle)
     if constant == "scale_shift":
         changed: object = constants.scale_shift.model_copy(
             update={"scale": tuple(9.0 for _ in constants.heads)}
@@ -421,7 +421,7 @@ def test_a_constant_travels_in_the_state(trained, constant):
             }
         )
     other = constants.model_copy(update={constant: changed})
-    models = [_model(config, bundle.constants), _model(config, other)]
+    models = [_model(config, constants), _model(config, other)]
     before = [_energies(model, config, bundle) for model in models]
     assert not torch.equal(before[0], before[1])
     for model in models:
@@ -482,7 +482,7 @@ def test_a_run_from_a_checkpoint_covers_the_checkpoints_elements(tmp_path):
     first = _document(tmp_path, tmp_path / "first", loop={"max_num_epochs": 1})
     config = TrainingConfig.from_dict(first)
     bundle, _ = _stages(config)
-    constants = bundle.constants
+    constants = measure_constants(config, bundle)
     wide = constants.model_copy(
         update={
             "elements": constants.elements | {79},
@@ -501,7 +501,7 @@ def test_a_run_from_a_checkpoint_covers_the_checkpoints_elements(tmp_path):
         _from_checkpoint(first, tmp_path / "second", checkpoint)
     )
     model = model_stage(
-        second, bundle.constants, backend=ReferenceBackend(), dtypes=_dtypes(second)
+        second, bundle, backend=ReferenceBackend(), dtypes=_dtypes(second)
     )
     table = model.backbone.element_embedding.atomic_numbers.tolist()
     assert table == sorted(constants.elements | {79})
@@ -510,6 +510,19 @@ def test_a_run_from_a_checkpoint_covers_the_checkpoints_elements(tmp_path):
     for path, tensors in canonical_state(model).items():
         for name, tensor in tensors.items():
             assert torch.equal(tensor.cpu(), saved[path][name]), (path, name)
+
+
+def test_a_run_from_a_checkpoint_measures_nothing(tmp_path, monkeypatch):
+    first = _document(tmp_path, tmp_path / "first", loop={"max_num_epochs": 1})
+    checkpoint = run_train.main(["--config", str(_config_file(tmp_path, first))])
+
+    def refuse_to_measure(*args, **parts):
+        raise AssertionError("a constant was measured")
+
+    for name in ("resolve_e0s", "compute_statistics", "measure_input_moments"):
+        monkeypatch.setattr(data_stage, name, refuse_to_measure)
+    second = _from_checkpoint(first, tmp_path / "second", checkpoint)
+    assert run_train.main(["--config", str(_config_file(tmp_path, second))]).exists()
 
 
 def test_the_model_stage_holds_the_only_match_on_the_weights_section():
@@ -533,9 +546,7 @@ def test_a_checkpoint_of_another_model_is_refused_naming_the_keys(tmp_path):
     with pytest.raises(
         ValueError, match=r"differs from this run's model section in \['r_max'\]"
     ):
-        model_stage(
-            other, bundle.constants, backend=ReferenceBackend(), dtypes=_dtypes(other)
-        )
+        model_stage(other, bundle, backend=ReferenceBackend(), dtypes=_dtypes(other))
 
 
 def test_a_checkpoint_of_another_head_order_is_refused(tmp_path):
@@ -558,9 +569,7 @@ def test_a_checkpoint_of_another_head_order_is_refused(tmp_path):
     swapped["data"] = {"heads": dict(reversed(first["data"]["heads"].items()))}
     other = TrainingConfig.from_dict(swapped)
     with pytest.raises(ValueError, match=r"heads \['pbe', 'mp2'\]"):
-        model_stage(
-            other, bundle.constants, backend=ReferenceBackend(), dtypes=_dtypes(other)
-        )
+        model_stage(other, bundle, backend=ReferenceBackend(), dtypes=_dtypes(other))
 
 
 def test_a_checkpoint_that_lacks_an_element_of_the_data_is_refused(tmp_path):
@@ -571,19 +580,10 @@ def test_a_checkpoint_that_lacks_an_element_of_the_data_is_refused(tmp_path):
     second = TrainingConfig.from_dict(
         _from_checkpoint(first, tmp_path / "second", checkpoint)
     )
-    constants = bundle.constants
-    wider_data = constants.model_copy(
-        update={
-            "elements": constants.elements | {79},
-            "e0s": constants.e0s.model_copy(
-                update={
-                    "values": {
-                        head: energies | {79: -2.5}
-                        for head, energies in constants.e0s.values.items()
-                    }
-                }
-            ),
-        }
+    (head_data,) = bundle.heads
+    wider_data = dataclasses.replace(
+        bundle,
+        heads=(dataclasses.replace(head_data, elements=head_data.elements | {79}),),
     )
     with pytest.raises(
         ValueError, match=r"holds the elements \[79\], which the model in"
@@ -609,9 +609,7 @@ def test_a_checkpoint_with_an_unreadable_model_section_is_refused_by_path(tmp_pa
     with pytest.raises(
         ValueError, match=r"checkpoint\.pt records a model section this version cannot"
     ):
-        model_stage(
-            second, bundle.constants, backend=ReferenceBackend(), dtypes=_dtypes(second)
-        )
+        model_stage(second, bundle, backend=ReferenceBackend(), dtypes=_dtypes(second))
 
 
 def test_a_file_that_is_not_a_checkpoint_is_refused(tmp_path):

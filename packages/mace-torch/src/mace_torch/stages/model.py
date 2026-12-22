@@ -18,9 +18,9 @@ from mace_core.config import (
     RandomWeights,
     TrainingConfig,
 )
-from mace_core.data import ModelConstants
 from mace_core.kernels.protocol import KernelBackend
 from mace_core.metadata import ModelMetadata
+from mace_core.stages import DataBundle, measure_constants
 from pydantic import ValidationError
 
 from mace_torch.kernels import initialize_model_weights
@@ -34,22 +34,22 @@ __all__ = ["model_stage"]
 
 def model_stage(
     config: TrainingConfig,
-    constants: ModelConstants,
+    bundle: DataBundle,
     *,
     backend: KernelBackend,
     dtypes: ModelDtypes,
 ) -> MACEModel:
     """The run's model, with the weights ``config.weights`` names.
 
-    A model with random weights is built from ``config.model`` and
-    ``constants``. A model from a checkpoint is the saved one, built from the
-    checkpoint's own constants, which may cover more elements than this run's
-    data.
+    The weights decide where the model's constants come from too. A new model
+    is built from the ones measured over the run's data. A model from a
+    checkpoint holds the checkpoint's own, nothing is measured, and it may
+    cover more elements than the run's data.
 
     Args:
         config: The run's config. ``weights`` says where the weights come
             from, and ``runtime.seed`` seeds the ones that are drawn.
-        constants: What the data stage measured.
+        bundle: The run's structures.
         backend: The kernel backend.
         dtypes: The dtypes the model is built with and its device.
 
@@ -58,18 +58,19 @@ def model_stage(
         ValueError: if the checkpoint's model section cannot be read or is
             not the run's, naming the keys that differ, its state does not
             fit that section, or its model lacks an element of the run's
-            data.
+            data; or if a new model's constants cannot be measured.
     """
     weights = config.weights
     match weights:
         case RandomWeights():
+            constants = measure_constants(config, bundle)
             model = build(config.model, constants, backend=backend, dtypes=dtypes)
             initialize_model_weights(model, config.runtime.seed)
         case CheckpointWeights():
             checkpoint = read_checkpoint(weights.path)
             _check_saved_model(config.model, checkpoint.metadata, weights.path)
             model = load(config.model, checkpoint.state, backend=backend, dtypes=dtypes)
-            _check_covers(model, constants.elements, weights.path)
+            _check_covers(model, bundle.elements, weights.path)
         case _:
             assert_never(weights)
     return model

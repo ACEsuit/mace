@@ -11,7 +11,7 @@ from mace_core.data.e0s import E0Source, ResolvedE0s
 from mace_core.data.splitting import HeadSplit
 from mace_core.data.statistics import fit_atomic_energies
 
-__all__ = ["HeadE0Inputs", "model_elements", "resolve_e0s"]
+__all__ = ["HeadE0Inputs", "resolve_e0s"]
 
 
 @dataclass(frozen=True, eq=False)

@@ -75,7 +75,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
             f"provider of 'mace.neighbor_backends'."
         )
     bundle = load_data_bundle(config, neighbor_backend=provider.backend)
-    model = model_stage(config, bundle.constants, backend=backend, dtypes=dtypes)
+    model = model_stage(config, bundle, backend=backend, dtypes=dtypes)
     loss = WeightedLoss.from_config(config)
     layout = model_layout(
         config.model,
