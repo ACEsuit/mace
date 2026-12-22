@@ -769,7 +769,7 @@ def test_a_host_view_without_info_or_padding_is_refused():
     with pytest.raises(BatchRequirementError, match="pad_batch"):
         batch_host_view(graph, GraphInfo(1, 2, 0, (2,)), AtomCounts())
     view = batch_host_view(
-        graph, GraphInfo(1, 2, 0, (2,), PaddingInfo(2, 0, 1)), AtomCounts()
+        graph, GraphInfo(1, 2, 0, (2,), PaddingInfo(2, 0, 1, NoPadding())), AtomCounts()
     )
     assert "ptr" in view and "cell" not in view
     assert list(view) == ["ptr"]
@@ -778,7 +778,7 @@ def test_a_host_view_without_info_or_padding_is_refused():
 
 
 def test_a_host_view_names_the_requirement_reading_a_missing_key():
-    info = GraphInfo(1, 2, 0, (2,), PaddingInfo(2, 0, 1))
+    info = GraphInfo(1, 2, 0, (2,), PaddingInfo(2, 0, 1, NoPadding()))
     with pytest.raises(
         BatchRequirementError, match=r"AtomCounts\(.*\) reads \['ptr'\]"
     ):
@@ -787,7 +787,7 @@ def test_a_host_view_names_the_requirement_reading_a_missing_key():
 
 def test_a_builder_writing_into_its_view_leaves_the_batch_as_it_was():
     graph = {"ptr": np.array([0, 2])}
-    info = GraphInfo(1, 2, 0, (2,), PaddingInfo(2, 0, 1))
+    info = GraphInfo(1, 2, 0, (2,), PaddingInfo(2, 0, 1, NoPadding()))
     batch_host_view(graph, info, AtomCounts())["ptr"][0] = 7
     assert graph["ptr"].tolist() == [0, 2]
 
@@ -898,7 +898,7 @@ def test_a_builder_returning_other_fields_than_declared_is_refused(
 
 
 def test_a_builder_writing_the_wrong_shape_or_dtype_is_refused():
-    info = GraphInfo(1, 3, 0, (3,), PaddingInfo(3, 0, 1))
+    info = GraphInfo(1, 3, 0, (3,), PaddingInfo(3, 0, 1, NoPadding()))
     good = {
         "atom_counts_node": np.zeros(3, dtype=np.int64),
         "atom_counts_graph": np.zeros(1, dtype=np.int64),
@@ -930,7 +930,7 @@ def test_every_dimension_a_field_can_name_has_its_size_in_a_batch():
     4 edges."""
     sizes = {"n_nodes": 3, "n_edges": 4, "n_graphs": 2, "n_graphs_plus_one": 3}
     assert set(sizes) == set(get_args(DimensionName))
-    info = GraphInfo(2, 3, 4, (1, 2), PaddingInfo(3, 4, 2))
+    info = GraphInfo(2, 3, 4, (1, 2), PaddingInfo(3, 4, 2, NoPadding()))
     for dimension, size in sizes.items():
         requirement = Sized(dimension=dimension)
         built = {"sized_value": np.zeros(size, dtype=np.int64)}
