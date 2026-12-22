@@ -14,7 +14,14 @@ from pathlib import Path
 from typing import Annotated, Any, Self, get_args, get_origin
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 __all__ = [
     "BaseConfig",
@@ -86,6 +93,19 @@ class ConfigSection(BaseModel):
     # inf/nan as the JSON constants Infinity and NaN, not pydantic's default
     # null, which would turn a value into a different one.
     model_config = ConfigDict(extra="forbid", frozen=True, ser_json_inf_nan="constants")
+
+    @model_serializer(mode="wrap")
+    def _write_the_kind(self, handler: SerializerFunctionWrapHandler):
+        """Write `kind` in every dump, one that leaves out unset fields too:
+        it says which section of a union the other keys belong to, so the dump
+        loads back.
+
+        The return type is not annotated: pydantic would take the annotation
+        for the section's JSON schema in place of its fields."""
+        fields = handler(self)
+        if "kind" in type(self).model_fields:
+            return {"kind": dict(self)["kind"], **fields}
+        return fields
 
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
@@ -188,5 +208,5 @@ class BaseConfig(ConfigSection):
 
     def to_user_dict(self) -> dict[str, Any]:
         """A JSON-compatible dict that loads back to this config, holding only
-        the fields that were set."""
+        the fields that were set and the `kind` of each section that has one."""
         return self.model_dump(mode="json", exclude_unset=True)
