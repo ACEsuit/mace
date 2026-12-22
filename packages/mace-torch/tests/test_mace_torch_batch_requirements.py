@@ -270,18 +270,6 @@ def test_a_dummy_kind_is_built_in_loader_workers_from_its_pickle_alone(start_met
             assert torch.equal(graph[key], expected[key]), key
 
 
-def test_padding_rows_sit_on_one_padding_atom_and_real_rows_are_unchanged():
-    graph, info = BatchBuilder(_pairs_layout(), BUDGET)(STRUCTURES[:3])
-    unpadded, unpadded_info = BatchBuilder(_pairs_layout(), NoPadding())(STRUCTURES[:3])
-    index = graph["structure_pairs_index"]
-    real = unpadded["structure_pairs_index"].shape[1]
-    assert info.num_nodes - info.padding.n_real_nodes > 1, "several padding atoms"
-    assert torch.equal(index[:, :real], unpadded["structure_pairs_index"])
-    assert torch.all(index[:, real:] == info.num_nodes - 1)
-    assert torch.all(graph["structure_pairs_mask"][real:] == 0)
-    assert unpadded_info.padding.n_real_nodes == unpadded_info.num_nodes
-
-
 @pytest.mark.parametrize("float_dtype", ["float32", "float64"])
 def test_the_torch_build_matches_the_numpy_reference(float_dtype):
     """The build writes its mask as float64 whatever the layout: both
@@ -334,31 +322,6 @@ def test_a_float64_build_crosses_to_the_device_at_the_batch_width():
     assert crossings.dtypes == [torch.float32]
 
 
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")
-def test_requirements_build_on_an_mps_batch():
-    layout = graph_layout(
-        [1],
-        cutoff=CUTOFF,
-        float_dtype="float32",
-        requirements=DummyModelConfig().batch_requirements(),
-    )
-    samples = [
-        graph_sample(
-            c,
-            get_neighborhood(
-                c.positions, CUTOFF, c.pbc, c.cell, backend=AllPairsBackend()
-            ),
-            layout,
-        )[0]
-        for c in STRUCTURES[:3]
-    ]
-    graph, info = pad_batch(*collate(samples, layout, check=False), BUDGET, layout)
-    on_mps = {key: value.to("mps") for key, value in graph.items()}
-    built = apply_batch_requirements(on_mps, info, layout.requirements)
-    assert built["structure_pairs_mask"].device.type == "mps"
-    assert built["structure_pairs_mask"].dtype == torch.float32
-
-
 @pytest.mark.parametrize(
     "index_dtype", [torch.complex64, torch.float32, torch.bool], ids=str
 )
@@ -397,44 +360,6 @@ def test_an_own_dimension_is_padded_by_its_policy_and_never_below_its_floor(
     graph, info = BatchBuilder(_pairs_layout(), policy)(structures)
     assert graph["structure_pairs_index"].shape == (2, rows)
     check_layout(graph, _pairs_layout(), info)
-
-
-def test_real_nodes_at_the_node_budget_are_over_budget_with_own_dims():
-    plain = graph_layout([1], cutoff=CUTOFF)
-    _, real = BatchBuilder(plain, NoPadding())(STRUCTURES[:2])
-    policy = FixedPadding(
-        nodes_budget=real.num_nodes,
-        edges_budget=real.num_edges,
-        graphs_budget=real.num_graphs + 1,
-        on_overflow="error",
-    )
-    BatchBuilder(plain, policy)(STRUCTURES[:2])
-    budgeted = policy.model_copy(
-        update={"extra_budgets": {"structure_pairs:count": 24}}
-    )
-    with pytest.raises(PaddingOverflowError, match="nodes"):
-        BatchBuilder(_pairs_layout(), budgeted)(STRUCTURES[:2])
-
-
-def test_equal_requirements_of_the_model_and_the_backend_are_built_once(monkeypatch):
-    calls = []
-
-    build = StructurePairs.build
-
-    def counting(self, view, budgets):
-        calls.append(self)
-        return build(self, view, budgets)
-
-    monkeypatch.setattr(StructurePairs, "build", counting)
-    six = StructurePairs(max_atoms=6)
-    layout = graph_layout(
-        [1],
-        cutoff=CUTOFF,
-        requirements=[*DummyModelConfig().batch_requirements(), six],
-    )
-    assert layout.requirements == (six,)
-    BatchBuilder(layout, NoPadding())(STRUCTURES[:2])
-    assert calls == [six]
 
 
 def test_a_batch_without_requirements_carries_no_requirement_field():

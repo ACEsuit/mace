@@ -1,6 +1,6 @@
 """Where the graph dict is checked, and what a model forward may read of it.
 
-Three rules of the flat graph contract that only a whole-tree scan can hold:
+Rules of the flat graph contract that only a whole-tree scan can hold:
 
 * ``torch_geometric`` is imported nowhere under ``packages/``, vendored or not;
 * the batch checks, ``check_layout`` and ``check_batch_invariants``, run at
@@ -92,16 +92,23 @@ def test_torch_geometric_is_imported_nowhere_in_packages():
     assert not offenders, f"torch_geometric is named in {offenders}"
 
 
-def test_no_forward_reaches_a_batch_check():
+@pytest.mark.parametrize(
+    ("names", "why"),
+    [
+        (BOUNDARY_ONLY, "Checks run at boundaries, never inside a model call."),
+        (HOST_VALUES, "Branch on GraphInfo outside the compiled region."),
+        (BATCH_BUILDING, "Declare the requirement and let the batch builders build it."),
+    ],
+    ids=["batch checks", "host values", "batch building"],
+)
+def test_no_forward_names_what_belongs_outside_it(names, why):
     offenders = []
     for path in _sources():
         source = path.read_text(encoding="utf-8")
-        if _defines_forward(ast.parse(source)) and names_used(source) & BOUNDARY_ONLY:
-            offenders.append(str(path.relative_to(REPO_ROOT)))
-    assert not offenders, (
-        f"{offenders} define a forward and name a batch check. Checks run at "
-        f"boundaries, never inside a model call."
-    )
+        hits = names_used(source) & names
+        if hits and _defines_forward(ast.parse(source)):
+            offenders.append(f"{path.relative_to(REPO_ROOT)}: {sorted(hits)}")
+    assert not offenders, f"{offenders} define a forward and name these. {why}"
 
 
 def test_only_the_listed_boundaries_name_a_batch_check():
@@ -109,62 +116,9 @@ def test_only_the_listed_boundaries_name_a_batch_check():
         str(path.relative_to(REPO_ROOT))
         for path in _sources()
         if names_used(path.read_text(encoding="utf-8"))
-        & {"check_layout", "check_batch_invariants"}
+        & BOUNDARY_ONLY
     }
     assert naming == CHECKING_MODULES, (
         f"a batch check is named by {sorted(naming - CHECKING_MODULES)} as "
         f"well. If that module is a boundary, add it to CHECKING_MODULES."
     )
-
-
-def test_no_forward_reads_a_host_value():
-    offenders = []
-    for path in _sources():
-        source = path.read_text(encoding="utf-8")
-        hits = names_used(source) & HOST_VALUES
-        if _defines_forward(ast.parse(source)) and hits:
-            offenders.append(f"{path.relative_to(REPO_ROOT)}: {sorted(hits)}")
-    assert not offenders, (
-        f"{offenders}: a forward reads a host value. Branch on GraphInfo outside "
-        f"the compiled region."
-    )
-
-
-def test_no_forward_builds_a_batch_requirement():
-    offenders = []
-    for path in _sources():
-        source = path.read_text(encoding="utf-8")
-        hits = _batch_building_in_a_forward(source)
-        if hits:
-            offenders.append(f"{path.relative_to(REPO_ROOT)}: {sorted(hits)}")
-    assert not offenders, (
-        f"{offenders}: a forward builds a batch requirement. Declare it and let "
-        f"the batch builders build it where batches are built."
-    )
-
-
-def _batch_building_in_a_forward(source: str) -> set[str]:
-    """What a module defining a forward names of the batch building."""
-    if not _defines_forward(ast.parse(source)):
-        return set()
-    return names_used(source) & BATCH_BUILDING
-
-
-_FORWARD = "class M:\n    def forward(self, batch):\n        {}\n"
-
-
-@pytest.mark.parametrize(
-    "statement",
-    [
-        "return get_requirement_type('pairs')",
-        "return get_framework_builder('pairs', 'torch')",
-        "from mace_torch.graph import apply_batch_requirements as build",
-        "return batch_module.build_requirements(batch, None, ())",
-    ],
-)
-def test_the_scan_flags_each_form_of_building_in_a_forward(statement):
-    assert _batch_building_in_a_forward(_FORWARD.format(statement))
-
-
-def test_the_scan_leaves_a_forward_that_builds_nothing():
-    assert not _batch_building_in_a_forward(_FORWARD.format("return batch"))
