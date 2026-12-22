@@ -219,11 +219,11 @@ def test_the_join_makes_no_synchronizing_call():
 def test_the_edge_order_builder_makes_no_synchronizing_call(order):
     graph, info, _ = edge_order._padded(order, edge_order.POLICIES[1])
     graph = _moved(graph, "cuda")
-    torch_edge_order.build(order, graph, info, {})  # warm up
+    torch_edge_order.build(order, graph, info)  # warm up
     torch.cuda.synchronize()
     torch.cuda.set_sync_debug_mode("error")
     try:
-        torch_edge_order.build(order, graph, info, {})
+        torch_edge_order.build(order, graph, info)
     finally:
         torch.cuda.set_sync_debug_mode("default")
 
