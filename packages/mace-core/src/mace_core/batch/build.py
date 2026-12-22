@@ -1,26 +1,18 @@
 """Building requirements on a padded batch: the one loop every framework runs,
-:func:`build_requirements`, with the host views a requirement reads and the
-sizes of its own dimensions under each padding policy. A framework hands the loop a
-:class:`BatchFramework`, the hooks that place the fields on its batch; without
-one it builds the numpy reference.
+:func:`build_requirements`, with the host views a requirement reads. A framework
+hands the loop a :class:`BatchFramework`, the hooks that place the fields on its
+batch; without one it builds the numpy reference.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from numbers import Integral
 from typing import Any
 
 import numpy as np
 
-from mace_core.graph.info import GraphInfo, PaddingInfo
-from mace_core.graph.padding import (
-    AutoPadding,
-    NoPadding,
-    auto_padded_size,
-    fixed_padded_size,
-)
+from mace_core.graph.info import GraphInfo
 from mace_core.graph.requirement import (
     BatchHostView,
     BatchRequirement,
@@ -76,89 +68,8 @@ def _check_missing(requirement: BatchRequirement, graph: Mapping[str, Any]) -> N
         )
 
 
-def _measure_own_dims(
-    requirement: BatchRequirement, view: BatchHostView
-) -> dict[str, int]:
-    """The real size of each own dimension of ``requirement``, as its
-    ``measure`` reports it; empty for a requirement without one.
-
-    Raises:
-        BatchRequirementError: naming the requirement, for a report that
-            misses or adds a dimension, or a size that is not a
-            non-negative integer.
-    """
-    own = requirement.own_dims()
-    if not own:
-        return {}
-    measured = requirement.measure(view)
-    if not isinstance(measured, Mapping) or set(measured) != set(own):
-        reported = sorted(measured) if isinstance(measured, Mapping) else measured
-        raise BatchRequirementError(
-            f"{requirement!r} measured {reported!r}; it declares the own "
-            f"dimensions {sorted(own)}."
-        )
-    sizes: dict[str, int] = {}
-    for dimension, size in measured.items():
-        if isinstance(size, bool) or not isinstance(size, Integral) or size < 0:
-            raise BatchRequirementError(
-                f"{requirement!r} measured {size!r} rows along "
-                f"{dimension!r}; a size is a non-negative integer."
-            )
-        sizes[dimension] = int(size)
-    return sizes
-
-
-def _requirement_budgets(
-    requirement: BatchRequirement,
-    measured: Mapping[str, int],
-    padding: PaddingInfo,
-) -> dict[str, int] | None:
-    """The padded size of each own dimension of ``requirement``, or ``None``
-    under ``NoPadding``, where each takes its real size: the ``budgets`` its
-    ``build`` is handed. The policy is the one the batch was padded under.
-
-    ``FixedPadding`` reads ``extra_budgets``. ``pad_batch`` checked them
-    against the layout it padded for, but the requirements built here are
-    passed apart from it, so each budget is checked again: present, and at
-    least its floor. ``AutoPadding`` applies its edge rule, headroom then a
-    multiple, and raises it to the floor.
-
-    Raises:
-        BatchRequirementError: naming the requirement and the dimension, for
-            a fixed policy that budgets no rows for it or fewer than its
-            floor: the batch was padded for another layout.
-        PaddingOverflowError: naming the dimension, for a fixed budget the
-            batch does not fit under ``on_overflow="error"``.
-    """
-    policy = padding.policy
-    if isinstance(policy, NoPadding):
-        return None
-    budgets: dict[str, int] = {}
-    for dimension, floor in requirement.own_dims().items():
-        size = int(measured[dimension])
-        if isinstance(policy, AutoPadding):
-            budgets[dimension] = max(auto_padded_size(size, policy), floor)
-            continue
-        budget = policy.extra_budgets.get(dimension)
-        if budget is None or budget < floor:
-            given = "no budget" if budget is None else f"a budget of {budget}"
-            raise BatchRequirementError(
-                f"{requirement!r} has {given} for {dimension!r} in "
-                f"FixedPadding.extra_budgets, whose floor is {floor}. The batch "
-                f"was padded for a layout without this requirement: build the "
-                f"requirements of the layout passed to pad_batch."
-            )
-        budgets[dimension] = fixed_padded_size(
-            f"rows along {dimension!r}", size, budget, policy
-        )
-    return budgets
-
-
 def _checked_build(
-    requirement: BatchRequirement,
-    built: Mapping[str, Any],
-    info: GraphInfo,
-    own_sizes: Mapping[str, int],
+    requirement: BatchRequirement, built: Mapping[str, Any], info: GraphInfo
 ) -> dict[str, Any]:
     """The fields a build returned, checked against what ``requirement``
     declares. A value of another dtype class is refused, as numpy and torch
@@ -168,9 +79,7 @@ def _checked_build(
     Args:
         requirement: The requirement built.
         built: What its build returned, arrays of any framework.
-        info: The batch's info, for ``n_nodes``, ``n_edges`` and ``n_graphs``.
-        own_sizes: The size each own dimension must have: its budget, or its
-            measured size when the batch is not padded.
+        info: The batch's info, which gives the size of each dimension.
 
     Raises:
         BatchRequirementError: for a missing or extra key, or a field whose
@@ -187,7 +96,7 @@ def _checked_build(
         NODE_LEVEL: info.num_nodes,
         EDGE_LEVEL: info.num_edges,
         GRAPH_LEVEL: info.num_graphs,
-        **own_sizes,
+        "n_graphs_plus_one": info.num_graphs + 1,
     }
     for name, spec in declared.items():
         shape = tuple(int(n) for n in fields[name].shape)
@@ -227,20 +136,15 @@ def build_requirements(
     Args:
         graph: A padded batch.
         info: Its ``GraphInfo``, as ``pad_batch`` returned it.
-        requirements: The requirements to build now. Their own dimensions are
-            padded under the policy ``info`` records.
+        requirements: The requirements to build now.
         framework: Whose batch it is; ``None`` for numpy, the reference.
         validate: Also run each requirement's ``check_fields`` on a host copy
             of the result: for tests, conformance and a hand-built batch.
 
     Raises:
         BatchRequirementError: for a requirement reading a key the batch does
-            not carry yet, an unpadded batch, a fixed policy without a
-            budget for an own dimension or with one below its floor, a build
-            breaking its declaration, or, with ``validate``, values the
-            checks refuse.
-        PaddingOverflowError: for an own dimension over its fixed budget under
-            ``on_overflow="error"``.
+            not carry yet, an unpadded batch, a build breaking its
+            declaration, or, with ``validate``, values the checks refuse.
     """
     framework = framework or NUMPY_BATCH
     ordered = list(requirements)
@@ -262,30 +166,19 @@ def _build(
     framework: BatchFramework,
 ) -> dict[str, Any]:
     _check_missing(requirement, graph)
-    device_builder = None
+    padding_of(info)
+    builder = None
     if (
         framework.name is not None
         and requirement.reads() & EDGE_KEYS
         and not framework.on_host(graph["edge_index"])
     ):
-        device_builder = get_framework_builder(requirement.kind, framework.name)
-    view = None
-    measured: Mapping[str, int] = {}
-    if requirement.own_dims() or device_builder is None:
-        view = _host_view(graph, info, requirement.reads())
-        measured = _measure_own_dims(requirement, view)
-    budgets = _requirement_budgets(requirement, measured, padding_of(info))
-    if device_builder is not None:
-        built = device_builder(requirement, graph, info, budgets)
+        builder = get_framework_builder(requirement.kind, framework.name)
+    if builder is not None:
+        built = builder(requirement, graph, info)
     else:
-        assert view is not None
-        built = requirement.build(view, budgets)
-    return _checked_build(
-        requirement,
-        built,
-        info,
-        measured if budgets is None else budgets,
-    )
+        built = requirement.build(_host_view(graph, info, requirement.reads()))
+    return _checked_build(requirement, built, info)
 
 
 #: How the dtype names a field of each declared dtype may be written in start,

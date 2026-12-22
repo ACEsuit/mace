@@ -170,8 +170,8 @@ def get_requirement_type(kind: str) -> type[BatchRequirement]:
 def get_framework_builder(kind: str, framework: str) -> Callable[..., Any] | None:
     """The framework builder of ``kind``, or ``None`` if it registers none.
 
-    A framework builder takes ``(requirement, graph, info, budgets)`` with the
-    graph's arrays on their device and returns the fields there.
+    A framework builder takes ``(requirement, graph, info)`` with the graph's
+    arrays on their device and returns the fields there.
 
     Raises:
         RequirementKindNotAvailableError: if one is registered and failed to

@@ -74,10 +74,9 @@ packages/mace-core/
 │   ├── entry_points.py                 # plugin discovery every registry shares: one name registered once, groups per framework
 │   ├── graph/
 │   │   ├── requirement.py              # the plain-data BatchRequirement, its record and collection (DATA-4)
-│   │   ├── requirement_registry.py     # the kind registry (mace.batch_requirements[.<framework>]) and reading a record back (DATA-4)
-│   │   └── policy.py                   # the padding policies a PaddingInfo records
+│   │   └── requirement_registry.py     # the kind registry (mace.batch_requirements[.<framework>]) and reading a record back (DATA-4)
 │   ├── batch/                          # batch requirements (DATA-4); re-exports graph's requirement and registry
-│   │   └── build.py                    # build_requirements, the one loop every framework runs through its hooks: host views, own-dimension budgets, checks
+│   │   └── build.py                    # build_requirements, the one loop every framework runs through its hooks: host views, checks
 │   │
 │   ├── data_spec/
 │   │   ├── configuration.py            # Configuration (raw parsed structure; mirror of data/utils.py without torch)

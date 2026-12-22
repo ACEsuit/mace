@@ -5,12 +5,10 @@ for tensors, with the hooks of :data:`TORCH_BATCH`. It builds each requirement
 once per batch, after collation and padding and never inside a forward, and
 puts the fields on the batch's device.
 
-A kind runs where its inputs are. One that reads the edges and has no own
-dimension runs through its torch builder when the edges are on a device; every
-other case runs the requirement's own ``build`` on a
-:class:`~mace_core.batch.BatchHostView` and copies the result over, so a kind
-with own dimensions, which are measured on the host, reads a host copy of what
-it reads.
+A kind runs where its inputs are. One that reads the edges and registers a torch
+builder runs through it when the edges are on a device; every other case runs
+the requirement's own ``build`` on a :class:`~mace_core.batch.BatchHostView` and
+copies the result over.
 """
 
 from __future__ import annotations
@@ -41,8 +39,7 @@ def apply_batch_requirements(
         graph: A collated, padded batch. Not modified.
         info: Its ``GraphInfo``, as ``pad_batch`` returned it.
         requirements: The requirements to build now: all of the layout's, or
-            the subset whose reads the batch already carries. Their own
-            dimensions are padded under the policy ``info`` records.
+            the subset whose reads the batch already carries.
         validate: As :func:`~mace_core.batch.build_requirements`; copies
             values to the host, for tests and conformance.
 
@@ -53,7 +50,6 @@ def apply_batch_requirements(
 
     Raises:
         BatchRequirementError: as :func:`~mace_core.batch.build_requirements`.
-        PaddingOverflowError: as :func:`~mace_core.batch.build_requirements`.
     """
     return build_requirements(
         graph, info, requirements, framework=TORCH_BATCH, validate=validate

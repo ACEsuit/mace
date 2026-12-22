@@ -463,14 +463,6 @@ class GraphLayout(ConfigSection):
         """The field names of each requirement: each comes all together."""
         return tuple(frozenset(r.batch_fields()) for r in self.requirements)
 
-    def own_dims(self) -> dict[str, int]:
-        """The requirements' own dimensions, with their floors."""
-        return {
-            name: floor
-            for requirement in self.requirements
-            for name, floor in requirement.own_dims().items()
-        }
-
     def graph_fields(self) -> dict[str, FieldSpec]:
         """Every key the graph may carry: core, inputs, features and requirement
         fields."""

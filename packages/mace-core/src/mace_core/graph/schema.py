@@ -16,9 +16,8 @@ knows a framework's dtype objects.
 **Shapes are symbolic.** ``n_nodes``, ``n_edges`` and ``n_graphs`` include the
 padding slots of a padded batch, and every key using one symbol must agree on
 its size. ``n_graphs`` is defined by ``ptr`` alone (``len(ptr) - 1``), which is
-why ``ptr`` has the shape symbol ``n_graphs_plus_one``. Any other name is a
-dimension a batch requirement declares for itself, bound by the first key that
-uses it. Every other entry is a fixed size.
+why ``ptr`` has the shape symbol ``n_graphs_plus_one``. A shape names no other
+dimension; every other entry is a fixed size.
 
 The dict holds arrays only. Counts, per-structure sizes and the padding live
 beside it, in :class:`~mace_core.graph.info.GraphInfo`.
@@ -37,7 +36,6 @@ from mace_core.config.base import ConfigSection
 __all__ = [
     "EDGE_KEYS",
     "EDGE_LEVEL",
-    "FIXED_DIMENSIONS",
     "FLOAT",
     "GRAPH_CORE",
     "GRAPH_LEVEL",
@@ -62,18 +60,13 @@ NODE_LEVEL = "n_nodes"
 EDGE_LEVEL = "n_edges"
 GRAPH_LEVEL = "n_graphs"
 
-#: The dimensions every batch binds from its own arrays.
-FIXED_DIMENSIONS: frozenset[str] = frozenset(
-    {NODE_LEVEL, EDGE_LEVEL, GRAPH_LEVEL, "n_graphs_plus_one"}
-)
-
 _LEVELS = (NODE_LEVEL, EDGE_LEVEL, GRAPH_LEVEL)
 
 #: A fixed size in a shape.
 Size = Annotated[int, Field(ge=0, strict=True)]
 
-#: A symbolic dimension in a shape.
-DimensionName = Annotated[str, Field(min_length=1, strict=True)]
+#: A symbolic dimension in a shape: the ones every batch has.
+DimensionName = Literal["n_nodes", "n_edges", "n_graphs", "n_graphs_plus_one"]
 
 
 class FieldSpec(ConfigSection):

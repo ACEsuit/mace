@@ -26,12 +26,10 @@ its entry point, once per process.
 (:class:`BatchHostView`), never positions or parameters, and builds fields
 that are a pure function of it.
 
-**Padding.** Requirements are built on the padded batch. A requirement takes
-sizes and padding from the batch's :class:`~mace_core.graph.GraphInfo`, skips
-padding structures, and writes the rows it must write for them as self-pairs
-on one padding atom (:func:`~mace_core.graph.padding_atom`). A requirement's own
-dimensions are padded beside nodes, edges and structures, under the policy
-the batch records and never below their floor.
+**Padding.** Requirements are built on the padded batch, and their fields have
+one row per node, edge or structure of it, padding included. A requirement takes
+the sizes and the padding from the batch's :class:`~mace_core.graph.GraphInfo`,
+never from the dict.
 
 **One loop.** :func:`build_requirements` builds every requirement, numpy as
 the reference and any framework through its :class:`BatchFramework` hooks, so
