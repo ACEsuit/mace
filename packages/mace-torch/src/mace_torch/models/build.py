@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from mace_core.batch import BatchRequirement
 from mace_core.config import ModelConfig
 from mace_core.data import FittedValues, joint_avg_num_neighbors, resolve_scale_shift
 from mace_core.graph.layout import GraphLayout, graph_layout
@@ -72,6 +73,7 @@ def model_layout(
     precision: ModelPrecision,
     *,
     targets: Iterable[ObservableSpec | DerivativeSpec] = (),
+    requirements: Iterable[BatchRequirement] = (),
 ) -> GraphLayout:
     """The layout of the batches a model reads, and of the labels
     ``targets`` names.
@@ -87,6 +89,8 @@ def model_layout(
         precision: The dtype the model computes in, which the batches' floats
             take.
         targets: The observables and derivatives the loss fits.
+        requirements: The batch requirements its batches are built with:
+            the edge order the kernel backend reads.
     """
     return graph_layout(
         elements,
@@ -96,4 +100,5 @@ def model_layout(
         inputs=config.batched_inputs(),
         classes=config.input_classes(),
         targets=targets,
+        requirements=requirements,
     )

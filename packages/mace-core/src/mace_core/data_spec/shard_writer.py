@@ -41,7 +41,7 @@ from mace_core.neighbors import (
     DEFAULT_NEIGHBOR_BACKEND,
     NeighborList,
     NeighborListBackend,
-    NeighborListConfig,
+    SearchedNeighborListConfig,
     get_neighborhood,
     resolve_neighbor_backend,
 )
@@ -77,7 +77,7 @@ class ShardWriterConfig(ConfigSection):
         "shard"
     )
     processes: PositiveInt = 1
-    neighbor_list: NeighborListConfig | None = None
+    neighbor_list: SearchedNeighborListConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -88,7 +88,7 @@ class _ShardTask:
     property_names: tuple[str, ...]
     element_table: frozenset[int] | None
     cutoff: float | None
-    neighbor_list: NeighborListConfig | None
+    neighbor_list: SearchedNeighborListConfig | None
 
 
 @dataclass(frozen=True)
@@ -255,7 +255,7 @@ def write_shards(
         # Resolved here once to refuse an unknown name before any file is
         # written; each writer process resolves it again by name.
         resolve_neighbor_backend(config.neighbor_list)
-        stored_backend = config.neighbor_list.kind or DEFAULT_NEIGHBOR_BACKEND
+        stored_backend = config.neighbor_list.backend or DEFAULT_NEIGHBOR_BACKEND
     element_table = (
         None
         if atomic_numbers is None

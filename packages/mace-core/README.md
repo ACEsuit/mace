@@ -24,13 +24,13 @@ What is here so far:
   which records a release reads is stated at `SCHEMA_VERSION`.
 - `mace_core.neighbors` — `get_neighborhood`, the pure-function neighbour list
   every graph builder calls, over swappable backends registered in the
-  `mace.neighbor_backends` entry point group, selected by the
-  `NeighborListConfig` section. `all_pairs` needs only numpy and `matscipy`
-  comes with the extra of the same name; mace-torch registers `vesin`, since
-  importing vesin also imports torch when it is installed. A section that
-  names no backend gets the framework's default through
-  `resolve_neighbor_backend`: vesin for mace-torch, matscipy for mace-jax,
-  all_pairs without a framework. A named backend is used as named, or
+  `mace.neighbor_backends` entry point group, selected by the `backend` of the
+  `neighbor_list` section (`SearchedNeighborListConfig`). `all_pairs` needs
+  only numpy and `matscipy` comes with the extra of the same name; mace-torch
+  registers `vesin`, since importing vesin also imports torch when it is
+  installed. A section that names no backend gets the framework's default
+  through `resolve_neighbor_backend`: vesin for mace-torch, matscipy for
+  mace-jax, all_pairs without a framework. A named backend is used as named, or
   refused. A backend that bins may take its box from `search_geometry`; the
   graph carries the parsed cell, `graph_cell`, whichever backend runs.
 - `mace_core.data_spec` — the v2 shard format: one HDF5 file per shard

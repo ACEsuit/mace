@@ -9,7 +9,7 @@ import pytest
 from mace_core.neighbors import (
     AllPairsBackend,
     NeighborBackendNotAvailableError,
-    NeighborListConfig,
+    SearchedNeighborListConfig,
     available_neighbor_backends,
     get_neighbor_backend,
     get_neighborhood,
@@ -51,7 +51,7 @@ def test_mace_torch_defaults_to_vesin():
 
 
 def test_a_backend_named_in_the_config_wins():
-    config = NeighborListConfig(kind="matscipy")
+    config = SearchedNeighborListConfig(backend="matscipy")
     assert isinstance(resolve_neighbor_backend(config), MatscipyBackend)
 
 
@@ -72,7 +72,7 @@ def test_vesin_reproduces_the_all_pairs_edge_set(name):
 def test_vesin_takes_its_thread_count_from_the_settings():
     """The thread count changes the speed and never the edges or their order."""
     positions, cutoff, pbc, cell = CASES["triclinic"]
-    config = NeighborListConfig(kind="vesin", settings={"n_threads": 4})
+    config = SearchedNeighborListConfig(backend="vesin", settings={"n_threads": 4})
     threaded: Any = resolve_neighbor_backend(config)
     single: Any = get_neighbor_backend("vesin")
     assert (threaded.settings.n_threads, single.settings.n_threads) == (4, 1)

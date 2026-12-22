@@ -16,7 +16,10 @@ declares is an error with both sides named.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import field
+from typing import Literal
+
+from pydantic.dataclasses import dataclass
 
 from mace_core.kernels.specs import (
     KernelSpec,
@@ -24,7 +27,20 @@ from mace_core.kernels.specs import (
     SymmetricContractionSpec,
 )
 
-__all__ = ["BackendCapabilities", "UnsupportedKernelSpecError"]
+__all__ = [
+    "BackendCapabilities",
+    "EdgeFeature",
+    "UnsupportedKernelSpecError",
+]
+
+#: What a batch's edges can offer a kernel:
+#:
+#: * ``receiver_runs``: ``edge_runs_receiver_order`` (``[n_edges]`` int64, a
+#:   stable permutation grouping the edges by receiver) and
+#:   ``edge_runs_receiver_counts`` (``[n_nodes]`` int64) are present;
+#: * ``sender_runs``: ``edge_runs_sender_order`` and
+#:   ``edge_runs_sender_counts``, the same for senders.
+EdgeFeature = Literal["receiver_runs", "sender_runs"]
 
 
 class UnsupportedKernelSpecError(RuntimeError):
@@ -34,6 +50,9 @@ class UnsupportedKernelSpecError(RuntimeError):
 @dataclass(frozen=True)
 class BackendCapabilities:
     """The coarse filter, plus the hook for the exact answer.
+
+    A frozen pydantic dataclass: each field is validated against its type on
+    construction, and a set or list given for a frozenset is kept as one.
 
     Attributes:
         ops: Which factory names the backend implements, for example
@@ -53,6 +72,9 @@ class BackendCapabilities:
             Training on forces or stress needs the second derivative, so a
             backend without it is usable for inference and rejected at build
             time for that training, loudly.
+        edge_features: The edge-order features its ops read, from
+            :data:`EdgeFeature`, built with the batch and never in a forward.
+            Empty by default.
     """
 
     ops: frozenset[str] = field(default_factory=frozenset)
@@ -62,6 +84,7 @@ class BackendCapabilities:
     layouts: frozenset[str] = field(default_factory=lambda: frozenset({"mul_ir"}))
     bases: frozenset[str] = field(default_factory=lambda: frozenset({"reduced"}))
     supports_double_backward: bool = False
+    edge_features: frozenset[EdgeFeature] = field(default_factory=frozenset)
 
     def supports(self, kernel_spec: KernelSpec) -> bool:
         """Whether this backend can build exactly this op.

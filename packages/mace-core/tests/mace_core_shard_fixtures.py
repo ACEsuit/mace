@@ -30,7 +30,7 @@ from mace_core.data import (
 )
 from mace_core.data_spec import DatasetManifest, ReadOptions
 from mace_core.data_spec.shard_writer import ShardWriterConfig, write_shards
-from mace_core.neighbors import NeighborListConfig
+from mace_core.neighbors import SearchedNeighborListConfig
 
 #: The default keys and one text property, so every kind a shard stores is
 #: exercised.
@@ -122,7 +122,7 @@ def write_dataset(
     key_spec: KeySpecification = KEY_SPEC,
     prefix: str = "shard",
     processes: int = 1,
-    neighbor_list: NeighborListConfig | None = None,
+    neighbor_list: SearchedNeighborListConfig | None = None,
     isolated_atom_energies: dict[int, float] | None = None,
     **manifest: Any,
 ) -> DatasetManifest:

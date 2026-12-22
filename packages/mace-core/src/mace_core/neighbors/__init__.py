@@ -3,9 +3,9 @@
 :func:`get_neighborhood` is the one entry point every graph builder calls, and
 no dataset backend ships neighbour code of its own. The search itself is a
 pluggable :class:`NeighborListBackend`, selected by the ``neighbor_list``
-config section (:class:`NeighborListConfig`). A backend that bins may take its
-search box from :func:`search_geometry`; the cell the graph carries is the
-parsed one, :func:`graph_cell`, whichever backend runs.
+config section (:class:`SearchedNeighborListConfig`). A backend that bins may
+take its search box from :func:`search_geometry`; the cell the graph carries is
+the parsed one, :func:`graph_cell`, whichever backend runs.
 
 Everything here is numpy. No framework is imported.
 """
@@ -18,7 +18,7 @@ from mace_core.neighbors.backends import (
     DuplicateNeighborBackendError,
     NeighborBackendNotAvailableError,
     NeighborListBackend,
-    NeighborListConfig,
+    SearchedNeighborListConfig,
     available_neighbor_backends,
     get_neighbor_backend,
     resolve_neighbor_backend,
@@ -40,8 +40,8 @@ __all__ = [
     "NeighborBackendNotAvailableError",
     "NeighborList",
     "NeighborListBackend",
-    "NeighborListConfig",
     "SearchGeometry",
+    "SearchedNeighborListConfig",
     "available_neighbor_backends",
     "get_neighbor_backend",
     "get_neighborhood",

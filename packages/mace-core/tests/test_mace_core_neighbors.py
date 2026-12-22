@@ -23,7 +23,7 @@ from mace_core.neighbors import (
     DuplicateNeighborBackendError,
     NeighborBackendNotAvailableError,
     NeighborList,
-    NeighborListConfig,
+    SearchedNeighborListConfig,
     available_neighbor_backends,
     get_neighbor_backend,
     get_neighborhood,
@@ -33,6 +33,7 @@ from mace_core.neighbors import (
 )
 from mace_core.neighbors import geometry as geometry_module
 from mace_core.neighbors.matscipy_backend import MatscipyBackend
+from pydantic import ValidationError
 
 MATSCIPY = MatscipyBackend()
 
@@ -442,15 +443,18 @@ def test_matscipy_and_all_pairs_are_registered():
 
 
 def test_the_config_section_leaves_the_choice_to_the_framework_by_default():
-    assert NeighborListConfig().kind is None
-    assert NeighborListConfig().settings == {}
-    with pytest.raises(ValueError, match=r"without neighbor_list\.kind"):
-        NeighborListConfig(settings={"n_threads": 2})
-    assert issubclass(NeighborListConfig, ConfigSection)
-    with pytest.raises(ValueError, match="kind"):
-        NeighborListConfig(kind=" ")
-    with pytest.raises(ValueError):
-        NeighborListConfig.model_validate({"kind": "matscipy", "cutoff": 5.0})
+    default = SearchedNeighborListConfig()
+    assert default.kind == "searched"
+    assert default.backend is None
+    assert default.settings == {}
+    with pytest.raises(ValueError, match=r"without neighbor_list\.backend"):
+        SearchedNeighborListConfig(settings={"n_threads": 2})
+    assert issubclass(SearchedNeighborListConfig, ConfigSection)
+    with pytest.raises(ValueError, match="backend"):
+        SearchedNeighborListConfig(backend=" ")
+    for record in ({"cutoff": 5.0}, {"kind": "matscipy"}):
+        with pytest.raises(ValidationError):
+            SearchedNeighborListConfig.model_validate(record)
 
 
 def test_an_unregistered_name_is_refused_with_the_registered_ones():
@@ -575,7 +579,7 @@ def test_the_settings_reach_the_backend_factory(
                 return np.zeros((2, 0), np.int64), np.zeros((0, 3), np.int64)
         """,
     )
-    config = NeighborListConfig(kind="skinned", settings={"skin": 0.5})
+    config = SearchedNeighborListConfig(backend="skinned", settings={"skin": 0.5})
     configured: Any = resolve_neighbor_backend(config)
     default: Any = get_neighbor_backend("skinned")
     assert configured.settings.skin == 0.5
@@ -627,18 +631,18 @@ def test_with_no_backend_named_and_no_framework_all_pairs_is_used():
 def test_with_no_backend_named_the_framework_default_is_used():
     assert isinstance(resolve_neighbor_backend(None, "matscipy"), MatscipyBackend)
     assert isinstance(
-        resolve_neighbor_backend(NeighborListConfig(), "all_pairs"),
+        resolve_neighbor_backend(SearchedNeighborListConfig(), "all_pairs"),
         AllPairsBackend,
     )
 
 
 def test_a_named_backend_wins_over_the_default():
-    config = NeighborListConfig(kind="matscipy")
+    config = SearchedNeighborListConfig(backend="matscipy")
     assert isinstance(resolve_neighbor_backend(config, "all_pairs"), MatscipyBackend)
 
 
 def test_a_named_backend_that_cannot_be_built_is_not_replaced():
-    config = NeighborListConfig(kind="cell_list_on_the_moon")
+    config = SearchedNeighborListConfig(backend="cell_list_on_the_moon")
     with pytest.raises(NeighborBackendNotAvailableError, match="cell_list_on_the_moon"):
         resolve_neighbor_backend(config, "matscipy")
 

@@ -24,6 +24,7 @@ from mace_core.batch import (
     build_requirements,
 )
 from mace_core.data import Configuration
+from mace_core.edges import EdgeOrder
 from mace_core.graph import (
     FixedPadding,
     NoPadding,
@@ -79,16 +80,6 @@ class AtomShares(BatchRequirement):
             )
 
 
-class EdgeShares(AtomShares):
-    """Atom shares that also read the edges."""
-
-    kind = "test_edge_shares"
-    field_prefix = "atom_shares"
-
-    def reads(self):
-        return frozenset({"ptr", "edge_index"})
-
-
 class DummyModelConfig:
     """What a model config declares, as ``batch_requirements`` will."""
 
@@ -98,7 +89,7 @@ class DummyModelConfig:
 
 @pytest.fixture(autouse=True)
 def _registered(register_requirement_kinds):
-    register_requirement_kinds(AtomShares, EdgeShares, CellTrace)
+    register_requirement_kinds(AtomShares, CellTrace)
 
 
 def _structure(n_atoms, seed):
@@ -319,12 +310,16 @@ def test_a_batch_without_requirements_carries_no_requirement_field():
 
 
 def test_a_requirement_reading_edges_that_are_not_there_yet_waits_for_them():
-    shares = EdgeShares(max_atoms=6)
-    layout = graph_layout([1], cutoff=CUTOFF, requirements=[shares])
+    order = EdgeOrder(sides=("receiver",))
+    layout = graph_layout([1], cutoff=CUTOFF, requirements=[order])
     samples = [graph_sample(c, None, layout)[0] for c in STRUCTURES[:2]]
     graph, info = pad_batch(*collate(samples, layout, check=False), NoPadding(), layout)
     with pytest.raises(BatchRequirementError, match=r"reads \['edge_index'\]"):
-        apply_batch_requirements(graph, info, [shares])
+        apply_batch_requirements(
+            graph,
+            info,
+            [order],
+        )
 
 
 class CellTrace(BatchRequirement):
