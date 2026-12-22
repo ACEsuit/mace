@@ -16,12 +16,11 @@ from typing import ClassVar
 
 import numpy as np
 import pytest
-import test_mace_torch_edge_plan as edge_plan
+import test_mace_torch_edge_order as edge_order
 import test_mace_torch_neighbor_providers as base
 import torch
 from mace_core.data import Configuration
 from mace_core.graph import AutoPadding, graph_layout
-from mace_core.kernels import BackendCapabilities
 from mace_core.neighbors import (
     NeighborListCapabilities,
     SearchedNeighborListConfig,
@@ -44,7 +43,6 @@ class CudaPairs(base.TorchPairsOneByOne):
 
     capabilities: ClassVar = NeighborListCapabilities(
         devices=frozenset({"cpu", "cuda"}),
-        features=frozenset({"sorted_by_sender"}),
     )
 
 
@@ -75,7 +73,6 @@ def _registered(fresh_requirement_registry, install_distribution):
 def _provider(device="cuda"):
     return resolve_neighbor_provider(
         SearchedNeighborListConfig(backend="test_cuda_pairs"),
-        backend_capabilities=BackendCapabilities(),
         device=device,
     )
 
@@ -218,9 +215,9 @@ def test_the_join_makes_no_synchronizing_call():
         torch.cuda.set_sync_debug_mode("default")
 
 
-@pytest.mark.parametrize("order", edge_plan.ORDERS, ids=edge_plan.plan_id)
+@pytest.mark.parametrize("order", edge_order.ORDERS, ids=edge_order.sides_id)
 def test_the_edge_order_builder_makes_no_synchronizing_call(order):
-    graph, info, _ = edge_plan._padded(order, edge_plan.POLICIES[1])
+    graph, info, _ = edge_order._padded(order, edge_order.POLICIES[1])
     graph = _moved(graph, "cuda")
     torch_edge_order.build(order, graph, info, {})  # warm up
     torch.cuda.synchronize()

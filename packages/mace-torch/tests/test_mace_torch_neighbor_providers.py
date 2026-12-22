@@ -28,7 +28,6 @@ from mace_core.graph import (
     graph_sample,
 )
 from mace_core.graph.schema import FieldSpec
-from mace_core.kernels import BackendCapabilities
 from mace_core.neighbors import (
     NEIGHBOR_BACKEND_GROUP,
     AllPairsBackend,
@@ -69,7 +68,6 @@ class TorchPairsOneByOne:
 
     capabilities: ClassVar = NeighborListCapabilities(
         devices=frozenset({"cpu", "meta"}),
-        features=frozenset({"sorted_by_sender"}),
     )
 
     def search(self, positions, cutoff, geometry):
@@ -163,7 +161,6 @@ def _registered(fresh_requirement_registry, install_distribution):
 
 
 TORCH_GROUP = plugin_group(NEIGHBOR_BACKEND_GROUP, "torch")
-READS_RUNS = BackendCapabilities(edge_features=frozenset({"receiver_runs"}))
 
 
 # --- conformance over both groups --------------------------------------------------
@@ -312,17 +309,25 @@ def test_a_torch_provider_is_found_in_its_group_and_resolved_on_the_device():
     }
     provider = resolve_neighbor_provider(
         SearchedNeighborListConfig(backend="test_torch_pairs"),
-        backend_capabilities=READS_RUNS,
     )
     assert provider.on_device and isinstance(provider.backend, TorchPairs)
-    assert provider.edge_order == EdgeOrder(plan=("receiver_runs",))
+
+
+def test_a_host_provider_serves_a_batch_going_to_any_device():
+    """Its edges are on the host, so neither the devices it declares nor the
+    requirements' builders matter."""
+    provider = resolve_neighbor_provider(
+        SearchedNeighborListConfig(backend="test_verlet_pairs"),
+        requirements=[EdgeDegree()],
+        device="meta",
+    )
+    assert not provider.on_device and isinstance(provider.backend, VerletPairs)
 
 
 def test_a_provider_whose_device_is_not_the_batchs_is_refused():
     with pytest.raises(NeighborBackendNotAvailableError, match="'cuda'"):
         resolve_neighbor_provider(
             SearchedNeighborListConfig(backend="test_torch_pairs"),
-            backend_capabilities=BackendCapabilities(),
             device="cuda",
         )
 
@@ -357,20 +362,16 @@ def test_a_device_provider_refuses_a_kind_reading_edges_without_a_torch_builder(
     config = SearchedNeighborListConfig(backend="test_torch_pairs")
     resolve_neighbor_provider(
         config,
-        backend_capabilities=READS_RUNS,
-        requirements=[EdgeOrder(plan=("receiver_runs",))],
+        requirements=[EdgeOrder(sides=("receiver",))],
         device="meta",
     )
     with pytest.raises(BatchRequirementError, match="'test_edge_degree'"):
         resolve_neighbor_provider(
             config,
-            backend_capabilities=BackendCapabilities(),
             requirements=[EdgeDegree()],
             device="meta",
         )
-    resolve_neighbor_provider(
-        config, backend_capabilities=BackendCapabilities(), requirements=[EdgeDegree()]
-    )
+    resolve_neighbor_provider(config, requirements=[EdgeDegree()])
 
 
 class EdgeCounts(EdgeDegree):
@@ -395,13 +396,10 @@ def test_an_edge_kind_with_an_own_dimension_is_refused_for_device_edges():
     with pytest.raises(BatchRequirementError, match="own dimensions"):
         resolve_neighbor_provider(
             config,
-            backend_capabilities=BackendCapabilities(),
             requirements=[EdgeCounts()],
             device="meta",
         )
-    resolve_neighbor_provider(
-        config, backend_capabilities=BackendCapabilities(), requirements=[EdgeCounts()]
-    )
+    resolve_neighbor_provider(config, requirements=[EdgeCounts()])
 
 
 def test_a_device_without_float64_is_refused_for_a_torch_provider():
@@ -410,7 +408,6 @@ def test_a_device_without_float64_is_refused_for_a_torch_provider():
     ):
         resolve_neighbor_provider(
             SearchedNeighborListConfig(backend="test_torch_pairs"),
-            backend_capabilities=BackendCapabilities(),
             device="mps",
         )
 
@@ -470,7 +467,6 @@ def _join(graph, info, layout, provider):
 def _provider(name):
     return resolve_neighbor_provider(
         SearchedNeighborListConfig(backend=name),
-        backend_capabilities=BackendCapabilities(),
     )
 
 
@@ -633,7 +629,6 @@ def test_a_torch_entry_point_that_cannot_search_is_refused(install_distribution)
     with pytest.raises(NeighborBackendNotAvailableError, match="no search"):
         resolve_neighbor_provider(
             SearchedNeighborListConfig(backend="test_searchless"),
-            backend_capabilities=BackendCapabilities(),
         )
 
 

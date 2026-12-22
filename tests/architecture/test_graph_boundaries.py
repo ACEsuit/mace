@@ -12,7 +12,7 @@ Rules of the flat graph contract that only a whole-tree scan can hold:
   their values and recompile per batch;
 * batch requirements, edge order included, are resolved and built where
   batches are built, so no module that defines a ``forward`` names the
-  functions that resolve or build them, or sorts.
+  functions that resolve, build or join them, or sorts.
 
 The scan is over syntax trees, so docstrings do not count.
 """
@@ -42,6 +42,7 @@ BATCH_BUILDING = frozenset(
         "lexsort",
         "msort",
         "resolve_neighbor_backend",
+        "resolve_neighbor_provider",
         "sort",
         "stable_node_order",
     }

@@ -6,8 +6,8 @@
 only a device provider can get wrong: its tensors
 live on its device with the declared dtypes, it returns no cell, the tensors
 of a call are unchanged once it has searched other structures, and the batch
-its edges are joined into passes the batch checks, takes every edge order,
-and carries the host batch's edges.
+its edges are joined into passes the batch checks, takes the runs of both
+sides, and carries the host batch's edges.
 """
 
 from __future__ import annotations
@@ -188,8 +188,8 @@ def _check_joined_batch_in(
     joined, joined_info = join_device_edges(edgeless, info, layout, backend, name=name)
     check_layout(joined, layout, joined_info)
     check_batch_invariants(joined, joined_info)
-    every_order = EdgeOrder(plan=("sort_by_sender", "receiver_runs", "sender_runs"))
-    apply_batch_requirements(joined, joined_info, [every_order], validate=True)
+    both_sides = EdgeOrder(sides=("receiver", "sender"))
+    apply_batch_requirements(joined, joined_info, [both_sides], validate=True)
     assert torch.equal(
         joined["cell"].cpu(), pad_batch(host, host_info, policy, layout)[0]["cell"]
     ), f"{name!r}: the joined batch does not carry the parsed cells"

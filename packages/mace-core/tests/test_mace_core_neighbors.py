@@ -12,7 +12,7 @@ from __future__ import annotations
 import pickle
 import sys
 import textwrap
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 import pytest
@@ -23,12 +23,14 @@ from mace_core.neighbors import (
     DuplicateNeighborBackendError,
     NeighborBackendNotAvailableError,
     NeighborList,
+    NeighborListCapabilities,
     SearchedNeighborListConfig,
     available_neighbor_backends,
     get_neighbor_backend,
     get_neighborhood,
     get_neighborhoods,
     graph_cell,
+    neighbor_capabilities,
     resolve_neighbor_backend,
     search_geometry,
 )
@@ -848,3 +850,26 @@ def test_the_batch_order_is_compared_with_a_search_without_history():
     """search_batch matches search on a fresh instance; the order a stateful
     provider gives after other calls is its own."""
     check_neighbor_search("order_follows_history", _OrderFollowsHistory)
+
+
+# --- what a provider declares ---------------------------------------------------------
+
+
+def test_a_provider_that_declares_nothing_searches_on_the_host():
+    assert neighbor_capabilities(object(), "plain").devices == {"cpu"}
+
+
+@pytest.mark.parametrize(
+    "devices", [frozenset(), "cuda"], ids=["no device", "a string"]
+)
+def test_capabilities_without_a_set_of_devices_are_refused(devices):
+    with pytest.raises(ValueError, match="devices"):
+        NeighborListCapabilities(devices=devices)
+
+
+def test_capabilities_that_are_not_the_record_are_refused():
+    class Wrong:
+        capabilities: ClassVar = {"devices": ["cpu"]}
+
+    with pytest.raises(ValueError, match="not a NeighborListCapabilities"):
+        neighbor_capabilities(Wrong(), "registered")

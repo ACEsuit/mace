@@ -34,7 +34,7 @@ from mace_torch.kernels import (
 from mace_torch.kernels.dtypes import model_dtypes
 from mace_torch.models.build import build, model_layout
 from mace_torch.models.checkpoint import read_checkpoint
-from mace_torch.neighbors import resolve_neighbor_backend
+from mace_torch.neighbors import resolve_neighbor_provider
 from mace_torch.stages import model_stage
 from mace_torch.train import CHECKPOINT_NAME, WeightedLoss, train, training_loaders
 
@@ -156,7 +156,7 @@ def _stages(config):
     """The data stage and a model built and seeded as the entry point does."""
     bundle = load_data_bundle(
         config,
-        neighbor_backend=resolve_neighbor_backend(config.data.neighbor_list),
+        neighbor_backend=resolve_neighbor_provider(config.data.neighbor_list).backend,
     )
     return bundle, _model(config, bundle.fitted)
 

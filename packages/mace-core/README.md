@@ -28,11 +28,13 @@ What is here so far:
   `neighbor_list` section (`SearchedNeighborListConfig`). `all_pairs` needs
   only numpy and `matscipy` comes with the extra of the same name; mace-torch
   registers `vesin`, since importing vesin also imports torch when it is
-  installed. A section that names no backend gets the framework's default
-  through `resolve_neighbor_backend`: vesin for mace-torch, matscipy for
-  mace-jax, all_pairs without a framework. A named backend is used as named, or
-  refused. A backend that bins may take its box from `search_geometry`; the
-  graph carries the parsed cell, `graph_cell`, whichever backend runs.
+  installed. A section that names no backend gets the framework's default:
+  vesin for mace-torch, through
+  `mace_torch.neighbors.resolve_neighbor_provider`, matscipy for mace-jax and
+  all_pairs without a framework, through `resolve_neighbor_backend`. A named
+  backend is used as named, or refused. A backend that bins may take its box
+  from `search_geometry`; the graph carries the parsed cell, `graph_cell`,
+  whichever backend runs.
 - `mace_core.data_spec` — the v2 shard format: one HDF5 file per shard
   holding one column per field, with per-structure offsets into the per-atom
   columns and properties under convention names, the typed `dataset.json`
