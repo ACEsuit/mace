@@ -36,7 +36,7 @@ from mace_core.graph.schema import (
     NODE_LEVEL,
     FieldSpec,
 )
-from mace_core.graph.validation import host_array
+from mace_core.graph.validation import dtype_name, host_array
 
 __all__ = [
     "NUMPY_BATCH",
@@ -159,7 +159,6 @@ def _checked_build(
     built: Mapping[str, Any],
     info: GraphInfo,
     own_sizes: Mapping[str, int],
-    framework: BatchFramework,
 ) -> dict[str, Any]:
     """The fields a build returned, checked against what ``requirement``
     declares. A value of another dtype class is refused, as numpy and torch
@@ -172,7 +171,6 @@ def _checked_build(
         info: The batch's info, for ``n_nodes``, ``n_edges`` and ``n_graphs``.
         own_sizes: The size each own dimension must have: its budget, or its
             measured size when the batch is not padded.
-        framework: Whose arrays they may be.
 
     Raises:
         BatchRequirementError: for a missing or extra key, or a field whose
@@ -200,8 +198,7 @@ def _checked_build(
                 f"{list(shape)}; it is declared {list(spec.shape)}, which is "
                 f"{list(expected)} in this batch."
             )
-        kind = framework.dtype_kind(fields[name])
-        if kind not in _DTYPE_KINDS[spec.dtype]:
+        if not dtype_name(fields[name]).startswith(_DTYPE_PREFIXES[spec.dtype]):
             raise BatchRequirementError(
                 f"{requirement!r} built {name!r} as "
                 f"{fields[name].dtype}; it is declared {spec.dtype}, which a batch "
@@ -287,12 +284,16 @@ def _build(
         built,
         info,
         measured if budgets is None else budgets,
-        framework,
     )
 
 
-#: The numpy dtype kinds a field of each declared dtype may be written in.
-_DTYPE_KINDS = {FLOAT: frozenset("f"), "int64": frozenset("iu"), "bool": frozenset("b")}
+#: How the dtype names a field of each declared dtype may be written in start,
+#: in any framework.
+_DTYPE_PREFIXES = {
+    FLOAT: ("float", "bfloat"),
+    "int64": ("int", "uint"),
+    "bool": ("bool",),
+}
 
 
 @dataclass(frozen=True)
@@ -305,8 +306,6 @@ class BatchFramework:
             every requirement builds itself on the host.
         on_host: Whether an ``edge_index`` of the batch is on the host, where
             a requirement's own ``build`` reads it.
-        dtype_kind: The numpy dtype kind of an array a build returned:
-            ``"f"``, ``"i"``, ``"u"``, ``"b"`` or ``"c"``.
         place: ``(fields, specs, batch)`` to the fields as the batch holds
             them, on its device and in the dtypes ``specs`` declare: floating
             fields in the dtype of ``positions``.
@@ -314,7 +313,6 @@ class BatchFramework:
 
     name: str | None
     on_host: Callable[[Any], bool]
-    dtype_kind: Callable[[Any], str]
     place: Callable[
         [Mapping[str, Any], Mapping[str, FieldSpec], Mapping[str, Any]],
         dict[str, Any],
@@ -340,6 +338,5 @@ def _numpy_place(
 NUMPY_BATCH = BatchFramework(
     name=None,
     on_host=lambda edge_index: True,
-    dtype_kind=lambda value: np.asarray(value).dtype.kind,
     place=_numpy_place,
 )

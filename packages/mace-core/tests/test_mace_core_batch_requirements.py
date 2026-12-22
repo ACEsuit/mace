@@ -34,7 +34,7 @@ from mace_core.batch import (
     requirement_from_record,
     requirement_record,
 )
-from mace_core.batch.build import NUMPY_BATCH, _checked_build, _requirement_budgets
+from mace_core.batch.build import _checked_build, _requirement_budgets
 from mace_core.config import BaseConfig
 from mace_core.data import Configuration
 from mace_core.graph import (
@@ -992,15 +992,15 @@ def test_a_builder_writing_the_wrong_shape_or_dtype_is_refused():
         "pairs_index": np.zeros((2, 6), dtype=np.int64),
         "pairs_structure": np.zeros(6, dtype=np.int64),
     }
-    _checked_build(Pairs(), good, info, {"pairs:count": 6}, NUMPY_BATCH)
+    _checked_build(Pairs(), good, info, {"pairs:count": 6})
     with pytest.raises(BatchRequirementError, match=r"which is \[2, 5\]"):
-        _checked_build(Pairs(), good, info, {"pairs:count": 5}, NUMPY_BATCH)
+        _checked_build(Pairs(), good, info, {"pairs:count": 5})
     flat = {**good, "pairs_index": np.zeros(12, dtype=np.int64)}
     with pytest.raises(BatchRequirementError, match="'pairs_index' with shape"):
-        _checked_build(Pairs(), flat, info, {"pairs:count": 6}, NUMPY_BATCH)
+        _checked_build(Pairs(), flat, info, {"pairs:count": 6})
     fractional = {**good, "pairs_structure": np.full(6, 0.7)}
     with pytest.raises(BatchRequirementError, match="declared int64"):
-        _checked_build(Pairs(), fractional, info, {"pairs:count": 6}, NUMPY_BATCH)
+        _checked_build(Pairs(), fractional, info, {"pairs:count": 6})
 
 
 def test_the_numpy_reference_holds_a_field_in_its_declared_dtype(

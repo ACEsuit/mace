@@ -41,6 +41,7 @@ __all__ = [
     "GraphValidationError",
     "check_batch_invariants",
     "check_layout",
+    "dtype_name",
     "host_array",
 ]
 
@@ -49,7 +50,7 @@ class GraphValidationError(ValueError):
     """A batch that does not satisfy its layout. The message names the key."""
 
 
-def _dtype_name(value: Any) -> str:
+def dtype_name(value: Any) -> str:
     """The dtype name of an array of any framework: ``torch.float64`` is
     ``float64``."""
     name = str(getattr(value, "dtype", type(value).__name__))
@@ -89,8 +90,7 @@ def _actual_signature(
     graph: Mapping[str, Any],
 ) -> tuple[tuple[str, tuple[int, ...], str], ...]:
     return tuple(
-        (key, _shape(graph[key]) or (), _dtype_name(graph[key]))
-        for key in sorted(graph)
+        (key, _shape(graph[key]) or (), dtype_name(graph[key])) for key in sorted(graph)
     )
 
 

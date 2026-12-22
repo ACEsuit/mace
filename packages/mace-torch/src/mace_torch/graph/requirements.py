@@ -18,7 +18,6 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-import numpy as np
 import torch
 from mace_core.batch import BatchFramework, BatchRequirement, build_requirements
 from mace_core.graph import GraphInfo
@@ -73,24 +72,11 @@ def _place(
     }
 
 
-def _dtype_kind(value: Any) -> str:
-    if not isinstance(value, torch.Tensor):
-        return np.asarray(value).dtype.kind
-    if value.dtype == torch.bool:
-        return "b"
-    if value.dtype.is_complex:
-        return "c"
-    if value.dtype.is_floating_point:
-        return "f"
-    return "i" if value.dtype.is_signed else "u"
-
-
 #: The hooks that build requirements on a torch batch: fields go to the
 #: batch's device in its floating dtype, and a kind reading edges off the host
 #: runs through its torch builder.
 TORCH_BATCH = BatchFramework(
     name="torch",
     on_host=lambda edge_index: edge_index.device.type == "cpu",
-    dtype_kind=_dtype_kind,
     place=_place,
 )
