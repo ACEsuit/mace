@@ -623,6 +623,8 @@ class _FailsOnSecond(AllPairsBackend):
             return edge_index, unit_shifts
         if self.failure == "refused":
             raise ValueError("the search refused this structure")
+        if self.failure == "crashed":
+            raise RuntimeError("the box matrix is not invertible")
         return edge_index + len(positions), unit_shifts
 
 
@@ -645,7 +647,7 @@ def test_each_structure_is_checked_before_the_next_search():
     ]
 
 
-@pytest.mark.parametrize("failure", ["input", "refused", "malformed"])
+@pytest.mark.parametrize("failure", ["input", "refused", "crashed", "malformed"])
 def test_a_failed_structure_is_named_and_the_error_crosses_processes(failure):
     second = (
         (_cluster(4), (True, True, True), None)
@@ -661,7 +663,8 @@ def test_a_failed_structure_is_named_and_the_error_crosses_processes(failure):
         list(get_neighborhoods(structures, 2.0, backend=_FailsOnSecond(failure)))
     error = raised.value
     assert error.index == 1 and str(error).startswith("structure 1: ")
-    assert isinstance(error.__cause__, ValueError)
+    expected = RuntimeError if failure == "crashed" else ValueError
+    assert isinstance(error.__cause__, expected)
     back = pickle.loads(pickle.dumps(error))
     assert (type(back), back.index, str(back)) == (type(error), 1, str(error))
 
@@ -669,6 +672,11 @@ def test_a_failed_structure_is_named_and_the_error_crosses_processes(failure):
 class _RefusesTheBatch(AllPairsBackend):
     def search_batch(self, positions, cutoff, geometries):
         raise ValueError("the batch is too large")
+
+
+class _CrashesOnTheBatch(AllPairsBackend):
+    def search_batch(self, positions, cutoff, geometries):
+        raise RuntimeError("the kernel stopped")
 
 
 class _ReturnsOneList(AllPairsBackend):
@@ -680,6 +688,7 @@ class _ReturnsOneList(AllPairsBackend):
     ("backend", "message"),
     [
         (_RefusesTheBatch, "search_batch: the batch is too large"),
+        (_CrashesOnTheBatch, "search_batch: the kernel stopped"),
         (_ReturnsOneList, "1 results for 2 structures"),
     ],
 )

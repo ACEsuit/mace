@@ -202,10 +202,10 @@ def search_all(
             raises ``ValueError`` for what the provider got wrong.
 
     Raises:
-        StructureSearchError: naming the structure, for a ``search`` or a
-            ``check`` that raises ``ValueError``; without an index, for a
-            ``search_batch`` that raises ``ValueError`` or does not return
-            one result per structure.
+        StructureSearchError: naming the structure, for a ``search`` that
+            fails, whatever it raises, or a ``check`` that raises
+            ``ValueError``; without an index, for a ``search_batch`` that
+            fails or does not return one result per structure.
     """
     if isinstance(backend, BatchedNeighborListBackend):
         positions, geometries = [], []
@@ -214,7 +214,7 @@ def search_all(
             geometries.append(geometry)
         try:
             found = list(backend.search_batch(positions, float(cutoff), geometries))
-        except ValueError as error:
+        except Exception as error:
             raise StructureSearchError(f"search_batch: {error}") from error
         if len(found) != len(positions):
             raise StructureSearchError(
@@ -228,7 +228,7 @@ def search_all(
     for index, (p, geometry) in enumerate(structures):
         try:
             result = backend.search(p, float(cutoff), geometry)
-        except ValueError as error:
+        except Exception as error:
             raise StructureSearchError(str(error), index) from error
         yield _checked(check, result, index)
 
@@ -300,11 +300,15 @@ def _searched_list(
     edge_index, unit_shifts = checked_edges(
         edge_index, unit_shifts, len(positions), geometry.pbc
     )
-    true_self_edge = (edge_index[0] == edge_index[1]) & np.all(unit_shifts == 0, axis=1)
-    # Boolean indexing copies, so the arrays are this function's own.
+    # Few edges join an atom to itself, so only their shifts are read.
+    self_pairs = np.flatnonzero(edge_index[0] == edge_index[1])
+    true_self_edges = self_pairs[~unit_shifts[self_pairs].any(axis=1)]
+    if true_self_edges.size:
+        edge_index = np.delete(edge_index, true_self_edges, axis=1)
+        unit_shifts = np.delete(unit_shifts, true_self_edges, axis=0)
     return NeighborList._of_checked_edges(
-        edge_index[:, ~true_self_edge],
-        unit_shifts[~true_self_edge],
+        edge_index,
+        unit_shifts,
         pbc=geometry.pbc,
         cell=cell,
         cutoff=cutoff,

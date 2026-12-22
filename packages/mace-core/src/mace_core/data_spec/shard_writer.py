@@ -171,7 +171,7 @@ def _search(
             cell=configuration.cell,
             backend=search,
         )
-    except ValueError as error:
+    except Exception as error:
         raise ValueError(f"structure {index}: {error}") from error
 
 
