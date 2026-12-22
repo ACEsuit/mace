@@ -134,13 +134,16 @@ def test_the_model_section_defaults_to_the_reduced_basis_and_round_trips():
     assert ModelConfig.model_validate(full.model_dump(mode="json")) == full
 
 
-def test_the_default_layers_are_a_plain_first_and_a_residual_second():
-    """What the legacy default command line builds: no input skip in the
-    first layer, so an isolated atom's node features are zero."""
-    first, second = ModelConfig().layers
-    assert first.interaction == AgnosticInteractionConfig(density=False, residual=False)
-    assert second.interaction == AgnosticInteractionConfig(residual=True)
-    assert (first.correlation, second.correlation) == (3, 3)
+def test_the_default_model_has_two_default_layers():
+    """So a file that lists its layers to change one setting changes nothing
+    else."""
+    config = ModelConfig()
+    assert config == ModelConfig.model_validate({"layers": [{}, {}]})
+    for layer in config.layers:
+        assert layer.interaction == AgnosticInteractionConfig(
+            density=False, residual=True
+        )
+        assert layer.correlation == 3
 
 
 def test_each_layer_names_its_own_interaction_and_correlation():

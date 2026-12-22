@@ -1166,16 +1166,15 @@ def test_a_layer_does_not_refuse_an_exchanged_tensor_on_its_width():
     assert_close(model.layer(1, wider, inputs), expected.layers[1], "wider")
 
 
-def test_the_default_layers_give_an_isolated_atom_no_features():
-    """The default first layer has no input skip, so nothing reaches an atom
-    without neighbours and its energy is its isolated-atom energy. A residual
-    first layer carries the element embedding to it."""
+def test_a_plain_first_layer_gives_an_isolated_atom_no_features():
+    """It has no input skip, so nothing reaches an atom without neighbours. A
+    residual first layer, the default, carries the element embedding to it."""
     alone = graph_of([([8], [[0.0, 0.0, 0.0]])])
     assert alone["edge_index"].shape[1] == 0
-    default = _backbone(seed=3, layers=ModelConfig().layers)
-    for layer in default(alone).layers:
+    plain_first = _backbone(seed=3, layers=layers(PLAIN, RESIDUAL))
+    for layer in plain_first(alone).layers:
         assert torch.count_nonzero(layer) == 0
-    residual_first = _backbone(seed=3, layers=layers(RESIDUAL, RESIDUAL))
+    residual_first = _backbone(seed=3, layers=ModelConfig().layers)
     assert all(layer.abs().max() > 0 for layer in residual_first(alone).layers)
 
 

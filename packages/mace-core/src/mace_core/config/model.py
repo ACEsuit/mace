@@ -486,7 +486,8 @@ class AgnosticInteractionConfig(ConfigSection):
 
     * `residual` off, the skip connection is applied to the message, which
       replaces it. On, the skip is taken from the layer's input and added
-      after the product basis.
+      after the product basis. With it off in the first layer, an atom
+      without neighbours has zero node features.
     * `density` on, the messages are divided by a density learned per atom
       instead of the average neighbour count.
     """
@@ -554,20 +555,12 @@ class LayerConfig(ConfigSection):
     correlation: int = Field(default=3, ge=1)
 
 
-#: The legacy default model: a first layer without an input skip, so an
-#: isolated atom's node features are zero, and a residual second layer.
-_DEFAULT_LAYERS = (
-    LayerConfig(interaction=AgnosticInteractionConfig(residual=False)),
-    LayerConfig(),
-)
-
-
 class ModelConfig(ConfigSection):
     """The model: the backbone's architecture, what it reads out and how,
     and each head's scale and shift.
 
-    Defaults are the legacy command-line defaults, and the default layers
-    what the legacy `--model MACE` builds. The node features of every
+    Defaults are the legacy command-line defaults, except that every default
+    layer is residual, the first included. The node features of every
     layer but the last carry `num_channels` copies of each irrep up to `max_L`
     with natural parity, `0e+1o+2e+...`; the last carries `num_channels`
     copies of the irreps `last_layer_irreps` names.
@@ -578,7 +571,9 @@ class ModelConfig(ConfigSection):
     r_max: Cutoff = 5.0
     #: The layers, first to last. An interaction is built as written at any
     #: position, the first included.
-    layers: tuple[LayerConfig, ...] = Field(default=_DEFAULT_LAYERS, min_length=1)
+    layers: tuple[LayerConfig, ...] = Field(
+        default=(LayerConfig(), LayerConfig()), min_length=1
+    )
     num_channels: int = Field(default=128, ge=1)
     #: The highest degree of the node features.
     max_L: int = Field(default=1, ge=0)
