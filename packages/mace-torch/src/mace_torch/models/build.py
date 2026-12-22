@@ -3,12 +3,11 @@ a saved state, and the graph layout its batches are built with.
 
 :func:`build` is the one construction path: it makes every part at its final
 shape and reads neither a generator nor a file. :func:`load` is :func:`build`
-from the constants of a saved state, followed by that state.
+for the elements of a saved state, followed by that state.
 
 One builder per part turns configuration into kernel specifications and
 modules, with a closed ``match`` on the configuration class where the part
-has kinds. A kernel specification with kinds comes from its section's
-``kernel_spec``. A new kind of block is a configuration variant and a case in its
+has kinds. A new kind of block is a configuration variant and a case in its
 builder.
 
 A built model has every learned weight at zero.
@@ -112,6 +111,10 @@ __all__ = [
     "radial_basis_spec",
 ]
 
+#: Where a model's canonical state holds its element table, as
+#: ``atomic_numbers``.
+_ELEMENT_TABLE_PATH = "backbone.element_embedding"
+
 
 def build(
     config: ModelConfig,
@@ -170,8 +173,9 @@ def load(
 ) -> MACEModel:
     """The saved model: the one ``config`` describes, holding ``state``.
 
-    It is built from the state's own constants, so it covers the elements it
-    was saved with whatever data the run has.
+    It is built for the elements of the state, whatever data the run has, with
+    neutral constants. Every constant a model holds is in its state, so loading
+    the state replaces each of them or fails.
 
     Args:
         config: The model section the state was saved with.
@@ -182,14 +186,50 @@ def load(
         dtypes: The dtypes the model is built with and its device.
 
     Raises:
-        ValueError: if ``state`` holds no element table, or does not fit the
-            model ``config`` describes: a tensor missing, unexpected or of
-            another shape, each named.
+        ValueError: if ``state`` holds no element table or one that is not
+            ascending, or does not fit the model ``config`` describes: a
+            tensor missing, unexpected or of another shape, each named.
     """
-    constants = ModelConstants.from_canonical_state(config, state)
+    constants = _neutral_constants(config, _saved_elements(state))
     model = build(config, constants, backend=backend, dtypes=dtypes)
     load_canonical_state(model, state)
     return model
+
+
+def _saved_elements(state: Mapping[str, Mapping[str, Tensor]]) -> frozenset[int]:
+    """The elements of the model ``state`` was saved from."""
+    table = state.get(_ELEMENT_TABLE_PATH, {}).get("atomic_numbers")
+    if table is None:
+        raise ValueError(
+            f"the state holds no element table at "
+            f"'{_ELEMENT_TABLE_PATH}.atomic_numbers'; its paths are "
+            f"{sorted(state)}."
+        )
+    return frozenset(table.tolist())
+
+
+def _neutral_constants(config: ModelConfig, elements: frozenset[int]) -> ModelConstants:
+    """Constants that change nothing, for a model whose own are loaded into
+    it: 0 for an energy, a shift and a mean, 1 for a scale, a neighbour count
+    and a standard deviation."""
+    heads = tuple(config.scale_shift)
+    return ModelConstants(
+        elements=elements,
+        avg_num_neighbors=1.0,
+        e0s=ResolvedE0s(
+            values={head: dict.fromkeys(elements, 0.0) for head in heads},
+            provenance=dict.fromkeys(heads, "saved_model"),
+        ),
+        scale_shift=ResolvedScaleShift(
+            heads=heads,
+            scale=tuple(1.0 for _ in heads),
+            shift=tuple(0.0 for _ in heads),
+        ),
+        input_standardization={
+            name: InputStandardization(mean=0.0, std=1.0)
+            for name in config.standardized_inputs()
+        },
+    )
 
 
 # ---------------------------------------------------------------------------

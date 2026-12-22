@@ -21,11 +21,14 @@ from conftest import (
     tiny_model,
 )
 from mace_core.config import (
+    AgnosticInteractionConfig,
     ContinuousFeatureConfig,
+    LayerConfig,
+    NonlinearInteractionConfig,
     PolynomialCutoffConfig,
     ZBLPairRepulsionConfig,
 )
-from mace_core.data import InputStandardization, ModelConstants
+from mace_core.data import InputStandardization
 from mace_core.observables import (
     DEFAULT_CATALOGUE,
     InputSpec,
@@ -158,12 +161,13 @@ def test_construction_draws_no_weight_and_reads_no_file():
         )
 
 
-def test_load_is_build_from_the_states_constants_followed_by_the_state():
+def test_load_is_build_for_the_states_elements_followed_by_the_state():
     """One construction path: ``load`` calls ``build`` once, then
     ``load_canonical_state`` once, and ``build`` loads nothing."""
     assert "load_canonical_state" not in _called_names("build")
     assert _called_names("load") == {
-        "ModelConstants.from_canonical_state",
+        "_neutral_constants",
+        "_saved_elements",
         "build",
         "load_canonical_state",
     }
@@ -351,7 +355,7 @@ def test_a_state_that_lacks_an_inputs_standardization_is_refused_by_name(name):
 
 
 def test_a_loaded_model_holds_the_saved_constants():
-    """None of them is 0 or 1 here, which a state without it would give."""
+    """None of them is 0 or 1 here, the values the model is built with."""
     loaded = load(
         _standardized_config(),
         canonical_state(_standardized_model()),
@@ -376,16 +380,48 @@ def test_a_loaded_model_holds_the_saved_constants():
     assert standardization == {"mean": 0.5, "std": 0.25}
 
 
-def test_the_constants_of_a_models_state_are_the_ones_it_was_built_from():
-    constants = tiny_constants(input_standardization=STANDARDIZATION)
-    read = ModelConstants.from_canonical_state(
-        _standardized_config(), canonical_state(_standardized_model())
+@pytest.mark.parametrize(
+    "layer",
+    [
+        AgnosticInteractionConfig(residual=False),
+        AgnosticInteractionConfig(density=True),
+        NonlinearInteractionConfig(),
+    ],
+    ids=["average", "density", "nonlinear"],
+)
+def test_loading_replaces_every_tensor_the_model_was_built_with(layer):
+    """Every parameter and buffer, the ones that are not saved included, is
+    the saved model's, so no neutral constant is left."""
+    config = tiny_config(
+        observables=TEMPERATURE_CATALOGUE,
+        embedding_features=(TEMPERATURE,),
+        layers=(LayerConfig(interaction=layer),) * 2,
+        pair_repulsion=ZBLPairRepulsionConfig(scaled=True),
     )
-    assert read.elements == constants.elements
-    assert read.avg_num_neighbors == constants.avg_num_neighbors
-    assert read.scale_shift == constants.scale_shift
-    assert read.input_standardization == constants.input_standardization
-    assert read.e0s.values["Default"] == pytest.approx(constants.e0s.values["Default"])
+    saved = build(
+        config,
+        tiny_constants(input_standardization=STANDARDIZATION),
+        backend=BACKEND,
+        dtypes=tiny_dtypes(),
+    )
+    initialize_model_weights(saved, 0)
+    loaded = load(config, canonical_state(saved), backend=BACKEND, dtypes=tiny_dtypes())
+    expected = dict([*saved.named_parameters(), *saved.named_buffers()])
+    held = dict([*loaded.named_parameters(), *loaded.named_buffers()])
+    assert held.keys() == expected.keys()
+    differing = [name for name in held if not torch.equal(held[name], expected[name])]
+    assert differing == []
+
+
+def test_a_state_whose_element_table_is_out_of_order_is_refused():
+    """No model saves one, and its energies and weights follow it."""
+    state = canonical_state(tiny_model())
+    embedding = state["backbone.element_embedding"]
+    state["backbone.element_embedding"] = embedding | {
+        "atomic_numbers": embedding["atomic_numbers"].flip(0)
+    }
+    with pytest.raises(ValueError, match="not strictly ascending"):
+        load(tiny_config(), state, backend=BACKEND, dtypes=tiny_dtypes())
 
 
 def test_a_state_without_an_element_table_is_refused():
