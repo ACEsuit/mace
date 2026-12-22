@@ -7,23 +7,18 @@ from typing import Any
 import numpy as np
 import pytest
 from mace_core.neighbors import (
-    AllPairsBackend,
     NeighborBackendNotAvailableError,
     SearchedNeighborListConfig,
     available_neighbor_backends,
     get_neighbor_backend,
     get_neighborhood,
 )
-from mace_core.neighbors.conformance import CONFORMANCE_CASES, canonical_edges
+from mace_core.neighbors.conformance import CONFORMANCE_CASES
 from mace_core.neighbors.matscipy_backend import MatscipyBackend
 from mace_torch.neighbors import DEFAULT_NEIGHBOR_BACKEND, resolve_neighbor_backend
 from mace_torch.neighbors.vesin_backend import VesinBackend
 
 CASES = CONFORMANCE_CASES
-
-
-def _edges(neighbors):
-    return canonical_edges(neighbors.edge_index, neighbors.unit_shifts)
 
 
 def test_mace_torch_defaults_to_vesin():
@@ -40,14 +35,6 @@ def test_vesin_is_registered_from_mace_torch():
     listed = {backend.name: backend for backend in available_neighbor_backends()}
     assert listed["vesin"].loaded
     assert listed["vesin"].factory is VesinBackend
-
-
-@pytest.mark.parametrize("name", sorted(CASES))
-def test_vesin_reproduces_the_all_pairs_edge_set(name):
-    positions, cutoff, pbc, cell = CASES[name]
-    vesin = get_neighborhood(positions, cutoff, pbc, cell, backend=VesinBackend())
-    pairs = get_neighborhood(positions, cutoff, pbc, cell, backend=AllPairsBackend())
-    assert _edges(vesin) == _edges(pairs)
 
 
 def test_vesin_takes_its_thread_count_from_the_settings():

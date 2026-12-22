@@ -37,6 +37,7 @@ from mace_core.neighbors import geometry as geometry_module
 from mace_core.neighbors.conformance import (
     CONFORMANCE_CASES,
     canonical_edges,
+    check_neighbor_backend,
     check_neighbor_search,
 )
 from mace_core.neighbors.matscipy_backend import MatscipyBackend
@@ -108,27 +109,6 @@ def test_all_pairs_reaches_images_of_a_strongly_skewed_cell():
 
 
 # --- the pinned edge set ------------------------------------------------------
-
-
-def test_every_registered_backend_reproduces_the_all_pairs_edge_set(case):
-    positions, cutoff, pbc, cell = case
-    expected = _edges(
-        get_neighborhood(positions, cutoff, pbc, cell, backend=AllPairsBackend())
-    )
-    for discovered in available_neighbor_backends():
-        backend = get_neighbor_backend(discovered.name)
-        neighbors = get_neighborhood(positions, cutoff, pbc, cell, backend=backend)
-        assert _edges(neighbors) == expected, discovered.name
-
-
-def test_every_backend_finds_images_along_periodic_axes_only(case):
-    positions, cutoff, pbc, cell = case
-    aperiodic = [axis for axis in range(3) if not (pbc or (False,) * 3)[axis]]
-    for discovered in available_neighbor_backends():
-        neighbors = get_neighborhood(
-            positions, cutoff, pbc, cell, backend=get_neighbor_backend(discovered.name)
-        )
-        assert not neighbors.unit_shifts[:, aperiodic].any(), discovered.name
 
 
 def test_the_list_is_full_and_directed(case):
@@ -846,8 +826,11 @@ def test_the_neighbour_contract_check_catches_each_broken_part(broken, message):
         check_neighbor_search("broken", broken)
 
 
-def test_the_neighbour_contract_check_passes_the_reference():
-    check_neighbor_search("all_pairs", AllPairsBackend)
+def test_every_registered_backend_keeps_the_neighbour_contract():
+    names = [backend.name for backend in available_neighbor_backends()]
+    assert {"all_pairs", "matscipy"} <= set(names)
+    for name in names:
+        check_neighbor_backend(name)
 
 
 def test_the_batch_order_is_compared_with_a_search_without_history():
