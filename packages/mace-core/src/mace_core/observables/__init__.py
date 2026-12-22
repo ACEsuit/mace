@@ -1,6 +1,6 @@
 """Declarative observables: what a model computes, declared rather than coded."""
 
-from mace_core.observables.defaults import DEFAULT_CATALOGUE, PER_VOLUME
+from mace_core.observables.defaults import DEFAULT_CATALOGUE
 from mace_core.observables.derivatives import (
     DEFAULT_SIGN,
     default_derivative_name,
@@ -28,7 +28,6 @@ __all__ = [
     "DEFAULT_CATALOGUE",
     "DEFAULT_SIGN",
     "IRREPS_GRAMMAR",
-    "PER_VOLUME",
     "DerivativeRequest",
     "DerivativeSpec",
     "InputSpec",

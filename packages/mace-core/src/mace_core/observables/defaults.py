@@ -25,12 +25,7 @@ from mace_core.observables.spec import (
     ObservableSpec,
 )
 
-__all__ = ["DEFAULT_CATALOGUE", "PER_VOLUME"]
-
-#: The quantities that are per volume. The engine divides the strain
-#: derivative by the cell's volume, a label needs a cell that has one, and
-#: the loss does not divide by the atom count.
-PER_VOLUME = frozenset({"stress"})
+__all__ = ["DEFAULT_CATALOGUE"]
 
 #: Atomic positions. A polar vector: it changes sign under inversion, which is
 #: what makes the energy gradient taken against it a ``1o`` quantity as well.
@@ -50,10 +45,12 @@ _ENERGY = ObservableSpec(
     units="eV",
     derivatives=(
         DerivativeRequest(wrt="positions", name="forces", sign=-1, units="eV/Å"),
-        # The volume division that turns the strain derivative into a stress is
-        # not a sign, and does not belong here. It is applied by whatever
-        # computes the stress.
-        DerivativeRequest(wrt="strain", name="stress", sign=+1, units="eV/Å^3"),
+        # Per volume: the engine divides the strain derivative by the cell's
+        # volume, a label needs a cell that has one, and the loss does not
+        # divide by the atom count.
+        DerivativeRequest(
+            wrt="strain", name="stress", sign=+1, units="eV/Å^3", per_volume=True
+        ),
     ),
 )
 

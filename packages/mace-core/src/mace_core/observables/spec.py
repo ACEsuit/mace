@@ -188,6 +188,10 @@ class DerivativeRequest(ConfigSection):
     #: Left to the declaration. Deriving it would mean unit algebra over the
     #: quantity and the input, which this ticket does not own.
     units: str | None = None
+    #: Whether the reported value is the strain derivative over the cell's
+    #: volume, as a stress is. A named derivative against the strain has to
+    #: state it. Left out anywhere else, it is not per volume.
+    per_volume: bool | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -212,6 +216,20 @@ class DerivativeRequest(ConfigSection):
 
     @model_validator(mode="after")
     def _validate(self) -> DerivativeRequest:
+        if self.per_volume and self.wrt != "strain":
+            raise ValueError(
+                f"the derivative with respect to {self.wrt!r} declares "
+                f"`per_volume: true`. Only a derivative against 'strain' is "
+                f"divided by the cell's volume."
+            )
+        if self.name is not None and self.wrt == "strain" and self.per_volume is None:
+            raise ValueError(
+                f"the derivative with respect to 'strain' is named "
+                f"{self.name!r} but does not say whether it is per volume. "
+                f"State it: `per_volume: true` for a quantity divided by the "
+                f"cell's volume, such as a stress, `per_volume: false` for "
+                f"one that is not, such as virials."
+            )
         if self.name is not None:
             _check_output_name(self.name, "derivative")
             if self.sign is None:
@@ -259,6 +277,8 @@ class DerivativeSpec(BaseModel):
     #: general case is a tensor product and the algebra is not this module's.
     irreps: str | None
     units: str | None
+    #: Whether it is the strain derivative over the cell's volume.
+    per_volume: bool = False
 
 
 class ObservableSpec(ConfigSection):
@@ -435,6 +455,7 @@ class ObservableCatalogue(ConfigSection):
             per_atom=_derivative_per_atom(spec, input_spec),
             irreps=input_spec.irreps if spec.is_scalar else None,
             units=request.units,
+            per_volume=bool(request.per_volume),
         )
 
     def requested_derivatives(self) -> tuple[DerivativeSpec, ...]:

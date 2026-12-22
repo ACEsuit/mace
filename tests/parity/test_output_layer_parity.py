@@ -108,7 +108,9 @@ def test_the_derivative_engine_reproduces_an_anchors_derivatives(
         dict(graph), compute_force=True, compute_stress=True, compute_virials=True
     )
     forces, stress = DEFAULT_CATALOGUE.requested_derivatives()
-    virials = stress.model_copy(update={"name": "virials", "sign": -1})
+    virials = stress.model_copy(
+        update={"name": "virials", "sign": -1, "per_volume": False}
+    )
     output = compute_outputs(
         lambda graph: v1.outputs(graph, v1.backbone(graph)),
         v1_graph(legacy, graph),

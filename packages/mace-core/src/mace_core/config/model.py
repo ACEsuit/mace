@@ -387,13 +387,17 @@ class OutputsConfig(ConfigSection):
 _DEFAULT_INPUTS = {spec.name: spec for spec in DEFAULT_CATALOGUE.inputs}
 
 #: The fields of the output the energy's derivatives fill, each with the
-#: input it is taken against and its sign, as :mod:`mace_core.units` states
-#: the conventions.
-_ENERGY_DERIVATIVE_FIELDS: dict[str, tuple[str, int]] = {
-    "forces": ("positions", -1),
-    "stress": ("strain", +1),
-    "virials": ("strain", -1),
+#: input it is taken against, its sign and whether it is per volume, as
+#: :mod:`mace_core.units` states the conventions.
+_ENERGY_DERIVATIVE_FIELDS: dict[str, tuple[str, int, bool]] = {
+    "forces": ("positions", -1, False),
+    "stress": ("strain", +1, True),
+    "virials": ("strain", -1, False),
 }
+
+
+def _volume(per_volume: bool) -> str:
+    return "per volume" if per_volume else "not per volume"
 
 
 def _repeated(names: Sequence[str]) -> list[str]:
@@ -424,16 +428,15 @@ def _check_reported_names(
         name, of = derivative.name, derivative.of
         field = FIELD_BY_OBSERVABLE.get(name, name)
         wanted = _ENERGY_DERIVATIVE_FIELDS.get(field)
-        if wanted is not None and (of, derivative.wrt, derivative.sign) != (
-            ENERGY,
-            *wanted,
-        ):
-            wrt, sign = wanted
+        declared = (of, derivative.wrt, derivative.sign, derivative.per_volume)
+        if wanted is not None and declared != (ENERGY, *wanted):
+            wrt, sign, per_volume = wanted
             raise ValueError(
                 f"the derivative {name!r} of {of!r} against {derivative.wrt!r} "
-                f"with sign {derivative.sign} fills the output's {field!r} "
-                f"field, which holds the energy's against {wrt!r} with sign "
-                f"{sign}; declare it so, or under another name."
+                f"with sign {derivative.sign}, {_volume(derivative.per_volume)}, "
+                f"fills the output's {field!r} field, which holds the energy's "
+                f"against {wrt!r} with sign {sign}, {_volume(per_volume)}; "
+                f"declare it so, or under another name."
             )
         if wanted is None and field in CORE_FIELD_NAMES:
             raise ValueError(

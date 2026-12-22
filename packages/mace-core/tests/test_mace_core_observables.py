@@ -621,3 +621,26 @@ def test_the_engine_computes_only_the_derivative_of_a_scalar_per_structure():
     assert "not a single scalar per structure" in reason
     for derivative in DEFAULT_CATALOGUE.requested_derivatives():
         assert uncomputable_reason(derivative) is None
+
+
+def test_a_named_strain_derivative_says_whether_it_is_per_volume():
+    with pytest.raises(ValidationError, match="does not say whether it is per volume"):
+        DerivativeRequest(wrt="strain", name="cauchy_stress", sign=1)
+    for per_volume in (True, False):
+        request = DerivativeRequest(
+            wrt="strain", name="cauchy_stress", sign=1, per_volume=per_volume
+        )
+        energy = DEFAULT_CATALOGUE.observable("energy")
+        catalogue = ObservableCatalogue(
+            inputs=DEFAULT_CATALOGUE.inputs,
+            observables=(energy.model_copy(update={"derivatives": (request,)}),),
+        )
+        assert catalogue.derivative("energy", "strain").per_volume is per_volume
+
+
+def test_only_a_strain_derivative_is_per_volume():
+    with pytest.raises(ValidationError, match="Only a derivative against 'strain'"):
+        DerivativeRequest(wrt="positions", per_volume=True)
+    stress = DEFAULT_CATALOGUE.derivative("energy", "strain")
+    forces = DEFAULT_CATALOGUE.derivative("energy", "positions")
+    assert stress.per_volume and not forces.per_volume

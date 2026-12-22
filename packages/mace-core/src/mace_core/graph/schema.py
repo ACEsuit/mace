@@ -90,6 +90,8 @@ class FieldSpec(ConfigSection):
         classes: For an input embedded as a class, the whole numbers it may
             take, from the first up to but not including the second. A
             structure with another value is refused when it is built.
+        per_volume: For a label, whether it is per volume of the cell, so
+            that a structure whose cell has none cannot carry it.
     """
 
     shape: tuple[Size | DimensionName, ...]
@@ -97,6 +99,7 @@ class FieldSpec(ConfigSection):
     required: bool = True
     absent_value: FiniteFloat | None = 0.0
     classes: tuple[int, int] | None = None
+    per_volume: bool = False
 
     @model_validator(mode="after")
     def _classes_are_a_range(self) -> FieldSpec:
@@ -165,9 +168,8 @@ GRAPH_CORE: Mapping[str, FieldSpec] = MappingProxyType(
         "ptr": FieldSpec(shape=("n_graphs_plus_one",), dtype="int64"),
         # Index of the structure's head in the layout's head list.
         "head": FieldSpec(shape=(GRAPH_LEVEL,), dtype="int64", required=False),
-        # A caller-supplied strain, which the derivative engine applies to
-        # the geometry, in place of the zero strain it otherwise creates to
-        # differentiate against. Transported only.
+        # The shape of the zero strain the derivative engine creates to
+        # differentiate against. The engine refuses a batch that carries one.
         "strain": FieldSpec(shape=(GRAPH_LEVEL, 3, 3), dtype=FLOAT, required=False),
     }
 )

@@ -595,7 +595,10 @@ def test_an_energy_derivative_fills_a_field_only_as_that_field_is_defined(
         "irreps": "0e",
         "per_atom": False,
         "units": "eV",
-        "derivatives": [{"wrt": wrt, "name": name, "sign": sign}],
+        "derivatives": [
+            {"wrt": wrt, "name": name, "sign": sign}
+            | ({"per_volume": False} if wrt == "strain" else {})
+        ],
     }
     inputs = [
         {"name": "positions", "irreps": "1o", "per_atom": True, "units": "A"},
@@ -620,13 +623,39 @@ def test_a_derivative_named_energy_is_refused_without_an_energy():
         ModelConfig.model_validate(_document([charge], [positions]))
 
 
+@pytest.mark.parametrize(("name", "sign"), [("stress", 1), ("virials", -1)])
+def test_the_stress_is_per_volume_and_the_virials_are_not(name, sign):
+    def validate(per_volume):
+        derivative = {
+            "wrt": "strain",
+            "name": name,
+            "sign": sign,
+            "per_volume": per_volume,
+        }
+        energy = {
+            "name": "energy",
+            "irreps": "0e",
+            "per_atom": False,
+            "units": "eV",
+            "derivatives": [derivative],
+        }
+        strain = {"name": "strain", "irreps": "0e+2e", "per_atom": False, "units": "1"}
+        ModelConfig.model_validate(_document([energy], [strain]))
+
+    validate(per_volume=name == "stress")
+    with pytest.raises(ValidationError, match=f"fills the output's '{name}' field"):
+        validate(per_volume=name != "stress")
+
+
 def test_the_energys_virials_are_its_negative_strain_derivative():
     energy = {
         "name": "energy",
         "irreps": "0e",
         "per_atom": False,
         "units": "eV",
-        "derivatives": [{"wrt": "strain", "name": "virials", "sign": -1}],
+        "derivatives": [
+            {"wrt": "strain", "name": "virials", "sign": -1, "per_volume": False}
+        ],
     }
     strain = {"name": "strain", "irreps": "0e+2e", "per_atom": False, "units": "1"}
     ModelConfig.model_validate(_document([energy], [strain]))

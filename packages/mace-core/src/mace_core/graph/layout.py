@@ -108,26 +108,16 @@ def _is_symmetric_rank_two(irreps: str, observable: str) -> bool:
     ]
 
 
-def _fills(irreps: str, name: str, shape: tuple[int, ...]) -> bool:
-    """Checks if the shape matches the irrep.
-
-    In general the size of the shape is the number of components of the
-    irreps, so e.g. ``(3,)`` for ``1o``.
-    One exception, for a symmetric tensor such as the stress: ``0e+2e`` has
-    6 components and is stored as its full ``(3, 3)`` matrix.
-
-    ``name`` is only for the error of irreps that do not parse.
-    """
-    return irreps_dimension(irreps, observable=name) == math.prod(shape) or (
-        shape == (3, 3) and _is_symmetric_rank_two(irreps, name)
-    )
-
-
 def _value_shape(name: str, irreps: str) -> tuple[int, ...]:
     dimension = irreps_dimension(irreps, observable=name)
     if name in _CONVENTION_SHAPES:
         shape = _CONVENTION_SHAPES[name]
-        if not _fills(irreps, name, shape):
+        # A symmetric tensor such as the stress has 6 components and is
+        # stored as its full (3, 3) matrix.
+        fills = dimension == math.prod(shape) or (
+            shape == (3, 3) and _is_symmetric_rank_two(irreps, name)
+        )
+        if not fills:
             raise ValueError(
                 f"{name!r} is declared with irreps {irreps!r}, which span "
                 f"{dimension} components; its stored shape is {shape}. Declare "
@@ -174,11 +164,6 @@ def input_field(spec: InputSpec, classes: tuple[int, int] | None = None) -> Fiel
     return field
 
 
-def _value_sizes(field: FieldSpec) -> tuple[int, ...]:
-    """The shape of one value of a field of the graph core."""
-    return tuple(int(size) for size in field.shape[1:])
-
-
 def _check_input_field(name: str, field: FieldSpec) -> None:
     """Raises if ``name`` cannot be the batch key of an input, or ``field``
     is not a float per atom or per structure in the shape the data stores a
@@ -214,10 +199,13 @@ def target_field(declaration: ObservableSpec | DerivativeSpec) -> FieldSpec:
         )
     if isinstance(declaration, DerivativeSpec) and declaration.wrt in GRAPH_CORE:
         # A gradient has the shape of what it is taken against.
-        shape = _value_sizes(GRAPH_CORE[declaration.wrt])
+        shape = tuple(int(size) for size in GRAPH_CORE[declaration.wrt].shape[1:])
     else:
         shape = _value_shape(declaration.name, declaration.irreps)
-    return _declared(declaration.per_atom, shape, 0.0)
+    field = _declared(declaration.per_atom, shape, 0.0)
+    if isinstance(declaration, DerivativeSpec) and declaration.per_volume:
+        field = field.model_copy(update={"per_volume": True})
+    return field
 
 
 def feature_field(name: str, storage: Storage, value_shape: Sequence[int]) -> FieldSpec:

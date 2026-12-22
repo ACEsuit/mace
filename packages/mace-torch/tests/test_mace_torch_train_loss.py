@@ -57,21 +57,10 @@ def test_a_label_weight_scales_only_its_own_label():
     assert weighted_loss(output, GRAPH, targets, [(FORCES, 1.0)]) == pytest.approx(0.6)
 
 
-def test_a_stress_is_compared_as_it_is():
-    """Not per atom: it does not grow with the structure."""
-    output = MACEOutput(stress=torch.ones(2, 3, 3))
-    targets = {
-        STRUCTURE_WEIGHT: torch.ones(2),
-        "stress": torch.zeros(2, 3, 3),
-        weight_key("stress"): torch.ones(2),
-    }
-    graph = {**GRAPH, "pbc": torch.ones(2, 3, dtype=torch.bool)}
-    assert weighted_loss(output, graph, targets, [(STRESS, 1.0)]) == pytest.approx(1.0)
-
-
 def test_a_stress_label_of_a_structure_with_no_periodic_axis_does_not_train():
     """The engine reports no stress for it, so its label has nothing to be
-    compared with. One periodic axis is enough."""
+    compared with. One periodic axis is enough. A stress is not compared per
+    atom: it does not grow with the structure."""
     output = MACEOutput(stress=torch.ones(2, 3, 3))
     targets = {
         STRUCTURE_WEIGHT: torch.ones(2),
@@ -83,6 +72,28 @@ def test_a_stress_label_of_a_structure_with_no_periodic_axis_does_not_train():
     assert weighted_loss(output, graph, targets, [(STRESS, 1.0)]) == pytest.approx(0.5)
     targets["stress"][1] = 7.0
     assert weighted_loss(output, graph, targets, [(STRESS, 1.0)]) == pytest.approx(0.5)
+
+
+def test_a_quantity_is_per_volume_by_its_declaration_and_not_its_name():
+    cauchy = STRESS.model_copy(update={"name": "cauchy_stress"})
+    plain = STRESS.model_copy(update={"per_volume": False})
+    pbc = torch.tensor([[False, False, True], [False, False, False]])
+    graph = {**GRAPH, "pbc": pbc}
+
+    def loss(declaration):
+        name = declaration.name
+        targets = {
+            STRUCTURE_WEIGHT: torch.ones(2),
+            name: torch.zeros(2, 3, 3),
+            weight_key(name): torch.ones(2),
+        }
+        output = MACEOutput()
+        output.set(name, torch.ones(2, 3, 3))
+        return weighted_loss(output, graph, targets, [(declaration, 1.0)])
+
+    assert loss(cauchy) == pytest.approx(0.5)
+    # Per atom and on both structures: (1/4 + 1/9) / 2.
+    assert loss(plain) == pytest.approx((1 / 4 + 1 / 9) / 2)
 
 
 DIPOLE = ObservableSpec(name="dipole", irreps="1o", per_atom=False, units="e*Å")

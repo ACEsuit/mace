@@ -45,7 +45,8 @@ BACKEND = AllPairsBackend()
 
 ENERGY = ObservableSpec(name="energy", irreps="0e", per_atom=False, units="eV")
 FORCES = ObservableSpec(name="forces", irreps="1o", per_atom=True, units="eV/Å")
-STRESS = ObservableSpec(name="stress", irreps="0e+2e", per_atom=False, units="eV/Å^3")
+# Per volume, which only the derivative says.
+STRESS = DEFAULT_CATALOGUE.derivative("energy", "strain")
 VIRIALS = ObservableSpec(name="virials", irreps="0e+2e", per_atom=False, units="eV")
 DIPOLE = ObservableSpec(name="dipole", irreps="1o", per_atom=False, units="e·Å")
 POLARIZABILITY = ObservableSpec(
@@ -714,6 +715,22 @@ def test_a_stress_label_on_a_slab_of_zero_volume_is_refused():
     )
     with pytest.raises(SampleError, match="zero volume"):
         _sample(open_slab, edges=False)
+
+
+def test_a_label_needs_a_volume_by_its_declaration_and_not_its_name():
+    cell = [[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 0.0]]
+
+    def sample(per_volume):
+        pressure = STRESS.model_copy(
+            update={"name": "pressure", "per_volume": per_volume}
+        )
+        layout = graph_layout(ELEMENTS, cutoff=CUTOFF, targets=[pressure])
+        slab = _slab(cell, layout, pressure=np.eye(3))
+        return _sample(slab, layout, edges=False)
+
+    sample(per_volume=False)
+    with pytest.raises(SampleError, match="zero volume"):
+        sample(per_volume=True)
 
 
 def test_a_stress_label_on_a_periodic_cell_of_dependent_rows_is_refused():

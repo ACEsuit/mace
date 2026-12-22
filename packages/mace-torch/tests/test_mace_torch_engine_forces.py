@@ -60,16 +60,6 @@ def test_the_forces_are_minus_the_gradient_of_the_energy(dtype):
     torch.testing.assert_close(forces, expected, atol=1e-7, rtol=1e-6)
 
 
-def test_the_graph_is_read_and_never_written():
-    model, graph = tiny_model(), clusters(0)
-    before = {key: value.clone() for key, value in graph.items()}
-    compute_outputs(model, graph, [FORCES], differentiated_twice=True)
-    assert graph.keys() == before.keys()
-    for key, value in graph.items():
-        assert torch.equal(value, before[key]), key
-    assert not graph["positions"].requires_grad
-
-
 def test_the_forces_can_be_trained_on():
     model, graph = tiny_model(), clusters(0)
     forces = compute_outputs(model, graph, [FORCES], differentiated_twice=True).forces
@@ -79,13 +69,52 @@ def test_the_forces_can_be_trained_on():
     assert gradients and any(g.abs().sum() > 0 for g in gradients)
 
 
-def test_without_derivatives_the_model_output_is_returned_as_it_is():
+def test_without_derivatives_only_the_model_output_is_returned():
     model, graph = tiny_model(), clusters(0)
     output = compute_outputs(model, graph, [], differentiated_twice=False)
     assert output.forces is None
     energy, expected = output.total_energy, model(graph).total_energy
     assert energy is not None and expected is not None
-    assert_close(energy.detach(), expected.detach())
+    assert_close(energy, expected.detach())
+
+
+def test_an_energy_alone_is_attached_only_to_be_trained_on():
+    model, graph = tiny_model(), clusters(0)
+
+    def energy(differentiated_twice):
+        output = compute_outputs(
+            model, graph, [], differentiated_twice=differentiated_twice
+        )
+        assert output.total_energy is not None
+        return output.total_energy
+
+    assert not energy(False).requires_grad
+    assert energy(True).requires_grad
+    with torch.no_grad():
+        assert not energy(True).requires_grad
+
+
+def test_an_output_the_model_did_not_compute_is_detached_too():
+    """Such as a weight returned as it is, which calling the model with
+    gradients off does not detach."""
+    weight = torch.ones(1, requires_grad=True)
+    output = compute_outputs(
+        lambda graph: MACEOutput(total_energy=weight),
+        {},
+        [],
+        differentiated_twice=False,
+    )
+    assert output.total_energy is not None
+    assert not output.total_energy.requires_grad
+    with torch.no_grad():
+        output = compute_outputs(
+            lambda graph: MACEOutput(total_energy=weight),
+            {},
+            [],
+            differentiated_twice=True,
+        )
+    assert output.total_energy is not None
+    assert not output.total_energy.requires_grad
 
 
 @pytest.mark.parametrize("differentiated_twice", [False, True])

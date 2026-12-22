@@ -31,7 +31,6 @@ from mace_core.graph.requirement import BatchRequirementError, StructureHostView
 from mace_core.graph.schema import GRAPH_LEVEL, FieldSpec, presence_key, weight_key
 from mace_core.neighbors.geometry import graph_cell
 from mace_core.neighbors.neighborhood import NeighborList, checked_edges
-from mace_core.observables import PER_VOLUME
 
 __all__ = ["SampleError", "graph_sample"]
 
@@ -279,7 +278,7 @@ def _targets(
                 )
             if not np.isfinite(array).all():
                 raise SampleError(f"{where} has a non-finite value in label {name!r}.")
-            if name in PER_VOLUME and degenerate:
+            if spec.per_volume and degenerate:
                 raise SampleError(
                     f"{where} carries a {name!r} label but its cell has zero "
                     f"volume, so there is no volume to compare it against. Give "

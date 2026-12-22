@@ -159,7 +159,9 @@ def test_one_structure_alone_has_the_stress_it_has_in_a_batch(dtype):
 
 @fp64_only
 def test_the_virials_are_minus_the_stress_times_the_volume(dtype):
-    virials = STRESS.model_copy(update={"name": "virials", "sign": -1})
+    virials = STRESS.model_copy(
+        update={"name": "virials", "sign": -1, "per_volume": False}
+    )
     graph = crystals(0)
     output = computed(springs, graph, [STRESS, virials])
     assert_close(output["virials"][:-1], (-output["stress"] * volumes(graph))[:-1])
@@ -169,7 +171,7 @@ def test_the_virials_are_minus_the_stress_times_the_volume(dtype):
 
 
 @fp64_only
-def test_the_symmetric_part_of_a_supplied_strain_is_what_the_model_is_called_at(dtype):
+def test_only_the_symmetric_part_of_a_strain_is_applied(dtype):
     graph = crystals(0)
     supplied = 0.01 * torch.randn(2, 3, 3, generator=torch.Generator().manual_seed(0))
     strain = (supplied + supplied.transpose(1, 2)) / 2
@@ -179,8 +181,6 @@ def test_the_symmetric_part_of_a_supplied_strain_is_what_the_model_is_called_at(
         one = deformed(graph, torch.eye(3) + strain[g])
         assert_close(strained["positions"][atoms], one["positions"][atoms])
         assert_close(strained["cell"][g], one["cell"][g])
-    output = computed(springs, {**graph, "strain": supplied}, [STRESS])
-    assert_close(output["energy"], springs(strained).total_energy)
 
 
 def test_the_graph_is_read_and_never_written_under_strain():
@@ -211,6 +211,14 @@ def test_a_derivative_against_an_input_the_quantity_ignores_is_refused():
 
     def constant(graph):
         return MACEOutput(total_energy=weight * torch.ones(graph["cell"].shape[0]))
+
+    with pytest.raises(ValueError, match=r"'energy' does not depend on.*'positions'"):
+        computed(constant, crystals(0), [FORCES, STRESS])
+
+
+def test_a_derivative_of_a_constant_is_refused_the_same_way():
+    def constant(graph):
+        return MACEOutput(total_energy=torch.ones(graph["cell"].shape[0]))
 
     with pytest.raises(ValueError, match=r"'energy' does not depend on.*'positions'"):
         computed(constant, crystals(0), [FORCES, STRESS])
@@ -252,17 +260,34 @@ def test_a_structure_without_a_volume_has_zero_stress_and_finite_gradients(dtype
         assert torch.isfinite(gradient).all()
 
 
-def test_a_supplied_strain_is_applied_whatever_is_differentiated():
+@fp64_only
+def test_a_derivative_is_per_volume_by_its_declaration_and_not_its_name(dtype):
+    cauchy = STRESS.model_copy(update={"name": "cauchy_stress"})
+    plain = STRESS.model_copy(update={"per_volume": False})
+    graph = crystals(0)
+    stress = computed(springs, graph, [STRESS])["stress"]
+    assert_close(computed(springs, graph, [cauchy])["cauchy_stress"], stress)
+    undivided = computed(springs, graph, [plain])["stress"]
+    assert_close(undivided[:-1], (stress * volumes(graph))[:-1])
+
+
+def test_a_stress_that_is_not_a_number_is_not_reported_as_zero():
+    def broken(graph):
+        energy = springs(graph).total_energy
+        assert energy is not None
+        return MACEOutput(total_energy=energy * torch.nan)
+
+    stress = computed(broken, crystals(0), [STRESS])["stress"]
+    assert stress[0].isnan().all()
+
+
+@pytest.mark.parametrize("derivatives", [[], [FORCES], [FORCES, STRESS]])
+def test_a_supplied_strain_is_refused_whatever_is_differentiated(derivatives):
+    """Zero included: the strain is the engine's own leaf."""
     model, graph = tiny_model(), crystals(0)
-    graph["strain"] = 0.05 * torch.eye(3).expand_as(graph["cell"])
-    energies = [
-        computed(model, graph, derivatives)["energy"]
-        for derivatives in ([], [FORCES], [FORCES, STRESS])
-    ]
-    assert_close(energies[0], energies[2])
-    assert_close(energies[1], energies[2])
-    unstrained = computed(model, {**graph, "strain": 0 * graph["strain"]}, [])
-    assert (energies[0] - unstrained["energy"]).abs().max() > 1e-3
+    graph["strain"] = torch.zeros_like(graph["cell"])
+    with pytest.raises(ValueError, match="the batch carries a 'strain'"):
+        computed(model, graph, derivatives)
 
 
 def test_the_graph_is_freed_after_inference():
