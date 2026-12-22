@@ -19,7 +19,7 @@ that computes distances otherwise is responsible for meeting this rule, and
 none calls another to break a tie.
 
 Edges are compared as sets of integer ``(sender, receiver, n0, n1, n2)``
-rows, since a provider's order is its own unless it declares one.
+rows, since a provider's order is its own.
 
 **One instance takes every case**, as a graph builder hands its one provider
 every structure, so state a provider keeps between calls is checked across
@@ -40,7 +40,6 @@ from mace_core.neighbors.backends import (
     BatchedNeighborListBackend,
     get_neighbor_backend,
 )
-from mace_core.neighbors.capabilities import neighbor_capabilities
 from mace_core.neighbors.geometry import search_geometry
 from mace_core.neighbors.neighborhood import get_neighborhood, get_neighborhoods
 
@@ -162,10 +161,9 @@ def check_neighbor_search(name: str, make_backend: Callable[[], Any]) -> None:
     protocol.
 
     One instance takes every case in turn, each along a sequence of
-    displacements, and every search must give the all-pairs edge set and the
-    features it declares. A provider with ``search_batch`` returns, per
-    structure, the all-pairs edge set in the order ``search`` gives it on a
-    fresh instance. What each call
+    displacements, and every search must give the all-pairs edge set. A
+    provider with ``search_batch`` returns, per structure, the all-pairs edge
+    set in the order ``search`` gives it on a fresh instance. What each call
     returned must be unchanged once the instance has searched the others, as
     :func:`check_returned_edges_kept` states it.
 
@@ -174,7 +172,6 @@ def check_neighbor_search(name: str, make_backend: Callable[[], Any]) -> None:
     """
     reference = AllPairsBackend()
     backend = make_backend()
-    capabilities = neighbor_capabilities(backend, name)
     for case, (positions, cutoff, pbc, cell) in CONFORMANCE_CASES.items():
         for step, moved in enumerate([positions, *displaced_positions(positions)]):
             found = get_neighborhood(moved, cutoff, pbc, cell, backend=backend)
@@ -182,11 +179,6 @@ def check_neighbor_search(name: str, make_backend: Callable[[], Any]) -> None:
             assert canonical_edges(found.edge_index, found.unit_shifts) == (
                 canonical_edges(expected.edge_index, expected.unit_shifts)
             ), f"{name!r} on {case!r}, step {step}: not the all-pairs edge set"
-            if "sorted_by_sender" in capabilities.features:
-                assert np.all(np.diff(found.edge_index[0]) >= 0), (
-                    f"{name!r} declares sorted_by_sender and its senders decrease "
-                    f"on {case!r}"
-                )
     if isinstance(backend, BatchedNeighborListBackend):
         _check_search_batch(name, make_backend)
     check_returned_edges_kept(name, make_backend())

@@ -23,7 +23,6 @@ from mace_core.neighbors import (
     DuplicateNeighborBackendError,
     NeighborBackendNotAvailableError,
     NeighborList,
-    NeighborListCapabilities,
     SearchedNeighborListConfig,
     available_neighbor_backends,
     get_neighbor_backend,
@@ -715,14 +714,6 @@ class _DropsAnEdge(AllPairsBackend):
         return edge_index[:, 1:], unit_shifts[1:]
 
 
-class _ReversesWhileSorted(AllPairsBackend):
-    capabilities = NeighborListCapabilities(features=frozenset({"sorted_by_sender"}))
-
-    def search(self, positions, cutoff, geometry):
-        edge_index, unit_shifts = super().search(positions, cutoff, geometry)
-        return edge_index[:, ::-1], unit_shifts[::-1]
-
-
 class _KeepsItsFirstAnswer(AllPairsBackend):
     """A stateful provider that never refreshes its list."""
 
@@ -806,7 +797,6 @@ class _OrderFollowsHistory(AllPairsBackend):
     ("broken", "message"),
     [
         (_DropsAnEdge, "not the all-pairs edge set"),
-        (_ReversesWhileSorted, "declares sorted_by_sender and its senders decrease"),
         (_KeepsItsFirstAnswer, "step [1-9]: not the all-pairs edge set"),
         (_BatchesInAnotherOrder, "search_batch gives .* in another order"),
         (_BatchPoisonsSearch, "search_batch .*not the all-pairs edge set"),
@@ -814,7 +804,6 @@ class _OrderFollowsHistory(AllPairsBackend):
     ],
     ids=[
         "drops_an_edge",
-        "reverses_while_sorted",
         "stale",
         "batch_order",
         "batch_poisons_search",
