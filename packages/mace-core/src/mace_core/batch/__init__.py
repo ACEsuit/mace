@@ -4,7 +4,8 @@ A consumer, a model or a kernel backend, declares the fields it needs beyond
 the graph core as a frozen :class:`BatchRequirement`. Its class builds them
 on the collated, padded batch, wherever batches are built (a loader worker,
 the calculator, a runtime adapter) and never inside a forward. The model
-never learns where a field came from.
+never learns where a field came from. The edge runs of a kernel backend,
+:class:`mace_core.edges.EdgeOrder`, are the first kind.
 
 **A requirement is data.** It is a frozen config section whose parameters
 hold plain values only: ``str``, ``int``, ``float``, ``bool``, a ``Literal``

@@ -10,8 +10,9 @@ Rules of the flat graph contract that only a whole-tree scan can hold:
   regions only, so no module that defines a ``forward`` names ``GraphInfo``,
   ``PaddingInfo`` or ``structure_sizes``. A compiled frame would guard on
   their values and recompile per batch;
-* batch requirements are built where batches are built, so no module that
-  defines a ``forward`` names the functions that build them.
+* batch requirements, edge order included, are resolved and built where
+  batches are built, so no module that defines a ``forward`` names the
+  functions that resolve or build them, or sorts.
 
 The scan is over syntax trees, so docstrings do not count.
 """
@@ -30,10 +31,18 @@ BOUNDARY_ONLY = frozenset({"check_layout", "check_batch_invariants"})
 HOST_VALUES = frozenset({"GraphInfo", "PaddingInfo", "structure_sizes"})
 BATCH_BUILDING = frozenset(
     {
+        "EdgeOrder",
         "apply_batch_requirements",
+        "argsort",
         "build_requirements",
+        "edge_order_for",
         "get_framework_builder",
         "get_requirement_type",
+        "lexsort",
+        "msort",
+        "resolve_neighbor_backend",
+        "sort",
+        "stable_node_order",
     }
 )
 
@@ -97,7 +106,7 @@ def test_torch_geometric_is_imported_nowhere_in_packages():
     [
         (BOUNDARY_ONLY, "Checks run at boundaries, never inside a model call."),
         (HOST_VALUES, "Branch on GraphInfo outside the compiled region."),
-        (BATCH_BUILDING, "Declare the requirement and let the batch builders build it."),
+        (BATCH_BUILDING, "Declare the edge order or requirement; the batch builders build it."),
     ],
     ids=["batch checks", "host values", "batch building"],
 )

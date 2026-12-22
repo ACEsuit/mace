@@ -45,7 +45,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
 from pydantic import Field, ValidationError, field_validator, model_validator
@@ -61,7 +61,7 @@ __all__ = [
     "DuplicateNeighborBackendError",
     "NeighborBackendNotAvailableError",
     "NeighborListBackend",
-    "NeighborListConfig",
+    "SearchedNeighborListConfig",
     "available_neighbor_backends",
     "get_neighbor_backend",
     "resolve_neighbor_backend",
@@ -119,15 +119,16 @@ class NeighborListBackend(Protocol):
         ...
 
 
-class NeighborListConfig(ConfigSection):
-    """Which neighbour-list backend builds the graphs.
-
-    Resolved when the graph builder is set up, never inside a model forward.
+class SearchedNeighborListConfig(ConfigSection):
+    """A neighbour list searched when the graphs are built, by a registered
+    backend. Resolved when the graph builder is set up, never inside a model
+    forward.
 
     Attributes:
-        kind: A name registered in the ``mace.neighbor_backends`` entry point
-            group, or ``None`` for the default of the framework building the
-            graphs (see :func:`resolve_neighbor_backend`). ``all_pairs``
+        kind: ``"searched"``, the one way a list reaches a batch so far.
+        backend: A name registered in the ``mace.neighbor_backends`` entry
+            point group, or ``None`` for the default of the framework building
+            the graphs (see :func:`resolve_neighbor_backend`). ``all_pairs``
             ships with ``mace-core``, ``matscipy`` with its extra of the same
             name, and ``vesin`` with mace-torch, where it takes ``n_threads``.
         settings: The backend's settings, validated against the section the
@@ -135,29 +136,30 @@ class NeighborListConfig(ConfigSection):
             stay a mapping here because a backend in its own distribution
             declares fields this schema cannot know. A backend without a
             section accepts none, and settings are only accepted with a
-            ``kind``, because they belong to one backend.
+            ``backend``, because they belong to one backend.
     """
 
-    kind: str | None = None
+    kind: Literal["searched"] = "searched"
+    backend: str | None = None
     settings: dict[str, Any] = Field(default_factory=dict)
 
-    @field_validator("kind")
+    @field_validator("backend")
     @classmethod
-    def _named(cls, kind: str | None) -> str | None:
-        if kind is not None and not kind.strip():
+    def _named(cls, backend: str | None) -> str | None:
+        if backend is not None and not backend.strip():
             raise ValueError(
-                "neighbor_list.kind is empty. Name a registered backend, such "
+                "neighbor_list.backend is empty. Name a registered backend, such "
                 f"as {DEFAULT_NEIGHBOR_BACKEND!r}, or leave it out for the "
                 f"framework's default."
             )
-        return kind
+        return backend
 
     @model_validator(mode="after")
-    def _settings_need_a_kind(self) -> NeighborListConfig:
-        if self.settings and self.kind is None:
+    def _settings_need_a_backend(self) -> SearchedNeighborListConfig:
+        if self.settings and self.backend is None:
             raise ValueError(
                 f"neighbor_list.settings {sorted(self.settings)} are given "
-                f"without neighbor_list.kind. Settings belong to one backend; "
+                f"without neighbor_list.backend. Settings belong to one backend; "
                 f"name it."
             )
         return self
@@ -230,8 +232,9 @@ def get_neighbor_backend(
     Only that backend is imported.
 
     Args:
-        name: A registered backend name, usually ``NeighborListConfig.kind``.
-        settings: Its settings, usually ``NeighborListConfig.settings``,
+        name: A registered backend name, usually
+            ``SearchedNeighborListConfig.backend``.
+        settings: Its settings, usually ``SearchedNeighborListConfig.settings``,
             validated against the section the backend declares. ``None`` and
             an empty mapping give the section's defaults.
 
@@ -292,7 +295,8 @@ def _build(name: str, factory: Any, settings: dict[str, Any]) -> Any:
 
 
 def resolve_neighbor_backend(
-    config: NeighborListConfig | None = None, default: str = DEFAULT_NEIGHBOR_BACKEND
+    config: SearchedNeighborListConfig | None = None,
+    default: str = DEFAULT_NEIGHBOR_BACKEND,
 ) -> NeighborListBackend:
     """The backend a graph builder uses: the one the config names, or ``default``.
 
@@ -307,7 +311,7 @@ def resolve_neighbor_backend(
         DuplicateNeighborBackendError: if two entry points register different
             objects under one name.
     """
-    config = config or NeighborListConfig()
-    if config.kind is None:
+    config = config or SearchedNeighborListConfig()
+    if config.backend is None:
         return get_neighbor_backend(default)
-    return get_neighbor_backend(config.kind, config.settings)
+    return get_neighbor_backend(config.backend, config.settings)

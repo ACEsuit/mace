@@ -19,6 +19,7 @@ from mace_core.config import (
     parse_overrides,
     read_config_file,
 )
+from mace_core.edges import edge_order_for
 from mace_core.kernels.registry import get_backend
 from mace_core.stages import load_data_bundle
 
@@ -36,10 +37,10 @@ logger = logging.getLogger(__name__)
 def main(argv: Sequence[str] | None = None) -> Path:
     """Train one model and return its checkpoint.
 
-    Everything that follows from the config alone (the kernel backend, the
-    model's dtypes) is resolved before any structure is read. The per-atom
-    energies are added up in float64, and in the model's precision with a
-    warning on a device without float64.
+    Everything that follows from the config alone (the kernel backend, the edge order it
+    reads, the neighbour-list provider, the model's dtypes) is resolved before any
+    structure is read. The per-atom energies are added up in float64, and in the model's
+    precision with a warning on a device without float64.
 
     Args:
         argv: The command line after the program name; ``sys.argv`` when
@@ -61,6 +62,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
         runtime.precision, node_energy_dtype="float64", device=runtime.device
     )
     backend = get_backend(runtime.backend)
+    edge_order = edge_order_for(backend.capabilities().edge_features)
     bundle = load_data_bundle(
         config,
         neighbor_backend=resolve_neighbor_backend(config.data.neighbor_list),
@@ -72,6 +74,7 @@ def main(argv: Sequence[str] | None = None) -> Path:
         model.backbone.element_embedding.atomic_numbers,
         dtypes.precision,
         targets=[declaration for declaration, _ in loss.terms],
+        requirements=() if edge_order is None else (edge_order,),
     )
     train_loader, valid_loader = training_loaders(config, bundle, layout)
     checkpoint = train(

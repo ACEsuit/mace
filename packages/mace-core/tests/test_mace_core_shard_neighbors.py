@@ -17,7 +17,7 @@ from mace_core.data.conformance import _same, _same_sequence
 from mace_core.data_spec import MANIFEST_NAME
 from mace_core.neighbors import (
     NeighborBackendNotAvailableError,
-    NeighborListConfig,
+    SearchedNeighborListConfig,
     get_neighbor_backend,
     get_neighborhood,
 )
@@ -78,7 +78,7 @@ def _cases():
 
 def _stored(tmp_path, cases=None, **options):
     directory = tmp_path / "stored"
-    options.setdefault("neighbor_list", NeighborListConfig())
+    options.setdefault("neighbor_list", SearchedNeighborListConfig())
     write_dataset(
         cases or _cases(),
         directory,
@@ -144,7 +144,7 @@ def test_unit_shifts_widen_when_int8_cannot_hold_them(tmp_path):
         shard_size=2,
         key_spec=KEY_SPEC,
         cutoff=2.0,
-        neighbor_list=NeighborListConfig(),
+        neighbor_list=SearchedNeighborListConfig(),
     )
     with h5py.File(directory / "shard_0.h5") as shard:
         assert shard["neighbors/unit_shifts"].dtype == np.int16
@@ -153,7 +153,9 @@ def test_unit_shifts_widen_when_int8_cannot_hold_them(tmp_path):
 
 
 def test_the_manifest_records_the_cutoff_and_the_backend_once(tmp_path):
-    directory = _stored(tmp_path, neighbor_list=NeighborListConfig(kind="all_pairs"))
+    directory = _stored(
+        tmp_path, neighbor_list=SearchedNeighborListConfig(backend="all_pairs")
+    )
     manifest = json.loads((directory / MANIFEST_NAME).read_text())
     assert manifest["cutoff"] == CUTOFF
     assert manifest["stored_neighbors_backend"] == "all_pairs"
@@ -168,7 +170,7 @@ def test_parallel_writers_store_the_same_lists_as_one_writer(tmp_path):
         _stored(
             tmp_path / "parallel",
             processes=2,
-            neighbor_list=NeighborListConfig(kind="all_pairs"),
+            neighbor_list=SearchedNeighborListConfig(backend="all_pairs"),
         )
     )
     for index in range(len(_cases())):
@@ -210,7 +212,7 @@ def test_the_writer_refuses_lists_without_a_cutoff_to_search_at(tmp_path):
             tmp_path / "out",
             shard_size=2,
             key_spec=KEY_SPEC,
-            neighbor_list=NeighborListConfig(kind="all_pairs"),
+            neighbor_list=SearchedNeighborListConfig(backend="all_pairs"),
         )
     assert not (tmp_path / "out").exists()
 
@@ -302,16 +304,16 @@ def test_edge_offsets_that_do_not_partition_the_edges_are_refused(tmp_path):
 
 
 def test_the_writer_refuses_a_backend_that_cannot_search_before_writing(tmp_path):
-    kind = "no_such_backend"
+    backend = "no_such_backend"
     parent = tmp_path / "parent"
-    with pytest.raises(NeighborBackendNotAvailableError, match=kind):
+    with pytest.raises(NeighborBackendNotAvailableError, match=backend):
         write_dataset(
             _cases(),
             parent / "out",
             shard_size=2,
             key_spec=KEY_SPEC,
             cutoff=CUTOFF,
-            neighbor_list=NeighborListConfig(kind=kind),
+            neighbor_list=SearchedNeighborListConfig(backend=backend),
         )
     # The writer creates the parent before the first shard.
     assert not parent.exists()

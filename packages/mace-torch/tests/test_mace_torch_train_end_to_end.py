@@ -2,6 +2,7 @@
 stages it wires, from a config file to a checkpoint that rebuilds the model it
 was trained as."""
 
+import dataclasses
 import logging
 import os
 import re
@@ -18,6 +19,7 @@ import yaml
 from conftest import E0S, precision
 from mace_core.config import TrainingConfig
 from mace_core.data import FittedValues
+from mace_core.edges import EdgeOrder
 from mace_core.metadata import ModelMetadata
 from mace_core.stages import data as data_stage
 from mace_core.stages import load_data_bundle
@@ -288,6 +290,47 @@ def test_the_entry_point_trains_the_model_built_and_seeded_from_the_config(
     assert model.state_dict().keys() == expected.state_dict().keys()
     for name, value in expected.state_dict().items():
         assert torch.equal(model.state_dict()[name], value), name
+
+
+class _ReadsReceiverRuns(ReferenceBackend):
+    """The reference backend, declaring that its ops read receiver runs."""
+
+    def capabilities(self):
+        return dataclasses.replace(
+            super().capabilities(), edge_features=frozenset({"receiver_runs"})
+        )
+
+
+def test_a_backend_reading_receiver_runs_trains_on_batches_carrying_them(
+    tmp_path, monkeypatch
+):
+    """The entry point puts the edge order in the layout, so every batch is
+    built with it."""
+    document = _document(tmp_path, tmp_path / "run", loop={"max_num_epochs": 1})
+    path = _config_file(tmp_path, document)
+    monkeypatch.setattr(run_train, "get_backend", lambda name: _ReadsReceiverRuns())
+    batches = []
+
+    def recording(config, bundle, model, *, train_loader, valid_loader, **parts):
+        batches.extend([*train_loader, *valid_loader])
+        return train(
+            config,
+            bundle,
+            model,
+            train_loader=train_loader,
+            valid_loader=valid_loader,
+            **parts,
+        )
+
+    monkeypatch.setattr(run_train, "train", recording)
+    assert run_train.main(["--config", str(path)]).exists()
+    order = EdgeOrder(sides=("receiver",))
+    assert batches
+    for graph, _, info in batches:
+        host = {key: value.numpy() for key, value in graph.items()}
+        order.check_fields(host, info)
+        receivers = graph["edge_index"][1][graph[order.order_field("receiver")]]
+        assert torch.all(receivers[1:] >= receivers[:-1])
 
 
 def test_a_loss_that_is_not_finite_stops_the_run_without_a_checkpoint(tmp_path):

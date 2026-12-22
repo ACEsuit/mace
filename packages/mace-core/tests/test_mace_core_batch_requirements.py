@@ -12,6 +12,7 @@ import dataclasses
 import enum
 import importlib
 import pickle
+import subprocess
 import sys
 import textwrap
 from typing import Literal, get_args
@@ -628,6 +629,7 @@ def test_a_kind_registered_through_an_entry_point_is_found(registered):
     del registered
     kinds = {found.kind: found for found in available_requirement_kinds()}
     assert kinds["test_atom_counts"].loaded
+    assert kinds["edge_order"].loaded
     assert get_requirement_type("test_atom_counts") is AtomCounts
 
 
@@ -661,6 +663,27 @@ def test_a_kind_registered_twice_is_refused(install_distribution):
         )
     with pytest.raises(DuplicateRequirementKindError, match="test_atom_counts"):
         get_requirement_type("test_atom_counts")
+
+
+def test_a_layout_without_requirements_imports_no_requirement_kind():
+    code = textwrap.dedent(
+        """
+        import sys
+        import numpy as np
+        from mace_core.batch import build_requirements
+        from mace_core.data import Configuration
+        from mace_core.graph import collate, graph_layout, graph_sample
+        layout = graph_layout([1], cutoff=2.0)
+        config = Configuration(atomic_numbers=np.array([1]), positions=np.zeros((1, 3)))
+        graph, info = collate([graph_sample(config, None, layout)[0]], layout)
+        assert build_requirements(graph, info, layout.requirements) == graph
+        print(sorted(m for m in sys.modules if m.startswith("mace_core.edges")))
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip() == "[]"
 
 
 @pytest.mark.parametrize(

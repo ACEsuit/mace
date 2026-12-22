@@ -10,7 +10,7 @@ package is. Any other backend is used only when the section names it.
 from __future__ import annotations
 
 from mace_core import neighbors
-from mace_core.neighbors import NeighborListBackend, NeighborListConfig
+from mace_core.neighbors import NeighborListBackend, SearchedNeighborListConfig
 
 __all__ = ["DEFAULT_NEIGHBOR_BACKEND", "resolve_neighbor_backend"]
 
@@ -19,7 +19,7 @@ DEFAULT_NEIGHBOR_BACKEND = "matscipy"
 
 
 def resolve_neighbor_backend(
-    config: NeighborListConfig | None = None,
+    config: SearchedNeighborListConfig | None = None,
 ) -> NeighborListBackend:
     """The backend ``config`` names, or this framework's default.
 

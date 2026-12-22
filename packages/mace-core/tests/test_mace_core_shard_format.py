@@ -39,7 +39,7 @@ from mace_core.data_spec import (
 )
 from mace_core.data_spec.shard_format import _narrowest_signed, write_shard_file
 from mace_core.data_spec.shard_writer import ShardWriterConfig, write_shards
-from mace_core.neighbors import DEFAULT_NEIGHBOR_BACKEND, NeighborListConfig
+from mace_core.neighbors import DEFAULT_NEIGHBOR_BACKEND, SearchedNeighborListConfig
 from mace_core_shard_fixtures import (
     ISOLATED_ATOM_ENERGIES,
     KEY_SPEC,
@@ -61,7 +61,9 @@ def test_the_manifest_is_this_version_with_these_fields(tmp_path):
     """One snapshot of the file format, nested records included: a field
     added, renamed or removed at any level changes it, and so must the version
     beside it."""
-    manifest = _manifest(write_prepared(tmp_path, neighbor_list=NeighborListConfig()))
+    manifest = _manifest(
+        write_prepared(tmp_path, neighbor_list=SearchedNeighborListConfig())
+    )
     assert manifest["schema_version"] == SCHEMA_VERSION == "1.0"
     assert {
         "manifest": set(manifest),
@@ -225,7 +227,7 @@ def test_an_opened_backend_is_a_source_for_the_writer(tmp_path, processes):
         ({"processes": 0}, "processes"),
         ({"prefix": "sub/train"}, "prefix"),
         ({"cutoff": 4.0, "statistics": STATISTICS}, "statistics were measured"),
-        ({"neighbor_list": NeighborListConfig()}, "none is given"),
+        ({"neighbor_list": SearchedNeighborListConfig()}, "none is given"),
         ({"cutoff": True}, "cutoff"),
         ({"cutoff": "three"}, "cutoff"),
         ({"cutoff": 0.0}, "cutoff"),
@@ -602,7 +604,7 @@ def test_without_statistics_the_cutoff_is_the_one_given(tmp_path):
         shard_size=5,
         key_spec=KEY_SPEC,
         cutoff=3.0,
-        neighbor_list=NeighborListConfig(),
+        neighbor_list=SearchedNeighborListConfig(),
     )
     assert manifest.cutoff == 3.0
     assert manifest.stored_neighbors_backend == DEFAULT_NEIGHBOR_BACKEND
@@ -805,7 +807,7 @@ def test_an_integer_cutoff_is_a_length(tmp_path):
         shard_size=5,
         key_spec=KEY_SPEC,
         cutoff=3,
-        neighbor_list=NeighborListConfig(),
+        neighbor_list=SearchedNeighborListConfig(),
     )
     assert manifest.cutoff == 3.0
     _rewrite(directory, cutoff=3)

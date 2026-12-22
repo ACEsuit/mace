@@ -81,7 +81,7 @@ class BatchRequirement(ConfigSection):
             ``mace.batch_requirements``, which names the class.
         field_prefix: Unique across kinds. The requirement's batch fields are
             named ``<prefix>_<name>``. It names what the fields hold, which
-            need not be the kind.
+            need not be the kind: edge order builds edge runs.
     """
 
     model_config = ConfigDict(strict=True)

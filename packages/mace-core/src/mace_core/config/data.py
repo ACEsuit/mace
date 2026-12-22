@@ -9,7 +9,7 @@ from pydantic import Field, FiniteFloat
 
 from mace_core.config.base import ConfigSection
 from mace_core.heads import HeadName
-from mace_core.neighbors.backends import NeighborListConfig
+from mace_core.neighbors.backends import SearchedNeighborListConfig
 from mace_core.quantities import AtomicNumberKey
 
 __all__ = [
@@ -92,4 +92,4 @@ class DataConfig(ConfigSection):
     """
 
     heads: dict[HeadName, HeadDataConfig] = Field(min_length=1)
-    neighbor_list: NeighborListConfig | None = None
+    neighbor_list: SearchedNeighborListConfig | None = None
