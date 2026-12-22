@@ -51,7 +51,6 @@ from mace_core.graph import (
 )
 from mace_core.graph.padding import (
     PADDING_UNIT_SHIFT,
-    padding_atom,
     padding_cell,
 )
 from mace_core.neighbors import NeighborListBackend, search_all
@@ -242,18 +241,21 @@ def _with_edges(
     device = edge_index.device
     # pad_batch reserves a padding atom for a batch without edges under any
     # policy that pads edges, and these edges are padded under that policy.
-    atom = padding_atom(info)
-    assert atom is not None or not n_padding_edges, "padding edges, no padding atom"
+    padding = info.padding
+    padded = padding is not None and padding.n_real_nodes < info.num_nodes
+    assert padded or not n_padding_edges, "padding edges, no padding atom"
     padding_shift = _to_device(
         torch.tensor(PADDING_UNIT_SHIFT, dtype=torch.int64, device=HOST_DEVICE), device
     )
     edge_index = torch.cat(
-        (edge_index, edge_index.new_full((2, n_padding_edges), atom or 0)), dim=1
+        (edge_index, edge_index.new_full((2, n_padding_edges), info.num_nodes - 1)),
+        dim=1,
     )
     unit_shifts = torch.cat((unit_shifts, padding_shift.expand(n_padding_edges, 3)))
     cells = _structure_cells(info, layout, search, device)
     structure = graph["batch"][edge_index[0]]
-    shifts = torch.einsum("ei,eij->ej", unit_shifts.to(torch.float64), cells[structure])
+    # Written out because einsum is slower on a GPU for one small matrix per edge.
+    shifts = (unit_shifts.to(torch.float64)[:, :, None] * cells[structure]).sum(dim=1)
     dtype = graph["positions"].dtype
     return {
         **graph,
