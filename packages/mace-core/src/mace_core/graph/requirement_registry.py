@@ -65,7 +65,7 @@ class DiscoveredRequirementKind:
 
 
 def _registered(group: str) -> dict[str, Any]:
-    return registered(group, error=DuplicateRequirementKindError, what="kind")
+    return registered([group], error=DuplicateRequirementKindError, what="kind")
 
 
 def _load(kind: str, group: str, entry: Any) -> DiscoveredRequirementKind:

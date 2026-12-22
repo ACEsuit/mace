@@ -83,9 +83,14 @@ def pad_batch(
         n_real_nodes=info.num_nodes,
         n_real_edges=info.num_edges,
         n_real_graphs=info.num_graphs,
+        policy=policy,
     )
     budget = padding_budget(
-        policy, n_nodes=info.num_nodes, n_edges=info.num_edges, n_graphs=info.num_graphs
+        policy,
+        n_nodes=info.num_nodes,
+        n_edges=info.num_edges,
+        n_graphs=info.num_graphs,
+        edges_joined_later="edge_index" not in graph,
     )
     if (
         isinstance(policy, FixedPadding)
@@ -120,6 +125,7 @@ def pad_batch(
         num_edges=budget.edges if "edge_index" in graph else 0,
         structure_sizes=info.structure_sizes + padding_info.structure_sizes,
         padding=real,
+        search=info.search,
     )
     check_layout(padded, layout, padded_info)
     return padded, padded_info

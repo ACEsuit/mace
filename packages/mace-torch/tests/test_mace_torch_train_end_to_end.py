@@ -34,7 +34,7 @@ from mace_torch.kernels import (
 from mace_torch.kernels.dtypes import model_dtypes
 from mace_torch.models.build import build, model_layout
 from mace_torch.models.checkpoint import read_checkpoint
-from mace_torch.neighbors import resolve_neighbor_backend
+from mace_torch.neighbors import resolve_neighbor_provider
 from mace_torch.stages import model_stage
 from mace_torch.train import CHECKPOINT_NAME, WeightedLoss, train, training_loaders
 
@@ -156,7 +156,7 @@ def _stages(config):
     """The data stage and a model built and seeded as the entry point does."""
     bundle = load_data_bundle(
         config,
-        neighbor_backend=resolve_neighbor_backend(config.data.neighbor_list),
+        neighbor_backend=resolve_neighbor_provider(config.data.neighbor_list).backend,
     )
     return bundle, _model(config, bundle.fitted)
 
@@ -331,6 +331,31 @@ def test_a_backend_reading_receiver_runs_trains_on_batches_carrying_them(
         order.check_fields(host, info)
         receivers = graph["edge_index"][1][graph[order.order_field("receiver")]]
         assert torch.all(receivers[1:] >= receivers[:-1])
+
+
+def test_a_provider_keeping_its_edges_on_the_device_is_refused_before_any_read(
+    tmp_path, monkeypatch, install_distribution
+):
+    install_distribution(
+        "device_provider",
+        {
+            "mace.neighbor_backends.torch": [
+                "test_torch_pairs = test_mace_torch_neighbor_providers:TorchPairs"
+            ]
+        },
+    )
+    document = _document(
+        tmp_path,
+        tmp_path / "run",
+        data={"neighbor_list": {"kind": "searched", "backend": "test_torch_pairs"}},
+    )
+    monkeypatch.setattr(
+        run_train,
+        "load_data_bundle",
+        lambda *args, **kwargs: pytest.fail("the data stage ran"),
+    )
+    with pytest.raises(ValueError, match="'test_torch_pairs' keeps its edges"):
+        run_train.main(["--config", str(_config_file(tmp_path, document))])
 
 
 def test_a_loss_that_is_not_finite_stops_the_run_without_a_checkpoint(tmp_path):

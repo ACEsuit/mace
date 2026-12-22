@@ -12,7 +12,7 @@ Rules of the flat graph contract that only a whole-tree scan can hold:
   their values and recompile per batch;
 * batch requirements, edge order included, are resolved and built where
   batches are built, so no module that defines a ``forward`` names the
-  functions that resolve or build them, or sorts.
+  functions that resolve, build or join them, or sorts.
 
 The scan is over syntax trees, so docstrings do not count.
 """
@@ -38,9 +38,11 @@ BATCH_BUILDING = frozenset(
         "edge_order_for",
         "get_framework_builder",
         "get_requirement_type",
+        "join_device_edges",
         "lexsort",
         "msort",
         "resolve_neighbor_backend",
+        "resolve_neighbor_provider",
         "sort",
         "stable_node_order",
     }
@@ -55,6 +57,7 @@ CHECKING_MODULES = frozenset(
         "packages/mace-core/src/mace_core/graph/validation.py",
         "packages/mace-torch/src/mace_torch/graph/collate.py",
         "packages/mace-torch/src/mace_torch/graph/padding.py",
+        "packages/mace-torch/src/mace_torch/neighbors/conformance.py",
     }
 )
 

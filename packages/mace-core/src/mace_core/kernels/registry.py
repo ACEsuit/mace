@@ -74,7 +74,7 @@ class DiscoveredBackend:
 def _discover(framework: str) -> list[DiscoveredBackend]:
     group = plugin_group(_KERNEL_BACKEND_GROUP, framework)
     found = []
-    entries = registered(group, error=DuplicateBackendError, what="backend name")
+    entries = registered([group], error=DuplicateBackendError, what="backend name")
     for entry in entries.values():
         try:
             factory = entry.load()

@@ -15,7 +15,7 @@ from mace_core.neighbors import (
 )
 from mace_core.neighbors.conformance import CONFORMANCE_CASES
 from mace_core.neighbors.matscipy_backend import MatscipyBackend
-from mace_torch.neighbors import DEFAULT_NEIGHBOR_BACKEND, resolve_neighbor_backend
+from mace_torch.neighbors import DEFAULT_NEIGHBOR_BACKEND, resolve_neighbor_provider
 from mace_torch.neighbors.vesin_backend import VesinBackend
 
 CASES = CONFORMANCE_CASES
@@ -23,12 +23,12 @@ CASES = CONFORMANCE_CASES
 
 def test_mace_torch_defaults_to_vesin():
     assert DEFAULT_NEIGHBOR_BACKEND == "vesin"
-    assert isinstance(resolve_neighbor_backend(), VesinBackend)
+    assert isinstance(resolve_neighbor_provider().backend, VesinBackend)
 
 
 def test_a_backend_named_in_the_config_wins():
     config = SearchedNeighborListConfig(backend="matscipy")
-    assert isinstance(resolve_neighbor_backend(config), MatscipyBackend)
+    assert isinstance(resolve_neighbor_provider(config).backend, MatscipyBackend)
 
 
 def test_vesin_is_registered_from_mace_torch():
@@ -41,7 +41,7 @@ def test_vesin_takes_its_thread_count_from_the_settings():
     """The thread count changes the speed and never the edges or their order."""
     positions, cutoff, pbc, cell = CASES["triclinic"]
     config = SearchedNeighborListConfig(backend="vesin", settings={"n_threads": 4})
-    threaded: Any = resolve_neighbor_backend(config)
+    threaded: Any = resolve_neighbor_provider(config).backend
     single: Any = get_neighbor_backend("vesin")
     assert (threaded.settings.n_threads, single.settings.n_threads) == (4, 1)
     many = get_neighborhood(positions, cutoff, pbc, cell, backend=threaded)

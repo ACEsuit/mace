@@ -212,6 +212,7 @@ def test_the_graph_info_holds_the_real_sizes_and_marks_the_padding(batch, padded
         n_real_nodes=6,
         n_real_edges=info.num_edges,
         n_real_graphs=2,
+        policy=BUDGET,
     )
     assert padded_info.structure_sizes == (3, 3, 0, 4)
 
@@ -426,6 +427,7 @@ def test_no_padding_returns_the_batch_as_it_is(batch):
         n_real_nodes=info.num_nodes,
         n_real_edges=info.num_edges,
         n_real_graphs=info.num_graphs,
+        policy=NoPadding(),
     )
 
 
@@ -495,25 +497,28 @@ def test_a_batch_without_edges_pads_nodes_and_graphs_only(dtype):
         0,
         4,
     )
-    assert padded_info.padding == PaddingInfo(6, 0, 2)
+    assert padded_info.padding == PaddingInfo(6, 0, 2, BUDGET)
     check_layout(data, LAYOUT, padded_info)
     check_batch_invariants(data, padded_info)
 
 
-def test_a_batch_without_edges_keeps_a_padding_atom_for_the_edges_a_search_joins(
-    dtype,
+@pytest.mark.parametrize(
+    ("policy", "reserved"),
+    [
+        (AutoPadding(), 1),
+        (FixedPadding(nodes_budget=6, edges_budget=64, graphs_budget=2), 1),
+        (FixedPadding(nodes_budget=6, edges_budget=0, graphs_budget=2), 0),
+        (NoPadding(), 0),
+    ],
+    ids=["auto", "fixed", "fixed without edges", "none"],
+)
+def test_a_batch_without_edges_keeps_an_atom_for_the_padding_edges_a_search_joins(
+    dtype, policy, reserved
 ):
     graph, _, info = _collated(_structures(), LAYOUT, edges=False)
-    policy = FixedPadding(
-        nodes_budget=info.num_nodes, edges_budget=64, graphs_budget=info.num_graphs
-    )
     data, padded_info = pad_batch(graph, info, policy, LAYOUT)
-    assert (padded_info.num_nodes, padded_info.num_edges, padded_info.num_graphs) == (
-        info.num_nodes + 1,
-        0,
-        info.num_graphs + 1,
-    )
-    assert padded_info.structure_sizes[-1] == 1
+    assert padded_info.structure_sizes == (3, 3) + (1,) * reserved
+    assert padded_info.num_edges == 0
     check_layout(data, LAYOUT, padded_info)
 
 
@@ -632,7 +637,9 @@ PADDED_INFO = GraphInfo(
     num_nodes=9,
     num_edges=0,
     structure_sizes=(4, 5),
-    padding=PaddingInfo(n_real_nodes=4, n_real_edges=0, n_real_graphs=1),
+    padding=PaddingInfo(
+        n_real_nodes=4, n_real_edges=0, n_real_graphs=1, policy=NoPadding()
+    ),
 )
 
 

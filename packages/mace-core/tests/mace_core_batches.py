@@ -31,7 +31,7 @@ def padded_batch(structures, layout, policy, backend):
         for s in structures
     ]
     graph, info = collate(samples, layout, check=False)
-    real = PaddingInfo(info.num_nodes, info.num_edges, info.num_graphs)
+    real = PaddingInfo(info.num_nodes, info.num_edges, info.num_graphs, policy)
     budget = padding_budget(
         policy,
         n_nodes=info.num_nodes,
