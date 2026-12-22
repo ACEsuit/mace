@@ -133,8 +133,7 @@ class EdgeDegree(BatchRequirement):
     def reads(self):
         return frozenset({"edge_index"})
 
-    def build(self, view, budgets):
-        del budgets
+    def build(self, view):
         return {
             "edge_degree_counts": np.bincount(
                 view["edge_index"][1], minlength=view.info.num_nodes
@@ -372,34 +371,6 @@ def test_a_device_provider_refuses_a_kind_reading_edges_without_a_torch_builder(
             device="meta",
         )
     resolve_neighbor_provider(config, requirements=[EdgeDegree()])
-
-
-class EdgeCounts(EdgeDegree):
-    """An edge-reading kind with an own dimension, sized from the edges."""
-
-    kind = "test_edge_counts"
-    field_prefix = "edge_counts"
-
-    def batch_fields(self):
-        return {
-            "edge_counts_rows": FieldSpec(shape=("edge_counts:rows",), dtype="int64")
-        }
-
-    def own_dims(self):
-        return {"edge_counts:rows": 1}
-
-
-def test_an_edge_kind_with_an_own_dimension_is_refused_for_device_edges():
-    """Its sizes are measured on the host, which would copy the device edges
-    back every batch; on the CPU the edges are on the host already."""
-    config = SearchedNeighborListConfig(backend="test_torch_pairs")
-    with pytest.raises(BatchRequirementError, match="own dimensions"):
-        resolve_neighbor_provider(
-            config,
-            requirements=[EdgeCounts()],
-            device="meta",
-        )
-    resolve_neighbor_provider(config, requirements=[EdgeCounts()])
 
 
 def test_a_device_without_float64_is_refused_for_a_torch_provider():
