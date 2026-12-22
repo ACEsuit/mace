@@ -62,6 +62,7 @@ from mace_core.data.backends.parts import (
     locate_in_parts,
 )
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
+from mace_core.data.default_keys import DEFAULT_KEYS_BY_NAME
 from mace_core.data.keys import KeySpecification
 from mace_core.data.xyz import RESERVED_CALCULATOR_KEYS, configuration_from_atoms
 
@@ -135,13 +136,13 @@ def _atoms_from_row(row: Mapping[str, Any], row_id: int) -> Atoms:
         atoms.new_array(name, np.asarray(value))
     atoms.info.update(extra_info)
 
-    # Copied from the calculator, which holds them as arrays, onto the keys the
-    # XYZ parser rewrites ase's reserved spellings to.
+    # Copied from the calculator, which holds them as arrays, onto the
+    # default file keys.
     for name, reserved in RESERVED_CALCULATOR_KEYS.items():
         if name not in calculated:
             continue
         stored = getattr(atoms, reserved.stored_in)
-        key = reserved.rewritten
+        key = DEFAULT_KEYS_BY_NAME[name].value
         if key in stored and not np.array_equal(
             np.asarray(stored[key]), np.asarray(calculated[name])
         ):

@@ -43,7 +43,7 @@ def _require_labels(
     Checked on the structures the dataset holds, through ``is_labelled``,
     rather than by the parser's check over the whole file, which counts the
     isolated-atom references that are taken out, and a key that ase reserves,
-    which holds ``None`` on every structure once rewritten.
+    which holds ``None`` on every structure when nothing was recovered.
     """
     labels = required_labels(key_spec, source)
     if any(

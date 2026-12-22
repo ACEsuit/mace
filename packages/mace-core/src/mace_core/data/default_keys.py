@@ -28,10 +28,7 @@ stated twice:
     :class:`~mace_core.data.configuration.Configuration` refuses a value of
     any other shape.
 
-The member names below are the convention names, uppercased;
-:meth:`DefaultKeys.keydict` derives the ``<name>_key`` spelling that the
-command line exposes (``--energy_key``, ``--magforces_key``), so the CLI
-surface and this table cannot drift apart.
+The member names below are the convention names, uppercased.
 """
 
 from __future__ import annotations
@@ -96,15 +93,6 @@ class DefaultKeys(Enum):
         if self.storage == "atom":
             return (n_atoms, *self.value_shape)
         return self.value_shape
-
-    @classmethod
-    def keydict(cls) -> dict[str, str]:
-        """``{"<convention name>_key": "<default file key>"}`` for all twelve.
-
-        The ``_key`` suffix is the command-line spelling, so this is also the
-        set of overrides a key specification accepts.
-        """
-        return {f"{member.convention_name}_key": member.value for member in cls}
 
     @classmethod
     def convention_names(cls) -> tuple[str, ...]:

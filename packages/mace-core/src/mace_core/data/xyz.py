@@ -29,7 +29,7 @@ from mace_core.data.configuration import (
     DEFAULT_HEAD,
     Configuration,
 )
-from mace_core.data.default_keys import DefaultKeys, Storage
+from mace_core.data.default_keys import DEFAULT_KEYS_BY_NAME, Storage
 from mace_core.data.keys import KeySpecification
 
 __all__ = [
@@ -55,11 +55,6 @@ class _ReservedKey:
             convention name for all three, which is exactly why the collision
             happens, but the two are different things: one is ase's calculator
             property, the other is what this stack calls the label.
-        rewritten: What the key is rewritten to for the duration of the parse.
-            Read off the default key table rather than spelled again: the
-            rewrite has to land on a key the parser then reads, and a second
-            copy of ``REF_energy`` here would go on working while the table
-            moved underneath it.
         getter: The ``Atoms`` method that recovers the value ase moved into
             the calculator.
         stored_in: Which of ``info`` / ``arrays`` the value belongs in. ase's
@@ -69,7 +64,6 @@ class _ReservedKey:
     """
 
     reserved: str
-    rewritten: str
     getter: str
     stored_in: str
 
@@ -87,17 +81,14 @@ _CALCULATOR_KEYS: dict[Storage, frozenset[str]] = {
     "atom": frozenset(all_properties),
 }
 
-#: The three calculator keys the parse also rewrites, as legacy did: the key is
-#: moved onto its ``REF_`` spelling for the duration of the parse, and the value
-#: is back-filled there from the calculator's getter, ``None`` when it fails.
-#: Every other calculator key is read where ase put it, through
-#: :data:`_CALCULATOR_KEYS`, with no rewrite.
+#: The three calculator keys whose values the parse recovers through the
+#: calculator's getter, as legacy did, and puts back on the structure under the
+#: same key, ``None`` when the getter fails. Every other calculator key is read
+#: where ase put it, through :data:`_CALCULATOR_KEYS`.
 RESERVED_CALCULATOR_KEYS: dict[str, _ReservedKey] = {
-    "energy": _ReservedKey(
-        "energy", DefaultKeys.ENERGY.value, "get_potential_energy", "info"
-    ),
-    "forces": _ReservedKey("forces", DefaultKeys.FORCES.value, "get_forces", "arrays"),
-    "stress": _ReservedKey("stress", DefaultKeys.STRESS.value, "get_stress", "info"),
+    "energy": _ReservedKey("energy", "get_potential_energy", "info"),
+    "forces": _ReservedKey("forces", "get_forces", "arrays"),
+    "stress": _ReservedKey("stress", "get_stress", "info"),
 }
 
 
@@ -203,12 +194,8 @@ def read_configurations(
 ) -> ParsedConfigurations:
     """Read every structure in a file into a configuration.
 
-    ``key_spec`` is **not** modified. Reading a file whose keys are ase's
-    reserved spellings needs the specification rewritten for the duration of
-    the parse, and doing that in place would leave a specification shared
-    between two datasets holding whatever the first parse rewrote it to. The
-    rewrite happens on a copy, so there is nothing to restore and no ordering
-    for a caller to get wrong.
+    ``key_spec`` is **not** modified, so one specification can be shared
+    between datasets.
 
     Args:
         path: The structure file, in any format ase can read.
@@ -234,14 +221,16 @@ def read_configurations(
     read = ase.io.read(str(path), index=":")
     atoms_list: list[Atoms] = read if isinstance(read, list) else [read]
 
-    resolved = _rewrite_reserved_keys(key_spec.copy(), atoms_list)
+    # A copy is checked again, so a specification written to directly is too.
+    key_spec = key_spec.copy()
+    _recover_reserved_keys(key_spec, atoms_list)
 
-    _check_something_is_labelled(resolved, atoms_list, str(path), no_data_ok)
+    _check_something_is_labelled(key_spec, atoms_list, str(path), no_data_ok)
 
     isolated_atom_energies: dict[int, float] = {}
     if extract_isolated_atom_energies:
         isolated_atom_energies = _extract_isolated_atom_energies(
-            atoms_list, resolved.graph_keys["energy"]
+            atoms_list, key_spec.graph_keys["energy"]
         )
         if isolated_atom_energies:
             logger.info(
@@ -261,7 +250,7 @@ def read_configurations(
         try:
             configuration = configuration_from_atoms(
                 atoms,
-                resolved,
+                key_spec,
                 config_type_weights=config_type_weights,
                 head_name=head_name,
             )
@@ -274,37 +263,34 @@ def read_configurations(
     )
 
 
-def _rewrite_reserved_keys(
+def _recover_reserved_keys(
     key_spec: KeySpecification, atoms_list: Sequence[Atoms]
-) -> KeySpecification:
-    """Move any reserved key onto its ``REF_`` spelling and recover the values.
+) -> None:
+    """Put the values of any reserved key back on the structures, under the
+    key the specification reads them from.
+
+    That key belongs to one property, so no other property's value is
+    replaced.
 
     The value is taken from the calculator, which is where ase put it. When a
     structure has no calculator, or the calculator cannot produce that
-    quantity, the rewritten key is written anyway, holding ``None``. That is
-    what legacy does and what the presence check below is measured against:
-    the key counts as present, so a file whose values all failed to recover
-    passes the check and yields ``None`` labels at full weight.
+    quantity, the key is written anyway, holding ``None``. That is what legacy
+    does and what the presence check below is measured against: the key counts
+    as present, so a file whose values all failed to recover passes the check
+    and yields ``None`` labels at full weight.
     """
     for name, reserved in RESERVED_CALCULATOR_KEYS.items():
-        store = (
-            key_spec.atom_keys
-            if reserved.stored_in == "arrays"
-            else key_spec.graph_keys
-        )
-        if store.get(name) != reserved.reserved:
+        if key_spec.file_key(name) != reserved.reserved:
             continue
         logger.warning(
             "Reading %s from the key %r is not safe with ase 3.23 and newer: "
             "ase reads that key back into the calculator, not into the "
-            "structure. Rewriting it to %r and recovering the values from the "
-            "calculator. Label the file with %r to read it directly.",
+            "structure. Recovering the values from the calculator. Label the "
+            "file with %r to read it directly.",
             name,
             reserved.reserved,
-            reserved.rewritten,
-            reserved.rewritten,
+            DEFAULT_KEYS_BY_NAME[name].value,
         )
-        store[name] = reserved.rewritten
         for atoms in atoms_list:
             try:
                 value = getattr(atoms, reserved.getter)()
@@ -316,8 +302,7 @@ def _rewrite_reserved_keys(
                     "Failed to recover %s from the calculator: %s", name, error
                 )
                 value = None
-            getattr(atoms, reserved.stored_in)[reserved.rewritten] = value
-    return key_spec
+            getattr(atoms, reserved.stored_in)[reserved.reserved] = value
 
 
 def _check_something_is_labelled(

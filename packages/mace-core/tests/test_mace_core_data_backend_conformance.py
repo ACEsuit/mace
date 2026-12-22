@@ -220,6 +220,18 @@ def test_the_hdf5_format_takes_the_default_and_the_prepared_read_options(
     assert len(_open(path, "hdf5", read_options=read_options))
 
 
+def test_the_hdf5_format_takes_only_the_file_keys_it_was_prepared_from(tmp_path):
+    """Refused whether or not the dataset holds the property."""
+    prepared = KEY_SPEC.copy().set_file_keys({"energy": "dft_energy"})
+    write_dataset(configurations(), tmp_path / "data", shard_size=2, key_spec=prepared)
+    path = str(tmp_path / "data")
+    assert len(open_dataset(path, format="hdf5", key_spec=prepared)) == 5
+    for name in ("energy", "polarizability"):
+        key_spec = prepared.copy().set_file_keys({name: "other"})
+        with pytest.raises(DataBackendError, match=rf"file_keys\.{name} \(prepared"):
+            open_dataset(path, format="hdf5", key_spec=key_spec)
+
+
 # require_labels, per format.
 
 

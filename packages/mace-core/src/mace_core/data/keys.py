@@ -233,24 +233,6 @@ class KeySpecification:
                 atom_keys[name] = file_key
         return self._replace_halves(graph_keys, atom_keys)
 
-    def apply_overrides(self, overrides: Mapping[str, Any]) -> KeySpecification:
-        """Apply ``<convention name>_key`` settings through
-        :meth:`set_file_keys`. Returns ``self``.
-
-        Entries whose name does not end in ``_key`` are ignored, so a whole
-        settings mapping can be handed over without filtering it first. An
-        entry that *does* end in ``_key`` but names no property is an error:
-        dropping it would leave the property unparsed, with nothing saying
-        why the labels never arrived.
-        """
-        return self.set_file_keys(
-            {
-                setting[: -len("_key")]: file_key
-                for setting, file_key in overrides.items()
-                if setting.endswith("_key")
-            }
-        )
-
     def add_embedding_features(
         self, embedding_specs: Mapping[str, EmbeddingFeatureSpec | Mapping[str, Any]]
     ) -> KeySpecification:
@@ -332,12 +314,13 @@ def _check_halves(graph_keys: Mapping[str, str], atom_keys: Mapping[str, str]) -
                 f"in file_keys to change only where it is read from"
             )
     for half, keys in (("graph", graph_keys), ("atom", atom_keys)):
-        names_by_file_key: dict[object, list[str]] = {}
+        names_by_file_key: dict[str, list[str]] = {}
         for name, file_key in keys.items():
             try:
                 check_file_key(file_key)
             except ValueError as error:
                 problems.append(f"{name!r}: {error}")
+                continue
             names_by_file_key.setdefault(file_key, []).append(name)
         for file_key, names in names_by_file_key.items():
             if len(names) > 1:

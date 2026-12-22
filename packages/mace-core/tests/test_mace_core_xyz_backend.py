@@ -100,12 +100,10 @@ def test_labels_on_the_isolated_atoms_alone_do_not_count(tmp_path, unlabelled):
     ) == 2 + len(unlabelled)
 
 
-def test_a_reserved_key_rewritten_to_nothing_is_not_a_label(tmp_path):
+def test_a_reserved_key_recovered_as_nothing_is_not_a_label(tmp_path):
     """ase moves ``energy`` into a calculator; a structure without one has its
-    rewritten key set to None, which the file-level check counts as present."""
-    key_spec = KeySpecification.from_defaults().apply_overrides(
-        {"energy_key": "energy"}
-    )
+    reserved key set to None, which the file-level check counts as present."""
+    key_spec = KeySpecification.from_defaults().set_file_keys({"energy": "energy"})
     path = _write(tmp_path, [_water(None), _water(None)])
     with pytest.raises(DataBackendError) as error:
         open_dataset(path, format="xyz", key_spec=key_spec)
