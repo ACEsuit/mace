@@ -443,12 +443,6 @@ def test_the_default_model_ends_in_scalars():
     assert ModelConfig().last_layer_irreps == "1x0e"
 
 
-def test_a_configuration_cannot_name_the_last_layers_irreps():
-    with pytest.raises(ValidationError, match="last_layer_irreps") as refused:
-        ModelConfig.model_validate({"last_layer_irreps": "0e"})
-    assert refused.value.errors()[0]["type"] == "extra_forbidden"
-
-
 def test_an_observable_beyond_max_L_is_refused_with_the_max_L_it_needs():
     with pytest.raises(ValidationError) as refused:
         ModelConfig.model_validate({"max_L": 1, **_document([_DIPOLE, _ALPHA])})

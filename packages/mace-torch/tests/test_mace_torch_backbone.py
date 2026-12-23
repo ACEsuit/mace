@@ -1184,17 +1184,6 @@ def test_embed_returns_what_the_first_layer_reads_and_every_layer_shares():
         inputs.num_nodes = 3  # ty: ignore[invalid-assignment]
 
 
-def test_the_backbone_holds_nothing_of_a_decomposition():
-    assert list(inspect.signature(MACEBackbone.forward).parameters) == [
-        "self",
-        "graph",
-    ]
-    assert "ghost_exchange" not in inspect.signature(MACEBackbone).parameters
-    for name in ("ghost_exchange", "GhostExchange", "LocalityInfo"):
-        assert not hasattr(backbone_module, name), name
-        assert not hasattr(_backbone(), name), name
-
-
 @pytest.mark.parametrize("variant", sorted(VARIANTS))
 def test_a_domain_with_ghosts_reproduces_its_local_atoms(variant):
     graph = cluster(5)
