@@ -27,6 +27,7 @@ from mace_core.config import (
     LayerConfig,
     NonlinearInteractionConfig,
     PolynomialCutoffConfig,
+    ReadoutConfig,
     ZBLPairRepulsionConfig,
 )
 from mace_core.data import InputStandardization, ResolvedScaleShift
@@ -341,8 +342,8 @@ def _documented_paths() -> list[re.Pattern[str]]:
 
 def test_every_saved_path_of_a_full_model_is_documented():
     """A model with every kind of part: a learned density, an average, a
-    nonlinear layer, a trainable basis and transform, a standardized feature
-    and a gated readout."""
+    nonlinear layer, a trainable basis and transform, a standardized feature,
+    a gated readout and a readout of the node embedding."""
     config = tiny_config(
         observables=TEMPERATURE_CATALOGUE,
         layers=(
@@ -357,6 +358,7 @@ def test_every_saved_path_of_a_full_model_is_documented():
         embedding_features=(
             ContinuousFeatureConfig(name="elec_temp", embedding_dim=3),
         ),
+        readout=ReadoutConfig(from_embedding=True),
     )
     model = build(
         config,
@@ -372,6 +374,7 @@ def test_every_saved_path_of_a_full_model_is_documented():
         "backbone.interactions.0.body.normalization.density_mlp",
         "backbone.interactions.1.body.normalization",
         "backbone.feature_embedding.embeddings.0",
+        "outputs.observables.energy.embedding_readout.heads.0.maps.0",
     } <= paths
     undocumented = sorted(
         path for path in paths if not any(rule.match(path) for rule in documented)

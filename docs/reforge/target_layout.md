@@ -285,6 +285,7 @@ Module paths are the checkpoint format: a key of the saved state is the module's
 | `backbone.interactions.{N}.{op}`, `backbone.interactions.{N}` | on a nonlinear layer: each op's weights (`skip`, `linear_up`, `linear_residual`, `sender_embedding`, `receiver_embedding`, `radial_mlp`, `density_mlp`, `linear_mix`, `linear_out`), and `alpha` and `beta` on the block |
 | `backbone.products.{N}.{op}` | the contraction's `weight` and `path_counts`, and the linear's weights |
 | `outputs.observables.{name}`, `outputs.observables.{name}.readout.heads.{H}.maps.{M}`, `outputs.observables.{name}.readout.heads.{H}.maps.{M}.{op}` | per observable, its readouts' weights, a gated map's in `linear_in` and `linear_out`; on `energy` also `e0_table`, `scale` and `shift` |
+| `outputs.observables.{name}.embedding_readout.heads.{H}.maps.{M}` | on `energy`, the weights of the readout of the node embedding, when `readout.from_embedding` is set |
 
 ### 1.3 `packages/mace-jax/` — parallel destination, off the critical path
 
