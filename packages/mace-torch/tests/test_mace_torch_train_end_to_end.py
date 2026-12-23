@@ -593,6 +593,53 @@ def test_a_checkpoint_that_lacks_an_element_of_the_data_is_refused(tmp_path):
         )
 
 
+def _with_e0s(document, tables):
+    """``document`` with each head's isolated-atom energies as a table."""
+    heads = {
+        head: section | {"e0s": {"kind": "table", "values": tables[head]}}
+        for head, section in document["data"]["heads"].items()
+    }
+    return {**document, "data": {**document["data"], "heads": heads}}
+
+
+@pytest.mark.parametrize("saved_dtype", [torch.float64, torch.float32])
+def test_a_table_of_other_e0s_than_the_checkpoints_is_refused(tmp_path, saved_dtype):
+    """The second head's hydrogen differs, and nothing else does. The table the
+    checkpoint was trained with loads, with an entry for an element the model
+    does not cover, and so does one a float32 checkpoint rounded."""
+    tables = {"pbe": dict(E0S), "mp2": {z: energy - 0.1 for z, energy in E0S.items()}}
+    first = _with_e0s(
+        _document(
+            tmp_path,
+            tmp_path / "first",
+            heads={"pbe": 0, "mp2": 1},
+            model={"scale_shift": {"pbe": {}, "mp2": {}}},
+            loop={"max_num_epochs": 1},
+        ),
+        tables,
+    )
+    config = TrainingConfig.from_dict(first)
+    bundle, model = _stages(config)
+    checkpoint = _train(config, bundle, model)
+    saved = torch.load(checkpoint, weights_only=True)
+    energy = saved["state"]["outputs.observables.energy"]
+    energy["e0_table"] = energy["e0_table"].to(saved_dtype)
+    torch.save(saved, checkpoint)
+
+    def second(tables):
+        document = _from_checkpoint(first, tmp_path / "second", checkpoint)
+        run = TrainingConfig.from_dict(_with_e0s(document, tables))
+        return model_stage(run, bundle, backend=ReferenceBackend(), dtypes=_dtypes(run))
+
+    second({**tables, "pbe": tables["pbe"] | {79: -2.5}})
+    with pytest.raises(ValueError, match="other isolated-atom energies") as refusal:
+        second({**tables, "mp2": tables["mp2"] | {1: -500.0}})
+    message = str(refusal.value)
+    assert str(checkpoint) in message
+    assert "data.heads.mp2.e0s gives element 1 -500.0 eV" in message
+    assert message.count("data.heads.") == 1
+
+
 def test_a_checkpoint_with_an_unreadable_model_section_is_refused_by_path(tmp_path):
     first = _document(tmp_path, tmp_path / "first", loop={"max_num_epochs": 1})
     config = TrainingConfig.from_dict(first)

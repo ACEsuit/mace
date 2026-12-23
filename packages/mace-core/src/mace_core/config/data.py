@@ -30,6 +30,8 @@ class E0sTable(ConfigSection):
     A head's table gives an energy for every element of the run, in any
     head's training or validation structures, since the model holds one table
     per head over all of them. Entries for elements the run does not hold are ignored.
+    A run from a checkpoint keeps the checkpoint's energies, and a table that
+    differs from them is an error.
     """
 
     kind: Literal["table"] = "table"
@@ -44,7 +46,8 @@ class E0sAverage(ConfigSection):
     training or validation structures, so each of them must be in the head's
     energy-labelled training structures; an element that is not is an error,
     never a zero. Compositions that leave an energy undetermined give the
-    minimum-norm solution and a logged warning.
+    minimum-norm solution and a logged warning. A run from a checkpoint fits
+    nothing and keeps the checkpoint's energies.
     """
 
     kind: Literal["average"] = "average"
