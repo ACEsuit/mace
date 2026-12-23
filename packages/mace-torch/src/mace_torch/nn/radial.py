@@ -9,8 +9,8 @@ numbers there are the closed forms, committed as decimal literals.
 Conventions shared by every class:
 
 * distances are in Angstrom and enter as a column tensor ``[n_edges, 1]``;
-* buffers are created in ``torch.get_default_dtype()`` at construction, so a
-  module built under ``float64`` computes in ``float64``;
+* every class takes the ``precision`` it holds its constants and computes
+  in, by name, and reads no process default;
 * per-edge element information arrives as ``node_atomic_numbers`` (``int64``,
   ``[n_nodes]``) plus ``edge_index`` (``int64``, ``[2, n_edges]``, row 0 the
   sender, row 1 the receiver). Nothing here reads a one-hot encoding.
@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import ase.data
 import torch
+from mace_core.kernels.precision import Precision
 
 from mace_torch.backends.radial import polynomial_envelope
 from mace_torch.kernels.canonical import TrainableConstants
+from mace_torch.kernels.dtypes import TORCH_DTYPES
 
 __all__ = [
     "AgnesiTransform",
@@ -31,9 +33,9 @@ __all__ = [
 ]
 
 
-def _covalent_radii_buffer() -> torch.Tensor:
+def _covalent_radii_buffer(dtype: torch.dtype) -> torch.Tensor:
     """ASE's covalent radii in Angstrom, indexed by atomic number."""
-    return torch.tensor(ase.data.covalent_radii, dtype=torch.get_default_dtype())
+    return torch.tensor(ase.data.covalent_radii, dtype=dtype)
 
 
 def _edge_atomic_numbers(
@@ -77,30 +79,31 @@ class ZBLBasis(TrainableConstants):
     screening_length_exponent: torch.Tensor
     screening_length_prefactor: torch.Tensor
 
-    def __init__(self, polynomial_order: int = 6, trainable: bool = False):
+    def __init__(
+        self,
+        polynomial_order: int = 6,
+        trainable: bool = False,
+        *,
+        precision: Precision,
+    ):
         super().__init__()
+        dtype = TORCH_DTYPES[precision]
         self.polynomial_order = int(polynomial_order)
         self.register_buffer(
             "screening_coefficients",
-            torch.tensor(
-                [0.1818, 0.5099, 0.2802, 0.02817], dtype=torch.get_default_dtype()
-            ),
+            torch.tensor([0.1818, 0.5099, 0.2802, 0.02817], dtype=dtype),
             persistent=False,
         )
         self.register_buffer(
             "screening_exponents",
-            torch.tensor(
-                [3.2, 0.9423, 0.4028, 0.2016], dtype=torch.get_default_dtype()
-            ),
+            torch.tensor([3.2, 0.9423, 0.4028, 0.2016], dtype=dtype),
             persistent=False,
         )
         self.register_buffer(
-            "covalent_radii", _covalent_radii_buffer(), persistent=False
+            "covalent_radii", _covalent_radii_buffer(dtype), persistent=False
         )
-        screening_length_exponent = torch.tensor(0.300, dtype=torch.get_default_dtype())
-        screening_length_prefactor = torch.tensor(
-            0.4543, dtype=torch.get_default_dtype()
-        )
+        screening_length_exponent = torch.tensor(0.300, dtype=dtype)
+        screening_length_prefactor = torch.tensor(0.4543, dtype=dtype)
         self.register_constant(
             "screening_length_exponent", screening_length_exponent, trainable
         )
@@ -187,9 +190,11 @@ class AgnesiTransform(TrainableConstants):
         exponent_p: float = 4.5791,
         amplitude: float = 1.0805,
         trainable: bool = False,
+        *,
+        precision: Precision,
     ):
         super().__init__()
-        dtype = torch.get_default_dtype()
+        dtype = TORCH_DTYPES[precision]
         parameters = {
             "exponent_q": torch.tensor(exponent_q, dtype=dtype),
             "exponent_p": torch.tensor(exponent_p, dtype=dtype),
@@ -198,7 +203,7 @@ class AgnesiTransform(TrainableConstants):
         for name, value in parameters.items():
             self.register_constant(name, value, trainable)
         self.register_buffer(
-            "covalent_radii", _covalent_radii_buffer(), persistent=False
+            "covalent_radii", _covalent_radii_buffer(dtype), persistent=False
         )
 
     def forward(
@@ -247,12 +252,15 @@ class SoftTransform(TrainableConstants):
     steepness: torch.Tensor
     covalent_radii: torch.Tensor
 
-    def __init__(self, steepness: float = 4.0, trainable: bool = False):
+    def __init__(
+        self, steepness: float = 4.0, trainable: bool = False, *, precision: Precision
+    ):
         super().__init__()
-        steepness_tensor = torch.tensor(steepness, dtype=torch.get_default_dtype())
+        dtype = TORCH_DTYPES[precision]
+        steepness_tensor = torch.tensor(steepness, dtype=dtype)
         self.register_constant("steepness", steepness_tensor, trainable)
         self.register_buffer(
-            "covalent_radii", _covalent_radii_buffer(), persistent=False
+            "covalent_radii", _covalent_radii_buffer(dtype), persistent=False
         )
 
     def forward(

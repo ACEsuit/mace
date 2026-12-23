@@ -82,7 +82,7 @@ def _block(
     return RadialEmbeddingBlock(
         radial_basis=_radial_op(RADIAL_BASES[radial_basis], apply_cutoff=apply_cutoff),
         distance_transform=build_distance_transform(
-            DISTANCE_TRANSFORMS[distance_transform]
+            DISTANCE_TRANSFORMS[distance_transform], precision()
         ),
     )
 
@@ -301,8 +301,12 @@ def test_the_cutoff_is_computed_before_the_distance_transform(distance_transform
     block = _block(distance_transform=distance_transform)
     _, cutoff = block(lengths, node_atomic_numbers, edge_index)
 
-    reference = PolynomialCutoff(r_max=EMBEDDING_R_MAX, polynomial_order=6)
-    transform = {"agnesi": AgnesiTransform, "soft": SoftTransform}[distance_transform]()
+    reference = PolynomialCutoff(
+        dtype=torch.get_default_dtype(), r_max=EMBEDDING_R_MAX, polynomial_order=6
+    )
+    transform = {"agnesi": AgnesiTransform, "soft": SoftTransform}[distance_transform](
+        precision=precision()
+    )
     transformed = transform(lengths, node_atomic_numbers, edge_index)
 
     assert torch.equal(cutoff, reference(lengths))
@@ -313,8 +317,12 @@ def test_the_basis_sees_the_transformed_lengths():
     lengths, node_atomic_numbers, edge_index = _embedding_inputs()
     block = _block(distance_transform="agnesi", apply_cutoff=False)
     features, _ = block(lengths, node_atomic_numbers, edge_index)
-    transformed = AgnesiTransform()(lengths, node_atomic_numbers, edge_index)
-    reference = BesselBasis(r_max=EMBEDDING_R_MAX, num_basis=4)
+    transformed = AgnesiTransform(precision=precision())(
+        lengths, node_atomic_numbers, edge_index
+    )
+    reference = BesselBasis(
+        dtype=torch.get_default_dtype(), r_max=EMBEDDING_R_MAX, num_basis=4
+    )
     assert torch.equal(features, reference(transformed))
     assert not torch.allclose(features, reference(lengths))
 
@@ -344,11 +352,21 @@ def test_a_padding_edge_contributes_exactly_nothing():
     [
         (
             BesselBasisConfig(num_basis=5, trainable=True),
-            lambda: BesselBasis(r_max=EMBEDDING_R_MAX, num_basis=5, trainable=True),
+            lambda: BesselBasis(
+                dtype=torch.get_default_dtype(),
+                r_max=EMBEDDING_R_MAX,
+                num_basis=5,
+                trainable=True,
+            ),
         ),
         (
             GaussianBasisConfig(num_basis=5, trainable=True),
-            lambda: GaussianBasis(r_max=EMBEDDING_R_MAX, num_basis=5, trainable=True),
+            lambda: GaussianBasis(
+                dtype=torch.get_default_dtype(),
+                r_max=EMBEDDING_R_MAX,
+                num_basis=5,
+                trainable=True,
+            ),
         ),
         (
             ChebyshevBasisConfig(num_basis=5, include_constant=True),
@@ -373,31 +391,42 @@ def test_a_basis_config_builds_the_module_it_names(config, expected_module):
                 exponent_q=1.1, exponent_p=4.0, amplitude=0.9, trainable=True
             ),
             lambda: AgnesiTransform(
-                exponent_q=1.1, exponent_p=4.0, amplitude=0.9, trainable=True
+                precision=precision(),
+                exponent_q=1.1,
+                exponent_p=4.0,
+                amplitude=0.9,
+                trainable=True,
             ),
         ),
         (
             SoftTransformConfig(steepness=3.0, trainable=True),
-            lambda: SoftTransform(steepness=3.0, trainable=True),
+            lambda: SoftTransform(precision=precision(), steepness=3.0, trainable=True),
         ),
     ],
     ids=["agnesi", "soft"],
 )
 def test_a_transform_config_builds_the_module_it_names(config, expected_module):
-    _assert_same_module(build_distance_transform(config), expected_module())
+    _assert_same_module(
+        build_distance_transform(config, precision()), expected_module()
+    )
 
 
 def test_the_kind_none_builds_no_transform():
     """The transform slot is an explicit None, never an absent attribute
     probed with hasattr, and the block skips the step for it."""
-    assert build_distance_transform(NoDistanceTransformConfig()) is None
+    assert build_distance_transform(NoDistanceTransformConfig(), precision()) is None
 
 
 def test_the_cutoff_config_builds_the_envelope_at_the_given_radius():
     built = _radial_op(
         BesselBasisConfig(), PolynomialCutoffConfig(polynomial_order=3), r_max=4.0
     ).cutoff
-    _assert_same_module(built, PolynomialCutoff(r_max=4.0, polynomial_order=3))
+    _assert_same_module(
+        built,
+        PolynomialCutoff(
+            dtype=torch.get_default_dtype(), r_max=4.0, polynomial_order=3
+        ),
+    )
 
 
 def _assert_same_module(built, expected):

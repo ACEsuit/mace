@@ -19,7 +19,7 @@ import ase.data
 import numpy as np
 import pytest
 import torch
-from conftest import assert_close, fp64_only
+from conftest import assert_close, fp64_only, precision
 from mace_torch.backends.radial import (
     BesselBasis,
     ChebyshevBasis,
@@ -63,13 +63,17 @@ BESSEL_REFERENCE = {
 
 
 def test_bessel_basis_values():
-    basis = BesselBasis(r_max=BESSEL_R_MAX, num_basis=BESSEL_N)
+    basis = BesselBasis(
+        dtype=torch.get_default_dtype(), r_max=BESSEL_R_MAX, num_basis=BESSEL_N
+    )
     distances = torch.tensor([[r] for r in BESSEL_REFERENCE])
     assert_close(basis(distances), list(BESSEL_REFERENCE.values()), "bessel")
 
 
 def test_bessel_buffers_and_trainability():
-    basis = BesselBasis(r_max=BESSEL_R_MAX, num_basis=BESSEL_N)
+    basis = BesselBasis(
+        dtype=torch.get_default_dtype(), r_max=BESSEL_R_MAX, num_basis=BESSEL_N
+    )
     assert_close(
         basis.frequencies,
         np.pi / BESSEL_R_MAX * np.arange(1, BESSEL_N + 1),
@@ -77,12 +81,16 @@ def test_bessel_buffers_and_trainability():
     )
     assert_close(basis.prefactor, np.sqrt(2.0 / BESSEL_R_MAX), "prefactor")
     assert not basis.frequencies.requires_grad
-    assert BesselBasis(r_max=BESSEL_R_MAX, trainable=True).frequencies.requires_grad
+    assert BesselBasis(
+        dtype=torch.get_default_dtype(), r_max=BESSEL_R_MAX, trainable=True
+    ).frequencies.requires_grad
 
 
 @pytest.mark.parametrize("n_edges", [0, 1, 7])
 def test_bessel_shape_and_dtype_contract(n_edges, dtype):
-    basis = BesselBasis(r_max=BESSEL_R_MAX, num_basis=BESSEL_N)
+    basis = BesselBasis(
+        dtype=torch.get_default_dtype(), r_max=BESSEL_R_MAX, num_basis=BESSEL_N
+    )
     out = basis(torch.full((n_edges, 1), 1.3))
     assert out.shape == (n_edges, BESSEL_N)
     assert out.dtype == dtype
@@ -92,7 +100,9 @@ def test_bessel_is_finite_and_smooth_at_zero_length():
     """`sin(w r) / r` is 0/0 at r = 0 with limit `w`, and its slope there is zero.
     A zero-length padding edge must embed finitely to second order, since force
     training differentiates twice through the basis."""
-    basis = BesselBasis(r_max=BESSEL_R_MAX, num_basis=BESSEL_N)
+    basis = BesselBasis(
+        dtype=torch.get_default_dtype(), r_max=BESSEL_R_MAX, num_basis=BESSEL_N
+    )
     lengths = torch.tensor([[0.0], [1.3]], requires_grad=True)
     out = basis(lengths)
     assert_close(out[0], basis.prefactor * basis.frequencies, "limit at r = 0")
@@ -165,7 +175,9 @@ GAUSSIAN_REFERENCE = {
 
 
 def test_gaussian_basis_values():
-    basis = GaussianBasis(r_max=GAUSSIAN_R_MAX, num_basis=GAUSSIAN_N)
+    basis = GaussianBasis(
+        dtype=torch.get_default_dtype(), r_max=GAUSSIAN_R_MAX, num_basis=GAUSSIAN_N
+    )
     distances = torch.tensor([[r] for r in GAUSSIAN_REFERENCE])
     assert_close(basis(distances), list(GAUSSIAN_REFERENCE.values()), "gaussian")
     # the width is folded into a single coefficient at construction
@@ -175,20 +187,26 @@ def test_gaussian_basis_values():
         "gaussian coefficient",
     )
     assert not basis.centers.requires_grad
-    assert GaussianBasis(r_max=GAUSSIAN_R_MAX, trainable=True).centers.requires_grad
+    assert GaussianBasis(
+        dtype=torch.get_default_dtype(), r_max=GAUSSIAN_R_MAX, trainable=True
+    ).centers.requires_grad
 
 
 def test_a_one_function_gaussian_basis_is_refused_by_name():
     """Its width is the spacing between centres, which one function lacks. The
     frozen tree divides by zero there; this says why instead."""
     with pytest.raises(ValueError, match="num_basis=1"):
-        GaussianBasis(r_max=GAUSSIAN_R_MAX, num_basis=1)
+        GaussianBasis(
+            dtype=torch.get_default_dtype(), r_max=GAUSSIAN_R_MAX, num_basis=1
+        )
 
 
 def test_gaussian_basis_is_not_zero_beyond_r_max():
     """Only the envelope makes a long edge contribute nothing, which is why the
     padding trick depends on `PolynomialCutoff` and not on the basis."""
-    basis = GaussianBasis(r_max=GAUSSIAN_R_MAX, num_basis=GAUSSIAN_N)
+    basis = GaussianBasis(
+        dtype=torch.get_default_dtype(), r_max=GAUSSIAN_R_MAX, num_basis=GAUSSIAN_N
+    )
     assert (basis(torch.tensor([[2 * GAUSSIAN_R_MAX]])) > 0.0).all()
 
 
@@ -209,7 +227,11 @@ CUTOFF_REFERENCE = {
 
 
 def test_polynomial_cutoff_values():
-    cutoff = PolynomialCutoff(r_max=CUTOFF_R_MAX, polynomial_order=CUTOFF_ORDER)
+    cutoff = PolynomialCutoff(
+        dtype=torch.get_default_dtype(),
+        r_max=CUTOFF_R_MAX,
+        polynomial_order=CUTOFF_ORDER,
+    )
     distances = torch.tensor([[r] for r in CUTOFF_REFERENCE])
     assert_close(cutoff(distances), [[v] for v in CUTOFF_REFERENCE.values()], "cutoff")
 
@@ -218,7 +240,11 @@ def test_polynomial_cutoff_is_exactly_zero_at_and_beyond_r_max(dtype):
     """Exact equality, in both dtypes. At 2*r_max the polynomial is negative and
     the `(x < r_max)` mask produces -0.0, which compares equal to 0.0 -- assert
     the comparison, never the repr."""
-    cutoff = PolynomialCutoff(r_max=CUTOFF_R_MAX, polynomial_order=CUTOFF_ORDER)
+    cutoff = PolynomialCutoff(
+        dtype=torch.get_default_dtype(),
+        r_max=CUTOFF_R_MAX,
+        polynomial_order=CUTOFF_ORDER,
+    )
     for distance in (CUTOFF_R_MAX, 2 * CUTOFF_R_MAX, 100 * CUTOFF_R_MAX):
         value = cutoff(torch.tensor(distance, dtype=dtype))
         assert value.item() == 0.0, (distance, value.item())
@@ -227,7 +253,11 @@ def test_polynomial_cutoff_is_exactly_zero_at_and_beyond_r_max(dtype):
 
 
 def test_polynomial_cutoff_derivative_vanishes_at_and_beyond_r_max():
-    cutoff = PolynomialCutoff(r_max=CUTOFF_R_MAX, polynomial_order=CUTOFF_ORDER)
+    cutoff = PolynomialCutoff(
+        dtype=torch.get_default_dtype(),
+        r_max=CUTOFF_R_MAX,
+        polynomial_order=CUTOFF_ORDER,
+    )
     distances = torch.tensor(
         [CUTOFF_R_MAX, CUTOFF_R_MAX + 0.5, 2 * CUTOFF_R_MAX], requires_grad=True
     )
@@ -239,7 +269,11 @@ def test_polynomial_cutoff_derivative_vanishes_at_and_beyond_r_max():
 def test_polynomial_cutoff_meets_r_max_with_a_vanishing_slope():
     """The envelope has a triple root at r_max, so its finite-difference slope
     just inside falls off like h^2 as the offset h halves."""
-    cutoff = PolynomialCutoff(r_max=CUTOFF_R_MAX, polynomial_order=CUTOFF_ORDER)
+    cutoff = PolynomialCutoff(
+        dtype=torch.get_default_dtype(),
+        r_max=CUTOFF_R_MAX,
+        polynomial_order=CUTOFF_ORDER,
+    )
 
     def central_difference(distance, step=1e-7):
         left = cutoff(torch.tensor(distance - step))
@@ -256,7 +290,9 @@ def test_polynomial_cutoff_meets_r_max_with_a_vanishing_slope():
 
 @pytest.mark.parametrize("order", [2, 5, 6, 8])
 def test_polynomial_cutoff_is_one_at_zero_for_every_order(order):
-    cutoff = PolynomialCutoff(r_max=CUTOFF_R_MAX, polynomial_order=order)
+    cutoff = PolynomialCutoff(
+        dtype=torch.get_default_dtype(), r_max=CUTOFF_R_MAX, polynomial_order=order
+    )
     assert cutoff(torch.tensor(0.0)).item() == 1.0
     assert cutoff(torch.tensor(CUTOFF_R_MAX)).item() == 0.0
     sampled = cutoff(torch.linspace(0.0, CUTOFF_R_MAX, 200))
@@ -269,7 +305,9 @@ def test_polynomial_envelope_broadcasts_a_per_edge_r_max():
     distances = torch.tensor([[1.0], [1.0]])
     per_edge_r_max = torch.tensor([[1.5], [0.5]])
     out = polynomial_envelope(distances, per_edge_r_max, CUTOFF_ORDER)
-    inside = PolynomialCutoff(r_max=1.5, polynomial_order=CUTOFF_ORDER)
+    inside = PolynomialCutoff(
+        dtype=torch.get_default_dtype(), r_max=1.5, polynomial_order=CUTOFF_ORDER
+    )
     assert torch.equal(out[0], inside(distances[0]))
     assert out[1].item() == 0.0
 
@@ -295,7 +333,7 @@ ZBL_REFERENCE = {
 @pytest.mark.parametrize("pair", sorted(ZBL_REFERENCE))
 def test_zbl_matches_the_published_formula(pair):
     z_u, z_v, distance = pair
-    zbl = ZBLBasis(polynomial_order=6)
+    zbl = ZBLBasis(precision=precision(), polynomial_order=6)
     node_atomic_numbers = torch.tensor([z_u, z_v])
     lengths = torch.tensor([[distance], [distance]])
     edge_index = torch.tensor([[0, 1], [1, 0]])
@@ -307,7 +345,7 @@ def test_zbl_matches_the_published_formula(pair):
 
 
 def test_zbl_is_exactly_zero_beyond_the_pair_covalent_radii():
-    zbl = ZBLBasis(polynomial_order=6)
+    zbl = ZBLBasis(precision=precision(), polynomial_order=6)
     node_atomic_numbers = torch.tensor([1, 6])
     edge_index = torch.tensor([[0, 1], [1, 0]])
     pair_r_max = ase.data.covalent_radii[1] + ase.data.covalent_radii[6]
@@ -326,7 +364,7 @@ def test_zbl_is_exactly_zero_beyond_the_pair_covalent_radii():
 
 
 def test_zbl_energy_is_scattered_onto_the_receiver():
-    zbl = ZBLBasis(polynomial_order=6)
+    zbl = ZBLBasis(precision=precision(), polynomial_order=6)
     # three H atoms, all edges pointing at node 0
     node_atomic_numbers = torch.tensor([1, 1, 1])
     edge_index = torch.tensor([[1, 2], [0, 0]])
@@ -345,7 +383,7 @@ def test_zbl_computes_in_its_own_dtype_whatever_the_default():
     the model's dtype explicitly: left to promotion it takes the *default*
     dtype, and a float64 model called under a float32 default would round the
     Coulomb constant to float32."""
-    zbl = ZBLBasis(polynomial_order=6)
+    zbl = ZBLBasis(precision=precision(), polynomial_order=6)
     node_atomic_numbers = torch.tensor([1, 6])
     lengths = torch.tensor([[0.9], [0.9]])
     edge_index = torch.tensor([[0, 1], [1, 0]])
@@ -357,13 +395,13 @@ def test_zbl_computes_in_its_own_dtype_whatever_the_default():
 
 
 def test_zbl_buffers_and_trainability():
-    zbl = ZBLBasis(polynomial_order=6)
+    zbl = ZBLBasis(precision=precision(), polynomial_order=6)
     assert_close(zbl.screening_coefficients, [0.1818, 0.5099, 0.2802, 0.02817], "zbl c")
     assert zbl.screening_length_exponent.item() == pytest.approx(0.300)
     assert zbl.screening_length_prefactor.item() == pytest.approx(0.4543)
     assert not zbl.screening_length_exponent.requires_grad
     assert not zbl.screening_length_prefactor.requires_grad
-    trainable = ZBLBasis(polynomial_order=6, trainable=True)
+    trainable = ZBLBasis(precision=precision(), polynomial_order=6, trainable=True)
     assert trainable.screening_length_exponent.requires_grad
     assert trainable.screening_length_prefactor.requires_grad
 
@@ -394,24 +432,24 @@ def _hc_edge(distances):
 
 
 def test_agnesi_transform_values():
-    out = AgnesiTransform()(*_hc_edge(AGNESI_REFERENCE))
+    out = AgnesiTransform(precision=precision())(*_hc_edge(AGNESI_REFERENCE))
     assert_close(out, [[v] for v in AGNESI_REFERENCE.values()], "agnesi")
 
 
 def test_agnesi_transform_is_monotone_decreasing():
     distances = np.linspace(0.2, 6.0, 200)
-    out = AgnesiTransform()(*_hc_edge(distances)).squeeze(-1)
+    out = AgnesiTransform(precision=precision())(*_hc_edge(distances)).squeeze(-1)
     assert bool((torch.diff(out) < 0).all())
     assert float(out[0]) < 1.0
 
 
 def test_soft_transform_values():
-    out = SoftTransform()(*_hc_edge(SOFT_REFERENCE))
+    out = SoftTransform(precision=precision())(*_hc_edge(SOFT_REFERENCE))
     assert_close(out, [[v] for v in SOFT_REFERENCE.values()], "soft")
 
 
 def test_soft_transform_clamps_below_p0_and_is_the_identity_above():
-    transform = SoftTransform()
+    transform = SoftTransform(precision=precision())
     r_0 = ase.data.covalent_radii[1] + ase.data.covalent_radii[6]
     p_0 = 0.75 * r_0
     short, long = 0.15, 4.0
@@ -424,7 +462,7 @@ def test_soft_transform_is_monotone_only_above_the_clamp():
     """A real wrinkle of the legacy formula: below p_0 the transform dips about
     5e-4 under p_0 before recovering. Harmless, but a port asserting global
     monotonicity would be asserting something false."""
-    transform = SoftTransform()
+    transform = SoftTransform(precision=precision())
     r_0 = ase.data.covalent_radii[1] + ase.data.covalent_radii[6]
     p_0 = 0.75 * r_0
 
@@ -441,20 +479,39 @@ def test_soft_transform_is_monotone_only_above_the_clamp():
     ("build", "learned"),
     [
         (
-            lambda trainable: BesselBasis(r_max=5.0, trainable=trainable),
+            lambda trainable: BesselBasis(
+                dtype=torch.get_default_dtype(), r_max=5.0, trainable=trainable
+            ),
             {"frequencies"},
         ),
-        (lambda trainable: GaussianBasis(r_max=5.0, trainable=trainable), {"centers"}),
-        (lambda trainable: PolynomialCutoff(r_max=5.0), set()),
         (
-            lambda trainable: ZBLBasis(polynomial_order=6, trainable=trainable),
+            lambda trainable: GaussianBasis(
+                dtype=torch.get_default_dtype(), r_max=5.0, trainable=trainable
+            ),
+            {"centers"},
+        ),
+        (
+            lambda trainable: PolynomialCutoff(
+                dtype=torch.get_default_dtype(), r_max=5.0
+            ),
+            set(),
+        ),
+        (
+            lambda trainable: ZBLBasis(
+                precision=precision(), polynomial_order=6, trainable=trainable
+            ),
             {"screening_length_exponent", "screening_length_prefactor"},
         ),
         (
-            lambda trainable: AgnesiTransform(trainable=trainable),
+            lambda trainable: AgnesiTransform(
+                precision=precision(), trainable=trainable
+            ),
             {"exponent_q", "exponent_p", "amplitude"},
         ),
-        (lambda trainable: SoftTransform(trainable=trainable), {"steepness"}),
+        (
+            lambda trainable: SoftTransform(precision=precision(), trainable=trainable),
+            {"steepness"},
+        ),
     ],
     ids=["bessel", "gaussian", "cutoff", "zbl", "agnesi", "soft"],
 )
@@ -464,13 +521,38 @@ def test_only_what_is_learned_is_saved(build, learned):
     assert set(build(True).state_dict()) == learned
 
 
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda precision: ZBLBasis(precision=precision, trainable=True),
+        lambda precision: AgnesiTransform(precision=precision, trainable=True),
+        lambda precision: SoftTransform(precision=precision, trainable=True),
+    ],
+    ids=["zbl", "agnesi", "soft"],
+)
+def test_constants_take_the_named_precision_under_the_other_default(build, dtype):
+    """Every parameter and buffer, persistent or not, is in the named
+    precision when the process default is the other one."""
+    named = precision()
+    torch.set_default_dtype(
+        torch.float32 if dtype == torch.float64 else torch.float64
+    )  # the fixture restores it
+    module = build(named)
+    held = {
+        name: tensor.dtype
+        for name, tensor in [*module.named_parameters(), *module.named_buffers()]
+        if tensor.is_floating_point()
+    }
+    assert set(held.values()) == {dtype}, held
+
+
 def test_transforms_are_trainable_on_request():
-    agnesi = AgnesiTransform(trainable=True)
+    agnesi = AgnesiTransform(precision=precision(), trainable=True)
     assert agnesi.amplitude.requires_grad
     assert agnesi.exponent_q.requires_grad
     assert agnesi.exponent_p.requires_grad
-    assert SoftTransform(trainable=True).steepness.requires_grad
-    assert not SoftTransform().steepness.requires_grad
+    assert SoftTransform(precision=precision(), trainable=True).steepness.requires_grad
+    assert not SoftTransform(precision=precision()).steepness.requires_grad
 
 
 # ===========================================================================
@@ -482,7 +564,7 @@ def test_transforms_are_trainable_on_request():
 
 @fp64_only
 def test_zbl_passes_gradcheck_and_gradgradcheck():
-    zbl = ZBLBasis(polynomial_order=6)
+    zbl = ZBLBasis(precision=precision(), polynomial_order=6)
     node_atomic_numbers = torch.tensor([1, 6, 8])
     edge_index = torch.tensor([[0, 1, 2, 0], [1, 0, 0, 2]])
     lengths = torch.tensor([[0.6], [0.6], [0.5], [0.5]], requires_grad=True)

@@ -227,6 +227,27 @@ class Irreps:
             )
         return Irreps(tuple((num_channels * mul, ir) for mul, ir in self.terms))
 
+    def split_channels(self) -> tuple[Irreps, int]:
+        """One channel of this declaration and the number of channels, the
+        inverse of :meth:`with_channels`.
+
+        ``8x0e+8x1o`` is ``0e+1o`` with 8 channels.
+
+        Raises:
+            IrrepsError: If the declaration is empty or its terms do not share
+                one multiplicity, since it is then no whole number of channels
+                of anything.
+        """
+        multiplicities = {mul for mul, _ in self.terms}
+        if len(multiplicities) != 1:
+            raise IrrepsError(
+                f"{str(self)!r} is not a number of channels of one declaration; "
+                f"its terms have the multiplicities {sorted(multiplicities)} and "
+                f"have to share one."
+            )
+        (num_channels,) = multiplicities
+        return Irreps(tuple((1, ir) for _, ir in self.terms)), num_channels
+
     @property
     def dimension(self) -> int:
         """The total number of components."""

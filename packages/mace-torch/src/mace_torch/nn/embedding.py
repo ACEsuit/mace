@@ -350,9 +350,10 @@ def radial_basis_spec(
 
 
 def build_distance_transform(
-    config: DistanceTransformConfig,
+    config: DistanceTransformConfig, precision: Precision
 ) -> DistanceTransform | None:
-    """The transform a config section describes; ``None`` for the kind ``none``."""
+    """The transform a config section describes, holding its constants in
+    ``precision``; ``None`` for the kind ``none``."""
     match config:
         case NoDistanceTransformConfig():
             return None
@@ -362,9 +363,14 @@ def build_distance_transform(
                 exponent_p=config.exponent_p,
                 amplitude=config.amplitude,
                 trainable=config.trainable,
+                precision=precision,
             )
         case SoftTransformConfig():
-            return SoftTransform(steepness=config.steepness, trainable=config.trainable)
+            return SoftTransform(
+                steepness=config.steepness,
+                trainable=config.trainable,
+                precision=precision,
+            )
         case _:
             raise TypeError(
                 f"no distance transform is built from {type(config).__name__}"
