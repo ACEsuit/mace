@@ -605,6 +605,55 @@ def build_outputs(
         dtypes: The model's dtypes. The energy takes all of them; every other
             observable computes at ``dtypes.compute``.
     """
+
+    def build_readout(
+        members: Sequence[str], irreps: Sequence[str], readout: ReadoutConfig
+    ) -> ObservableReadout:
+        """One readout of the observables ``members`` name, out of node
+        features of ``irreps`` per layer, once per head."""
+        return ObservableReadout(
+            backend,
+            [config.observables.observable(member) for member in members],
+            irreps,
+            len(config.scale_shift),
+            readout,
+            precision=dtypes.precision,
+        )
+
+    def build_observable(
+        name: str, readout: ObservableReadout | None
+    ) -> ObservableModule:
+        """The module of one declared observable, with ``readout`` or, for a
+        member of a group, with ``None``."""
+        declaration = config.observables.observable(name)
+        if name != ENERGY:
+            return ObservableModule(
+                declaration,
+                readout,
+                dtype=dtypes.compute,
+                symmetric_matrix=name in config.outputs.symmetric_matrices,
+                per_atom_name=config.outputs.atomic_contributions.get(name),
+            )
+        embedding_readout = None
+        if config.readout.from_embedding:
+            embedding_readout = build_readout(
+                [ENERGY], [f"{config.num_channels}x0e"], _EMBEDDING_READOUT
+            )
+        return EnergyObservable(
+            declaration,
+            readout,
+            e0s,
+            scale_shift.in_order(tuple(config.scale_shift)),
+            atomic_numbers,
+            zbl_in_scale_shift=(
+                isinstance(config.pair_repulsion, ZBLPairRepulsionConfig)
+                and config.pair_repulsion.scaled
+            ),
+            dtypes=dtypes,
+            pair_repulsion=build_pair_repulsion(config, precision=dtypes.precision),
+            embedding_readout=embedding_readout,
+        )
+
     group_of = {name: group for group in config.readout.groups for name in group}
     observables: dict[str, nn.Module] = {}
     for declaration in config.observables.observables:
@@ -612,138 +661,14 @@ def build_outputs(
         key = "+".join(members)
         if key in observables:
             continue
-        readout = _build_readout(
-            config,
-            members,
-            layer_irreps,
-            config.readout,
-            backend=backend,
-            precision=dtypes.precision,
-        )
+        readout = build_readout(members, layer_irreps, config.readout)
         if len(members) == 1:
-            observables[key] = _build_observable(
-                config,
-                declaration,
-                readout,
-                atomic_numbers,
-                e0s=e0s,
-                scale_shift=scale_shift,
-                backend=backend,
-                dtypes=dtypes,
-            )
+            observables[key] = build_observable(declaration.name, readout)
         else:
             observables[key] = ObservableGroup(
-                readout,
-                {
-                    member: _build_observable(
-                        config,
-                        config.observables.observable(member),
-                        None,
-                        atomic_numbers,
-                        e0s=e0s,
-                        scale_shift=scale_shift,
-                        backend=backend,
-                        dtypes=dtypes,
-                    )
-                    for member in members
-                },
+                readout, {member: build_observable(member, None) for member in members}
             )
     return MACEOutputs(observables, _build_charge_dipole(config))
-
-
-def _build_readout(
-    config: ModelConfig,
-    members: Sequence[str],
-    irreps: Sequence[str],
-    readout: ReadoutConfig,
-    *,
-    backend: KernelBackend,
-    precision: Precision,
-) -> ObservableReadout:
-    """One readout of the observables ``members`` name, out of node features
-    of ``irreps`` per layer, once per head."""
-    return ObservableReadout(
-        backend,
-        [config.observables.observable(member) for member in members],
-        irreps,
-        len(config.scale_shift),
-        readout,
-        precision=precision,
-    )
-
-
-def _build_observable(
-    config: ModelConfig,
-    declaration: ObservableSpec,
-    readout: ObservableReadout | None,
-    atomic_numbers: Tensor,
-    *,
-    e0s: ResolvedE0s,
-    scale_shift: ResolvedScaleShift,
-    backend: KernelBackend,
-    dtypes: ModelDtypes,
-) -> ObservableModule:
-    """The module of one declared observable, with ``readout`` or, for a
-    member of a group, with ``None``. The energy is its own module, which
-    reads ``atomic_numbers``, ``e0s`` and ``scale_shift``."""
-    if declaration.name == ENERGY:
-        return _build_energy(
-            config,
-            declaration,
-            readout,
-            atomic_numbers,
-            e0s=e0s,
-            scale_shift=scale_shift,
-            backend=backend,
-            dtypes=dtypes,
-        )
-    return ObservableModule(
-        declaration,
-        readout,
-        dtype=dtypes.compute,
-        symmetric_matrix=declaration.name in config.outputs.symmetric_matrices,
-        per_atom_name=config.outputs.atomic_contributions.get(declaration.name),
-    )
-
-
-def _build_energy(
-    config: ModelConfig,
-    declaration: ObservableSpec,
-    readout: ObservableReadout | None,
-    atomic_numbers: Tensor,
-    *,
-    e0s: ResolvedE0s,
-    scale_shift: ResolvedScaleShift,
-    backend: KernelBackend,
-    dtypes: ModelDtypes,
-) -> EnergyObservable:
-    """The energy observable, with the pair repulsion and, when
-    ``config.readout.from_embedding`` asks for one, the readout of the node
-    embedding."""
-    embedding_readout = None
-    if config.readout.from_embedding:
-        embedding_readout = _build_readout(
-            config,
-            [ENERGY],
-            [f"{config.num_channels}x0e"],
-            _EMBEDDING_READOUT,
-            backend=backend,
-            precision=dtypes.precision,
-        )
-    return EnergyObservable(
-        declaration,
-        readout,
-        e0s,
-        scale_shift.in_order(tuple(config.scale_shift)),
-        atomic_numbers,
-        zbl_in_scale_shift=(
-            isinstance(config.pair_repulsion, ZBLPairRepulsionConfig)
-            and config.pair_repulsion.scaled
-        ),
-        dtypes=dtypes,
-        pair_repulsion=build_pair_repulsion(config, precision=dtypes.precision),
-        embedding_readout=embedding_readout,
-    )
 
 
 def _build_charge_dipole(config: ModelConfig) -> ChargeDipole | None:
