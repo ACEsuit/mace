@@ -7,6 +7,7 @@ import contextlib
 import numpy as np
 import pytest
 import torch
+from conftest import RESIDUAL, layers
 from mace_core import batch as batch_module
 from mace_core.batch import BatchRequirementError
 from mace_core.config import ModelConfig
@@ -198,11 +199,10 @@ def test_nothing_in_a_forward_sorts_builds_a_requirement_or_reads_the_host(monke
         ReferenceBackend(),
         ModelConfig(
             r_max=CUTOFF,
-            num_interactions=2,
+            layers=layers(RESIDUAL, RESIDUAL, correlation=2),
             num_channels=4,
             max_L=1,
             max_ell=2,
-            correlation=2,
             radial_mlp=(8,),
         ),
         ELEMENTS,

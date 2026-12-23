@@ -10,7 +10,10 @@ import torch
 from e3nn import o3
 from mace import modules
 from mace_core.config import (
+    AgnosticInteractionConfig,
     BesselBasisConfig,
+    InteractionConfig,
+    LayerConfig,
     ModelConfig,
     PolynomialCutoffConfig,
     ScaleShiftConfig,
@@ -37,14 +40,31 @@ ELEMENTS = (1, 6, 8)
 #: Isolated-atom energies of the live models, one per element.
 ATOMIC_ENERGIES = (-1.5, -5.25, -8.75)
 
-#: The committed anchors' backbone, the interaction kinds left to the caller.
+#: The four agnostic interactions, under the names of the legacy blocks.
+PLAIN = AgnosticInteractionConfig(residual=False)
+RESIDUAL = AgnosticInteractionConfig()
+DENSITY = AgnosticInteractionConfig(density=True, residual=False)
+DENSITY_RESIDUAL = AgnosticInteractionConfig(density=True)
+
+
+def layers(
+    *interactions: InteractionConfig, correlation: int = 3
+) -> tuple[LayerConfig, ...]:
+    """One layer per interaction, first to last, all of one correlation."""
+    return tuple(
+        LayerConfig(interaction=interaction, correlation=correlation)
+        for interaction in interactions
+    )
+
+
+#: The committed anchors' backbone: the plain interaction first and the
+#: residual one after.
 ANCHOR_CONFIG = {
     "r_max": 3.5,
-    "num_interactions": 2,
+    "layers": layers(PLAIN, RESIDUAL),
     "num_channels": 16,
     "max_L": 1,
     "max_ell": 2,
-    "correlation": 3,
     "radial_basis": BesselBasisConfig(num_basis=8),
     "cutoff": PolynomialCutoffConfig(polynomial_order=5),
 }

@@ -40,11 +40,14 @@ from dataclasses import dataclass
 from typing import SupportsIndex, assert_never
 
 import torch
-from mace_core.clebsch_gordan.irreps import Irrep, Irreps
+from mace_core.clebsch_gordan.irreps import Irreps
 from mace_core.config.model import (
+    AgnosticInteractionConfig,
     DistanceTransformConfig,
+    LayerConfig,
     ModelConfig,
     NoDistanceTransformConfig,
+    NonlinearInteractionConfig,
 )
 from mace_core.data import InputMoments
 from mace_core.graph.layout import input_field
@@ -170,27 +173,6 @@ def _edge_members(
     return members
 
 
-def _nonlinear_up_projection(
-    config: ModelConfig, first: bool, irreps_node: str, num_features: int
-) -> tuple[str, int]:
-    """What a ``nonlinear`` layer convolves: one channel's irreps and the width.
-
-    Three cases:
-
-    * Without ``edge_irreps``, and in the first layer unless
-      ``use_edge_irreps_first`` is set, the node features as they come in.
-    * In the first layer with ``use_edge_irreps_first``, the scalars of
-      ``edge_irreps`` only.
-    * In every later layer, ``edge_irreps`` whole.
-    """
-    if config.edge_irreps is None or (first and not config.use_edge_irreps_first):
-        return irreps_node, num_features
-    if first:
-        return "0e", Irreps.parse(config.edge_irreps).multiplicity(Irrep(0, 1))
-    one_channel, num_channels = Irreps.parse(config.edge_irreps).split_channels()
-    return str(one_channel), num_channels
-
-
 class MACEBackbone(nn.Module):
     """The equivariant message-passing backbone, a learned descriptor.
 
@@ -202,9 +184,9 @@ class MACEBackbone(nn.Module):
       edge vector, computed once and read by every layer.
     * **Nodes.** The element embedding: each node's column of the element
       table, its one-hot, and the learned scalars the first layer reads.
-    * **Layers.** ``num_interactions`` pairs of an interaction block and a
-      product basis block. Every layer's features are kept: they are the
-      descriptors.
+    * **Layers.** One pair of an interaction block and a product basis
+      block per entry of ``config.layers``. Every layer's features are kept:
+      they are the descriptors.
 
     Args:
         backend: The kernel backend. Consulted at construction only.
@@ -279,11 +261,11 @@ class MACEBackbone(nn.Module):
         # Layers. The first reads the element embedding's scalars, every later
         # one the hidden irreps, and the last returns `last_layer_irreps`.
         hidden_irreps = str(Irreps.spherical_harmonics(config.max_L))
-        last = config.num_interactions - 1
+        last = len(config.layers) - 1
         interactions, products, layer_irreps = [], [], []
-        for layer in range(config.num_interactions):
-            irreps_in = "0e" if layer == 0 else hidden_irreps
-            irreps_out = config.last_layer_irreps if layer == last else hidden_irreps
+        for index, layer in enumerate(config.layers):
+            irreps_in = "0e" if index == 0 else hidden_irreps
+            irreps_out = config.last_layer_irreps if index == last else hidden_irreps
             interactions.append(
                 self._build_interaction(
                     backend,
@@ -295,7 +277,9 @@ class MACEBackbone(nn.Module):
                     avg_num_neighbors,
                 )
             )
-            products.append(self._build_product(backend, target_irreps, irreps_out))
+            products.append(
+                self._build_product(backend, layer, target_irreps, irreps_out)
+            )
             layer_irreps.append(
                 str(Irreps.parse(irreps_out).with_channels(self.num_features))
             )
@@ -312,14 +296,14 @@ class MACEBackbone(nn.Module):
     def _build_interaction(
         self,
         backend,
-        layer: int,
+        layer: LayerConfig,
         irreps_in: str,
         irreps_out: str,
         target_irreps: str,
         edge_members: tuple[KernelSpec, ...],
         avg_num_neighbors: float,
     ) -> nn.Module:
-        """The interaction block of layer ``layer``, of the kind it names.
+        """The interaction block ``layer`` names.
 
         Args:
             irreps_in: One channel of the node features the layer reads.
@@ -328,7 +312,6 @@ class MACEBackbone(nn.Module):
             target_irreps: One channel of what the convolution produces.
         """
         config = self.config
-        kind = config.interaction_of(layer)
         common = {
             "irreps_node": irreps_in,
             "irreps_edge": target_irreps,
@@ -341,44 +324,47 @@ class MACEBackbone(nn.Module):
             "envelope_outside": not config.apply_cutoff,
             "edge_members": edge_members,
         }
-        if kind == "nonlinear":
-            irreps_up, num_up_features = _nonlinear_up_projection(
-                config, layer == 0, irreps_in, self.num_features
-            )
-            return NonLinearInteractionBlock(
-                backend,
-                irreps_up=irreps_up,
-                irreps_skip_out=irreps_out,
-                num_up_features=num_up_features,
-                **common,
-            )
-        elif kind in ("plain", "density"):
-            return InteractionBlock(
-                backend,
-                avg_num_neighbors=avg_num_neighbors,
-                learned_density=kind == "density",
-                **common,
-            )
-        elif kind in ("residual", "density_residual"):
-            return ResidualInteractionBlock(
-                backend,
-                irreps_skip_out=irreps_out,
-                avg_num_neighbors=avg_num_neighbors,
-                learned_density=kind == "density_residual",
-                **common,
-            )
-        assert_never(kind)
+        match layer.interaction:
+            case NonlinearInteractionConfig() as nonlinear:
+                irreps_up, num_up_features = nonlinear.convolved(
+                    irreps_node=irreps_in, num_features=self.num_features
+                )
+                return NonLinearInteractionBlock(
+                    backend,
+                    irreps_up=irreps_up,
+                    irreps_skip_out=irreps_out,
+                    num_up_features=num_up_features,
+                    **common,
+                )
+            case AgnosticInteractionConfig(residual=True) as agnostic:
+                return ResidualInteractionBlock(
+                    backend,
+                    irreps_skip_out=irreps_out,
+                    avg_num_neighbors=avg_num_neighbors,
+                    learned_density=agnostic.density,
+                    **common,
+                )
+            case AgnosticInteractionConfig() as agnostic:
+                return InteractionBlock(
+                    backend,
+                    avg_num_neighbors=avg_num_neighbors,
+                    learned_density=agnostic.density,
+                    **common,
+                )
+            case _ as unreachable:
+                assert_never(unreachable)
 
     def _build_product(
-        self, backend, target_irreps: str, irreps_out: str
+        self, backend, layer: LayerConfig, target_irreps: str, irreps_out: str
     ) -> EquivariantProductBasisBlock:
-        """The product basis block from ``target_irreps`` to ``irreps_out``."""
+        """The product basis block of ``layer``, from ``target_irreps`` to
+        ``irreps_out``."""
         config = self.config
         return EquivariantProductBasisBlock(
             backend,
             irreps_in=target_irreps,
             irreps_out=irreps_out,
-            correlation=config.correlation,
+            correlation=layer.correlation,
             num_elements=(
                 1
                 if config.use_agnostic_product

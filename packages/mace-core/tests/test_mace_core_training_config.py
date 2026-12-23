@@ -2,11 +2,14 @@
 
 import pytest
 from mace_core.config import (
+    AgnosticInteractionConfig,
     CheckpointWeights,
     DataConfig,
     E0sAverage,
     E0sTable,
+    LayerConfig,
     ModelConfig,
+    NonlinearInteractionConfig,
     RandomWeights,
     TrainingConfig,
     ValidationFile,
@@ -97,6 +100,19 @@ def test_sections_given_as_objects_take_the_data_heads():
     )
     assert list(config.model.scale_shift) == ["pbe", "mp2"]
     assert config.model.num_channels == 8
+
+
+def test_layers_built_in_code_keep_their_interactions():
+    """No interaction names its `kind`, which the config's dumps write."""
+    layers = (
+        LayerConfig(interaction=AgnosticInteractionConfig(residual=False)),
+        LayerConfig(interaction=NonlinearInteractionConfig()),
+        LayerConfig(),
+    )
+    config = TrainingConfig.from_dict(_document(model=ModelConfig(layers=layers)))
+    assert config.model.layers == layers
+    assert list(config.model.scale_shift) == ["water"]
+    assert TrainingConfig.from_dict(config.to_user_dict()) == config
 
 
 # ---------------------------------------------------------------------------

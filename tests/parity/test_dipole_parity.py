@@ -36,7 +36,15 @@ from mace_core.observables import InputSpec, ObservableCatalogue, ObservableSpec
 
 from tests.golden import anchors, build_dielectric_anchor, build_dipole_anchor, harness
 from tests.golden.targets import dielectric
-from tests.parity.legacy_models import ANCHOR_CONFIG, V1Model, live_model, perturb
+from tests.parity.legacy_models import (
+    ANCHOR_CONFIG,
+    PLAIN,
+    RESIDUAL,
+    V1Model,
+    layers,
+    live_model,
+    perturb,
+)
 
 CLOSED_FORM = harness.tolerance("closed_form_fp64")
 FP64 = harness.tolerance("fp64_cpu_reference")
@@ -65,18 +73,19 @@ def _model_config(anchor_config, **model) -> ModelConfig:
     (num_channels,) = {mul for mul, _ in hidden.terms}
     return ModelConfig(
         r_max=anchor_config["r_max"],
-        num_interactions=anchor_config["num_interactions"],
+        layers=layers(
+            PLAIN,
+            *[RESIDUAL] * (anchor_config["num_interactions"] - 1),
+            correlation=anchor_config["correlation"],
+        ),
         num_channels=num_channels,
         max_L=max(ir.degree for _, ir in hidden.terms),
         max_ell=anchor_config["max_ell"],
-        correlation=anchor_config["correlation"],
         radial_basis=BesselBasisConfig(num_basis=anchor_config["num_bessel"]),
         cutoff=PolynomialCutoffConfig(
             polynomial_order=anchor_config["num_polynomial_cutoff"]
         ),
         radial_mlp=tuple(anchor_config.get("radial_MLP", (64, 64, 64))),
-        interaction_first="plain",
-        interaction="residual",
         **model,
     )
 
@@ -263,9 +272,8 @@ def test_an_energy_and_dipole_model_is_reproduced(fp64, fixtures):
         seed=32,
     )
     config = ModelConfig(
-        **ANCHOR_CONFIG | {"num_channels": 8, "correlation": 2},
-        interaction_first="plain",
-        interaction="residual",
+        **ANCHOR_CONFIG
+        | {"num_channels": 8, "layers": layers(PLAIN, RESIDUAL, correlation=2)},
         last_layer_irreps="0e+1o",
         observables=ObservableCatalogue(
             inputs=(CHARGES_INPUT,), observables=(ENERGY, DIPOLE)

@@ -28,8 +28,11 @@ from tests.golden import anchors, harness
 from tests.parity.legacy_models import (
     ANCHOR_CONFIG,
     ELEMENTS,
+    PLAIN,
+    RESIDUAL,
     V1Model,
     forces,
+    layers,
     live_model,
     perturb,
     v1_graph,
@@ -44,7 +47,7 @@ def fixture_fixtures():
     return harness.load_fixtures(names=FIXTURES, elements=ELEMENTS)
 
 
-def _v1(legacy, layers: str = "all", num_interactions: int = 2) -> V1Model:
+def _v1(legacy, read: str = "all", num_interactions: int = 2) -> V1Model:
     """The v1 model of a legacy one of the anchors' backbone.
 
     The legacy gated readout's middle holds every head's; one head's is the
@@ -54,10 +57,9 @@ def _v1(legacy, layers: str = "all", num_interactions: int = 2) -> V1Model:
     gated = legacy.readouts[-1]
     width = gated.hidden_irreps.dim // len(legacy.heads) if num_interactions > 1 else 8
     config = ModelConfig(
-        **(ANCHOR_CONFIG | {"num_interactions": num_interactions}),
-        interaction_first="plain",
-        interaction="residual",
-        readout=ReadoutConfig(mlp_irreps=f"{width}x0e", layers=layers),
+        **ANCHOR_CONFIG
+        | {"layers": layers(PLAIN, *[RESIDUAL] * (num_interactions - 1))},
+        readout=ReadoutConfig(mlp_irreps=f"{width}x0e", layers=read),
     )
     return V1Model(legacy, config)
 
@@ -143,7 +145,7 @@ def test_a_model_reading_out_only_its_last_layer_is_reproduced(fp64, fixtures):
         seed=12,
     )
     assert len(legacy.readouts) == 1
-    v1 = _v1(legacy, layers="last")
+    v1 = _v1(legacy, read="last")
     assert v1.outputs.observables["energy"].readout.used_layer_indices == (1,)
     _compare(legacy, v1, _graph(legacy, fixtures), "last layer")
 

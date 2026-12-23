@@ -10,6 +10,7 @@ import re
 import pytest
 from mace_core.config import (
     AgnesiTransformConfig,
+    AgnosticInteractionConfig,
     BaseConfig,
     BesselBasisConfig,
     CategoricalFeatureConfig,
@@ -17,8 +18,10 @@ from mace_core.config import (
     ContinuousFeatureConfig,
     DistanceTransformConfig,
     GaussianBasisConfig,
+    LayerConfig,
     ModelConfig,
     NoDistanceTransformConfig,
+    NonlinearInteractionConfig,
     OutputsConfig,
     PolynomialCutoffConfig,
     RadialBasisConfig,
@@ -125,42 +128,52 @@ def test_sizes_the_module_cannot_build_are_errors(written, location):
 def test_the_model_section_defaults_to_the_reduced_basis_and_round_trips():
     config = ModelConfig()
     assert config.clebsch_gordan_basis == "reduced"
-    assert (config.interaction_first, config.interaction) == (None, "residual")
     dumped = config.model_dump(mode="json")
     assert ModelConfig.model_validate(dumped) == config
     full = ModelConfig(clebsch_gordan_basis="full")
     assert ModelConfig.model_validate(full.model_dump(mode="json")) == full
 
 
-def test_interaction_names_every_layer_unless_the_first_is_set_apart():
-    every = ModelConfig(num_interactions=3, interaction="density")
-    assert [every.interaction_of(layer) for layer in range(3)] == ["density"] * 3
-    first = ModelConfig(num_interactions=3, interaction_first="plain")
-    assert [first.interaction_of(layer) for layer in range(3)] == [
-        "plain",
-        "residual",
-        "residual",
+def test_the_default_model_has_two_default_layers():
+    """So a file that lists its layers to change one setting changes nothing
+    else."""
+    config = ModelConfig()
+    assert config == ModelConfig.model_validate({"layers": [{}, {}]})
+    for layer in config.layers:
+        assert layer.interaction == AgnosticInteractionConfig(
+            density=False, residual=True
+        )
+        assert layer.correlation == 3
+
+
+def test_each_layer_names_its_own_interaction_and_correlation():
+    config = ModelConfig.model_validate(
+        {
+            "layers": [
+                {"interaction": {"kind": "agnostic", "density": True}},
+                {"interaction": {"kind": "nonlinear", "edge_irreps": "8x0e+8x1o"}},
+                {"correlation": 2},
+            ]
+        }
+    )
+    assert [layer.interaction.kind for layer in config.layers] == [
+        "agnostic",
+        "nonlinear",
+        "agnostic",
     ]
-
-
-@pytest.mark.parametrize("layer", [True, 0.0])
-def test_a_layer_that_is_not_an_integer_is_refused(layer):
-    with pytest.raises(TypeError, match="layer is an integer"):
-        ModelConfig().interaction_of(layer)
-
-
-@pytest.mark.parametrize("layer", [-1, 2])
-def test_a_layer_the_model_does_not_have_is_refused(layer):
-    with pytest.raises(ValueError, match=f"layer {layer} is not one of the 2"):
-        ModelConfig(num_interactions=2).interaction_of(layer)
+    assert [layer.correlation for layer in config.layers] == [3, 3, 2]
+    assert ModelConfig.model_validate(config.model_dump(mode="json")) == config
 
 
 @pytest.mark.parametrize(
     ("field", "value"),
     [
         ("clebsch_gordan_basis", "cueq"),
-        ("interaction", "attention_residual"),
-        ("num_interactions", 0),
+        ("layers", []),
+        ("layers", [{"interaction": {"kind": "attention"}}]),
+        ("layers", [{"interaction": {"kind": "agnostic", "edge_irreps": "8x0e"}}]),
+        ("layers", [{"correlation": 0}]),
+        ("num_interactions", 2),
         # Chosen by whoever builds the model, as the device is.
         ("backend", "cueq"),
     ],
@@ -170,29 +183,30 @@ def test_the_model_section_refuses_what_it_does_not_build(field, value):
         ModelConfig(**{field: value})
 
 
-@pytest.mark.parametrize(
-    "options",
-    [
-        {"edge_irreps": "8x0e+8x1o"},
-        {"edge_irreps": "8x0e+8x1o", "interaction_first": "nonlinear"},
-        {"interaction_first": "nonlinear", "use_edge_irreps_first": True},
+def _nonlinear_layers(*sections: dict) -> ModelConfig:
+    """A model of one nonlinear layer per section, first to last."""
+    return ModelConfig.model_validate(
         {
-            "edge_irreps": "8x0e+8x1o",
-            "interaction": "nonlinear",
-            "interaction_first": "residual",
-            "use_edge_irreps_first": True,
-        },
-    ],
-)
-def test_an_edge_irreps_setting_no_layer_reads_is_refused(options):
-    with pytest.raises(ValidationError, match="edge_irreps"):
-        ModelConfig(**options)
+            "layers": [
+                {"interaction": {"kind": "nonlinear", **section}}
+                for section in sections
+            ]
+        }
+    )
+
+
+@pytest.mark.parametrize("edge_irreps", ["8x0e+8x1o", "8x1o"])
+def test_a_nonlinear_first_layer_convolving_more_than_scalars_is_refused(
+    edge_irreps,
+):
+    with pytest.raises(ValidationError, match=r"layers\.0\.interaction\.edge_irreps"):
+        _nonlinear_layers({"edge_irreps": edge_irreps})
 
 
 @pytest.mark.parametrize("edge_irreps", ["8x0e+4x1o", "8x0e+8x1o+4x2e"])
 def test_edge_irreps_with_mixed_multiplicities_are_refused(edge_irreps):
     with pytest.raises(ValidationError, match=r"multiplicities \[4, 8\]"):
-        ModelConfig(edge_irreps=edge_irreps, interaction="nonlinear")
+        NonlinearInteractionConfig(edge_irreps=edge_irreps)
 
 
 @pytest.mark.parametrize("edge_irreps", ["8x0e+8xq", ""])
@@ -200,29 +214,22 @@ def test_edge_irreps_that_do_not_parse_are_refused_by_name(edge_irreps):
     with pytest.raises(
         ValidationError, match=re.escape(f"edge_irreps={edge_irreps!r}: ")
     ):
-        ModelConfig(edge_irreps=edge_irreps, interaction="nonlinear")
-
-
-def test_a_first_layer_convolving_scalars_needs_a_scalar_term():
-    with pytest.raises(ValidationError, match="no '0e' term"):
-        ModelConfig(
-            edge_irreps="8x1o",
-            interaction="nonlinear",
-            use_edge_irreps_first=True,
-        )
-    ModelConfig(edge_irreps="8x1o", interaction="nonlinear")
+        NonlinearInteractionConfig(edge_irreps=edge_irreps)
 
 
 def test_edge_irreps_are_accepted_where_a_nonlinear_layer_reads_them():
-    ModelConfig(edge_irreps="8x0e+8x1o", interaction="nonlinear")
-    ModelConfig(
-        edge_irreps="8x0e+8x1o", interaction="nonlinear", use_edge_irreps_first=True
-    )
-    ModelConfig(
-        edge_irreps="8x0e+8x1o",
-        interaction_first="nonlinear",
-        use_edge_irreps_first=True,
-    )
+    _nonlinear_layers({}, {"edge_irreps": "8x0e+8x1o"})
+    _nonlinear_layers({"edge_irreps": "8x0e"}, {"edge_irreps": "8x0e+8x1o"})
+    _nonlinear_layers({"edge_irreps": "8x0e"})
+
+
+def test_a_nonlinear_layer_convolves_its_edge_irreps_or_its_node_features():
+    read = {"irreps_node": "0e+1o", "num_features": 16}
+    assert NonlinearInteractionConfig().convolved(**read) == ("0e+1o", 16)
+    narrowed = NonlinearInteractionConfig(edge_irreps="8x0e+8x1o")
+    assert narrowed.convolved(**read) == ("1x0e+1x1o", 8)
+    scalars = NonlinearInteractionConfig(edge_irreps="4x0e")
+    assert scalars.convolved(irreps_node="0e", num_features=16) == ("1x0e", 4)
 
 
 # ---------------------------------------------------------------------------
@@ -388,9 +395,9 @@ def test_a_model_declaring_no_observable_is_refused():
 
 
 def test_the_last_layer_alone_is_refused_for_a_one_layer_model():
-    ModelConfig(num_interactions=2, readout=ReadoutConfig(layers="last"))
+    ModelConfig(readout=ReadoutConfig(layers="last"))
     with pytest.raises(ValidationError, match="nothing else to leave out"):
-        ModelConfig(num_interactions=1, readout=ReadoutConfig(layers="last"))
+        ModelConfig(layers=(LayerConfig(),), readout=ReadoutConfig(layers="last"))
 
 
 # ---------------------------------------------------------------------------

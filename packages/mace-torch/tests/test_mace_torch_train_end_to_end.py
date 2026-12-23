@@ -131,11 +131,10 @@ def _document(
     document = {
         "model": {
             "r_max": 3.0,
-            "num_interactions": 2,
+            "layers": [{"correlation": 2}, {"correlation": 2}],
             "num_channels": 8,
             "max_L": 1,
             "max_ell": 2,
-            "correlation": 2,
             "radial_mlp": [8],
             **(model or {}),
         },

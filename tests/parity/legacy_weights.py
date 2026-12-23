@@ -184,6 +184,14 @@ def _carry_radial_mlp(legacy, op) -> None:
 
 def _carry_contraction(legacy, op) -> None:
     correlation = op.kernel_spec.correlation
+    legacy_correlations = {
+        contraction.correlation for contraction in legacy.contractions
+    }
+    if legacy_correlations != {correlation}:
+        raise ValueError(
+            f"the contraction has correlation {correlation}, the legacy one "
+            f"{sorted(legacy_correlations)}"
+        )
     with torch.no_grad():
         for position, contraction in enumerate(legacy.contractions):
             tables = list(op.bases[position])

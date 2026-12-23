@@ -25,6 +25,7 @@ from mace_core.config.data import (
 from mace_core.config.loss import LossConfig
 from mace_core.config.model import (
     AgnesiTransformConfig,
+    AgnosticInteractionConfig,
     BesselBasisConfig,
     CategoricalFeatureConfig,
     ChebyshevBasisConfig,
@@ -32,9 +33,11 @@ from mace_core.config.model import (
     DistanceTransformConfig,
     EmbeddingFeatureConfig,
     GaussianBasisConfig,
-    InteractionKind,
+    InteractionConfig,
+    LayerConfig,
     ModelConfig,
     NoDistanceTransformConfig,
+    NonlinearInteractionConfig,
     OutputsConfig,
     PolynomialCutoffConfig,
     RadialBasisConfig,
@@ -56,6 +59,7 @@ from mace_core.config.training import (
 
 __all__ = [
     "AgnesiTransformConfig",
+    "AgnosticInteractionConfig",
     "BaseConfig",
     "BesselBasisConfig",
     "CategoricalFeatureConfig",
@@ -72,11 +76,13 @@ __all__ = [
     "EmbeddingFeatureConfig",
     "GaussianBasisConfig",
     "HeadDataConfig",
-    "InteractionKind",
+    "InteractionConfig",
+    "LayerConfig",
     "LoopConfig",
     "LossConfig",
     "ModelConfig",
     "NoDistanceTransformConfig",
+    "NonlinearInteractionConfig",
     "OptimizerConfig",
     "OutputsConfig",
     "PolynomialCutoffConfig",

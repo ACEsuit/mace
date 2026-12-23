@@ -230,17 +230,13 @@ def test_user_dict_holds_the_tag_and_only_what_was_set(tmp_path):
     config = load(tmp_path, LossConfig, {"choice": {"kind": "huber", "delta": 2.0}})
     assert config.to_user_dict() == {"choice": {"kind": "huber", "delta": 2.0}}
     assert load(tmp_path, LossConfig, config.to_user_dict()) == config
-    # The documented caveat: built in code without its tag, a variant exports
-    # without `kind` and the dict does not load back; pass the tag, or use
-    # `to_resolved_dict`.
-    assert LossConfig(choice=Huber(delta=2)).to_user_dict() == {
-        "choice": {"delta": 2.0}
-    }
-    tagged = LossConfig(choice=Huber(kind="huber", delta=2))
-    assert tagged.to_user_dict() == {"choice": {"kind": "huber", "delta": 2.0}}
-    assert LossConfig(choice=Huber(delta=2)).to_resolved_dict()["choice"]["kind"] == (
-        "huber"
-    )
+
+
+def test_a_variant_built_in_code_without_its_tag_exports_with_it(tmp_path):
+    config = LossConfig(choice=Huber(delta=2))
+    assert config.to_user_dict() == {"choice": {"kind": "huber", "delta": 2.0}}
+    assert load(tmp_path, LossConfig, config.to_user_dict()) == config
+    assert config.to_resolved_dict()["choice"]["kind"] == "huber"
 
 
 def test_json_schema_is_produced_in_both_modes():

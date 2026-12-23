@@ -4,7 +4,12 @@ import numpy as np
 import pytest
 import torch
 from mace_core.clebsch_gordan.irreps import Irreps
-from mace_core.config import ModelConfig
+from mace_core.config import (
+    AgnosticInteractionConfig,
+    InteractionConfig,
+    LayerConfig,
+    ModelConfig,
+)
 from mace_core.data import DatasetStatistics, FittedValues, ResolvedE0s
 from mace_core.kernels.precision import Precision
 from mace_torch.backends.harmonics import spherical_harmonics
@@ -212,6 +217,23 @@ def tiny_statistics(n_edges: int = 40, n_receivers: int = 10, **values):
     )
 
 
+#: The four agnostic interactions, under the names of what they do.
+PLAIN = AgnosticInteractionConfig(residual=False)
+RESIDUAL = AgnosticInteractionConfig()
+DENSITY = AgnosticInteractionConfig(density=True, residual=False)
+DENSITY_RESIDUAL = AgnosticInteractionConfig(density=True)
+
+
+def layers(
+    *interactions: InteractionConfig, correlation: int = 3
+) -> tuple[LayerConfig, ...]:
+    """One layer per interaction, first to last, all of one correlation."""
+    return tuple(
+        LayerConfig(interaction=interaction, correlation=correlation)
+        for interaction in interactions
+    )
+
+
 def tiny_model(seed: int = 0, statistics=None, device="cpu"):
     """A two-layer energy model built the way a training run builds one."""
 
@@ -220,11 +242,10 @@ def tiny_model(seed: int = 0, statistics=None, device="cpu"):
     model = build(
         ModelConfig(
             r_max=R_MAX,
-            num_interactions=2,
+            layers=layers(RESIDUAL, RESIDUAL, correlation=2),
             num_channels=4,
             max_L=1,
             max_ell=2,
-            correlation=2,
             radial_mlp=(8,),
             scale_shift={head: {} for head in statistics},
         ),
