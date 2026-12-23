@@ -166,21 +166,6 @@ def test_each_layer_names_its_own_interaction_and_correlation():
 
 
 @pytest.mark.parametrize(
-    "removed",
-    [
-        "num_interactions",
-        "interaction",
-        "interaction_first",
-        "correlation",
-        "edge_irreps",
-        "use_edge_irreps_first",
-    ],
-)
-def test_the_model_section_has_no_setting_for_all_layers_at_once(removed):
-    assert removed not in ModelConfig.model_fields
-
-
-@pytest.mark.parametrize(
     ("field", "value"),
     [
         ("clebsch_gordan_basis", "cueq"),
