@@ -190,12 +190,17 @@ def check_edge_tensors(
             or tuple(value.shape) != shape
         ):
             raise ValueError(
-                f"{where} returned {key} as {getattr(value, 'dtype', type(value))} "
-                f"of shape {tuple(getattr(value, 'shape', ()))} on "
-                f"{getattr(value, 'device', None)}; a torch provider returns "
-                f"int64 of shape {list(shape)} on {device}."
+                f"{where} returned {key} as {_described(value)}; a torch "
+                f"provider returns int64 of shape {list(shape)} on {device}."
             )
     return cast("torch.Tensor", edge_index), cast("torch.Tensor", unit_shifts)
+
+
+def _described(value: object) -> str:
+    """The dtype, shape and device of a tensor, the type of anything else."""
+    if isinstance(value, torch.Tensor):
+        return f"{value.dtype} of shape {tuple(value.shape)} on {value.device}"
+    return f"{type(value)}"
 
 
 def _structure_cells(
