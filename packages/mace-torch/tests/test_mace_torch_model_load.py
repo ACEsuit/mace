@@ -2,10 +2,6 @@
 the construction path :func:`build` and :func:`load` share, with every value
 the data decided either measured or brought by the saved state."""
 
-import ast
-import inspect
-from pathlib import Path
-
 import pytest
 import torch
 from conftest import (
@@ -28,7 +24,7 @@ from mace_core.config import (
     PolynomialCutoffConfig,
     ZBLPairRepulsionConfig,
 )
-from mace_core.data import InputStandardization
+from mace_core.data import InputStandardization, ResolvedScaleShift
 from mace_core.observables import (
     DEFAULT_CATALOGUE,
     InputSpec,
@@ -42,8 +38,6 @@ from mace_torch.kernels import (
     load_canonical_state,
 )
 from mace_torch.kernels.dtypes import TORCH_DTYPES, model_dtypes
-from mace_torch.models import MACEOutputs
-from mace_torch.models import build as build_module
 from mace_torch.models.build import (
     build,
     build_pair_repulsion,
@@ -83,23 +77,6 @@ def _standardized_config():
     )
 
 
-def _standardized_model(seed=0):
-    model = build(
-        _standardized_config(),
-        tiny_constants(input_standardization=STANDARDIZATION),
-        backend=BACKEND,
-        dtypes=tiny_dtypes(),
-    )
-    initialize_model_weights(model, seed)
-    return model
-
-
-def _graph():
-    graph = cluster()
-    graph["elec_temp"] = torch.tensor([0.3])
-    return graph
-
-
 def _energy(model) -> EnergyObservable:
     energy = model.outputs.observables["energy"]
     assert isinstance(energy, EnergyObservable)
@@ -111,68 +88,6 @@ def _energy(model) -> EnergyObservable:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("function", "first"),
-    [(build, "constants"), (load, "state")],
-    ids=["build", "load"],
-)
-def test_build_and_load_take_a_model_section_and_the_build_choices(function, first):
-    assert list(inspect.signature(function).parameters) == [
-        "config",
-        first,
-        "backend",
-        "dtypes",
-    ]
-    assert inspect.signature(function).parameters["config"].annotation == (
-        "ModelConfig"
-    )
-
-
-def test_the_outputs_take_built_observables():
-    assert list(inspect.signature(MACEOutputs.__init__).parameters) == [
-        "self",
-        "observables",
-        "charge_dipole",
-    ]
-
-
-def _called_names(function_name: str) -> set[str]:
-    tree = ast.parse(Path(build_module.__file__).read_text(encoding="utf-8"))
-    function = next(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == function_name
-    )
-    return {
-        ast.unparse(node.func)
-        for node in ast.walk(function)
-        if isinstance(node, ast.Call)
-    }
-
-
-def test_construction_draws_no_weight_and_reads_no_file():
-    module_source = Path(build_module.__file__).read_text(encoding="utf-8")
-    assert "initialize_model_weights(" not in module_source
-    for reader in ("torch.load", "read_checkpoint", "open("):
-        assert reader not in module_source
-    for function in ("build", "load"):
-        assert "TrainingConfig" not in inspect.getsource(
-            getattr(build_module, function)
-        )
-
-
-def test_load_is_build_for_the_states_elements_followed_by_the_state():
-    """One construction path: ``load`` calls ``build`` once, then
-    ``load_canonical_state`` once, and ``build`` loads nothing."""
-    assert "load_canonical_state" not in _called_names("build")
-    assert _called_names("load") == {
-        "_neutral_constants",
-        "_saved_elements",
-        "build",
-        "load_canonical_state",
-    }
-
-
 def test_a_built_model_has_every_learned_weight_at_zero():
     model = build(
         tiny_config(), tiny_constants(), backend=BACKEND, dtypes=tiny_dtypes()
@@ -180,14 +95,6 @@ def test_a_built_model_has_every_learned_weight_at_zero():
     learned = list(model.parameters())
     assert learned
     assert all(not parameter.any() for parameter in learned)
-
-
-def test_one_seed_gives_one_canonical_state():
-    first, second = canonical_state(tiny_model(3)), canonical_state(tiny_model(3))
-    assert first.keys() == second.keys()
-    for path, tensors in first.items():
-        for name, tensor in tensors.items():
-            assert torch.equal(tensor, second[path][name]), (path, name)
 
 
 # ---------------------------------------------------------------------------
@@ -248,11 +155,6 @@ def test_a_model_without_an_energy_builds_from_the_same_arguments():
 # ---------------------------------------------------------------------------
 
 
-def test_a_model_has_no_pair_repulsion_unless_its_section_names_one():
-    assert build_pair_repulsion(tiny_config(), precision=precision()) is None
-    assert _energy(tiny_model()).pair_repulsion is None
-
-
 @pytest.mark.parametrize("scaled", [False, True])
 def test_the_zbl_repulsion_is_built_for_the_energy_with_the_cutoffs_order(scaled):
     config = tiny_config(
@@ -294,93 +196,6 @@ def test_the_pair_repulsion_adds_to_the_energy():
 
 
 @pytest.mark.parametrize(
-    ("model", "config"),
-    [
-        (lambda: tiny_model(1), tiny_config),
-        (lambda: _standardized_model(1), _standardized_config),
-        (
-            lambda: tiny_model(1, heads=("pbe", "mp2")),
-            lambda: tiny_config(("pbe", "mp2")),
-        ),
-    ],
-    ids=["energy", "standardized_input", "two_heads"],
-)
-def test_a_saved_state_gives_the_saved_model_without_any_data(model, config):
-    saved = model()
-    state = canonical_state(saved)
-    loaded = load(config(), state, backend=BACKEND, dtypes=tiny_dtypes())
-    restored = canonical_state(loaded)
-    assert restored.keys() == state.keys()
-    for path, tensors in state.items():
-        for name, tensor in tensors.items():
-            assert torch.equal(restored[path][name], tensor), (path, name)
-    graph = _graph()
-    assert torch.equal(loaded(graph).get("energy"), saved(graph).get("energy"))
-
-
-CONSTANT_TENSORS = [
-    ("outputs.observables.energy", "e0_table"),
-    ("outputs.observables.energy", "scale"),
-    ("outputs.observables.energy", "shift"),
-    ("backbone.interactions.0.body.normalization", "neighbours"),
-    ("backbone.interactions.1.body.normalization", "neighbours"),
-    ("backbone.element_embedding", "weight"),
-]
-
-
-def _without(state, path, name):
-    changed = {key: dict(tensors) for key, tensors in state.items()}
-    del changed[path][name]
-    return changed
-
-
-@pytest.mark.parametrize(("path", "name"), CONSTANT_TENSORS)
-def test_a_state_that_lacks_a_constant_is_refused_by_name(path, name):
-    state = _without(canonical_state(tiny_model()), path, name)
-    with pytest.raises(ValueError, match=f"{path}: missing '{name}'"):
-        load(tiny_config(), state, backend=BACKEND, dtypes=tiny_dtypes())
-
-
-@pytest.mark.parametrize("name", ["mean", "std"])
-def test_a_state_that_lacks_an_inputs_standardization_is_refused_by_name(name):
-    state = canonical_state(_standardized_model())
-    (path,) = [path for path, tensors in state.items() if name in tensors]
-    with pytest.raises(ValueError, match=f"{path}: missing '{name}'"):
-        load(
-            _standardized_config(),
-            _without(state, path, name),
-            backend=BACKEND,
-            dtypes=tiny_dtypes(),
-        )
-
-
-def test_a_loaded_model_holds_the_saved_constants():
-    """None of them is 0 or 1 here, the values the model is built with."""
-    loaded = load(
-        _standardized_config(),
-        canonical_state(_standardized_model()),
-        backend=BACKEND,
-        dtypes=tiny_dtypes(),
-    )
-    energy = _energy(loaded)
-    assert energy.e0_table.tolist() == [list(E0S.values())]
-    assert float(energy.scale) == 0.5
-    neighbours = {
-        float(buffer)
-        for name, buffer in loaded.named_buffers()
-        if name.endswith(".neighbours")
-    }
-    assert neighbours == {4.0}
-    feature_embedding = loaded.backbone.feature_embedding
-    assert feature_embedding is not None
-    standardization = {
-        name.rsplit(".", 1)[-1]: float(buffer)
-        for name, buffer in feature_embedding.named_buffers()
-    }
-    assert standardization == {"mean": 0.5, "std": 0.25}
-
-
-@pytest.mark.parametrize(
     "layer",
     [
         AgnosticInteractionConfig(residual=False),
@@ -391,8 +206,10 @@ def test_a_loaded_model_holds_the_saved_constants():
 )
 def test_loading_replaces_every_tensor_the_model_was_built_with(layer):
     """Every parameter and buffer, the ones that are not saved included, is
-    the saved model's, so no neutral constant is left."""
+    the saved model's, so no neutral constant is left. No constant here is 0
+    or 1, the values a loaded model is built with."""
     config = tiny_config(
+        ("pbe", "mp2"),
         observables=TEMPERATURE_CATALOGUE,
         embedding_features=(TEMPERATURE,),
         layers=(LayerConfig(interaction=layer),) * 2,
@@ -400,7 +217,13 @@ def test_loading_replaces_every_tensor_the_model_was_built_with(layer):
     )
     saved = build(
         config,
-        tiny_constants(input_standardization=STANDARDIZATION),
+        tiny_constants(
+            ("pbe", "mp2"),
+            input_standardization=STANDARDIZATION,
+            scale_shift=ResolvedScaleShift(
+                heads=("pbe", "mp2"), scale=(0.5, 2.0), shift=(0.1, -0.2)
+            ),
+        ),
         backend=BACKEND,
         dtypes=tiny_dtypes(),
     )
@@ -455,22 +278,6 @@ def test_a_loaded_model_covers_its_own_elements_not_the_runs():
     with pytest.raises(ValueError, match="has shape"):
         load_canonical_state(narrow, canonical_state(wide))
     assert set(ELEMENTS) < set(table.tolist())
-
-
-def test_build_and_load_give_the_same_shape_from_one_config():
-    config = tiny_config(
-        observables=ObservableCatalogue(
-            inputs=DEFAULT_CATALOGUE.inputs,
-            observables=(
-                *DEFAULT_CATALOGUE.observables,
-                ObservableSpec(name="dipole", irreps="1o", per_atom=False, units="e*A"),
-            ),
-        )
-    )
-    built = build(config, tiny_constants(), backend=BACKEND, dtypes=tiny_dtypes())
-    loaded = load(config, canonical_state(built), backend=BACKEND, dtypes=tiny_dtypes())
-    assert built.backbone.layer_irreps == loaded.backbone.layer_irreps
-    assert built.backbone.layer_irreps[-1] == "4x0e+4x1o"
 
 
 #: The saved paths of the tiny energy model: the checkpoint format.

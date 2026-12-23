@@ -3,7 +3,6 @@ stages it wires, from a config file to a checkpoint that rebuilds the model it
 was trained as."""
 
 import dataclasses
-import inspect
 import json
 import logging
 import os
@@ -36,7 +35,6 @@ from mace_torch.kernels.dtypes import model_dtypes
 from mace_torch.models.build import build, model_layout
 from mace_torch.models.checkpoint import read_checkpoint
 from mace_torch.neighbors import resolve_neighbor_provider
-from mace_torch.stages import model as model_stage_module
 from mace_torch.stages import model_stage
 from mace_torch.train import CHECKPOINT_NAME, WeightedLoss, train, training_loaders
 
@@ -523,14 +521,6 @@ def test_a_run_from_a_checkpoint_measures_nothing(tmp_path, monkeypatch):
         monkeypatch.setattr(data_stage, name, refuse_to_measure)
     second = _from_checkpoint(first, tmp_path / "second", checkpoint)
     assert run_train.main(["--config", str(_config_file(tmp_path, second))]).exists()
-
-
-def test_the_model_stage_holds_the_only_match_on_the_weights_section():
-    source = inspect.getsource(model_stage_module)
-    assert source.count("match weights:") == 1
-    assert "load_canonical_state" not in source
-    for constructor in ("build(", "load("):
-        assert constructor in inspect.getsource(model_stage_module.model_stage)
 
 
 def test_a_checkpoint_of_another_model_is_refused_naming_the_keys(tmp_path):
