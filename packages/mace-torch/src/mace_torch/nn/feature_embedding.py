@@ -22,7 +22,6 @@ from collections.abc import Mapping, Sequence
 from typing import assert_never
 
 import torch
-from mace_core.clebsch_gordan.irreps import Irreps
 from mace_core.config import (
     CategoricalFeatureConfig,
     ContinuousFeatureConfig,
@@ -217,11 +216,8 @@ class JointFeatureEmbedding(nn.Module):
         moments: Mapping[str, InputMoments] | None = None,
     ) -> None:
         super().__init__()
-        self.precision: Precision = precision
         dtype = TORCH_DTYPES[precision]
         assert declarations, "built only for a model with embedding features"
-        #: What it adds to the element embedding: ``num_channels`` scalars.
-        self.irreps_out = Irreps.parse(f"{num_channels}x0e")
         #: The input each feature reads and whether it is one value per atom,
         #: in the order of ``embeddings``.
         self.reads = tuple(

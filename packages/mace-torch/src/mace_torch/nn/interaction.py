@@ -29,13 +29,6 @@ normalization comes after that linear.
 
 Features are grouped by irrep between ops, the canonical ``mul_ir`` over the
 declaration expanded to the channel count.
-
-**What every block says about itself**, for the backbone to check that its
-parts fit: ``irreps_in``, the node features it reads, and ``irreps_out``, the
-message it returns, both whole :class:`~mace_core.clebsch_gordan.irreps.Irreps`
-with their channel count; ``edge_attribute_irreps`` and ``num_radial``, the
-harmonics and the radial embedding it reads off the edges; ``irreps_carried``,
-the skip it hands to the product basis, or ``None``; and ``precision``.
 """
 
 from __future__ import annotations
@@ -155,8 +148,6 @@ class Convolution(nn.Module):
         self.num_paths = len(convolution.paths)
         self.irreps_in = Irreps.parse(irreps_node).with_channels(num_features)
         self.irreps_out = Irreps.parse(irreps_target).with_channels(num_features)
-        self.edge_attribute_irreps = Irreps.parse(irreps_edge)
-        self.num_radial = num_radial
 
         node_flat = str(self.irreps_in)
         self.linear_up = backend.make_linear(
@@ -229,19 +220,11 @@ class InteractionBlock(nn.Module):
         num_elements: How many elements, the skip's second input.
     """
 
-    #: It carries no skip to the product basis.
-    irreps_carried: None = None
-
     def __init__(
         self, backend: KernelBackend, convolution: Convolution, *, num_elements: int
     ) -> None:
         super().__init__()
         self.body = convolution
-        self.precision: Precision = convolution.precision
-        self.irreps_in = convolution.irreps_in
-        self.irreps_out = convolution.irreps_out
-        self.edge_attribute_irreps = convolution.edge_attribute_irreps
-        self.num_radial = convolution.num_radial
         message_irreps = str(convolution.irreps_out)
         self.skip = backend.make_fully_connected_tp(
             FullyConnectedTPSpec(
@@ -290,20 +273,12 @@ class ResidualInteractionBlock(nn.Module):
     ) -> None:
         super().__init__()
         self.body = convolution
-        self.precision: Precision = convolution.precision
-        self.irreps_in = convolution.irreps_in
-        self.irreps_out = convolution.irreps_out
-        self.edge_attribute_irreps = convolution.edge_attribute_irreps
-        self.num_radial = convolution.num_radial
-        #: What the skip carries to the product basis, with its channel count.
-        self.irreps_carried = Irreps.parse(irreps_skip_out).with_channels(
-            convolution.num_features
-        )
+        carried = Irreps.parse(irreps_skip_out).with_channels(convolution.num_features)
         self.skip = backend.make_fully_connected_tp(
             FullyConnectedTPSpec(
                 irreps_in1=str(convolution.irreps_in),
                 irreps_in2=f"{num_elements}x0e",
-                irreps_out=str(self.irreps_carried),
+                irreps_out=str(carried),
                 precision=convolution.precision,
             )
         )
@@ -393,13 +368,8 @@ class NonLinearInteractionBlock(nn.Module):
             num_features=num_up_features,
             precision=precision,
         )
-        self.precision: Precision = precision
         self.num_up_features = num_up_features
         self.num_paths = len(convolution.paths)
-        self.irreps_in = Irreps.parse(node_flat)
-        self.irreps_out = Irreps.parse(target_flat)
-        self.edge_attribute_irreps = Irreps.parse(irreps_edge)
-        self.num_radial = num_radial
 
         def linear(irreps_in: str, irreps_out: str) -> LinearSpec:
             return LinearSpec(
@@ -407,9 +377,8 @@ class NonLinearInteractionBlock(nn.Module):
             )
 
         embedding = linear(f"{num_elements}x0e", f"{element_scalars}x0e")
-        #: What the skip carries to the product basis, with its channel count.
-        self.irreps_carried = Irreps.parse(irreps_skip_out).with_channels(num_features)
-        self.skip = backend.make_linear(linear(node_flat, str(self.irreps_carried)))
+        carried = Irreps.parse(irreps_skip_out).with_channels(num_features)
+        self.skip = backend.make_linear(linear(node_flat, str(carried)))
         self.linear_up = backend.make_linear(linear(node_flat, up_flat))
         self.linear_residual = backend.make_linear(linear(up_flat, nonlinear_flat))
         self.sender_embedding = backend.make_linear(embedding)

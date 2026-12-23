@@ -105,9 +105,9 @@ class NodeFeatures:
 class MACEBackbone(nn.Module):
     """The equivariant message-passing backbone, a learned descriptor.
 
-    It takes its parts built by :mod:`mace_torch.models.build`, checks that
-    they fit, and runs them: :meth:`forward` is :meth:`embed`, :meth:`layer`
-    once per layer and :meth:`collect`.
+    It takes its parts built by :mod:`mace_torch.models.build` and runs them:
+    :meth:`forward` is :meth:`embed`, :meth:`layer` once per layer and
+    :meth:`collect`.
 
     * **Edges.** The spherical harmonics and the radial embedding of every
       edge vector, computed once and read by every layer.
@@ -125,15 +125,6 @@ class MACEBackbone(nn.Module):
             ``interactions`` by index.
         feature_embedding: The joint embedding of the model's embedding
             features, or ``None`` for a model without any.
-
-    Raises:
-        ValueError: If the parts do not fit, naming both sides: the two lists
-            differ in length; a part reads something other than what the part
-            before it returns; an interaction carries a skip the product
-            basis does not return; an interaction reads other harmonics or
-            another radial width than the edge embedding gives; the feature
-            embedding and the element embedding differ in width; or the
-            parts were built in different precisions.
     """
 
     def __init__(
@@ -145,9 +136,6 @@ class MACEBackbone(nn.Module):
         feature_embedding: JointFeatureEmbedding | None = None,
     ) -> None:
         super().__init__()
-        _check_parts_fit(
-            element_embedding, edge_embedding, interactions, products, feature_embedding
-        )
         #: The dtype name every part was built in.
         self.precision: Precision = element_embedding.precision
         self.element_embedding = element_embedding
@@ -334,77 +322,3 @@ class MACEBackbone(nn.Module):
                 f"for invariants_only=False."
             )
         return torch.cat(pieces, dim=-1)
-
-
-def _check_parts_fit(
-    element_embedding: ElementEmbedding,
-    edge_embedding: EdgeEmbedding,
-    interactions: Sequence[Interaction],
-    products: Sequence[EquivariantProductBasisBlock],
-    feature_embedding: JointFeatureEmbedding | None,
-) -> None:
-    """Refuse parts that do not make one backbone, naming both sides.
-
-    It reads what each part says about itself: ``irreps_in``, ``irreps_out``,
-    ``irreps_carried``, ``edge_attribute_irreps``, ``num_radial`` and
-    ``precision``.
-    """
-    if len(interactions) != len(products) or not interactions:
-        raise ValueError(
-            f"a backbone pairs each interaction with a product basis, in at "
-            f"least one layer, and it was given {len(interactions)} "
-            f"interaction(s) and {len(products)} product basis block(s)."
-        )
-    named = {"the element embedding": element_embedding}
-    if feature_embedding is not None:
-        named["the feature embedding"] = feature_embedding
-        if feature_embedding.irreps_out != element_embedding.irreps_out:
-            raise ValueError(
-                f"the feature embedding is added to the element embedding, and "
-                f"it returns '{feature_embedding.irreps_out}' while the element "
-                f"embedding returns '{element_embedding.irreps_out}'."
-            )
-    named["the edge embedding"] = edge_embedding
-
-    previous, features = "the element embedding", element_embedding.irreps_out
-    for index, (interaction, product) in enumerate(
-        zip(interactions, products, strict=True)
-    ):
-        named[f"interaction {index}"] = interaction
-        named[f"product basis {index}"] = product
-        if interaction.irreps_in != features:
-            raise ValueError(
-                f"interaction {index} reads '{interaction.irreps_in}', and "
-                f"{previous} returns '{features}'."
-            )
-        carried = interaction.irreps_carried
-        if carried is not None and carried != product.irreps_out:
-            raise ValueError(
-                f"interaction {index} carries the skip '{carried}' to product "
-                f"basis {index}, which returns '{product.irreps_out}'."
-            )
-        if product.irreps_in != interaction.irreps_out:
-            raise ValueError(
-                f"product basis {index} reads '{product.irreps_in}', and "
-                f"interaction {index} returns '{interaction.irreps_out}'."
-            )
-        if interaction.edge_attribute_irreps != edge_embedding.edge_attribute_irreps:
-            raise ValueError(
-                f"interaction {index} reads the edge attributes "
-                f"'{interaction.edge_attribute_irreps}', and the edge embedding "
-                f"gives '{edge_embedding.edge_attribute_irreps}'."
-            )
-        if interaction.num_radial != edge_embedding.num_radial:
-            raise ValueError(
-                f"interaction {index} reads {interaction.num_radial} radial "
-                f"feature(s), and the edge embedding gives "
-                f"{edge_embedding.num_radial}."
-            )
-        previous, features = f"product basis {index}", product.irreps_out
-
-    precisions = {name: part.precision for name, part in named.items()}
-    if len(set(precisions.values())) > 1:
-        raise ValueError(
-            f"every part of a backbone is built in one precision, and these "
-            f"were built in several: {precisions}."
-        )

@@ -92,8 +92,6 @@ class ElementEmbedding(torch.nn.Module):
         self.precision: Precision = precision
         self.num_elements = len(table)
         self.num_channels = num_channels
-        #: What the first layer reads: ``num_channels`` scalars.
-        self.irreps_out = Irreps.parse(f"{num_channels}x0e")
         self.normalization = 1.0 / math.sqrt(self.num_elements)
         self.register_buffer("atomic_numbers", torch.tensor(table, dtype=torch.int64))
         self.weight = torch.nn.Parameter(

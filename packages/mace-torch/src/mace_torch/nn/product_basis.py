@@ -54,10 +54,7 @@ class EquivariantProductBasisBlock(nn.Module):
         precision: Precision,
     ) -> None:
         super().__init__()
-        self.precision: Precision = precision
-        #: The message it reads and the node features it returns, with their
-        #: channel count.
-        self.irreps_in = Irreps.parse(irreps_in).with_channels(num_features)
+        #: The node features it returns, with their channel count.
         self.irreps_out = Irreps.parse(irreps_out).with_channels(num_features)
         #: Whether one set of contraction weights is shared by every element.
         self.shares_weights = share_weights

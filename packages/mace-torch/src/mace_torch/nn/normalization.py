@@ -82,7 +82,6 @@ class AverageNeighbourNormalization(nn.Module):
                 f"avg_num_neighbors={avg_num_neighbors!r} divides every message; "
                 f"it is a finite, positive neighbour count."
             )
-        self.precision: Precision = precision
         self.register_buffer(
             "neighbours",
             torch.tensor(float(avg_num_neighbors), dtype=TORCH_DTYPES[precision]),
@@ -124,7 +123,6 @@ class LearnedDensityNormalization(nn.Module):
         precision: Precision,
     ) -> None:
         super().__init__()
-        self.precision: Precision = precision
         # One linear map of the radial embedding to one number per edge.
         density = NormalizedSiluMLPSpec(
             channels=(num_radial, 1), envelope=envelope, precision=precision

@@ -20,6 +20,7 @@ from mace_core.kernels import (
 )
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.kernels import initialize_model_weights
+from mace_torch.kernels.dtypes import TORCH_DTYPES
 from mace_torch.nn.edges import EdgeInputs, envelope_of
 from mace_torch.nn.gate import Gate, gate_input_irreps
 from mace_torch.nn.interaction import (
@@ -262,11 +263,12 @@ def test_a_convolution_builds_its_normalization_in_its_precision_and_placement(
 ):
     density = _convolution(LearnedDensity(), envelope).normalization
     assert isinstance(density, LearnedDensityNormalization)
-    assert density.precision == precision()
-    assert [spec.envelope for spec in density.kernel_specs] == [envelope]
+    assert [(spec.precision, spec.envelope) for spec in density.kernel_specs] == [
+        (precision(), envelope)
+    ]
     average = _convolution(AverageNeighbours(2.0)).normalization
     assert isinstance(average, AverageNeighbourNormalization)
-    assert average.precision == precision()
+    assert average.neighbours.dtype == TORCH_DTYPES[precision()]
     assert float(average.neighbours) == 2.0
 
 
