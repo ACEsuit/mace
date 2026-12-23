@@ -209,7 +209,7 @@ def test_gated_layers_alone_cannot_give_what_only_earlier_layers_carry():
     _, outputs = _model(catalogue)
     assert outputs.observables["moment"].readout.used_layer_indices == (0,)
     for read in ("last", "all_gated"):
-        with pytest.raises(ValidationError, match="read more layers linearly"):
+        with pytest.raises(ValidationError, match=r"set readout\.layers='all'"):
             _config(catalogue, readout=ReadoutConfig(mlp_irreps="8x0e", layers=read))
 
 
@@ -711,17 +711,6 @@ def test_a_last_layer_without_scalars_is_not_read_through_the_gate():
         readout=ReadoutConfig(mlp_irreps="8x0e+8x1o"),
     )
     assert outputs.observables["dipole"].readout.used_layer_indices == (0,)
-
-
-def test_reading_out_only_a_last_layer_that_gives_nothing_names_the_middle():
-    with pytest.raises(
-        ValidationError,
-        match=r"through the middle 'nothing' kept of mlp_irreps='8x0e'",
-    ):
-        _config(
-            ObservableCatalogue(observables=(DIPOLE,)),
-            readout=ReadoutConfig(mlp_irreps="8x0e", layers="last"),
-        )
 
 
 def test_the_charge_part_takes_the_models_dtype_not_the_graphs():

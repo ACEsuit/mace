@@ -42,7 +42,6 @@ from mace_core.observables import (
     DEFAULT_CATALOGUE,
     InputSpec,
     ObservableCatalogue,
-    ObservableSpec,
     check_observable_name,
     declared_as,
 )
@@ -54,7 +53,6 @@ from mace_core.outputs import (
     INTERACTION_ENERGY,
 )
 from mace_core.quantities import Cutoff
-from mace_core.readout_irreps import gated_middle, reachable_irreps
 from mace_core.units import dipole_unit
 
 __all__ = [
@@ -993,45 +991,26 @@ class ModelConfig(ConfigSection):
     def _every_declared_irrep_is_read_out(self) -> "ModelConfig":
         """A readout connects an irrep only to the same irrep, so an irrep no
         layer read gives would be exactly zero, and a loss on it could never
-        go down. Every layer but the last carries every irrep of `max_L`, so
-        only a model whose layers read are all gated can miss one."""
-        readout = self.readout
-        read, gated = readout.read_layers(len(self.layers))
-        read_irreps = [self.layer_irreps[layer] for layer in read]
-        declarations = {spec.name: spec for spec in self.observables.observables}
-        grouped = {name for group in readout.groups for name in group}
-        for group in (
-            *readout.groups,
-            *[(name,) for name in declarations if name not in grouped],
-        ):
-            members = [declarations[name] for name in group]
-            irreps = "+".join(spec.irreps for spec in members)
-            middle = gated_middle(readout.mlp_irreps, irreps)
-            reachable = set().union(
-                *(
-                    reachable_irreps(
-                        self.layer_irreps[layer], irreps, middle, gated=layer in gated
-                    )
-                    for layer in read
-                )
+        go down. A layer read linearly gives every declared irrep. A gated one
+        gives those `mlp_irreps` has too, and none without scalars for its
+        gate, which only the last layer can lack."""
+        read, gated = self.readout.read_layers(len(self.layers))
+        if not gated.issuperset(read):
+            return self
+        declared = _declared_irreps(self.observables)
+        if Irrep(0, 1) not in declared and tuple(read) == (len(self.layers) - 1,):
+            raise ValueError(
+                f"readout.layers={self.readout.layers!r} reads only the last layer, "
+                f"which has no scalars because no declared observable is a scalar. "
+                f"The gated readout needs them, so set readout.layers='all'."
             )
-            missing = sorted(
-                {
-                    str(irrep)
-                    for _, irrep in Irreps.parse(irreps).terms
-                    if irrep not in reachable
-                }
+        middle = {irrep for _, irrep in Irreps.parse(self.readout.mlp_irreps).terms}
+        if missing := sorted(map(str, declared - middle)):
+            raise ValueError(
+                f"mlp_irreps={self.readout.mlp_irreps!r} lacks {missing}, which the "
+                f"declared observables have and every layer read out goes through. "
+                f"Add them, or set readout.layers='all'."
             )
-            if missing:
-                raise ValueError(
-                    _unreachable_message(
-                        members,
-                        missing,
-                        read_irreps,
-                        f"{middle or 'nothing'!r} kept of "
-                        f"mlp_irreps={readout.mlp_irreps!r}",
-                    )
-                )
         return self
 
 
@@ -1042,28 +1021,6 @@ def _declared_irreps(observables: ObservableCatalogue) -> set[Irrep]:
         for spec in observables.observables
         for _, irrep in Irreps.parse(spec.irreps).terms
     }
-
-
-def _unreachable_message(
-    members: Sequence[ObservableSpec],
-    missing: Sequence[str],
-    read_irreps: Sequence[str],
-    gated_through: str,
-) -> str:
-    """Why the readout of ``members`` cannot give ``missing``, and the fix.
-    ``gated_through`` names the middle the gated layers are read through."""
-    if len(members) == 1:
-        subject = f"the observable {members[0].name!r} declares {members[0].irreps!r},"
-    else:
-        declared = ", ".join(f"{spec.name!r} {spec.irreps!r}" for spec in members)
-        subject = f"the observables read out together, {declared},"
-    return (
-        f"{subject} and no layer read out gives {list(missing)}: the layers "
-        f"read carry {list(read_irreps)}, the gated ones through the middle "
-        f"{gated_through}. A readout cannot create an irrep its input lacks, "
-        f"so those components would be zero. Widen the middle, or read more "
-        f"layers linearly (readout.layers='all'), or change the declaration."
-    )
 
 
 def _per(per_atom: bool) -> str:
