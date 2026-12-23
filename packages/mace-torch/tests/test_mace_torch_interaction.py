@@ -29,7 +29,9 @@ pytestmark = pytest.mark.usefixtures("no_gradients")
 class _Edges(EdgeInputs):
     """Fixed edge inputs, without the modules that would compute them."""
 
-    def __init__(self, radial: torch.Tensor, attributes: torch.Tensor) -> None:
+    def __init__(
+        self, radial: torch.Tensor, attributes: torch.Tensor, envelope: float
+    ) -> None:
         super().__init__(
             torch.zeros(radial.shape[0], 3),
             torch.zeros(0),
@@ -39,10 +41,12 @@ class _Edges(EdgeInputs):
         )
         self._radial = radial
         self._attributes = attributes
-        self._envelope = torch.ones(radial.shape[0], 1)
+        self._envelope = torch.full((radial.shape[0], 1), envelope)
 
 
-def _inputs(num_features: int, irreps_node: str, num_elements: int = 2):
+def _inputs(
+    num_features: int, irreps_node: str, num_elements: int = 2, envelope: float = 1.0
+):
     generator = torch.Generator().manual_seed(0)
     num_nodes, num_edges = 4, 7
     node_features = torch.randn(
@@ -59,7 +63,7 @@ def _inputs(num_features: int, irreps_node: str, num_elements: int = 2):
     receiver = torch.tensor([1, 0, 3, 2, 2, 0, 3])
     return (
         node_features,
-        _Edges(radial, attributes),
+        _Edges(radial, attributes, envelope),
         node_attrs,
         sender,
         receiver,
@@ -156,16 +160,36 @@ def test_a_learned_density_replaces_the_average():
     assert not [key for key in block.state_dict() if key.endswith("neighbours")]
 
 
-def test_the_envelope_outside_scales_the_radial_weights():
-    block = _block(
-        ResidualInteractionBlock, irreps_skip_out="0e", envelope_outside=True
-    )
-    inputs = _inputs(3, "0e+1o")
-    whole, _ = block(*inputs)
-    inputs[1]._envelope = torch.zeros_like(inputs[1]._envelope)
-    cut, _ = block(*inputs)
+@pytest.mark.parametrize("envelope", ["basis", "output"])
+def test_an_envelope_of_zero_cuts_every_edge_wherever_it_is_multiplied_in(envelope):
+    block = _block(ResidualInteractionBlock, irreps_skip_out="0e", envelope=envelope)
+    assert block.body.envelope == envelope
+    assert block.body.radial_mlp.kernel_spec.envelope == envelope
+    whole, _ = block(*_inputs(3, "0e+1o"))
+    cut, _ = block(*_inputs(3, "0e+1o", envelope=0.0))
     assert_close(cut, torch.zeros_like(cut), "an envelope of zero cuts every edge")
     assert whole.abs().max() > 0
+
+
+def test_the_two_envelope_placements_are_two_functions():
+    """Both vanish at the cutoff; inside it one scales what the radial
+    network reads and the other what it returns."""
+    blocks = [
+        _block(ResidualInteractionBlock, irreps_skip_out="0e", envelope=envelope)
+        for envelope in ("basis", "output")
+    ]
+    results = [block(*_inputs(3, "0e+1o", envelope=0.5))[0] for block in blocks]
+    assert not torch.allclose(*results)
+    # With an envelope of one they are the same function.
+    same = [block(*_inputs(3, "0e+1o"))[0] for block in blocks]
+    assert_close(same[0], same[1], "an envelope of one")
+
+
+def test_the_nonlinear_block_puts_the_envelope_on_its_networks_output():
+    """It has no choice to make: its networks read the element embeddings,
+    which do not vanish at the cutoff."""
+    with pytest.raises(TypeError, match="envelope"):
+        _block(NonLinearInteractionBlock, irreps_skip_out="0e+1o", envelope="basis")
 
 
 def test_the_nonlinear_block_starts_where_the_frozen_tree_does():

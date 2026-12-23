@@ -25,10 +25,16 @@ from mace_core.kernels import (
     SILU_SECOND_MOMENT_SCALE,
     BackendCapabilities,
     BackendNotAvailableError,
+    BesselBasisSpec,
     ChannelwiseTPConvSpec,
+    ChebyshevBasisSpec,
+    DistanceTransformSpec,
     DuplicateBackendError,
     FullyConnectedTPSpec,
+    GaussianBasisSpec,
+    LayerNormSiluMLPSpec,
     LinearSpec,
+    NormalizedSiluMLPSpec,
     RadialBasisSpec,
     RadialMLPSpec,
     SegmentReduceSpec,
@@ -119,29 +125,29 @@ def test_an_op_whose_weights_come_from_outside_owns_none():
 
 def test_the_normalized_radial_mlp_counts_its_matrices_only():
     """``e3nn``'s ``FullyConnectedNet`` has no bias: 8*64 + 64*64 + 64*192."""
-    kernel_spec = RadialMLPSpec(channels=(8, 64, 64, 192))
+    kernel_spec = NormalizedSiluMLPSpec(channels=(8, 64, 64, 192))
     assert kernel_spec.weight_numel == 8 * 64 + 64 * 64 + 64 * 192
 
 
 def test_the_layer_norm_radial_mlp_counts_its_biases_and_norms_too():
     """A bias per layer, and a scale and a shift per hidden layer: the last
     layer carries no norm."""
-    kernel_spec = RadialMLPSpec(channels=(8, 16, 4), kind="layer_norm_silu")
+    kernel_spec = LayerNormSiluMLPSpec(channels=(8, 16, 4))
     assert kernel_spec.weight_numel == (8 * 16 + 16) + (16 * 4 + 4) + 2 * 16
 
 
 def test_radial_mlp_widths_read_from_a_list_still_key_a_cache():
     """A configuration file gives a list, and an unhashable kernel specification cannot
     be resolved once per distinct op."""
-    from_list = RadialMLPSpec(channels=[8, 16, 4])  # ty: ignore[invalid-argument-type]
+    from_list = NormalizedSiluMLPSpec(channels=[8, 16, 4])  # ty: ignore[invalid-argument-type]
     assert from_list.channels == (8, 16, 4)
-    assert hash(from_list) == hash(RadialMLPSpec(channels=(8, 16, 4)))
+    assert hash(from_list) == hash(NormalizedSiluMLPSpec(channels=(8, 16, 4)))
 
 
 @pytest.mark.parametrize("channels", [(8,), (), (8, 0, 4), (8, -1)])
 def test_a_radial_mlp_without_an_input_and_an_output_width_is_refused(channels):
     with pytest.raises(ValueError, match="channels="):
-        RadialMLPSpec(channels=channels)
+        NormalizedSiluMLPSpec(channels=channels)
 
 
 @pytest.mark.parametrize("basis", ["Reduced", "reduce", "", "cueq"])
@@ -164,8 +170,8 @@ def test_a_basis_typo_is_refused_through_replace_too():
     [
         (LinearSpec, "precision", "flaot64"),
         (SegmentReduceSpec, "reduction", "Sum"),
-        (RadialBasisSpec, "kind", "Bessel"),
-        (RadialMLPSpec, "kind", "e3nn"),
+        (DistanceTransformSpec, "kind", "Agnesi"),
+        (NormalizedSiluMLPSpec, "envelope", "input"),
     ],
 )
 def test_every_closed_string_field_refuses_a_value_outside_its_set(
@@ -187,18 +193,51 @@ def test_a_radial_basis_too_small_to_define_is_refused_by_every_backend():
     build. A gaussian's width is the spacing between its centres, which one
     function does not have; the other kinds are defined from one up."""
     capabilities = BackendCapabilities(ops=EVERY_OP)
-    for kind in ("bessel", "gaussian", "chebyshev"):
-        assert not capabilities.supports(RadialBasisSpec(kind=kind, num_basis=0))
-    assert not capabilities.supports(RadialBasisSpec(kind="gaussian", num_basis=1))
-    assert capabilities.supports(RadialBasisSpec(kind="gaussian", num_basis=2))
-    assert capabilities.supports(RadialBasisSpec(kind="bessel", num_basis=1))
+    for basis in (BesselBasisSpec, GaussianBasisSpec, ChebyshevBasisSpec):
+        assert not capabilities.supports(basis(num_basis=0))
+    assert not capabilities.supports(GaussianBasisSpec(num_basis=1))
+    assert capabilities.supports(GaussianBasisSpec(num_basis=2))
+    assert capabilities.supports(BesselBasisSpec(num_basis=1))
+
+
+def test_each_radial_basis_kind_carries_only_the_fields_it_reads():
+    """One class per kind, so a backend matches on the class, and no kind
+    says whether the envelope is multiplied in: the op returns it apart."""
+
+    def own(spec) -> set[str]:
+        shared = {"precision", "num_basis", "cutoff", "cutoff_order"}
+        return {field.name for field in dataclasses.fields(spec)} - shared
+
+    assert own(BesselBasisSpec) == {"trainable"}
+    assert own(GaussianBasisSpec) == {"trainable"}
+    assert own(ChebyshevBasisSpec) == {"include_constant"}
+    for spec in (BesselBasisSpec(), GaussianBasisSpec(), ChebyshevBasisSpec()):
+        assert isinstance(spec, RadialBasisSpec)
+        assert spec.op == "radial_basis"
+
+
+def test_the_normalized_network_records_where_its_interaction_puts_the_envelope():
+    """A span that fuses the interaction reads the placement here."""
+    assert NormalizedSiluMLPSpec().envelope == "basis"
+    assert NormalizedSiluMLPSpec(envelope="output").envelope == "output"
+    assert NormalizedSiluMLPSpec() != NormalizedSiluMLPSpec(envelope="output")
+    assert "envelope" not in {
+        field.name for field in dataclasses.fields(LayerNormSiluMLPSpec)
+    }
+    for spec in (NormalizedSiluMLPSpec, LayerNormSiluMLPSpec):
+        assert isinstance(spec(), RadialMLPSpec)
+
+
+def test_no_distance_transform_is_a_kind_of_its_own():
+    assert DistanceTransformSpec().kind == "none"
+    assert DistanceTransformSpec(kind="agnesi") != DistanceTransformSpec()
 
 
 def test_the_radial_cutoff_order_is_a_field_with_the_envelope_default():
     """Six is the envelope's own default; a model passes its own, and the
     legacy command line's is five."""
-    assert RadialBasisSpec().cutoff_order == 6
-    assert RadialBasisSpec(cutoff_order=5).cutoff_order == 5
+    assert BesselBasisSpec().cutoff_order == 6
+    assert BesselBasisSpec(cutoff_order=5).cutoff_order == 5
 
 
 # ---------------------------------------------------------------------------
@@ -234,7 +273,7 @@ def test_a_layout_the_backend_did_not_declare_is_refused_for_ops_with_irreps():
     assert not capabilities.supports(LinearSpec())
     assert not capabilities.supports(SymmetricContractionSpec())
     assert capabilities.supports(SegmentReduceSpec())
-    assert capabilities.supports(RadialBasisSpec())
+    assert capabilities.supports(BesselBasisSpec())
 
 
 def test_an_lmax_beyond_the_declared_one_is_refused():
@@ -303,10 +342,10 @@ def test_a_backend_can_override_the_exact_answer():
             return reason
 
     fussy = Fussy(ops=EVERY_OP)
-    assert fussy.supports(RadialBasisSpec(num_basis=8))
-    assert not fussy.supports(RadialBasisSpec(num_basis=7))
+    assert fussy.supports(BesselBasisSpec(num_basis=8))
+    assert not fussy.supports(BesselBasisSpec(num_basis=7))
     with pytest.raises(UnsupportedKernelSpecError, match="an odd basis size"):
-        fussy.require(RadialBasisSpec(num_basis=7), "fussy")
+        fussy.require(BesselBasisSpec(num_basis=7), "fussy")
 
 
 # ---------------------------------------------------------------------------

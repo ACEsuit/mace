@@ -39,6 +39,7 @@ from mace_torch.nn.embedding import (
 )
 from mace_torch.nn.radial import (
     AgnesiTransform,
+    IdentityTransform,
     SoftTransform,
 )
 
@@ -62,13 +63,12 @@ def _embedding_inputs():
     return lengths, node_atomic_numbers, edge_index
 
 
-def _radial_op(config, cutoff=None, r_max=EMBEDDING_R_MAX, apply_cutoff=True):
+def _radial_op(config, cutoff=None, r_max=EMBEDDING_R_MAX):
     """The reference backend's op for the basis and envelope the sections name."""
     spec = radial_basis_spec(
         config,
         cutoff or PolynomialCutoffConfig(polynomial_order=6),
         r_max,
-        apply_cutoff=apply_cutoff,
         precision=precision(),
     )
     return ReferenceBackend().make_radial_basis(spec)
@@ -77,10 +77,9 @@ def _radial_op(config, cutoff=None, r_max=EMBEDDING_R_MAX, apply_cutoff=True):
 def _block(
     radial_basis: str = "bessel",
     distance_transform: str = "none",
-    apply_cutoff: bool = True,
 ) -> RadialEmbeddingBlock:
     return RadialEmbeddingBlock(
-        radial_basis=_radial_op(RADIAL_BASES[radial_basis], apply_cutoff=apply_cutoff),
+        radial_basis=_radial_op(RADIAL_BASES[radial_basis]),
         distance_transform=build_distance_transform(
             DISTANCE_TRANSFORMS[distance_transform], precision()
         ),
@@ -260,39 +259,30 @@ def test_a_layout_from_the_embeddings_table_refuses_an_element_outside_it():
 
 
 # ---------------------------------------------------------------------------
-# RadialEmbeddingBlock: the two-tensor contract, --apply_cutoff, the three steps
+# RadialEmbeddingBlock: the two-tensor contract and the order of its steps
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("radial_basis", RADIAL_BASES)
 @pytest.mark.parametrize("distance_transform", DISTANCE_TRANSFORMS)
-def test_apply_cutoff_decides_whether_the_features_carry_the_envelope(
+def test_the_block_returns_the_bare_basis_and_the_envelope_apart(
     radial_basis, distance_transform, dtype
 ):
-    """Features `[n_edges, num_basis]` and envelope `[n_edges, 1]` in both
-    modes, the envelope being the cutoff module on the raw lengths. The default
-    (the CLI default) pre-multiplies; the other mode hands the bare basis over
-    and the consumer's product is bit-for-bit the default."""
+    """Features `[n_edges, num_basis]` and envelope `[n_edges, 1]`, always
+    and never their product: each interaction multiplies the envelope in
+    where its kind says."""
     lengths, node_atomic_numbers, edge_index = _embedding_inputs()
-    assert _block().apply_cutoff is True
-    applying = _block(radial_basis, distance_transform)
-    deferring = _block(radial_basis, distance_transform, apply_cutoff=False)
-    applied, applied_cutoff = applying(lengths, node_atomic_numbers, edge_index)
-    bare, cutoff = deferring(lengths, node_atomic_numbers, edge_index)
-
-    for block, features, envelope in (
-        (applying, applied, applied_cutoff),
-        (deferring, bare, cutoff),
-    ):
-        assert features.shape == (3, 4)
-        assert envelope.shape == (3, 1)
-        assert features.dtype == envelope.dtype == dtype
-        assert block.num_basis == 4
-        assert torch.equal(envelope, block.cutoff(lengths))
-
-    assert torch.equal(applied, bare * cutoff)
-    # the envelope is not all ones inside the cutoff
-    assert not torch.equal(applied, bare)
+    block = _block(radial_basis, distance_transform)
+    features, envelope = block(lengths, node_atomic_numbers, edge_index)
+    assert features.shape == (3, 4)
+    assert envelope.shape == (3, 1)
+    assert features.dtype == envelope.dtype == dtype
+    assert block.num_basis == 4
+    reference = PolynomialCutoff(dtype=dtype, r_max=EMBEDDING_R_MAX, polynomial_order=6)
+    assert torch.equal(envelope, reference(lengths))
+    # The envelope is not all ones inside the cutoff, and the features do
+    # not carry it.
+    assert not torch.equal(features * envelope, features)
 
 
 @pytest.mark.parametrize("distance_transform", ["agnesi", "soft"])
@@ -315,7 +305,7 @@ def test_the_cutoff_is_computed_before_the_distance_transform(distance_transform
 
 def test_the_basis_sees_the_transformed_lengths():
     lengths, node_atomic_numbers, edge_index = _embedding_inputs()
-    block = _block(distance_transform="agnesi", apply_cutoff=False)
+    block = _block(distance_transform="agnesi")
     features, _ = block(lengths, node_atomic_numbers, edge_index)
     transformed = AgnesiTransform(precision=precision())(
         lengths, node_atomic_numbers, edge_index
@@ -329,16 +319,14 @@ def test_the_basis_sees_the_transformed_lengths():
 
 def test_a_padding_edge_contributes_exactly_nothing():
     """A self-loop edge shifted by 2*r_max has length 2*r_max and embeds to
-    exactly zero: in the features in the default mode, through an exactly zero
-    envelope in the other."""
+    exactly zero through an exactly zero envelope, wherever an interaction
+    multiplies it in."""
     padded = torch.tensor([[2 * EMBEDDING_R_MAX]])
     node_atomic_numbers = torch.tensor([1])
     edge_index = torch.tensor([[0], [0]])
-    features, cutoff = _block()(padded, node_atomic_numbers, edge_index)
-    assert torch.equal(features, torch.zeros_like(features))
+    bare, cutoff = _block()(padded, node_atomic_numbers, edge_index)
     assert torch.equal(cutoff, torch.zeros_like(cutoff))
-    bare, cutoff = _block(apply_cutoff=False)(padded, node_atomic_numbers, edge_index)
-    assert torch.equal(cutoff, torch.zeros_like(cutoff))
+    assert torch.equal(bare * cutoff, torch.zeros_like(bare))
     assert (bare != 0).any()  # the bare basis itself does not vanish
 
 
@@ -411,10 +399,14 @@ def test_a_transform_config_builds_the_module_it_names(config, expected_module):
     )
 
 
-def test_the_kind_none_builds_no_transform():
-    """The transform slot is an explicit None, never an absent attribute
-    probed with hasattr, and the block skips the step for it."""
-    assert build_distance_transform(NoDistanceTransformConfig(), precision()) is None
+def test_the_kind_none_builds_the_transform_that_changes_nothing():
+    """No transform is a transform, so nothing downstream asks whether there
+    is one. It holds nothing and saves nothing."""
+    transform = build_distance_transform(NoDistanceTransformConfig(), precision())
+    assert isinstance(transform, IdentityTransform)
+    lengths, node_atomic_numbers, edge_index = _embedding_inputs()
+    assert transform(lengths, node_atomic_numbers, edge_index) is lengths
+    assert not list(transform.state_dict())
 
 
 def test_the_cutoff_config_builds_the_envelope_at_the_given_radius():

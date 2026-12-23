@@ -44,7 +44,7 @@ class EdgeInputs:
         edge_index: ``[2, n_edges]``, int64, row 0 the sender.
         harmonics: The spherical harmonics op, ``[n_edges, 3]`` directions in.
         radial_embedding: The radial embedding block, which applies the
-            envelope, the distance transform and the basis.
+            distance transform and returns the basis and the envelope.
     """
 
     def __init__(
@@ -63,6 +63,7 @@ class EdgeInputs:
         self._lengths: Tensor | None = None
         self._attributes: Tensor | None = None
         self._radial: Tensor | None = None
+        self._enveloped_radial: Tensor | None = None
         self._envelope: Tensor | None = None
 
     @property
@@ -81,15 +82,21 @@ class EdgeInputs:
 
     @property
     def radial(self) -> Tensor:
-        """``[n_edges, num_basis]``, the radial embedding.
-
-        The basis on the transformed lengths, times the cutoff envelope on the
-        raw ones when the model applies it there.
-        """
+        """``[n_edges, num_basis]``, the bare radial basis on the transformed
+        lengths, without the cutoff envelope."""
         if self._radial is None:
             self._build_radial()
         assert self._radial is not None
         return self._radial
+
+    @property
+    def enveloped_radial(self) -> Tensor:
+        """``[n_edges, num_basis]``, the radial basis times the cutoff
+        envelope: what a radial network reads when its interaction puts the
+        envelope on the network's input."""
+        if self._enveloped_radial is None:
+            self._enveloped_radial = self.radial * self.envelope
+        return self._enveloped_radial
 
     @property
     def envelope(self) -> Tensor:

@@ -40,8 +40,9 @@ from mace_core.kernels import (
     LAYER_NORM_EPSILON,
     ChannelwiseTPConvSpec,
     FullyConnectedTPSpec,
+    LayerNormSiluMLPSpec,
     LinearSpec,
-    RadialMLPSpec,
+    NormalizedSiluMLPSpec,
     SymmetricContractionSpec,
 )
 from mace_torch.backends.reference import ReferenceBackend
@@ -493,7 +494,7 @@ def test_the_normalized_radial_mlp_is_e3nns_fully_connected_net(fp64, channels):
     fan_out]`` and divides in the forward, as the canonical layout does."""
     torch.manual_seed(0)
     legacy = e3nn_nn.FullyConnectedNet(list(channels), torch.nn.functional.silu)
-    reference = BACKEND.make_radial_mlp(RadialMLPSpec(channels=channels))
+    reference = BACKEND.make_radial_mlp(NormalizedSiluMLPSpec(channels=channels))
     legacy_weights = [
         getattr(legacy, f"layer{i}").weight for i in range(len(channels) - 1)
     ]
@@ -515,9 +516,7 @@ def test_the_layer_norm_radial_mlp_is_the_legacy_radial_mlp(fp64, channels):
         for norm in norms:
             norm.weight.uniform_(0.5, 1.5, generator=_generator(7))
             norm.bias.uniform_(-0.5, 0.5, generator=_generator(8))
-    reference = BACKEND.make_radial_mlp(
-        RadialMLPSpec(channels=channels, kind="layer_norm_silu")
-    )
+    reference = BACKEND.make_radial_mlp(LayerNormSiluMLPSpec(channels=channels))
     pairs = {}
     for i, linear in enumerate(linears):
         pairs[f"layer_{i}"] = (linear.weight, True)
@@ -537,7 +536,7 @@ def test_the_layer_norm_radial_mlp_is_the_legacy_radial_mlp(fp64, channels):
 
 def test_the_normalized_radial_mlp_draws_at_the_legacy_spread(fp64):
     """``e3nn`` draws a standard normal and so does the canonical draw."""
-    reference = BACKEND.make_radial_mlp(RadialMLPSpec(channels=(64, 64, 64)))
+    reference = BACKEND.make_radial_mlp(NormalizedSiluMLPSpec(channels=(64, 64, 64)))
     reference.initialize_weights(3)
     legacy = e3nn_nn.FullyConnectedNet([64, 64, 64], torch.nn.functional.silu)
     for i, weight in enumerate(reference.weights):
@@ -549,9 +548,7 @@ def test_the_normalized_radial_mlp_draws_at_the_legacy_spread(fp64):
 
 def test_the_layer_norm_radial_mlp_draws_where_torch_linear_does(fp64):
     """Uniform on ``1 / sqrt(fan_in)``, weight and bias alike."""
-    reference = BACKEND.make_radial_mlp(
-        RadialMLPSpec(channels=(64, 64, 64), kind="layer_norm_silu")
-    )
+    reference = BACKEND.make_radial_mlp(LayerNormSiluMLPSpec(channels=(64, 64, 64)))
     reference.initialize_weights(3)
     legacy = LegacyRadialMLP([64, 64, 64])
     linears = [m for m in legacy.net if isinstance(m, torch.nn.Linear)]

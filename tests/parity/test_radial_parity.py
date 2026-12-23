@@ -81,8 +81,9 @@ V1_TRANSFORM_CONFIG = {
 def test_radial_embedding_block_parity(
     radial_basis, distance_transform, apply_cutoff, fp64
 ):
-    """Both stacks take the flag; legacy returns the envelope only when it did
-    not apply it, v1 returns it always."""
+    """Legacy takes a flag and returns the envelope only when it did not
+    apply it; v1 returns the bare basis and the envelope always, and their
+    product is legacy's enveloped basis."""
     lengths, node_attrs, node_atomic_numbers, edge_index = _graph()
     legacy = LegacyRadialEmbeddingBlock(
         r_max=R_MAX,
@@ -96,7 +97,6 @@ def test_radial_embedding_block_parity(
         V1_BASIS_CONFIG[radial_basis](num_basis=6),
         PolynomialCutoffConfig(polynomial_order=5),
         R_MAX,
-        apply_cutoff=apply_cutoff,
         precision="float64",
     )
     v1 = RadialEmbeddingBlock(
@@ -107,11 +107,12 @@ def test_radial_embedding_block_parity(
     )
     legacy_radial, legacy_cutoff = legacy(lengths, node_attrs, edge_index, SPECIES)
     v1_radial, v1_cutoff = v1(lengths, node_atomic_numbers, edge_index)
-    assert_parity(v1_radial, legacy_radial, "radial features")
     if apply_cutoff:
         assert legacy_cutoff is None
+        assert_parity(v1_radial * v1_cutoff, legacy_radial, "enveloped features")
         assert_parity(v1_cutoff, legacy.cutoff_fn(lengths), "envelope")
     else:
+        assert_parity(v1_radial, legacy_radial, "bare features")
         assert_parity(v1_cutoff, legacy_cutoff, "deferred cutoff")
 
 

@@ -6,6 +6,7 @@ Every test builds through the reference backend and runs once per dtype, the
 model built in the dtype the suite is running in.
 """
 
+import ast
 import dataclasses
 import inspect
 import re
@@ -35,10 +36,12 @@ from conftest import (
 )
 from mace_core.config import (
     AgnesiTransformConfig,
+    AgnosticInteractionConfig,
     BesselBasisConfig,
     ChebyshevBasisConfig,
     GaussianBasisConfig,
     ModelConfig,
+    NoDistanceTransformConfig,
     NonlinearInteractionConfig,
     SoftTransformConfig,
 )
@@ -46,6 +49,8 @@ from mace_core.kernels import (
     BackendCapabilities,
     ChannelwiseTPConvSpec,
     DistanceTransformSpec,
+    EnvelopePlacement,
+    NormalizedSiluMLPSpec,
     RadialBasisSpec,
     RadialMLPSpec,
     SphericalHarmonicsSpec,
@@ -87,6 +92,12 @@ VARIANTS: dict[str, dict[str, Any]] = {
         )
     },
 }
+
+#: The residual interaction with the envelope on the radial network's output.
+OUTPUT_ENVELOPE = AgnosticInteractionConfig(envelope="output")
+
+#: The same with a learned density.
+DENSITY_OUTPUT_ENVELOPE = AgnosticInteractionConfig(density=True, envelope="output")
 
 
 pytestmark = pytest.mark.usefixtures("no_gradients")
@@ -276,6 +287,120 @@ def test_the_forward_never_writes_into_the_graph():
     for key, (value, copy) in snapshot.items():
         assert graph[key] is value, key
         assert torch.equal(value, copy), key
+
+
+# ---------------------------------------------------------------------------
+# The envelope and the cutoff
+# ---------------------------------------------------------------------------
+
+
+def _atom_leaving_at(distance: float) -> dict[str, torch.Tensor]:
+    """A central atom with one neighbour at ``distance`` and one that stays
+    inside the cutoff. The two neighbours are never within each other's."""
+    return graph_of(
+        [([8, 1, 1], [[0.0, 0.0, 0.0], [distance, 0.0, 0.0], [-1.6, 0.0, 0.0]])]
+    )
+
+
+@fp64_only
+@pytest.mark.parametrize(
+    "radial_basis",
+    [BesselBasisConfig(num_basis=8), GaussianBasisConfig(num_basis=8)],
+    ids=["bessel", "gaussian"],
+)
+@pytest.mark.parametrize(
+    "interactions",
+    [
+        (NonlinearInteractionConfig(), NonlinearInteractionConfig()),
+        (RESIDUAL, RESIDUAL),
+        (OUTPUT_ENVELOPE, OUTPUT_ENVELOPE),
+        (DENSITY, DENSITY_RESIDUAL),
+        (DENSITY_OUTPUT_ENVELOPE, DENSITY_OUTPUT_ENVELOPE),
+        (DENSITY, NonlinearInteractionConfig()),
+    ],
+    ids=[
+        "nonlinear",
+        "envelope-on-the-basis",
+        "envelope-on-the-output",
+        "density-envelope-on-the-basis",
+        "density-envelope-on-the-output",
+        "mixed",
+    ],
+)
+def test_the_features_are_continuous_as_an_edge_leaves_the_cutoff(
+    interactions, radial_basis
+):
+    """An atom just inside the cutoff is an atom just outside it. A nonlinear
+    layer's radial network also reads the element embeddings, which do not
+    vanish at the cutoff, so it is only continuous with the envelope on the
+    network's output, the one placement it has.
+
+    The neighbour that stays gives the central atom a message for its density
+    to divide, and ``beta`` is set because a nonlinear layer ignores its
+    density at the initial zero. The Bessel functions are zero at the cutoff
+    themselves; the Gaussians are not, so there only the envelope makes the
+    edge vanish."""
+    model = _backbone(
+        seed=8, layers=layers(*interactions, correlation=2), radial_basis=radial_basis
+    )
+    for block in model.interactions:
+        if isinstance(block, NonLinearInteractionBlock):
+            block.beta.fill_(0.5)
+    inside = _atom_leaving_at(R_MAX * (1 - 1e-9))
+    outside = _atom_leaving_at(R_MAX * (1 + 1e-9))
+    assert (inside["edge_index"].shape[1], outside["edge_index"].shape[1]) == (4, 2)
+    for near, far in zip(model(inside).layers, model(outside).layers, strict=True):
+        assert_close(near, far, "at the cutoff")
+    # The edge is not invisible: well inside the cutoff the features differ.
+    assert not torch.allclose(
+        model(_atom_leaving_at(0.5 * R_MAX)).layers[-1], model(outside).layers[-1]
+    )
+
+
+@pytest.mark.parametrize("density", [False, True], ids=["average", "density"])
+@pytest.mark.parametrize("placements", [("basis", "output"), ("output", "basis")])
+def test_each_layer_applies_its_own_envelope_placement(placements, density):
+    """The layers share one set of edge inputs, and each still computes what
+    it computes in a model whose layers all have its placement. The placement
+    adds no weights, so models of one seed hold the same ones."""
+    graph = cluster()
+
+    def model_of(*envelopes: EnvelopePlacement) -> MACEBackbone:
+        interactions = [
+            AgnosticInteractionConfig(density=density, envelope=envelope)
+            for envelope in envelopes
+        ]
+        return _backbone(layers=layers(*interactions, correlation=2))
+
+    mixed = model_of(*placements)(graph).layers
+    features, _ = model_of(*placements).embed(graph)
+    for index, placement in enumerate(placements):
+        other = placements[1 - index]
+        same, different = (
+            uniform.layer(index, features, uniform.embed(graph)[1])
+            for uniform in (model_of(placement, placement), model_of(other, other))
+        )
+        assert torch.equal(mixed[index], same), f"layer {index}"
+        assert not torch.allclose(mixed[index], different), f"layer {index}"
+        features = mixed[index]
+
+
+def test_no_kind_is_dispatched_by_a_string_or_a_table():
+    """A config union and a specification kind are matched on their class,
+    so a kind added without its case is a type error and not a fallback."""
+    sources = [*sorted(NN.glob("*.py")), NN.parent / "backends" / "reference.py"]
+    found = []
+    for path in sources:
+        for node in ast.walk(ast.parse(path.read_text())):
+            compared = (
+                [node.left, *node.comparators] if isinstance(node, ast.Compare) else []
+            )
+            looked_up = [node.slice] if isinstance(node, ast.Subscript) else []
+            matched = [node.subject] if isinstance(node, ast.Match) else []
+            for operand in (*compared, *looked_up, *matched):
+                if isinstance(operand, ast.Attribute) and operand.attr == "kind":
+                    found.append(f"{path.name}:{operand.lineno}")
+    assert found == []
 
 
 # ---------------------------------------------------------------------------
@@ -479,7 +604,9 @@ SAVED_STATE_VARIANTS: dict[str, dict[str, Any]] = {
     "agnesi_trainable": {"distance_transform": AgnesiTransformConfig(trainable=True)},
     "soft_trainable": {"distance_transform": SoftTransformConfig(trainable=True)},
     "agnostic_product": {"use_agnostic_product": True},
-    "envelope_outside": {"apply_cutoff": False},
+    "envelope_on_the_output": {
+        "layers": layers(OUTPUT_ENVELOPE, OUTPUT_ENVELOPE, correlation=2)
+    },
 }
 
 
@@ -813,7 +940,6 @@ def test_every_block_asks_for_its_span_once_naming_every_member():
     )
     assert backend.calls.count("make_interaction_layer") == len(model.interactions)
     for members in backend.spans:
-        kinds = [type(member) for member in members]
         for required in (
             RadialBasisSpec,
             SphericalHarmonicsSpec,
@@ -821,17 +947,55 @@ def test_every_block_asks_for_its_span_once_naming_every_member():
             RadialMLPSpec,
             ChannelwiseTPConvSpec,
         ):
-            assert required in kinds, required.__name__
+            assert any(isinstance(member, required) for member in members), required
+
+
+@pytest.mark.parametrize(
+    ("transform", "kind"),
+    [
+        (NoDistanceTransformConfig(), "none"),
+        (AgnesiTransformConfig(), "agnesi"),
+        (SoftTransformConfig(), "soft"),
+    ],
+)
+def test_every_span_request_names_a_distance_transform(transform, kind):
+    """No transform is the kind ``none``, not a member left out, so a span
+    never infers the transform from what it was not handed."""
+    backend = _Recording()
+    _backbone(backend, distance_transform=transform)
+    for members in backend.spans:
+        (named,) = [m for m in members if isinstance(m, DistanceTransformSpec)]
+        assert named.kind == kind
+
+
+def test_each_layer_records_its_envelope_placement_on_its_radial_network():
+    """Per agnostic layer and nowhere else: the radial basis does not say,
+    and a span reads the placement from the network that makes the path
+    weights. The nonlinear layer's network has no placement to record."""
+    backend = _Recording()
+    model = _backbone(
+        backend,
+        layers=layers(
+            RESIDUAL, OUTPUT_ENVELOPE, NonlinearInteractionConfig(), correlation=2
+        ),
+    )
+    placements = [
+        {m.envelope for m in members if isinstance(m, NormalizedSiluMLPSpec)}
+        for members in backend.spans
+    ]
+    assert placements == [{"basis"}, {"output"}, set()]
+    assert not hasattr(model.radial_embedding.kernel_spec, "apply_cutoff")
+    for block in model.interactions:
+        assert not hasattr(block, "envelope_outside")
 
 
 @pytest.mark.parametrize(
     "options",
     [
-        {"apply_cutoff": False},
         {"radial_basis": ChebyshevBasisConfig(num_basis=8, include_constant=True)},
         {"radial_basis": BesselBasisConfig(num_basis=8, trainable=True)},
     ],
-    ids=["envelope-after-the-networks", "chebyshev-constant", "trainable-bessel"],
+    ids=["chebyshev-constant", "trainable-bessel"],
 )
 def test_the_span_request_states_every_option_of_the_radial_basis(options):
     """The radial basis a span is asked about is the one the model built: an
@@ -847,10 +1011,9 @@ def test_the_span_request_states_every_option_of_the_radial_basis(options):
     }
     assert asked == {model.radial_embedding.kernel_spec}
     (spec,) = asked
-    assert spec.apply_cutoff == options.get("apply_cutoff", True)
-    basis = options.get("radial_basis")
-    assert spec.include_constant == getattr(basis, "include_constant", False)
-    assert spec.trainable == getattr(basis, "trainable", False)
+    basis = options["radial_basis"]
+    for option in ("include_constant", "trainable"):
+        assert getattr(spec, option, None) == getattr(basis, option, None)
 
 
 def test_the_radial_embedding_is_the_backends_op():

@@ -37,11 +37,12 @@ from mace_core.clebsch_gordan.irreps import Irrep, Irreps
 from mace_core.kernels.precision import Precision
 from mace_core.kernels.specs import (
     ChannelwiseTPConvSpec,
+    EnvelopePlacement,
     FullyConnectedTPSpec,
     KernelSpec,
+    LayerNormSiluMLPSpec,
     LinearSpec,
-    RadialMLPKind,
-    RadialMLPSpec,
+    NormalizedSiluMLPSpec,
     SegmentReduceSpec,
 )
 from torch import Tensor, nn
@@ -117,7 +118,7 @@ class _Convolution(nn.Module):
         radial_hidden: tuple[int, ...],
         precision: Precision,
         learned_density: bool,
-        envelope_outside: bool,
+        envelope: EnvelopePlacement,
         edge_members: tuple[KernelSpec, ...] | None,
     ) -> None:
         super().__init__()
@@ -131,18 +132,20 @@ class _Convolution(nn.Module):
         )
         self.num_features = num_features
         self.num_paths = len(convolution.paths)
-        self.envelope_outside = envelope_outside
         self.irreps_out = str(Irreps.parse(irreps_target).with_channels(num_features))
 
         self.linear_up = backend.make_linear(
             LinearSpec(irreps_in=node_flat, irreps_out=node_flat, precision=precision)
         )
         self.convolution = backend.make_channelwise_tp_conv(convolution)
-        weights = RadialMLPSpec(
+        weights = NormalizedSiluMLPSpec(
             channels=(num_radial, *radial_hidden, self.num_paths * num_features),
-            kind="normalized_silu",
+            envelope=envelope,
             precision=precision,
         )
+        #: Where the envelope is multiplied in, as the specification of the
+        #: network that makes the path weights records it.
+        self.envelope: EnvelopePlacement = weights.envelope
         self.radial_mlp = require_built(backend, weights)
         self.linear = backend.make_linear(
             LinearSpec(
@@ -161,8 +164,8 @@ class _Convolution(nn.Module):
         )
         # One linear map of the radial embedding to one number per edge.
         density = (
-            RadialMLPSpec(
-                channels=(num_radial, 1), kind="normalized_silu", precision=precision
+            NormalizedSiluMLPSpec(
+                channels=(num_radial, 1), envelope=envelope, precision=precision
             )
             if learned_density
             else None
@@ -190,8 +193,10 @@ class _Convolution(nn.Module):
     ) -> Tensor:
         """Grouped node features in, the grouped normalized message out."""
         mapped = self.linear_up(node_features)
-        weights = self.radial_mlp(edges.radial)
-        if self.envelope_outside:
+        on_output = self.envelope == "output"
+        radial = edges.radial if on_output else edges.enveloped_radial
+        weights = self.radial_mlp(radial)
+        if on_output:
             weights = weights * edges.envelope
         message = self.convolution(
             mapped,
@@ -204,8 +209,8 @@ class _Convolution(nn.Module):
         if self.neighbours is not None:
             return self.linear(message) / self.neighbours
         assert self.density_mlp is not None
-        edge_density = torch.tanh(self.density_mlp(edges.radial) ** 2)
-        if self.envelope_outside:
+        edge_density = torch.tanh(self.density_mlp(radial) ** 2)
+        if on_output:
             edge_density = edge_density * edges.envelope
         density = self.reduce(edge_density, receiver, num_nodes)
         return self.linear(message) / (density + 1.0)
@@ -238,8 +243,10 @@ class InteractionBlock(nn.Module):
         radial_hidden: The radial network's hidden widths.
         precision: The dtype name every op is built at.
         learned_density: Normalize by a density learned per atom.
-        envelope_outside: The radial embedding does not carry the cutoff
-            envelope, so the radial networks' outputs are multiplied by it.
+        envelope: Where the cutoff envelope is multiplied in: ``"basis"``,
+            into the radial basis the radial networks read, or ``"output"``,
+            into what they return. Recorded on the radial network's
+            specification, where a fused span reads it.
         edge_members: The kernel specifications of the radial basis, the harmonics and
             the distance transform this block's edge convolution starts from,
             or ``None`` when one of them has none.
@@ -258,7 +265,7 @@ class InteractionBlock(nn.Module):
         radial_hidden: tuple[int, ...] = DEFAULT_RADIAL_HIDDEN,
         precision: Precision = "float64",
         learned_density: bool = False,
-        envelope_outside: bool = False,
+        envelope: EnvelopePlacement = "basis",
         edge_members: tuple[KernelSpec, ...] | None = None,
     ) -> None:
         super().__init__()
@@ -273,7 +280,7 @@ class InteractionBlock(nn.Module):
             tuple(radial_hidden),
             precision,
             learned_density,
-            envelope_outside,
+            envelope,
             edge_members,
         )
         self.skip = backend.make_fully_connected_tp(
@@ -325,7 +332,7 @@ class ResidualInteractionBlock(nn.Module):
         radial_hidden: tuple[int, ...] = DEFAULT_RADIAL_HIDDEN,
         precision: Precision = "float64",
         learned_density: bool = False,
-        envelope_outside: bool = False,
+        envelope: EnvelopePlacement = "basis",
         edge_members: tuple[KernelSpec, ...] | None = None,
     ) -> None:
         super().__init__()
@@ -340,7 +347,7 @@ class ResidualInteractionBlock(nn.Module):
             tuple(radial_hidden),
             precision,
             learned_density,
-            envelope_outside,
+            envelope,
             edge_members,
         )
         self.skip = backend.make_fully_connected_tp(
@@ -380,7 +387,9 @@ class NonLinearInteractionBlock(nn.Module):
       linear after the convolution maps back.
     * **Its radial networks see both elements.** Their input is the radial
       embedding with an embedding of the sender's element and one of the
-      receiver's appended, and they are layer-normalized networks.
+      receiver's appended, and they are layer-normalized networks. The
+      cutoff envelope multiplies what they return, never what they read:
+      the element embeddings do not vanish at the cutoff.
     * **Its normalization is learned**: the message is divided by
       ``alpha + beta * density``, the density learned per atom as in the
       density blocks and ``alpha``, ``beta`` two trained scalars.
@@ -403,7 +412,6 @@ class NonLinearInteractionBlock(nn.Module):
         num_elements: How many elements.
         radial_hidden: The radial network's hidden widths.
         precision: The dtype name every op is built at.
-        envelope_outside: As :class:`InteractionBlock`'s.
         edge_members: As :class:`InteractionBlock`'s.
     """
 
@@ -424,7 +432,6 @@ class NonLinearInteractionBlock(nn.Module):
         num_elements: int,
         radial_hidden: tuple[int, ...] = DEFAULT_RADIAL_HIDDEN,
         precision: Precision = "float64",
-        envelope_outside: bool = False,
         edge_members: tuple[KernelSpec, ...] | None = None,
     ) -> None:
         super().__init__()
@@ -442,7 +449,6 @@ class NonLinearInteractionBlock(nn.Module):
         )
         self.num_up_features = num_up_features
         self.num_paths = len(convolution.paths)
-        self.envelope_outside = envelope_outside
         self.irreps_out = target_flat
 
         def linear(irreps_in: str, irreps_out: str) -> LinearSpec:
@@ -463,15 +469,15 @@ class NonLinearInteractionBlock(nn.Module):
         self.receiver_embedding = backend.make_linear(embedding)
         self.convolution = backend.make_channelwise_tp_conv(convolution)
         conditioned = num_radial + 2 * element_scalars
-        kind: RadialMLPKind = "layer_norm_silu"
-        weights = RadialMLPSpec(
+        # The networks read the element embeddings beside the radial basis,
+        # which do not vanish at the cutoff, so the envelope multiplies what
+        # the networks return and never what they read.
+        weights = LayerNormSiluMLPSpec(
             channels=(conditioned, *radial_hidden, self.num_paths * num_up_features),
-            kind=kind,
             precision=precision,
         )
-        density = RadialMLPSpec(
+        density = LayerNormSiluMLPSpec(
             channels=(conditioned, *_NONLINEAR_DENSITY_HIDDEN, 1),
-            kind=kind,
             precision=precision,
         )
         self.radial_mlp = require_built(backend, weights)
@@ -523,11 +529,8 @@ class NonLinearInteractionBlock(nn.Module):
             ],
             dim=-1,
         )
-        weights = self.radial_mlp(conditioned)
-        edge_density = torch.tanh(self.density_mlp(conditioned) ** 2)
-        if self.envelope_outside:
-            weights = weights * edges.envelope
-            edge_density = edge_density * edges.envelope
+        weights = self.radial_mlp(conditioned) * edges.envelope
+        edge_density = torch.tanh(self.density_mlp(conditioned) ** 2) * edges.envelope
         density = self.reduce(edge_density, receiver, num_nodes)
         message = self.convolution(
             up,

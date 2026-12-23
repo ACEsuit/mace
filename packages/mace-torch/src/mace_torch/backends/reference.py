@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator
-from typing import cast
+from typing import assert_never, cast
 
 import numpy as np
 import torch
@@ -37,10 +37,15 @@ from mace_core.kernels.canonical import (
 from mace_core.kernels.capabilities import BackendCapabilities
 from mace_core.kernels.protocol import DISPATCHED_OPS, REFERENCE_ONLY_OPS
 from mace_core.kernels.specs import (
+    BesselBasisSpec,
     ChannelwiseTPConvSpec,
+    ChebyshevBasisSpec,
     FullyConnectedTPSpec,
+    GaussianBasisSpec,
     KernelSpec,
+    LayerNormSiluMLPSpec,
     LinearSpec,
+    NormalizedSiluMLPSpec,
     RadialBasisSpec,
     RadialMLPSpec,
     SegmentReduceSpec,
@@ -630,70 +635,55 @@ class ReferenceSphericalHarmonics(nn.Module):
 
 
 class ReferenceRadialBasis(nn.Module):
-    """The radial embedding, enveloped by the polynomial cutoff when the
-    specification applies it.
+    """The radial embedding and the polynomial cutoff envelope.
 
     Built and computed in the specification's precision, never in the process
     default dtype. The envelope is a polynomial cutoff of the specification's
-    ``cutoff_order``, held as ``cutoff`` so that a caller can evaluate it on
-    lengths the basis does not see.
+    ``cutoff_order``.
     """
 
     def __init__(self, kernel_spec: RadialBasisSpec) -> None:
         super().__init__()
         self.kernel_spec = kernel_spec
         self.dtype = TORCH_DTYPES[kernel_spec.precision]
-        if kernel_spec.kind == "bessel":
-            self.basis = BesselBasis(
-                kernel_spec.cutoff,
-                kernel_spec.num_basis,
-                trainable=kernel_spec.trainable,
-                dtype=self.dtype,
-            )
-        elif kernel_spec.kind == "gaussian":
-            self.basis = GaussianBasis(
-                kernel_spec.cutoff,
-                kernel_spec.num_basis,
-                trainable=kernel_spec.trainable,
-                dtype=self.dtype,
-            )
-        elif kernel_spec.kind == "chebyshev":
-            self.basis = ChebyshevBasis(
-                kernel_spec.num_basis, include_constant=kernel_spec.include_constant
-            )
-        else:
-            raise ValueError(
-                f"{kernel_spec.kind!r} is not a radial basis this backend builds. "
-                f"The kinds are 'bessel', 'gaussian' and 'chebyshev', lowercase."
-            )
+        match kernel_spec:
+            case BesselBasisSpec():
+                self.basis = BesselBasis(
+                    kernel_spec.cutoff,
+                    kernel_spec.num_basis,
+                    trainable=kernel_spec.trainable,
+                    dtype=self.dtype,
+                )
+            case GaussianBasisSpec():
+                self.basis = GaussianBasis(
+                    kernel_spec.cutoff,
+                    kernel_spec.num_basis,
+                    trainable=kernel_spec.trainable,
+                    dtype=self.dtype,
+                )
+            case ChebyshevBasisSpec():
+                self.basis = ChebyshevBasis(
+                    kernel_spec.num_basis,
+                    include_constant=kernel_spec.include_constant,
+                )
+            case _ as unreachable:
+                assert_never(unreachable)
         self.cutoff = PolynomialCutoff(
             kernel_spec.cutoff, kernel_spec.cutoff_order, dtype=self.dtype
         )
 
-    @property
-    def num_basis(self) -> int:
-        return self.kernel_spec.num_basis
+    def forward(self, lengths: Tensor, raw_lengths: Tensor) -> tuple[Tensor, Tensor]:
+        """The bare basis on ``lengths`` and the envelope on ``raw_lengths``.
 
-    def forward(self, lengths: Tensor, envelope: Tensor | None = None) -> Tensor:
-        """``[n_edges, 1]`` lengths in Angstrom -> ``[n_edges, num_basis]``.
-
-        ``envelope``, ``[n_edges, 1]``, is the cutoff already evaluated on the
-        raw lengths. A distance transform changes the lengths the basis sees
-        and never the cutoff's argument, so a caller that transformed them
-        hands the envelope in; without one it is evaluated on ``lengths``.
+        Both are ``[n_edges, 1]`` in Angstrom and differ under a distance
+        transform, which changes the lengths the basis sees and never the
+        cutoff's argument. Returns ``[n_edges, num_basis]`` and
+        ``[n_edges, 1]``.
         """
-        lengths = lengths.to(self.dtype)
-        features = self.basis(lengths)
-        if not self.kernel_spec.apply_cutoff:
-            return features
-        if envelope is None:
-            return features * self.cutoff(lengths)
-        return features * envelope.to(self.dtype)
-
-
-def _layer_widths(kernel_spec: RadialMLPSpec) -> list[tuple[int, int]]:
-    """``(fan_in, fan_out)`` of every layer, input first."""
-    return list(zip(kernel_spec.channels[:-1], kernel_spec.channels[1:], strict=True))
+        return (
+            self.basis(lengths.to(self.dtype)),
+            self.cutoff(raw_lengths.to(self.dtype)),
+        )
 
 
 class ReferenceNormalizedSiluMLP(nn.Module):
@@ -711,7 +701,7 @@ class ReferenceNormalizedSiluMLP(nn.Module):
         super().__init__()
         self.kernel_spec = kernel_spec
         dtype = TORCH_DTYPES[kernel_spec.precision]
-        widths = _layer_widths(kernel_spec)
+        widths = kernel_spec.layer_widths
         self.weights = nn.ParameterList(
             [
                 nn.Parameter(torch.zeros(fan_in, fan_out, dtype=dtype))
@@ -722,7 +712,7 @@ class ReferenceNormalizedSiluMLP(nn.Module):
             "layer_normalization",
             torch.tensor(
                 [
-                    radial_mlp_layer_normalization(kernel_spec.kind, fan_in)
+                    radial_mlp_layer_normalization("normalized_silu", fan_in)
                     for fan_in, _ in widths
                 ],
                 dtype=dtype,
@@ -775,7 +765,7 @@ class ReferenceLayerNormSiluMLP(nn.Module):
         super().__init__()
         self.kernel_spec = kernel_spec
         dtype = TORCH_DTYPES[kernel_spec.precision]
-        widths = _layer_widths(kernel_spec)
+        widths = kernel_spec.layer_widths
         hidden = [fan_out for _, fan_out in widths[:-1]]
         self.weights = nn.ParameterList(
             [
@@ -858,15 +848,6 @@ class ReferenceLayerNormSiluMLP(nn.Module):
             ):
                 norm_weight.copy_(state[f"norm_weight_{index}"])
                 norm_bias.copy_(state[f"norm_bias_{index}"])
-
-
-#: The radial MLP classes, by the kind a kernel specification records.
-_RADIAL_MLPS: dict[
-    str, type[ReferenceNormalizedSiluMLP] | type[ReferenceLayerNormSiluMLP]
-] = {
-    "normalized_silu": ReferenceNormalizedSiluMLP,
-    "layer_norm_silu": ReferenceLayerNormSiluMLP,
-}
 
 
 class ReferenceCapabilities(BackendCapabilities):
@@ -961,7 +942,13 @@ class ReferenceBackend:
         self, kernel_spec: RadialMLPSpec
     ) -> ReferenceNormalizedSiluMLP | ReferenceLayerNormSiluMLP:
         self._check(kernel_spec)
-        return _RADIAL_MLPS[kernel_spec.kind](kernel_spec)
+        match kernel_spec:
+            case NormalizedSiluMLPSpec():
+                return ReferenceNormalizedSiluMLP(kernel_spec)
+            case LayerNormSiluMLPSpec():
+                return ReferenceLayerNormSiluMLP(kernel_spec)
+            case _ as unreachable:
+                assert_never(unreachable)
 
     def make_interaction_layer(self, kernel_specs) -> None:
         """The reference fuses nothing. ``None`` means op by op, which is the

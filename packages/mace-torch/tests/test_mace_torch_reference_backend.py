@@ -21,11 +21,14 @@ from mace_core.clebsch_gordan.reduced_basis import (
     reduced_symmetric_tensor_product_basis,
 )
 from mace_core.kernels import (
+    BesselBasisSpec,
     ChannelwiseTPConvSpec,
+    ChebyshevBasisSpec,
     FullyConnectedTPSpec,
+    GaussianBasisSpec,
+    LayerNormSiluMLPSpec,
     LinearSpec,
-    RadialBasisSpec,
-    RadialMLPSpec,
+    NormalizedSiluMLPSpec,
     SegmentReduceSpec,
     SphericalHarmonicsSpec,
     SymmetricContractionSpec,
@@ -169,9 +172,7 @@ def chain(backend):
     wrong derivative.
     """
     harmonics = backend.make_spherical_harmonics(SphericalHarmonicsSpec(lmax=1))
-    radial = backend.make_radial_basis(
-        RadialBasisSpec(kind="bessel", num_basis=8, cutoff=5.0)
-    )
+    radial = backend.make_radial_basis(BesselBasisSpec(num_basis=8, cutoff=5.0))
     # One weight per coupling path and channel, read off the built
     # convolution, which is what exposing `num_paths` is for.
     channels = 2
@@ -184,7 +185,7 @@ def chain(backend):
         )
     )
     mlp = backend.make_radial_mlp(
-        RadialMLPSpec(channels=(8, 16, convolution.num_paths * channels))
+        NormalizedSiluMLPSpec(channels=(8, 16, convolution.num_paths * channels))
     )
     mlp.initialize_weights(0)
     contraction = backend.make_symmetric_contraction(
@@ -205,7 +206,8 @@ def chain(backend):
         vectors = positions[receiver] - positions[sender]
         lengths = vectors.norm(dim=-1, keepdim=True)
         attributes = harmonics(vectors)
-        weights = mlp(radial(lengths)).view(-1, convolution.num_paths, channels)
+        basis, envelope = radial(lengths, lengths)
+        weights = mlp(basis * envelope).view(-1, convolution.num_paths, channels)
         # Grouped: the scalar of every channel first, then the vectors.
         features = torch.zeros(positions.shape[0], channels * 4, dtype=positions.dtype)
         features[:, :channels] = 1.0
@@ -280,12 +282,22 @@ def test_the_linear_weights_round_trip_through_a_fresh_instance(backend):
 # The radial MLP
 # ---------------------------------------------------------------------------
 
-RADIAL_MLP_KINDS = ["normalized_silu", "layer_norm_silu"]
+RADIAL_MLP_SPECS = {
+    "normalized_silu": NormalizedSiluMLPSpec,
+    "layer_norm_silu": LayerNormSiluMLPSpec,
+}
+RADIAL_MLP_KINDS = sorted(RADIAL_MLP_SPECS)
+
+RADIAL_BASIS_SPECS = {
+    "bessel": BesselBasisSpec,
+    "gaussian": GaussianBasisSpec,
+    "chebyshev": ChebyshevBasisSpec,
+}
 
 
 def _drawn_mlp(backend, kind, channels=(8, 16, 12), precision="float64"):
     mlp = backend.make_radial_mlp(
-        RadialMLPSpec(channels=channels, kind=kind, precision=precision)
+        RADIAL_MLP_SPECS[kind](channels=channels, precision=precision)
     )
     mlp.initialize_weights(1)
     return mlp
@@ -392,7 +404,7 @@ def test_the_reference_is_declared_as_an_entry_point_that_resolves():
         ("make_segment_reduce", SegmentReduceSpec(reduction="mean"), "'sum'"),
         (
             "make_radial_basis",
-            RadialBasisSpec(kind="gaussian", num_basis=1),
+            GaussianBasisSpec(num_basis=1),
             "at least two functions",
         ),
     ],
@@ -503,10 +515,11 @@ def test_a_radial_basis_differentiates_twice_everywhere_it_is_reached(
     closed form put one in.
     """
     operation = backend.make_radial_basis(
-        RadialBasisSpec(kind=kind, num_basis=8, cutoff=5.0)
+        RADIAL_BASIS_SPECS[kind](num_basis=8, cutoff=5.0)
     )
     lengths = torch.tensor([[length]], requires_grad=True)
-    values = operation(lengths)
+    basis, envelope = operation(lengths, lengths)
+    values = basis * envelope
     assert torch.isfinite(values).all()
 
     (first,) = torch.autograd.grad(values.sum(), lengths, create_graph=True)
@@ -516,7 +529,7 @@ def test_a_radial_basis_differentiates_twice_everywhere_it_is_reached(
 
 
 def test_the_chebyshev_basis_is_the_polynomial_it_claims_to_be(backend):
-    """The op is ``T_1 .. T_n`` of the raw length, times the cutoff envelope.
+    """The op is ``T_1 .. T_n`` of the raw length, beside the cutoff envelope.
 
     The length is not folded into ``[-1, 1]``, because legacy never folded it:
     a checkpoint trained with this basis saw the ``cosh`` branch, so the
@@ -528,14 +541,15 @@ def test_the_chebyshev_basis_is_the_polynomial_it_claims_to_be(backend):
     from mace_torch.backends.radial import polynomial_envelope
 
     operation = backend.make_radial_basis(
-        RadialBasisSpec(kind="chebyshev", num_basis=8, cutoff=5.0, cutoff_order=5)
+        ChebyshevBasisSpec(num_basis=8, cutoff=5.0, cutoff_order=5)
     )
     lengths = torch.linspace(0.05, 4.95, 40).reshape(-1, 1)
     orders = torch.arange(1, 9, dtype=lengths.dtype)
     polynomials = torch.special.chebyshev_polynomial_t(lengths, orders)
     envelope = polynomial_envelope(lengths, torch.tensor(5.0), 5)
-    expected = polynomials * envelope
-    torch.testing.assert_close(operation(lengths), expected)
+    basis, cutoff = operation(lengths, lengths)
+    torch.testing.assert_close(basis, polynomials)
+    torch.testing.assert_close(cutoff, envelope)
 
 
 def test_the_contraction_writes_its_paths_in_the_enumerated_order(backend):
@@ -599,13 +613,10 @@ def test_a_mixed_contraction_round_trips_through_a_fresh_instance(backend):
 def test_a_radial_basis_computes_in_its_kernel_spec_precision(backend, precision, kind):
     """Not in the process default, which this file sets to float64. A float32
     kernel specification used to build float64 buffers here and return float64."""
-    operation = backend.make_radial_basis(
-        RadialBasisSpec(kind=kind, precision=precision)
-    )
+    operation = backend.make_radial_basis(RADIAL_BASIS_SPECS[kind](precision=precision))
     lengths = torch.tensor([[1.5]], dtype=torch.float64)
-    envelope = torch.tensor([[0.5]], dtype=torch.float64)
-    assert operation(lengths).dtype == getattr(torch, precision)
-    assert operation(lengths, envelope=envelope).dtype == getattr(torch, precision)
+    basis, envelope = operation(lengths, lengths)
+    assert basis.dtype == envelope.dtype == getattr(torch, precision)
     assert all(
         buffer.dtype == getattr(torch, precision)
         for buffer in operation.buffers()

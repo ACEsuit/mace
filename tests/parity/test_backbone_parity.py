@@ -24,6 +24,7 @@ from mace.tools import utils
 from mace_core.clebsch_gordan.irreps import Irrep, Irreps
 from mace_core.config import (
     AgnesiTransformConfig,
+    AgnosticInteractionConfig,
     InteractionConfig,
     LayerConfig,
     ModelConfig,
@@ -91,6 +92,13 @@ def _legacy_model(config: ModelConfig, avg_num_neighbors: float, seed: int):
         assert Irreps.parse(first_edge_irreps) == Irreps.parse(
             f"{Irreps.parse(edge_irreps).multiplicity(Irrep(0, 1))}x0e"
         ), "legacy convolves the scalars of the later layers' edge_irreps first"
+    # One flag for the whole legacy model: the envelope on the radial basis,
+    # which no nonlinear layer of v1 has.
+    (apply_cutoff,) = {
+        not isinstance(layer.interaction, NonlinearInteractionConfig)
+        and layer.interaction.envelope == "basis"
+        for layer in config.layers
+    }
     torch.manual_seed(seed)
     hidden = o3.Irreps(
         " + ".join(
@@ -117,7 +125,7 @@ def _legacy_model(config: ModelConfig, avg_num_neighbors: float, seed: int):
         correlation=[layer.correlation for layer in config.layers],
         radial_type="bessel",
         distance_transform="None" if transform == "none" else transform.capitalize(),
-        apply_cutoff=config.apply_cutoff,
+        apply_cutoff=apply_cutoff,
         radial_MLP=list(config.radial_mlp),
         edge_irreps=None if edge_irreps is None else o3.Irreps(edge_irreps),
         use_edge_irreps_first=first_edge_irreps is not None,
@@ -210,6 +218,9 @@ def test_the_two_first_layer_spellings_are_two_models(fp64):
 # The other interaction blocks, live
 # ---------------------------------------------------------------------------
 
+#: The residual block as legacy builds it with ``apply_cutoff=False``.
+RESIDUAL_ENVELOPE_ON_OUTPUT = AgnosticInteractionConfig(envelope="output")
+
 LIVE_CASES = {
     "residual_first": {"layers": layers(RESIDUAL, RESIDUAL)},
     "density": {"layers": layers(DENSITY, DENSITY_RESIDUAL)},
@@ -227,15 +238,20 @@ LIVE_CASES = {
         )
     },
     "nonlinear_first_then_residual": {
-        "layers": layers(NonlinearInteractionConfig(), RESIDUAL)
+        "layers": layers(NonlinearInteractionConfig(), RESIDUAL_ENVELOPE_ON_OUTPUT)
+    },
+    "residual_envelope_on_the_output": {
+        "layers": layers(RESIDUAL_ENVELOPE_ON_OUTPUT, RESIDUAL_ENVELOPE_ON_OUTPUT)
     },
     "agnostic_product": {
         "layers": layers(RESIDUAL, RESIDUAL),
         "use_agnostic_product": True,
     },
     "envelope_after_the_radial_networks": {
-        "apply_cutoff": False,
-        "layers": layers(DENSITY, NonlinearInteractionConfig()),
+        "layers": layers(
+            AgnosticInteractionConfig(density=True, residual=False, envelope="output"),
+            NonlinearInteractionConfig(),
+        )
     },
     "agnesi_transform": {
         "layers": layers(RESIDUAL, RESIDUAL),
