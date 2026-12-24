@@ -20,6 +20,8 @@ mace_jax ─┐
 > (Milestones A–B), while the legacy `mace` package is installed from `develop` at `ORACLE_COMMIT`. The optional final
 > step **REL-4** renames `packages/ → mace/` once `ORACLE_COMMIT` is deleted (§5, Milestone C);
 > import names (`mace_core`/`mace_torch`/`mace_jax`) are unaffected either way.
+>
+> In the `data/`, `nn/` and `models/` trees a file that does not exist yet is marked `planned`.
 
 ### 1.1 `packages/mace-core/` — contract + pure math, **no torch/jax/e3nn**
 
@@ -78,11 +80,22 @@ packages/mace-core/
 │   │   └── build.py                    # build_requirements, the one loop every framework runs through its hooks: host views, checks
 │   │
 │   ├── edges.py                        # the EdgeOrder requirement: the edge runs a kernel backend reads (DATA-4)
-│   ├── data_spec/
+│   ├── data/
 │   │   ├── configuration.py            # Configuration (raw parsed structure; mirror of data/utils.py without torch)
 │   │   ├── xyz.py                       # XYZ / extxyz parser → Configuration (E0s, energy/forces/stress keys)
+│   │   ├── backend.py                  # the interface every dataset backend implements
+│   │   ├── registry.py                 # which backend opens a dataset, by name or by asking each (mace.data_backends)
+│   │   ├── conformance.py              # the checks every dataset backend passes
+│   │   ├── backends/                   # the shipped backends: xyz, hdf5 (v2 shards), lmdb, memory; parts.py is what hdf5 and lmdb share
+│   │   ├── splitting.py                # the training and validation split
 │   │   ├── statistics.py               # avg_num_neighbors, energy-forces mean/std; statistics.json format
-│   │   └── shard_format.py             # HDF5/LMDB shard spec (schema, not torch I/O)
+│   │   ├── e0s.py                      # ResolvedE0s: one isolated-atom energy per head and element
+│   │   ├── scale_shift.py              # ResolvedScaleShift: one scale and shift per head
+│   │   └── model_constants.py          # ModelConstants, InputStandardization: what a model holds that is neither learned nor configured
+│   │
+│   ├── data_spec/
+│   │   ├── shard_format.py             # HDF5/LMDB shard spec (schema, not torch I/O)
+│   │   └── shard_writer.py             # writes shards of that schema
 │   │
 │   ├── weights/
 │   │   ├── neutral_format.py           # neutral safetensors + JSON format (stable spec; basis for the FM converter)
@@ -123,6 +136,7 @@ packages/mace-torch/
 │   │
 │   ├── backends/
 │   │   ├── reference.py                # ReferenceBackend: implements KernelBackend in plain torch, NO e3nn (native TP/linear/contraction/radial MLP; the correctness oracle, CPU-ok)
+│   │   ├── layout.py                   # the layout boundary: a backend's own component order ↔ the canonical one
 │   │   ├── spans.py                    # InteractionSpan, SpanCapabilities: public, a span in its own wheel imports them
 │   │   ├── span_conformance.py         # run_span_conformance, oracle = the reference ops composed op by op
 │   │   ├── harmonics.py                # spherical harmonics in the e3nn convention (reference-only, non-hot)
@@ -137,25 +151,27 @@ packages/mace-torch/
 │   │       └── backend.py             # EXAMPLE backend, out-of-tree-shaped (permanent extensibility gate; zero core edits)
 │   │
 │   ├── nn/                             # blocks WITHOUT @compile_mode('script') from day 1
-│   │   ├── embedding.py                # ElementEmbedding (holds the element table), RadialEmbeddingBlock
-│   │   ├── radial.py                   # ZBLBasis, AgnesiTransform, SoftTransform (the radial MLP is the radial_mlp kernel op)
-│   │   ├── interaction.py              # the 6 RealAgnostic*InteractionBlock (fusion-agnostic forward: calls channelwise_tp_conv)
+│   │   ├── backbone.py                 # MACEBackbone: takes built parts (element/edge/feature embedding, interactions, products) → NodeFeatures
+│   │   ├── embedding.py                # ElementEmbedding (holds the element table), EdgeEmbedding (harmonics + RadialEmbeddingBlock)
+│   │   ├── radial.py                   # ZBLBasis, IdentityTransform, AgnesiTransform, SoftTransform (the radial MLP is the radial_mlp kernel op)
+│   │   ├── interaction.py              # Convolution, InteractionBlock, ResidualInteractionBlock, NonLinearInteractionBlock (fusion-agnostic forward: calls channelwise_tp_conv)
+│   │   ├── normalization.py            # AverageNeighbourNormalization, LearnedDensityNormalization (a Convolution's message normalization)
 │   │   ├── product_basis.py            # EquivariantProductBasisBlock (uses the symmetric_contraction op; no layout torch.transpose)
-│   │   ├── symmetric_contraction.py    # SymmetricContraction as a native op (no fx.symbolic_trace, no CodeGenMixin)
-│   │   ├── readout.py                  # LinearReadoutBlock, NonLinearReadoutBlock, NonLinearBiasReadoutBlock, GeneralNonLinearBiasReadoutBlock, LinearDipoleReadoutBlock, NonLinearDipoleReadoutBlock
-│   │   ├── scale_shift.py              # ScaleShiftBlock (E0-after-shift semantics PINNED per-model)
+│   │   ├── edges.py                    # EdgeInputs (edge quantities, computed once per forward), the envelope placements
+│   │   ├── feature_embedding.py        # JointFeatureEmbedding: categorical and continuous inputs embedded beside the elements
 │   │   ├── gate.py                     # equivariant gates (mirror of modules/gate.py)
-│   │   ├── field.py                    # field_blocks (LES/external field)
-│   │   ├── irreps_layout.py            # reshape_irreps/transpose layout (only called by the backend boundary, not the forward)
-│   │   └── lora.py                     # LoRA adapters for fine-tuning
+│   │   ├── field.py                    # planned: field_blocks (LES/external field)
+│   │   └── lora.py                     # planned: LoRA adapters for fine-tuning
 │   │
 │   ├── models/
-│   │   ├── base.py                     # two-layer BaseMACE: forward→MACEOutputs; built from ModelConfig; declarative observables
-│   │   ├── energy.py                   # MACE, ScaleShiftMACE
-│   │   ├── dipole.py                   # AtomicDipolesMACE, EnergyDipolesMACE
-│   │   ├── dielectric.py               # AtomicDielectricMACE
-│   │   ├── electrostatics.py           # PolarMACE (ex-extensions.py; electrostatics/LES)
-│   │   └── build.py                    # configure_model equivalent: ModelConfig + statistics → model instance
+│   │   ├── model.py                    # MACEModel(backbone, outputs): forward = outputs(graph, backbone(graph))
+│   │   ├── outputs.py                  # MACEOutputs: the built observables → MACEOutput; no derivative
+│   │   ├── readouts.py                 # ObservableReadout, ObservableModule, ObservableGroup: one module per declared observable
+│   │   ├── energy.py                   # EnergyObservable: E0s, scale and shift, pair repulsion
+│   │   ├── dipole.py                   # ChargeDipole: the charge part of the dipole
+│   │   ├── electrostatics.py           # planned: PolarMACE (ex-extensions.py; electrostatics/LES)
+│   │   ├── build.py                    # build(config, constants) and load(config, state) → MACEModel; one builder per part
+│   │   └── checkpoint.py               # the checkpoint file: a model's canonical state and its run's metadata
 │   │
 │   ├── physics/
 │   │   └── outputs.py                  # get_outputs torch: forces via autograd, virial/stress via strain; displacement injection (prepare_graph)
@@ -221,6 +237,56 @@ packages/mace-torch/
     └── integrations/lammps/            # contract + bin_lammps
 ```
 
+### 1.2.1 The model as built (ARCH-6)
+
+`models/build.py` is the one place a model is constructed. `build(config, constants, *, backend,
+dtypes)` makes every part at its final shape with every learned weight at zero, and
+`load(config, state, *, backend, dtypes)` is `build` for the elements of a saved state, with neutral
+constants, followed by `load_canonical_state`, which replaces every one of them. The modules take built
+parts and plain arguments; one builder per part (`build_backbone`, `build_edge_embedding`,
+`build_feature_embedding`, `build_distance_transform`, `build_interaction`, `build_convolution`,
+`build_product`, `build_outputs`, `build_pair_repulsion`) holds the closed `match` on its config section.
+
+`ModelConstants` (`mace_core/data/model_constants.py`) is everything a model holds that is neither
+learned nor configured: the elements, the average neighbour count, each head's isolated-atom
+energies, scale and shift, and each standardized input's mean and standard deviation. The data
+stage measures it over the training data for a new model (`measure_constants`); a saved model holds
+its own in its state.
+
+The layers are a list, and each interaction is a tagged union:
+
+```yaml
+model:
+  r_max: 5.0
+  num_channels: 128
+  max_L: 1
+  layers:
+    - interaction: {kind: agnostic, residual: true}
+      correlation: 3
+    - interaction: {kind: agnostic, residual: true}
+      correlation: 3
+  radial_basis: {kind: bessel, num_basis: 8}
+  pair_repulsion: {kind: none}
+```
+
+The last layer's irreps follow from the declared observables (`ModelConfig.last_layer_irreps`).
+
+Module paths are the checkpoint format: a key of the saved state is the module's path under
+`MACEModel` and a tensor name.
+
+| Path | Holds |
+|---|---|
+| `backbone.element_embedding` | `atomic_numbers` (constant) and `weight` (learned) |
+| `backbone.edge_embedding.radial_embedding.radial.basis`, `backbone.edge_embedding.radial_embedding.distance_transform` | their constants when trainable, nothing otherwise |
+| `backbone.feature_embedding`, `backbone.feature_embedding.embeddings.{F}` | the projection; each feature's weights, and `mean` and `std` of a standardized one |
+| `backbone.interactions.{N}.body.{op}`, `backbone.interactions.{N}.skip` | on an agnostic layer: each op's weights (`linear_up`, `radial_mlp`, `linear`) and the skip's weight |
+| `backbone.interactions.{N}.body.normalization` | `neighbours`, the average neighbour count, on a block without a learned density |
+| `backbone.interactions.{N}.body.normalization.density_mlp` | the density network's weights, on a block with a learned density |
+| `backbone.interactions.{N}.{op}`, `backbone.interactions.{N}` | on a nonlinear layer: each op's weights (`skip`, `linear_up`, `linear_residual`, `sender_embedding`, `receiver_embedding`, `radial_mlp`, `density_mlp`, `linear_mix`, `linear_out`), and `alpha` and `beta` on the block |
+| `backbone.products.{N}.{op}` | the contraction's `weight` and `path_counts`, and the linear's weights |
+| `outputs.observables.{name}`, `outputs.observables.{name}.readout.heads.{H}.maps.{M}`, `outputs.observables.{name}.readout.heads.{H}.maps.{M}.{op}` | per observable, its readouts' weights, a gated map's in `linear_in` and `linear_out`; on `energy` also `e0_table`, `scale` and `shift` |
+| `outputs.observables.{name}.embedding_readout.heads.{H}.maps.{M}` | on `energy`, the weights of the readout of the node embedding, when `readout.from_embedding` is set |
+
 ### 1.3 `packages/mace-jax/` — parallel destination, off the critical path
 
 ```
@@ -239,7 +305,7 @@ packages/mace-jax/
 │   │   ├── readout.py
 │   │   └── radial.py
 │   ├── models/
-│   │   ├── base.py                     # BaseMACE jax → MACEOutputs
+│   │   ├── model.py                    # MACEModel jax → MACEOutput
 │   │   └── energy.py                   # MACE / ScaleShiftMACE jax
 │   ├── physics/outputs.py              # forces/stress via jax.grad (first derivatives only — inference-only per D1)
 │   ├── data/dataset.py                 # jax loader
@@ -397,7 +463,7 @@ in the forward is a real code change:
 | **A new loss** — a non-standard reduction, or a data/relative-energy/mask transform | `@register_loss` / `@register_transform` + select it in config | a small module |
 | **A new readout / head** | `@register_readout` + config | a small module |
 | **A new backend** — kernel, data format, neighbour list, electrostatics solver | ship a wheel with one entry-point line (`mace.kernel_backends.torch`, `mace.data_backends`, `mace.neighbor_backends`, `mace.electrostatics_backends.torch`) | a backend module, **zero core edits** |
-| **A new model** — new physics in the forward (electrostatics k-space, an SCF loop, magnetic-with-new-physics) | a `BaseMACE` subclass + `@register_model` (+ a model-transform hook) | a real model — **the one non-free case** |
+| **A new model** — new physics in the forward (electrostatics k-space, an SCF loop, magnetic-with-new-physics) | a `MACEModel` subclass + `@register_model` (+ a model-transform hook) | a real model — **the one non-free case** |
 
 Principle: **extending the system touches ZERO core files** — everything enters via a config field, a
 registry decorator, or an entry point + a test that inherits a parametrized harness. Two clarifications
@@ -489,10 +555,10 @@ backend; building again is the only way. Because weights are canonical, **the sa
 with any backend that supports it** — switching never reconverts weights:
 
 ```python
-from mace_torch import build_model
-build_model(config, backend="reference")   # default: plain torch, CPU-ok, the oracle
-build_model(config, backend="cueq")         # NVIDIA cueq where it applies, reference elsewhere
-build_model(config, backend="mybackend")    # your wheel, picked up via the entry point
+from mace_torch.models.build import build
+build(config, constants, backend=get_backend("reference"), dtypes=dtypes)   # default: plain torch, CPU-ok, the oracle
+build(config, constants, backend=get_backend("cueq"), dtypes=dtypes)        # NVIDIA cueq where it applies, reference elsewhere
+build(config, constants, backend=get_backend("mybackend"), dtypes=dtypes)   # your wheel, picked up via the entry point
 ```
 
 From the command line the backend is likewise a build option beside the device, never a field of
@@ -506,7 +572,7 @@ silently wrong forces); it stays usable for inference (`supports_double_backward
 ### 3.2 A new observable (config only)
 
 - **Extender touches:** one `ObservableSpec` declaration giving `name`, `irreps`, `per_atom`, `units`, and the declared inputs to differentiate against. The scaling of the head that produces it is set in the model config and its loss weight in `LossConfig`, both keyed by this name. No module, no decorator. A derivative is named by the rule `d_<q>_d_<x>` unless its `DerivativeRequest` declares a `name` and a `sign` of its own, as `DEFAULT_CATALOGUE` does for `forces` and `stress`; a named derivative against the strain also says whether it is `per_volume`, so asking for a derivative against a newly declared input needs no code either.
-- **Core touched:** zero files. The model exposes the row automatically because `BaseMACE` iterates over the declared observables; `MACEOutput` carries the six core fields and everything else by name in `extras`.
+- **Core touched:** zero files. The model exposes the row automatically because `MACEOutputs` holds one module per declared observable; `MACEOutput` carries the six core fields and everything else by name in `extras`.
 - **Enabling it:** list it in the model config's observables, in an `ObservableCatalogue` built from `DEFAULT_CATALOGUE`'s inputs and observables plus the new row (`ObservableCatalogue(inputs=DEFAULT_CATALOGUE.inputs, observables=(*DEFAULT_CATALOGUE.observables, MYOBS))`). A catalogue is frozen and has no merge method; building a new one runs the cross-row validation again.
 - **Test:** `packages/mace-core/tests/test_mace_core_observables.py` validates the grammar and the derivative naming (pure); if it is autograd-derived, `tests/parity` verifies finite-diff.
 
@@ -588,34 +654,30 @@ first-class *read* path for external corpora, not a new write schema.
 ### 3.5 A new head / readout
 
 - **Extender touches:** `mace_torch/nn/readout.py` (or its own module) with `@register_readout("MyReadout")`; for a head, `HeadConfig(readout="MyReadout", ...)` in `mace_torch/finetune/multihead.py`.
-- **Core touched:** zero — `READOUT_REGISTRY` is populated by decorator; `BaseMACE` builds readouts by name from `ModelConfig`. Bias readouts force `mul_ir`; the `linear_irreps(..., bias=)` contract covers this explicitly instead of the legacy's hardcoded `o3.Linear(biases=True)`.
+- **Core touched:** zero — `READOUT_REGISTRY` is populated by decorator; `build_outputs` builds readouts by name from `ModelConfig`. Bias readouts force `mul_ir`; the `linear_irreps(..., bias=)` contract covers this explicitly instead of the legacy's hardcoded `o3.Linear(biases=True)`.
 - **Test:** `tests/unit/test_readout_registry.py` (value) + equivariance (`tests/parity/test_equivariance.py` includes the new head if it is in the registry).
 
 ### 3.6 A new model (e.g. electrostatics)
 
-- **Extender touches:** `mace_torch/models/mymodel.py` subclassing `BaseMACE` (block composition + `observables`), + `@register_model("MyModel")`. Real example: `PolarMACE` lives in `models/electrostatics.py` as just another entry, not as an `extensions.py` bolt-on.
+- **Extender touches:** `mace_torch/models/mymodel.py` subclassing `MACEModel` (a `MACEBackbone` and `MACEOutputs`, built by `models/build.py`), + `@register_model("MyModel")`. The model registry is planned and not built: today `build` makes `MACEModel` only. Real example: `PolarMACE` lives in `models/electrostatics.py` as just another entry, not as an `extensions.py` bolt-on.
 - **Core touched:** zero — `MODEL_REGISTRY` by decorator; `build.py` instantiates via `ModelConfig(model="MyModel")`.
 - **Test:** per-model harness in `tests/parity` (fp64 parity vs legacy if a legacy counterpart exists; if brand-new, finite-diff + equivariance + committed goldens).
 
 **Worked example — define and register.** Unlike the first five rows, a new model is **not free** (see
-the honest-boundary note below): it subclasses the backbone and may add a model-transform hook. It is
+the honest-boundary note below): it subclasses `MACEModel` and may add a model-transform hook. It is
 still registered, not patched:
 
 ```python
 # mace_torch/models/electrostatics.py
-from mace_torch.models import BaseMACE, register_model
+from mace_torch.models import MACEModel, register_model
 
 @register_model("MyElectrostatic")                  # decorator registers it; build.py finds it by name
-class MyElectrostatic(BaseMACE):
+class MyElectrostatic(MACEModel):
     def forward(self, graph):
-        features = super().forward(graph)           # the equivariant backbone (node features)
+        output = super().forward(graph)             # outputs(graph, backbone(graph)): a MACEOutput
         # add a k-space / SCF term that depends on positions and cell and couples into the
         # derivative engine — this is why a model is more than a readout (RFC-01 §6b.2)
-        return features
-```
-
-```python
-build_model(ModelConfig(model="MyElectrostatic", observables=["energy", "forces"]))
+        return output
 ```
 
 No entry-point/pip step is shown because a model ships **inside** `mace-torch` (or a package that
@@ -624,7 +686,7 @@ that is backend-swappable, and that goes through RFC-09, not here.
 
 **Summary of "core files touched by extension": 0 in all 6 cases.** Everything enters via entry_point or registry decorator; the core only defines Protocols/registries.
 
-**Honest boundary.** This holds for the first five rows. A **new model** is different: `MACELES` and `PolarMACE` subclass `ScaleShiftMACE` and override its forward (`mace/modules/extensions.py:78,307`), and `PolarMACE` adds k-space electrostatic energies that depend on positions and cell and couple into the derivative engine. A model is therefore a `BaseMACE` subclass plus a `MACEOutputs` plus, for electrostatics, a model-transform hook — registered rather than patched, but not free. See RFC-01 §6b.2.
+**Honest boundary.** This holds for the first five rows. A **new model** is different: `MACELES` and `PolarMACE` subclass `ScaleShiftMACE` and override its forward (`mace/modules/extensions.py:78,307`), and `PolarMACE` adds k-space electrostatic energies that depend on positions and cell and couple into the derivative engine. A model is therefore a `MACEModel` subclass, with its `MACEBackbone` and `MACEOutputs`, plus, for electrostatics, a model-transform hook — registered rather than patched, but not free. See RFC-01 §6b.2.
 
 ---
 
