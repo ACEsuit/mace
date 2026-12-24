@@ -15,13 +15,20 @@ from mace_core.config.base import (
 from mace_core.config.cli import apply_overrides, parse_overrides
 from mace_core.config.data import (
     DataConfig,
-    E0sAverage,
-    E0sConfig,
-    E0sTable,
+    FileKeyOverrides,
     HeadDataConfig,
     ValidationConfig,
     ValidationFile,
     ValidationFraction,
+    head_key_specification,
+)
+from mace_core.config.initial_model import (
+    CheckpointModel,
+    E0sAverage,
+    E0sConfig,
+    E0sTable,
+    InitialModelConfig,
+    NewModel,
 )
 from mace_core.config.loss import LossConfig
 from mace_core.config.model import (
@@ -53,12 +60,9 @@ from mace_core.config.model import (
 )
 from mace_core.config.runtime import RuntimeConfig
 from mace_core.config.training import (
-    CheckpointWeights,
     LoopConfig,
     OptimizerConfig,
-    RandomWeights,
     TrainingConfig,
-    WeightsConfig,
 )
 
 __all__ = [
@@ -68,7 +72,7 @@ __all__ = [
     "BesselBasisConfig",
     "CategoricalFeatureConfig",
     "ChebyshevBasisConfig",
-    "CheckpointWeights",
+    "CheckpointModel",
     "ConfigError",
     "ConfigSection",
     "ContinuousFeatureConfig",
@@ -78,13 +82,16 @@ __all__ = [
     "E0sConfig",
     "E0sTable",
     "EmbeddingFeatureConfig",
+    "FileKeyOverrides",
     "GaussianBasisConfig",
     "HeadDataConfig",
+    "InitialModelConfig",
     "InteractionConfig",
     "LayerConfig",
     "LoopConfig",
     "LossConfig",
     "ModelConfig",
+    "NewModel",
     "NoDistanceTransformConfig",
     "NoPairRepulsionConfig",
     "NonlinearInteractionConfig",
@@ -93,7 +100,6 @@ __all__ = [
     "PairRepulsionConfig",
     "PolynomialCutoffConfig",
     "RadialBasisConfig",
-    "RandomWeights",
     "ReadoutConfig",
     "RuntimeConfig",
     "ScaleShiftConfig",
@@ -104,9 +110,9 @@ __all__ = [
     "ValidationConfig",
     "ValidationFile",
     "ValidationFraction",
-    "WeightsConfig",
     "ZBLPairRepulsionConfig",
     "apply_overrides",
+    "head_key_specification",
     "parse_overrides",
     "read_config_file",
     "with_key_suggestions",

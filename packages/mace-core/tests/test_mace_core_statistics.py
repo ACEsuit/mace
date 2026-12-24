@@ -20,6 +20,7 @@ from mace_core.data import (
     InMemoryBackend,
     InputMoments,
     collect_atomic_numbers,
+    collect_labelled_names,
     compute_statistics,
     fit_atomic_energies,
     joint_avg_num_neighbors,
@@ -148,6 +149,22 @@ def test_an_energy_on_an_empty_structure_is_refused():
             InMemoryBackend([_molecule([8, 1], -2.9), empty]),
             atomic_numbers=(1, 8),
         )
+
+
+def test_the_labelled_names_are_read_until_every_one_is_found():
+    read = []
+
+    class Counting(InMemoryBackend):
+        def __getitem__(self, index):
+            read.append(index)
+            return super().__getitem__(index)
+
+    backend = Counting([_structure(None), _structure(-3.5), _structure(-3.8)])
+    indices = range(3)
+    found = collect_labelled_names(backend, indices, names=["energy", "forces"])
+    assert found == {"energy", "forces"}
+    assert read == [0, 1]
+    assert collect_labelled_names(backend, indices, names=["dipole"]) == frozenset()
 
 
 def test_an_isolated_atom_energy_that_is_not_finite_is_refused():

@@ -62,16 +62,17 @@ and a framework package holds what makes tensors or modules.
   optimizer / loop / runtime` sections; config-file-first (TOML/YAML/JSON) with dotted CLI
   overrides; unknown keys are hard errors. All defaults filled and **saved into model metadata**
   (mandatory for every model, plan flag #10). The schedule and fine-tuning sections arrive with
-  their tickets. A `weights` section says how the built model gets its weights: drawn with
-  `runtime.seed` (`random`, the default) or loaded from a checkpoint (`checkpoint`). It is not
-  part of `model`, which describes the architecture and is what a checkpoint records. A
-  `from_namespace(args)` shim maps the legacy flag surface onto it so the legacy CLI keeps
-  working during coexistence.
+  their tickets. An `initial_model` section says which model the run starts from: a new one
+  (`new`), whose weights are drawn with `runtime.seed` and whose isolated-atom energies come from
+  its `e0s`, one entry per head, or the one a checkpoint holds (`checkpoint`), energies included.
+  It is not part of `model`, which describes the architecture and is what a checkpoint records. v1 does
+  not read the legacy command line: it reaches the legacy features through its own config
+  sections, and `tests/golden/feature_inventory.md` lists which features it keeps.
 - **`load_data_bundle` → `DataBundle`.** Owns everything from §1's data block: backends yield
   `Configuration`s (RFC-05), the split, the element table, **E0 resolution as a typed union** (`E0sTable`, `E0sAverage`; RFC-07, replacing
   the six stringly-typed `--E0s` paths and their silent fallbacks), statistics (avg neighbors,
   mean/std) via the single `mace_core` implementation. `load_data_bundle` opens and splits the files
-  and collects the elements. `measure_constants(config, bundle)` measures everything a new model
+  and collects the elements. `measure_constants(model, e0s, bundle)` measures everything a new model
   takes from the data into one frozen record (`ModelConstants`: the elements, the average
   neighbour count, each head's E0s, scale and shift, and each standardized input's mean and
   standard deviation). A model from a checkpoint holds its own, so a resumed run measures nothing.
@@ -79,7 +80,7 @@ and a framework package holds what makes tensors or modules.
   collation sit in the training loop's loaders, once above the backend (RFC-03), since their
   layout comes from the built model's element table. Later, pseudolabel generation is a
   **callable stage** here (RFC-06, FT-2), not `requires_grad` juggling welded into training.
-- **`model_stage` → `MACEModel`.** One `match` on `weights`: `measure_constants`, `build` and
+- **`model_stage` → `MACEModel`.** One `match` on `initial_model`: `measure_constants`, `build` and
   `initialize_model_weights` for a new model, or `load` for the model a checkpoint holds. A checkpoint whose model
   section is not the run's is refused, naming the keys.
 - **`build(config, constants, *, backend, dtypes)` → `MACEModel`.** The successor to
@@ -101,7 +102,7 @@ and a framework package holds what makes tensors or modules.
 
 | Current `run()` responsibility (frozen `mace/`) | v1 home | Ticket |
 |---|---|---|
-| Parse + mutate `args` namespace | `TrainingConfig` (immutable, validated) + `from_namespace` shim | CFG-1, CORE-2 |
+| Parse + mutate `args` namespace | `TrainingConfig` (immutable, validated), read from a config file with dotted overrides | CFG-1, CORE-2 |
 | Foundation-model resolution + preset overrides (`:187-210`) | a fine-tuning config section + `build`; presets are declared defaults, never silent mutations | CFG-1, FT-1 |
 | Head prep / multihead / `pt_head` (`:226-237`) | typed head configs; replay head = same interface, different source | FT-1 |
 | Data loading, xyz/h5/aselmdb + ASE-file splitting (`:248-660`) | `load_data_bundle`; backends yield `Configuration` (RFC-05), graph build once (RFC-03) | DATA-1/2/3 |
@@ -118,8 +119,8 @@ and a framework package holds what makes tensors or modules.
 - **Launcher (INF-2).** `mace_run_train` is owned by `mace-launcher`; `--engine legacy` (default)
   calls the frozen `mace.cli.run_train:run` **byte-identically**; `--engine v1` calls
   `mace_torch.cli.run_train`. Day-one behavior is unchanged.
-- **CLI-1** exposes it as `mace train` with a faithful port of the pinned legacy flag surface, so
-  the 65 black-box workflow tests re-run under `--engine v1` unchanged.
+- **CLI-1** exposes it as `mace train` over the v1 config file with dotted overrides. The
+  black-box workflow tests that cover inventory features are written again as v1 configs.
 - **Gate (GATE-3).** `mace train --engine v1` on the tiny task reaches legacy-comparable
   loss/errors (`tiny_scaleshift_training_errors.json`), reinforced by PAR-1's single-step gradient
   parity. The default flips to `v1` only when parity is green; legacy stays as the oracle until
@@ -127,8 +128,9 @@ and a framework package holds what makes tensors or modules.
 
 ## 5. Out of scope / open
 
-- **Not this doc:** the full `arg_parser` → config field mapping (CFG-1 owns it, driven by the P0-0
-  inventory), the derivative engine seam (ARCH-4), the loss algebra (P0-6/TRN-2).
+- **Not this doc:** which inventory feature each config field carries (each training ticket adds
+  its own, driven by the P0-0 inventory), the derivative engine seam (ARCH-4), the loss algebra
+  (P0-6/TRN-2).
 - **CLI surface reduction** (eval/plot/active-learning, marked REVIEW in the inventory) is decided
   in the broader CLI redesign, not here — this note only covers the training driver.
 - **Decided:** `build` returns `MACEModel` and `train` a checkpoint path, rather than the

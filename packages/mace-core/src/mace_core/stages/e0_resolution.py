@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import assert_never
 
-from mace_core.config.data import E0sAverage, E0sConfig, E0sTable
+from mace_core.config.initial_model import E0sAverage, E0sConfig, E0sTable
 from mace_core.data.e0s import E0Source, ResolvedE0s
 from mace_core.data.splitting import HeadSplit
 from mace_core.data.statistics import fit_atomic_energies
@@ -50,8 +50,8 @@ def resolve_e0s(heads: Mapping[str, HeadE0Inputs]) -> ResolvedE0s:
     the model has one table per head over all of them.
 
     Raises:
-        ValueError: naming ``data.heads.<head>.e0s``, if a table leaves out an
-            element of the run, or the fit over the head's training
+        ValueError: naming ``initial_model.e0s.<head>``, if a table leaves
+            out an element of the run, or the fit over the head's training
             structures fails.
     """
     elements = model_elements(heads)
@@ -64,7 +64,7 @@ def resolve_e0s(heads: Mapping[str, HeadE0Inputs]) -> ResolvedE0s:
                 missing_elements = sorted(elements - set(e0s_config.values))
                 if missing_elements:
                     raise ValueError(
-                        f"data.heads.{head}.e0s gives no energy for elements "
+                        f"initial_model.e0s.{head} gives no energy for elements "
                         f"{missing_elements}. A head's table covers every "
                         f"element of the run, {sorted(elements)}."
                     )
@@ -78,7 +78,7 @@ def resolve_e0s(heads: Mapping[str, HeadE0Inputs]) -> ResolvedE0s:
                     )
                 except ValueError as error:
                     raise ValueError(
-                        f"data.heads.{head}.e0s fits the isolated-atom energies "
+                        f"initial_model.e0s.{head} fits the isolated-atom energies "
                         f"over the head's training structures: {error}"
                     ) from error
             case _:

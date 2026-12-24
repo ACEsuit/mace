@@ -37,11 +37,12 @@ packages/mace-core/
 │   ├── graph.py                        # flat-dict contract {node_attrs,edge_index,positions,batch,cell,shifts,...} + shape/dtype validation
 │   │
 │   ├── config/
-│   │   ├── __init__.py                 # ModelConfig.from_namespace(args) shim from legacy argparse → Pydantic
+│   │   ├── __init__.py                 # the config sections, loaded from TOML/YAML/JSON with dotted overrides
 │   │   ├── model.py                    # ModelConfig Pydantic (replaces the ~100 args.* of configure_model)
 │   │   ├── precision.py                # PrecisionConfig (default_dtype, float64 accumulation, tf32) — replaces the scattered .double()
-│   │   ├── training.py                 # TrainConfig, StageTwoConfig (ex-SWA), EMAConfig, OptimizerConfig, SchedulerConfig
-│   │   ├── data.py                     # DataConfig (E0s: average/estimated/dict), heads, cutoff, num_workers
+│   │   ├── training.py                 # TrainingConfig, OptimizerConfig, LoopConfig; schedules and stages arrive with their tickets
+│   │   ├── initial_model.py            # the model a run starts from: new (with each head's E0s) or a checkpoint's
+│   │   ├── data.py                     # DataConfig: each head's files, how they are read and split, and the neighbour list
 │   │   ├── loss.py                     # LossConfig (energy/forces/stress/virials/dipole weights)
 │   │   └── backend.py                  # BackendConfig (kernel backend name + options; replaces CuEquivarianceConfig/OEQConfig)
 │   │
@@ -107,7 +108,6 @@ packages/mace-core/
     ├── test_clebsch_gordan.py          # golden Clebsch-Gordan vs hand-computed values (P0-6 fragments)
     ├── test_reduced_basis.py           # golden-locks the basis TENSORS, order and scales (not just path counts)
     ├── test_neighborhood.py            # P0-7 neighbors/batching
-    ├── test_config_from_namespace.py   # ModelConfig.from_namespace round-trip of all legacy args
     ├── test_observable_registry.py     # each observable declares consistent irreps/derivation
     └── test_canonical_layout.py        # to_canonical/load_canonical round-trip (golden)
 ```
@@ -217,7 +217,7 @@ packages/mace-torch/
 │   │   └── neutral_io.py               # save/load to mace_core.weights' neutral safetensors+JSON format
 │   │
 │   └── cli/
-│       ├── run_train.py                # training main (thin adapter: parse args → ModelConfig → train.loop)
+│       ├── run_train.py                # training main (config file + dotted overrides → TrainingConfig → stages → train)
 │       ├── eval_configs.py             # eval over XYZ
 │       ├── preprocess_data.py          # mace_prepare_data (shards + statistics.json)
 │       ├── create_lammps_model.py      # LAMMPS export (uses deploy/export.py)
@@ -225,8 +225,7 @@ packages/mace-torch/
 │       ├── convert_device.py           # mace_convert_device (still useful: cpu↔cuda)
 │       ├── fine_tuning_select.py       # mace_finetuning_select
 │       ├── active_learning_md.py       # active learning MD
-│       ├── plot_train.py               # training plots (ex-plot_train/visualise_train)
-│       └── arg_parser.py               # argparse parser (source of flags; delegates to ModelConfig/TrainConfig)
+│       └── plot_train.py               # training plots (ex-plot_train/visualise_train)
 │
 └── tests/                              # see §4 (backend conformance, parity, equivariance, E2E)
     ├── unit/                           # value-tests ported from the ~18 legacy white-box tests
@@ -694,7 +693,7 @@ that is backend-swappable, and that goes through RFC-09, not here.
 
 | Layer | What it tests | Depends on | Speed |
 |------|-----------|-----------|-----------|
-| **Pure unit (core)** | `mace_core/tests`: Clebsch-Gordan, reduced basis, neighbors, `ModelConfig.from_namespace`, observable/canonical registries | numpy only | **fast** (no torch, no GPU) |
+| **Pure unit (core)** | `mace_core/tests`: Clebsch-Gordan, reduced basis, neighbors, the config schema, observable/canonical registries | numpy only | **fast** (no torch, no GPU) |
 | **Backend conformance** | develop's `tests/backends` (and its v1 successor): every `KernelBackend` satisfies the Protocol; fwd+bwd+**double-bwd** == reference; compile with no graph-break | torch + backend | fast (CPU for reference/example) / slow on GPU (cueq/oeq) |
 | **Numerical parity** | `tests/parity`: same tiny XYZ via `--engine legacy` and `--engine v1` → energy/forces/stress at fp64 tolerance; oracle = pinned legacy (`develop` at `ORACLE_COMMIT`) in-process | torch + legacy | **fast** on PR (tiny), **slow** on nightly (property/fuzz: PBC, mixed float32/64, high L, empty neighborhood) |
 | **Equivariance** | `tests/parity/test_equivariance.py`: rotation/translation/parity of MACEOutputs; energy invariant, forces covariant | torch/jax | fast |

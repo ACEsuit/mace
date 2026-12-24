@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 import torch
 import yaml
-from conftest import E0S, precision
+from conftest import E0S, fp32_only, precision
 from mace_core.config import TrainingConfig
 from mace_core.edges import EdgeOrder
 from mace_core.metadata import ModelMetadata
@@ -36,7 +36,13 @@ from mace_torch.models.build import build, model_layout
 from mace_torch.models.checkpoint import read_checkpoint
 from mace_torch.neighbors import resolve_neighbor_provider
 from mace_torch.stages import model_stage
-from mace_torch.train import CHECKPOINT_NAME, WeightedLoss, train, training_loaders
+from mace_torch.train import (
+    CHECKPOINT_NAME,
+    WeightedLoss,
+    adam_optimizer,
+    train,
+    training_loaders,
+)
 
 #: Two embedded inputs, one read as a class and one standardized.
 FEATURES = {
@@ -126,7 +132,7 @@ def _document(
     for name, seed in (heads or {"water": 0}).items():
         path = tmp_path / f"{name}.xyz"
         ase.io.write(path, _molecules(count, seed, periodic), format="extxyz")
-        head_files[name] = {"train_file": str(path), "e0s": {"kind": "average"}}
+        head_files[name] = {"train_file": str(path)}
     document = {
         "model": {
             "r_max": 3.0,
@@ -136,6 +142,10 @@ def _document(
             "max_ell": 2,
             "radial_mlp": [8],
             **(model or {}),
+        },
+        "initial_model": {
+            "kind": "new",
+            "e0s": {name: {"kind": "average"} for name in head_files},
         },
         "data": {"heads": head_files},
         "loss": {"weights": {"energy": 1.0, "forces": 10.0}},
@@ -160,7 +170,11 @@ def _stages(config):
         config,
         neighbor_backend=resolve_neighbor_provider(config.data.neighbor_list).backend,
     )
-    return bundle, _model(config, measure_constants(config, bundle))
+    return bundle, _model(config, _constants(config, bundle))
+
+
+def _constants(config, bundle):
+    return measure_constants(config.model, config.initial_model.e0s, bundle)
 
 
 def _dtypes(config):
@@ -199,10 +213,7 @@ def _train(config, bundle, model, **parts):
         train_loader=parts.get("train_loader", train_loader),
         valid_loader=parts.get("valid_loader", valid_loader),
         loss=loss,
-        optimizer=parts.get(
-            "optimizer",
-            torch.optim.Adam(model.parameters(), lr=config.optimizer.learning_rate),
-        ),
+        optimizer=parts.get("optimizer", adam_optimizer(model, config.optimizer)),
     )
 
 
@@ -217,6 +228,15 @@ def _train_through_the_launcher(monkeypatch, path, *overrides):
 
 def _losses(text, role):
     return [float(x) for x in re.findall(rf"{role} loss ([0-9.e+-]+)", text)]
+
+
+@pytest.fixture(autouse=True)
+def root_log_level():
+    """The entry point sets the root logger's level from the config; put the
+    level back so it does not reach the next test."""
+    previous = logging.getLogger().level
+    yield
+    logging.getLogger().setLevel(previous)
 
 
 @pytest.fixture
@@ -278,21 +298,71 @@ def test_a_run_trains_and_writes_a_checkpoint_that_holds_its_config(
 def test_the_entry_point_trains_the_model_built_and_seeded_from_the_config(
     tmp_path, monkeypatch
 ):
-    document = _document(tmp_path, tmp_path / "run", runtime={"seed": 7})
+    document = _document(
+        tmp_path,
+        tmp_path / "run",
+        runtime={"seed": 7},
+        optimizer={"learning_rate": 0.005, "betas": [0.8, 0.99], "amsgrad": True},
+    )
     path = _config_file(tmp_path, document)
     received = []
     monkeypatch.setattr(
         run_train,
         "train",
-        lambda config, bundle, model, **parts: received.append(model) or tmp_path,
+        lambda config, bundle, model, **parts: (
+            received.append((model, parts)) or tmp_path
+        ),
     )
     run_train.main(["--config", str(path)])
     config = TrainingConfig.load(path)
     _, expected = _stages(config)
-    (model,) = received
+    ((model, parts),) = received
     assert model.state_dict().keys() == expected.state_dict().keys()
     for name, value in expected.state_dict().items():
         assert torch.equal(model.state_dict()[name], value), name
+    optimizer = parts["optimizer"]
+    assert isinstance(optimizer, torch.optim.Adam)
+    assert optimizer.defaults["lr"] == 0.005
+    assert optimizer.defaults["betas"] == (0.8, 0.99)
+    assert optimizer.defaults["amsgrad"] is True
+    assert [p for group in optimizer.param_groups for p in group["params"]] == list(
+        model.parameters()
+    )
+
+
+@fp32_only
+def test_a_run_given_only_its_required_settings_trains(tmp_path):
+    """Its data, isolated-atom energies, loss weights and work directory.
+    Every other setting is at its default, the model's included, except the
+    epochs, which the default would make a long test. Run once, at the float32
+    process default `main` meets in production."""
+    path = tmp_path / "water.xyz"
+    ase.io.write(path, _molecules(24, 0, False), format="extxyz")
+    document = {
+        "initial_model": {"kind": "new", "e0s": {"water": {"kind": "average"}}},
+        "data": {"heads": {"water": {"train_file": str(path)}}},
+        "loss": {"weights": {"energy": 1.0, "forces": 100.0}},
+        "runtime": {"work_dir": str(tmp_path / "run")},
+        "loop": {"max_num_epochs": 1},
+    }
+    checkpoint = run_train.main(["--config", str(_config_file(tmp_path, document))])
+    assert checkpoint == tmp_path / "run" / CHECKPOINT_NAME
+    assert checkpoint.is_file()
+
+
+@pytest.mark.parametrize("level", ["DEBUG", "INFO"])
+def test_the_run_logs_at_the_level_its_config_sets(
+    tmp_path, monkeypatch, capsys, level
+):
+    """What reaches standard error, as a user runs it: with no handler of
+    pytest's on the root logger, the entry point installs its own."""
+    monkeypatch.setattr(logging.root, "handlers", [])
+    path = _config_file(tmp_path, _document(tmp_path, tmp_path / "run"))
+    monkeypatch.setattr(run_train, "train", lambda *args, **parts: tmp_path)
+    run_train.main(["--config", str(path), "--runtime.log_level", level])
+    logged = capsys.readouterr().err
+    assert ("Resolved config:" in logged) == (level == "DEBUG")
+    assert "INFO:mace" in logged
 
 
 class _ReadsReceiverRuns(ReferenceBackend):
@@ -402,7 +472,7 @@ def test_a_constant_travels_in_the_state(trained, constant):
     """Two models drawn from one seed, one built from another constant: they
     compute different energies until the trained state is loaded."""
     config, bundle, state = trained
-    constants = measure_constants(config, bundle)
+    constants = _constants(config, bundle)
     if constant == "scale_shift":
         changed: object = constants.scale_shift.model_copy(
             update={"scale": tuple(9.0 for _ in constants.heads)}
@@ -440,17 +510,17 @@ def _energies(model, config, bundle):
 
 
 def _from_checkpoint(document, work_dir, checkpoint, **model):
-    """``document`` run again in ``work_dir`` from ``checkpoint``'s weights,
-    its model section updated with ``model``."""
+    """``document`` run again in ``work_dir`` from ``checkpoint``'s model, its
+    model section updated with ``model``."""
     return {
         **document,
         "model": {**document["model"], **model},
         "runtime": {**document["runtime"], "work_dir": str(work_dir)},
-        "weights": {"kind": "checkpoint", "path": str(checkpoint)},
+        "initial_model": {"kind": "checkpoint", "path": str(checkpoint)},
     }
 
 
-def test_a_run_starts_from_the_checkpoint_its_weights_name(tmp_path, monkeypatch):
+def test_a_run_starts_from_the_checkpoint_its_config_names(tmp_path, monkeypatch):
     """One epoch, then a second run from its checkpoint: before its first step
     the second run's model is the one the first run saved."""
     first = _document(tmp_path, tmp_path / "first", loop={"max_num_epochs": 1})
@@ -480,7 +550,7 @@ def test_a_run_from_a_checkpoint_covers_the_checkpoints_elements(tmp_path):
     first = _document(tmp_path, tmp_path / "first", loop={"max_num_epochs": 1})
     config = TrainingConfig.from_dict(first)
     bundle, _ = _stages(config)
-    constants = measure_constants(config, bundle)
+    constants = _constants(config, bundle)
     wide = constants.model_copy(
         update={
             "elements": constants.elements | {79},
@@ -581,53 +651,6 @@ def test_a_checkpoint_that_lacks_an_element_of_the_data_is_refused(tmp_path):
         model_stage(
             second, wider_data, backend=ReferenceBackend(), dtypes=_dtypes(second)
         )
-
-
-def _with_e0s(document, tables):
-    """``document`` with each head's isolated-atom energies as a table."""
-    heads = {
-        head: section | {"e0s": {"kind": "table", "values": tables[head]}}
-        for head, section in document["data"]["heads"].items()
-    }
-    return {**document, "data": {**document["data"], "heads": heads}}
-
-
-@pytest.mark.parametrize("saved_dtype", [torch.float64, torch.float32])
-def test_a_table_of_other_e0s_than_the_checkpoints_is_refused(tmp_path, saved_dtype):
-    """The second head's hydrogen differs, and nothing else does. The table the
-    checkpoint was trained with loads, with an entry for an element the model
-    does not cover, and so does one a float32 checkpoint rounded."""
-    tables = {"pbe": dict(E0S), "mp2": {z: energy - 0.1 for z, energy in E0S.items()}}
-    first = _with_e0s(
-        _document(
-            tmp_path,
-            tmp_path / "first",
-            heads={"pbe": 0, "mp2": 1},
-            model={"scale_shift": {"pbe": {}, "mp2": {}}},
-            loop={"max_num_epochs": 1},
-        ),
-        tables,
-    )
-    config = TrainingConfig.from_dict(first)
-    bundle, model = _stages(config)
-    checkpoint = _train(config, bundle, model)
-    saved = torch.load(checkpoint, weights_only=True)
-    energy = saved["state"]["outputs.observables.energy"]
-    energy["e0_table"] = energy["e0_table"].to(saved_dtype)
-    torch.save(saved, checkpoint)
-
-    def second(tables):
-        document = _from_checkpoint(first, tmp_path / "second", checkpoint)
-        run = TrainingConfig.from_dict(_with_e0s(document, tables))
-        return model_stage(run, bundle, backend=ReferenceBackend(), dtypes=_dtypes(run))
-
-    second({**tables, "pbe": tables["pbe"] | {79: -2.5}})
-    with pytest.raises(ValueError, match="other isolated-atom energies") as refusal:
-        second({**tables, "mp2": tables["mp2"] | {1: -500.0}})
-    message = str(refusal.value)
-    assert str(checkpoint) in message
-    assert "data.heads.mp2.e0s gives element 1 -500.0 eV" in message
-    assert message.count("data.heads.") == 1
 
 
 def test_a_checkpoint_with_an_unreadable_model_section_is_refused_by_path(tmp_path):
