@@ -68,7 +68,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 import numpy as np
 from pydantic import Field, ValidationError, field_validator, model_validator
 
-from mace_core.config.base import ConfigSection
+from mace_core.config.base import ConfigSection, with_key_suggestions
 from mace_core.entry_points import plugin_group, registered
 from mace_core.neighbors.geometry import SearchGeometry
 
@@ -373,10 +373,11 @@ def _build(name: str, factory: Any, settings: dict[str, Any]) -> Any:
     try:
         validated = section.model_validate(settings)
     except ValidationError as failure:
+        reported = with_key_suggestions(section, settings, failure) or failure
         raise NeighborBackendNotAvailableError(
             f"the settings of the neighbour-list backend {name!r} are not "
-            f"valid: {failure}"
-        ) from failure
+            f"valid: {reported}"
+        ) from reported
     return factory(validated)
 
 

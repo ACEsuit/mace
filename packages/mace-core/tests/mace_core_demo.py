@@ -1,6 +1,8 @@
 """The demo schema the config tests share: two levels of nesting, a list, an
-optional, a free dict, a kinds field; one config as a dict; and the helpers
-that write it out in each format and read a `ValidationError`'s locations."""
+optional, a free dict, a kinds field, and sections held in a list, a dict, a
+tuple of a kinds field and a dict of optional kinds fields; one config as a
+dict; and the helpers that write it out in each format and read a
+`ValidationError`'s locations."""
 
 import json
 from typing import Annotated, Any, Literal
@@ -43,6 +45,10 @@ class Huber(ConfigSection):
     delta: float = 0.01
 
 
+#: A loss of either kind, picked by its ``kind`` tag.
+LossKind = Annotated[Weighted | Huber, Field(discriminator="kind")]
+
+
 class DemoConfig(BaseConfig):
     name: str = "mace"
     seed: int = 123
@@ -51,8 +57,12 @@ class DemoConfig(BaseConfig):
     data: DataSection = DataSection()
     #: A section left at its defaults unless a file or the CLI writes into it.
     stage_two: StageTwoSection = StageTwoSection()
-    loss: Annotated[Weighted | Huber, Field(discriminator="kind")] = Weighted()
+    loss: LossKind = Weighted()
     extra: dict[str, Any] = Field(default_factory=dict)
+    layers: list[RadialSection] = Field(default_factory=list)
+    per_head: dict[str, StageTwoSection] = Field(default_factory=dict)
+    stage_losses: tuple[LossKind, ...] = ()
+    loss_per_head: dict[str, LossKind | None] = Field(default_factory=dict)
 
 
 #: One config, as a dict. Each format test writes it out and loads it back.

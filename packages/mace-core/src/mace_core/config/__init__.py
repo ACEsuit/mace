@@ -10,6 +10,7 @@ from mace_core.config.base import (
     ConfigError,
     ConfigSection,
     read_config_file,
+    with_key_suggestions,
 )
 from mace_core.config.cli import apply_overrides, parse_overrides
 from mace_core.config.data import (
@@ -108,4 +109,5 @@ __all__ = [
     "apply_overrides",
     "parse_overrides",
     "read_config_file",
+    "with_key_suggestions",
 ]

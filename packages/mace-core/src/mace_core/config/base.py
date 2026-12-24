@@ -5,13 +5,25 @@ Everything the schema rejects, unknown keys included, is pydantic's
 parsed. Nothing here knows about a command line: that is `cli`.
 """
 
+import difflib
 import json
 import os
 import tomllib
 from collections.abc import Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import Annotated, Any, Self, get_args, get_origin
+from types import UnionType
+from typing import (
+    Annotated,
+    Any,
+    Literal,
+    LiteralString,
+    Self,
+    Union,
+    cast,
+    get_args,
+    get_origin,
+)
 
 import yaml
 from pydantic import (
@@ -20,8 +32,11 @@ from pydantic import (
     Field,
     FiniteFloat,
     SerializerFunctionWrapHandler,
+    ValidationError,
     model_serializer,
 )
+from pydantic_core import ErrorDetails, InitErrorDetails, PydanticCustomError
+from pydantic_core.core_schema import ErrorType
 
 __all__ = [
     "BaseConfig",
@@ -29,6 +44,7 @@ __all__ = [
     "ConfigSection",
     "PositiveFiniteFloat",
     "read_config_file",
+    "with_key_suggestions",
 ]
 
 #: A setting that scales something and must be a usable number: greater than
@@ -197,9 +213,21 @@ class BaseConfig(ConfigSection):
     @classmethod
     def from_dict(cls, document: Mapping[str, Any]) -> Self:
         """Build the config from an already parsed file, such as one a command
-        line applied its overrides to."""
+        line applied its overrides to.
+
+        Raises:
+            ValidationError: for everything the schema refuses. An unknown key
+                is reported with the closest field of its section, when one is
+                close and the document does not set it already.
+        """
         _check_schema(cls)
-        return cls.model_validate(document)
+        try:
+            return cls.model_validate(document)
+        except ValidationError as error:
+            suggested = with_key_suggestions(cls, document, error)
+            if suggested is None:
+                raise
+            raise suggested from None  # it holds every entry of `error`
 
     def to_resolved_dict(self) -> dict[str, Any]:
         """A JSON-compatible dict that loads back to this config, defaults
@@ -210,3 +238,151 @@ class BaseConfig(ConfigSection):
         """A JSON-compatible dict that loads back to this config, holding only
         the fields that were set and the `kind` of each section that has one."""
         return self.model_dump(mode="json", exclude_unset=True)
+
+
+def with_key_suggestions(
+    root: type[ConfigSection], document: Any, error: ValidationError
+) -> ValidationError | None:
+    """``error``, raised validating ``document`` as ``root``, with each
+    unknown key's message naming the closest field at its place; ``None`` when
+    no key gets a suggestion.
+
+    A key gets none when no field is close, or when the document sets the
+    closest one already: the next closest is another setting.
+
+    Every other entry keeps its type, location, input and context. Before
+    pydantic 2.14.2 a pickled copy loses the suggestion, since pydantic
+    rebuilds an ``extra_forbidden`` entry with its own message.
+    """
+    line_errors: list[InitErrorDetails] = []
+    suggested = False
+    for entry in error.errors():
+        suggestion = None
+        if entry["type"] == "extra_forbidden":
+            suggestion = _closest_unset_field(root, document, entry["loc"])
+        if suggestion is not None:
+            suggested = True
+            line_errors.append(
+                {
+                    "type": PydanticCustomError(
+                        "extra_forbidden",
+                        "Extra inputs are not permitted; did you mean '{suggestion}'?",
+                        {"suggestion": suggestion},
+                    ),
+                    "loc": entry["loc"],
+                    "input": entry["input"],
+                }
+            )
+        else:
+            line_errors.append(_unchanged(entry))
+    if not suggested:
+        return None
+    return ValidationError.from_exception_data(error.title, line_errors)
+
+
+def _closest_unset_field(
+    root: type[ConfigSection], document: Any, location: tuple[int | str, ...]
+) -> str | None:
+    """The field closest to the unknown key at ``location``, or ``None`` when
+    none is close or the document sets the closest one already.
+
+    A location runs through section fields, dictionary keys and list or tuple
+    positions. Where a union of several sections is reached, the next part is
+    the tag of the variant that was tried, which is no key of the document.
+    """
+    *parents, unknown_key = location
+    reached: list[Any] = [root]
+    data = document
+    for part in parents:
+        sections = [held for held in reached if _is_section(held)]
+        if len(sections) > 1:
+            reached = [section for section in sections if part in _tags(section)]
+            continue
+        reached = [
+            member
+            for held in reached
+            for annotation in _annotations_at(held, part)
+            for member in _members(annotation)
+        ]
+        try:
+            data = data[part]
+        except (KeyError, IndexError, TypeError):
+            data = {}  # a validator reshaped the document before the check
+    names = {
+        name for held in reached if _is_section(held) for name in held.model_fields
+    }
+    closest = difflib.get_close_matches(str(unknown_key), sorted(names), n=1)
+    if not closest or (isinstance(data, Mapping) and closest[0] in data):
+        return None
+    return closest[0]
+
+
+def _is_section(annotation: Any) -> bool:
+    return isinstance(annotation, type) and issubclass(annotation, ConfigSection)
+
+
+def _annotations_at(held: Any, part: int | str) -> list[Any]:
+    """The annotation of what ``held``, a section or a container, holds at
+    ``part``; empty when it holds nothing there."""
+    if _is_section(held):
+        field = held.model_fields.get(part)
+        return [] if field is None else [field.annotation]
+    if get_origin(held) in (dict, Mapping):
+        return [get_args(held)[1]]
+    if get_origin(held) in (list, tuple) and isinstance(part, int):
+        return [get_args(held)[0]]
+    return []
+
+
+def _members(annotation: Any) -> Iterator[Any]:
+    """The alternatives of an annotation, with ``Annotated`` and unions
+    unwrapped."""
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        yield from _members(get_args(annotation)[0])
+    elif origin in (Union, UnionType):
+        for argument in get_args(annotation):
+            yield from _members(argument)
+    else:
+        yield annotation
+
+
+def _tags(section: type[ConfigSection]) -> tuple[Any, ...]:
+    """The values of a section's ``kind`` literal, the tag pydantic puts in
+    an error location inside a tagged union."""
+    kind = section.model_fields.get("kind")
+    if kind is None or get_origin(kind.annotation) is not Literal:
+        return ()
+    return get_args(kind.annotation)
+
+
+#: pydantic's own error types, which it renders from their context.
+_BUILT_IN_ERROR_TYPES = frozenset(get_args(ErrorType))
+
+
+def _unchanged(entry: ErrorDetails) -> InitErrorDetails:
+    """An error entry as it was, to rebuild a ValidationError with.
+
+    A built-in entry is rebuilt from its type and context, so it renders,
+    pickles and compares as pydantic's own. Any other keeps its type, its
+    rendered message and its context.
+    """
+    error_type = entry["type"]
+    if error_type in _BUILT_IN_ERROR_TYPES:
+        rebuilt: InitErrorDetails = {
+            "type": error_type,
+            "loc": entry["loc"],
+            "input": entry["input"],
+        }
+        if "ctx" in entry:
+            rebuilt["ctx"] = entry["ctx"]
+        return rebuilt
+    return {
+        "type": PydanticCustomError(
+            cast(LiteralString, error_type),
+            cast(LiteralString, entry["msg"]),
+            entry.get("ctx"),
+        ),
+        "loc": entry["loc"],
+        "input": entry["input"],
+    }
