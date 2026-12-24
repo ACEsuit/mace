@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from mace_core.config import BaseConfig
+from mace_core.config.base import NonNegativeFiniteFloat
 
 __all__ = [
     "SCHEMA_VERSION",
@@ -162,7 +163,7 @@ _DistributionVersions = dict[_Name, _Name]
 
 #: An error: a magnitude, so never negative, and finite, since an infinite one
 #: is a failure that should not have been recorded as a result.
-_Magnitude = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+_Magnitude = NonNegativeFiniteFloat
 
 
 class ConfigRecord(_Record):

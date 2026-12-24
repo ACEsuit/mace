@@ -8,12 +8,17 @@ the rest is an in-memory dataset.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 from ase.io.formats import UnknownFileTypeError
 
-from mace_core.data.backend import DataBackendError, required_labels
+from mace_core.data.backend import (
+    DEFAULT_READ_OPTIONS,
+    DataBackendError,
+    ReadOptions,
+    required_labels,
+)
 from mace_core.data.backends.memory import InMemoryBackend
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
 from mace_core.data.keys import KeySpecification
@@ -38,7 +43,7 @@ def _require_labels(
     Checked on the structures the dataset holds, through ``is_labelled``,
     rather than by the parser's check over the whole file, which counts the
     isolated-atom references that are taken out, and a key that ase reserves,
-    which holds ``None`` on every structure once rewritten.
+    which holds ``None`` on every structure when nothing was recovered.
     """
     labels = required_labels(key_spec, source)
     if any(
@@ -78,8 +83,7 @@ class XYZBackend(InMemoryBackend):
         *,
         key_spec: KeySpecification,
         head: str = DEFAULT_HEAD,
-        config_type_weights: Mapping[str, float] | None = None,
-        keep_isolated_atoms: bool = False,
+        read_options: ReadOptions = DEFAULT_READ_OPTIONS,
         require_labels: bool = True,
     ) -> XYZBackend:
         """Parse ``source``. See :meth:`~mace_core.data.backend.DataBackend.open`.
@@ -96,9 +100,9 @@ class XYZBackend(InMemoryBackend):
                 source,
                 key_spec,
                 head_name=head,
-                config_type_weights=config_type_weights,
+                config_type_weights=read_options.config_type_weights,
                 extract_isolated_atom_energies=True,
-                keep_isolated_atoms=keep_isolated_atoms,
+                keep_isolated_atoms=read_options.keep_isolated_atoms,
                 # The labels are checked below, on the structures kept.
                 no_data_ok=True,
             )
@@ -115,7 +119,7 @@ class XYZBackend(InMemoryBackend):
                 key_spec,
                 parsed.configurations,
                 references_taken_out=bool(parsed.isolated_atom_energies)
-                and not keep_isolated_atoms,
+                and not read_options.keep_isolated_atoms,
             )
         return cls(
             parsed.configurations,

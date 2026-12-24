@@ -17,6 +17,7 @@ from ase import Atoms
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.stress import voigt_6_to_full_3x3_stress
 from mace_core.data import DataBackendError, KeySpecification
+from mace_core.data.backend import ReadOptions
 from mace_core.data.backends.lmdb import ASEDBBackend
 
 KEY_SPEC = KeySpecification.from_defaults()
@@ -178,7 +179,9 @@ def test_lmdb_config_type_weights_apply_where_the_frozen_tree_ignored_them(
 ):
     """The recorded DROP: the frozen reader takes no weights, and v1 applies
     them as each row is parsed."""
-    ours = _read_ours(databases, config_type_weights={"md": 0.5})
+    ours = _read_ours(
+        databases, read_options=ReadOptions(config_type_weights={"md": 0.5})
+    )
     theirs = _read_frozen(databases, monkeypatch)
     assert {structure.weight for structure in ours} == {0.5}
     assert {structure.weight for structure in theirs} == {1.0}

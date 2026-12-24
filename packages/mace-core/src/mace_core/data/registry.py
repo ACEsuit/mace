@@ -21,12 +21,11 @@ under one name raise rather than resolve by install order.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from importlib.metadata import EntryPoint
 from typing import Any
 
-from mace_core.data.backend import DataBackend
+from mace_core.data.backend import DEFAULT_READ_OPTIONS, DataBackend, ReadOptions
 from mace_core.data.configuration import DEFAULT_HEAD
 from mace_core.data.keys import KeySpecification
 from mace_core.entry_points import registered
@@ -167,8 +166,7 @@ def open_dataset(
     key_spec: KeySpecification,
     format: str = "auto",
     head: str = DEFAULT_HEAD,
-    config_type_weights: Mapping[str, float] | None = None,
-    keep_isolated_atoms: bool = False,
+    read_options: ReadOptions = DEFAULT_READ_OPTIONS,
     require_labels: bool = True,
 ) -> DataBackend:
     """Open ``source`` with the backend ``format`` names.
@@ -179,7 +177,7 @@ def open_dataset(
         format: A registered backend name, which imports that backend only,
             or ``"auto"``, which asks every registered backend's ``sniff`` and
             requires exactly one to claim the source.
-        head, config_type_weights, keep_isolated_atoms, require_labels: Passed
+        head, read_options, require_labels: Passed
             to the backend's ``open``; see
             :meth:`~mace_core.data.backend.DataBackend.open`.
 
@@ -198,8 +196,7 @@ def open_dataset(
         path,
         key_spec=key_spec,
         head=head,
-        config_type_weights=config_type_weights,
-        keep_isolated_atoms=keep_isolated_atoms,
+        read_options=read_options,
         require_labels=require_labels,
     )
     if not isinstance(backend, DataBackend):

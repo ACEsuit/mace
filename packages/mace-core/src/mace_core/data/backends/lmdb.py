@@ -50,13 +50,19 @@ from ase import Atoms
 from ase.db.row import AtomsRow
 from ase.io.jsonio import decode
 
-from mace_core.data.backend import DataBackendError, required_labels
+from mace_core.data.backend import (
+    DEFAULT_READ_OPTIONS,
+    DataBackendError,
+    ReadOptions,
+    required_labels,
+)
 from mace_core.data.backends.parts import (
     OPEN_PARTS,
     iterate_in_parts,
     locate_in_parts,
 )
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
+from mace_core.data.default_keys import DEFAULT_KEYS_BY_NAME
 from mace_core.data.keys import KeySpecification
 from mace_core.data.xyz import RESERVED_CALCULATOR_KEYS, configuration_from_atoms
 
@@ -130,13 +136,13 @@ def _atoms_from_row(row: Mapping[str, Any], row_id: int) -> Atoms:
         atoms.new_array(name, np.asarray(value))
     atoms.info.update(extra_info)
 
-    # Copied from the calculator, which holds them as arrays, onto the keys the
-    # XYZ parser rewrites ase's reserved spellings to.
+    # Copied from the calculator, which holds them as arrays, onto the
+    # default file keys.
     for name, reserved in RESERVED_CALCULATOR_KEYS.items():
         if name not in calculated:
             continue
         stored = getattr(atoms, reserved.stored_in)
-        key = reserved.rewritten
+        key = DEFAULT_KEYS_BY_NAME[name].value
         if key in stored and not np.array_equal(
             np.asarray(stored[key]), np.asarray(calculated[name])
         ):
@@ -309,14 +315,13 @@ class ASEDBBackend:
         *,
         key_spec: KeySpecification,
         head: str = DEFAULT_HEAD,
-        config_type_weights: Mapping[str, float] | None = None,
-        keep_isolated_atoms: bool = False,
+        read_options: ReadOptions = DEFAULT_READ_OPTIONS,
         require_labels: bool = True,
     ) -> ASEDBBackend:
         """List every database's row ids. See
         :meth:`~mace_core.data.backend.DataBackend.open`.
 
-        ``config_type_weights`` apply to every row as it is parsed. No
+        The config type weights apply to every row as it is parsed. No
         isolated-atom reference is taken out of a corpus, so
         ``keep_isolated_atoms`` has nothing to keep and is refused.
 
@@ -330,7 +335,7 @@ class ASEDBBackend:
                 open is not affordable.
         """
         text = str(source)
-        if keep_isolated_atoms:
+        if read_options.keep_isolated_atoms:
             raise DataBackendError(
                 text,
                 reason=(
@@ -348,7 +353,7 @@ class ASEDBBackend:
                 row_ids,
                 key_spec,
                 head,
-                dict(config_type_weights or {}),
+                dict(read_options.config_type_weights),
             )
             if require_labels:
                 backend._require_labels(text, key_spec)

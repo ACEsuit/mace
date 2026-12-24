@@ -115,14 +115,6 @@ def test_a_storage_that_does_not_exist_raises_rather_than_matching_nothing(stora
         DefaultKeys.names_stored_per(storage)
 
 
-def test_the_command_line_spelling_is_derived_from_the_member_name():
-    assert DefaultKeys.keydict() == {
-        f"{name.lower()}_key": key for name, (key, _, _) in DEFAULT_KEY_TABLE.items()
-    }
-    assert DefaultKeys.keydict()["energy_key"] == "REF_energy"
-    assert DefaultKeys.keydict()["magforces_key"] == "REF_magforces"
-
-
 def test_from_defaults_routes_every_key_to_the_half_the_table_names():
     """Checked against the written-out table, not against the enum it is
     built from."""
@@ -152,19 +144,39 @@ def test_update_merges_and_returns_self():
     assert key_spec.atom_keys["forces"] == "f"
 
 
-def test_overrides_route_by_name_and_ignore_everything_else():
-    key_spec = KeySpecification()
-    key_spec.apply_overrides(
-        {"energy_key": "E", "forces_key": "F", "unrelated": "x", "seed": 3}
-    )
+def test_a_file_key_goes_to_the_half_its_property_is_stored_in():
+    key_spec = KeySpecification().set_file_keys({"energy": "E", "forces": "F"})
     assert key_spec.graph_keys == {"energy": "E"}
     assert key_spec.atom_keys == {"forces": "F"}
 
 
-def test_an_override_for_an_unknown_property_is_an_error():
+def test_a_file_key_for_an_unknown_property_is_an_error():
     """Legacy dropped it, and the property then silently never parsed."""
-    with pytest.raises(ValueError, match="enthalpy_key"):
-        KeySpecification().apply_overrides({"enthalpy_key": "REF_enthalpy"})
+    with pytest.raises(ValueError, match=r"no property named 'enthalpy'"):
+        KeySpecification().set_file_keys({"enthalpy": "REF_enthalpy"})
+
+
+@pytest.mark.parametrize(
+    ("file_keys", "message"),
+    [
+        ({"energy": ""}, "non-empty string"),
+        ({"energy": 5}, "non-empty string"),
+        ({"energy": ["E"]}, "non-empty string"),
+        ({"virials": "REF_stress"}, r"\['stress', 'virials'\] are all read from"),
+        ({"charges": "numbers"}, "read as part of the structure"),
+    ],
+    ids=["empty", "not a string", "unhashable", "shared", "structure key"],
+)
+def test_a_file_key_that_reads_no_property_of_its_own_is_refused(file_keys, message):
+    """On every route that builds a specification, the constructor included."""
+    with pytest.raises(ValueError, match=message):
+        KeySpecification.from_defaults().set_file_keys(file_keys)
+    halves = KeySpecification.from_defaults().set_file_keys({})
+    graph_keys, atom_keys = dict(halves.graph_keys), dict(halves.atom_keys)
+    for name, file_key in file_keys.items():
+        (graph_keys if name in graph_keys else atom_keys)[name] = file_key
+    with pytest.raises(ValueError, match=message):
+        KeySpecification(graph_keys=graph_keys, atom_keys=atom_keys)
 
 
 def test_a_copy_does_not_share_its_dictionaries():
@@ -239,11 +251,10 @@ def test_a_feature_named_like_a_default_property_raises_in_either_order(per):
     """Before or after the overrides, and whether or not the specification
     already resolves the name: the answer cannot depend on the order the two
     were applied in."""
-    overrides = {"charges_key": "qq"}
-    with pytest.raises(ValueError, match="charges_key"):
+    with pytest.raises(ValueError, match="give it one in file_keys"):
         KeySpecification().add_embedding_features({"charges": {"per": per}})
-    with pytest.raises(ValueError, match="charges_key"):
-        KeySpecification().apply_overrides(overrides).add_embedding_features(
+    with pytest.raises(ValueError, match="give it one in file_keys"):
+        KeySpecification().set_file_keys({"charges": "qq"}).add_embedding_features(
             {"charges": {"per": per}}
         )
 
@@ -297,7 +308,7 @@ def test_a_feature_named_like_a_default_property_raises(name, per):
     """In the other half it would sit in both, and the parser would keep
     whichever half it read last. In the same half it would replace the file
     key the property is read from, which is the override's job."""
-    with pytest.raises(ValueError, match=f"{name}_key"):
+    with pytest.raises(ValueError, match="give it one in file_keys"):
         KeySpecification.from_defaults().add_embedding_features({name: {"per": per}})
 
 
@@ -663,23 +674,23 @@ def test_the_default_dipole_key_is_read_back_from_the_calculator(tmp_path):
 
     renamed = read_configurations(
         path,
-        KeySpecification.from_defaults().apply_overrides({"dipole_key": "REF_dipole"}),
+        KeySpecification.from_defaults().set_file_keys({"dipole": "REF_dipole"}),
     )
     assert np.allclose(renamed.configurations[0].properties["dipole"], [0.4, 0.5, 0.6])
 
 
 @pytest.mark.parametrize(
-    ("setting", "file_key", "name", "store", "value"),
+    ("file_key", "name", "store", "value"),
     [
-        ("energy_key", "free_energy", "energy", "info", -3.25),
-        ("charges_key", "charges", "charges", "arrays", np.array([-0.8, 0.4, 0.4])),
-        ("magmom_key", "magmoms", "magmom", "arrays", np.full((3, 3), 0.5)),
+        ("free_energy", "energy", "info", -3.25),
+        ("charges", "charges", "arrays", np.array([-0.8, 0.4, 0.4])),
+        ("magmoms", "magmom", "arrays", np.full((3, 3), 0.5)),
     ],
 )
 def test_any_key_ase_moves_into_the_calculator_is_read_from_there(
-    tmp_path, setting, file_key, name, store, value
+    tmp_path, file_key, name, store, value
 ):
-    """Not only the three keys the parse rewrites: every name ase treats as a
+    """Not only the three keys the parse recovers: every name ase treats as a
     calculator property disappears from ``info`` and ``arrays`` on reading,
     and would otherwise come back as None at weight zero."""
     atoms = water(REF_energy=0.0)
@@ -695,7 +706,7 @@ def test_any_key_ase_moves_into_the_calculator_is_read_from_there(
     assert file_key not in read_back.arrays
 
     parsed = read_configurations(
-        path, KeySpecification.from_defaults().apply_overrides({setting: file_key})
+        path, KeySpecification.from_defaults().set_file_keys({name: file_key})
     )
     (config,) = parsed.configurations
     assert np.allclose(config.properties[name], value)
@@ -728,20 +739,20 @@ def test_an_undeclared_dipole_does_not_pass_the_presence_check(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("name", "setting", "custom", "store"),
+    ("name", "custom", "store"),
     [
-        ("energy", "energy_key", "pbe_energy", "info"),
-        ("forces", "forces_key", "pbe_forces", "arrays"),
-        ("stress", "stress_key", "pbe_stress", "info"),
-        ("total_charge", "total_charge_key", "qtot", "info"),
-        ("total_spin", "total_spin_key", "multiplicity", "info"),
-        ("elec_temp", "elec_temp_key", "smearing_T", "info"),
-        ("magmom", "magmom_key", "spins", "arrays"),
-        ("magforces", "magforces_key", "spin_forces", "arrays"),
+        ("energy", "pbe_energy", "info"),
+        ("forces", "pbe_forces", "arrays"),
+        ("stress", "pbe_stress", "info"),
+        ("total_charge", "qtot", "info"),
+        ("total_spin", "multiplicity", "info"),
+        ("elec_temp", "smearing_T", "info"),
+        ("magmom", "spins", "arrays"),
+        ("magforces", "spin_forces", "arrays"),
     ],
 )
 def test_a_custom_file_key_reads_only_when_the_specification_names_it(
-    tmp_path, name, setting, custom, store
+    tmp_path, name, custom, store
 ):
     """Multi-level-of-theory labelling, end to end: a ``pbe_energy``-style key
     reads when declared, and the default name then finds nothing and says so
@@ -760,7 +771,7 @@ def test_a_custom_file_key_reads_only_when_the_specification_names_it(
     path = write(tmp_path, [atoms])
 
     declared = read_configurations(
-        path, KeySpecification.from_defaults().apply_overrides({setting: custom})
+        path, KeySpecification.from_defaults().set_file_keys({name: custom})
     )
     assert np.allclose(declared.configurations[0].properties[name], value)
     assert declared.configurations[0].property_weights[name] == 1.0
@@ -821,7 +832,7 @@ def calculator_labelled_water() -> Atoms:
     return atoms
 
 
-def test_a_reserved_key_is_rewritten_and_recovered_from_the_calculator(tmp_path):
+def test_a_reserved_key_is_recovered_from_the_calculator(tmp_path):
     path = write(tmp_path, [calculator_labelled_water()])
     key_spec = KeySpecification.from_defaults().update(
         graph_keys={"energy": "energy", "stress": "stress"},
@@ -841,9 +852,9 @@ def test_a_reserved_key_is_rewritten_and_recovered_from_the_calculator(tmp_path)
 
 
 def test_the_callers_key_specification_is_never_touched(tmp_path):
-    """Legacy rewrote the caller's object and restored it at the end. Here the
-    rewrite happens on a copy, so a specification shared between two datasets
-    cannot come back holding whatever the first parse rewrote it to."""
+    """Legacy rewrote the caller's object and restored it at the end, so a
+    specification shared between two datasets could come back holding what
+    the first parse rewrote it to."""
     path = write(tmp_path, [calculator_labelled_water()])
     key_spec = KeySpecification.from_defaults().update(
         graph_keys={"energy": "energy", "stress": "stress"},
@@ -864,7 +875,7 @@ def test_the_callers_key_specification_is_never_touched(tmp_path):
 
 
 def test_a_reserved_key_with_nothing_to_recover_yields_none(tmp_path):
-    """No calculator on the structure: the rewritten key is still written, so
+    """No calculator on the structure: the reserved key is still written, so
     it counts as present and the label is None at full weight. Inherited from
     legacy, and the reason the presence check below does not fire on a file
     whose recovery found nothing."""
@@ -878,16 +889,25 @@ def test_a_reserved_key_with_nothing_to_recover_yields_none(tmp_path):
     assert config.property_weights["energy"] == 1.0
 
 
-def test_a_reserved_key_is_rewritten_onto_its_default_spelling():
-    """The rewrite has to land where the parser then looks.
-
-    Spelled once, on the key table. A second copy here would keep saying
-    `REF_energy` while the table moved.
-    """
-    from mace_core.data.xyz import RESERVED_CALCULATOR_KEYS
-
-    for name, reserved in RESERVED_CALCULATOR_KEYS.items():
-        assert reserved.rewritten == DefaultKeys[name.upper()].value
+def test_recovering_a_reserved_key_leaves_the_default_key_to_its_property(tmp_path):
+    """The energy and forces are read from ase's reserved keys, and the keys
+    they are read from by default hold two other properties here."""
+    atoms = calculator_labelled_water()
+    atoms.info["REF_energy"] = 2.0
+    atoms.arrays["REF_forces"] = np.array([-0.8, 0.4, 0.4])
+    key_spec = KeySpecification.from_defaults().set_file_keys(
+        {
+            "energy": "energy",
+            "total_charge": "REF_energy",
+            "forces": "forces",
+            "charges": "REF_forces",
+        }
+    )
+    (config,) = read_configurations(write(tmp_path, [atoms]), key_spec).configurations
+    assert config.properties["energy"] == pytest.approx(-14.5)
+    assert config.properties["total_charge"] == pytest.approx(2.0)
+    assert np.allclose(config.properties["forces"], np.arange(9.0).reshape(3, 3) / 10.0)
+    assert np.allclose(config.properties["charges"], [-0.8, 0.4, 0.4])
 
 
 # ---------------------------------------------------------------------------
@@ -897,11 +917,11 @@ def test_a_reserved_key_is_rewritten_onto_its_default_spelling():
 
 def test_a_file_with_none_of_the_three_labels_raises_naming_all_of_them(tmp_path):
     path = write(tmp_path, [labelled_water()])
-    key_spec = KeySpecification.from_defaults().apply_overrides(
+    key_spec = KeySpecification.from_defaults().set_file_keys(
         {
-            "energy_key": "MISSING_energy",
-            "forces_key": "MISSING_forces",
-            "dipole_key": "MISSING_dipole",
+            "energy": "MISSING_energy",
+            "forces": "MISSING_forces",
+            "dipole": "MISSING_dipole",
         }
     )
     with pytest.raises(ValueError) as caught:
@@ -916,11 +936,11 @@ def test_a_file_with_none_of_the_three_labels_raises_naming_all_of_them(tmp_path
 
 def test_the_same_file_reads_with_no_data_ok(tmp_path, caplog):
     path = write(tmp_path, [labelled_water()])
-    key_spec = KeySpecification.from_defaults().apply_overrides(
+    key_spec = KeySpecification.from_defaults().set_file_keys(
         {
-            "energy_key": "MISSING_energy",
-            "forces_key": "MISSING_forces",
-            "dipole_key": "MISSING_dipole",
+            "energy": "MISSING_energy",
+            "forces": "MISSING_forces",
+            "dipole": "MISSING_dipole",
         }
     )
     with caplog.at_level("WARNING"):
@@ -1058,12 +1078,12 @@ def test_an_energy_wins_over_a_marked_atom_without_one(tmp_path, order):
     assert parsed.isolated_atom_energies == {8: -3.0}
 
 
-def test_a_reference_energy_is_read_through_the_rewritten_key(tmp_path):
+def test_a_reference_energy_is_read_through_the_reserved_key(tmp_path):
     """A deliberate divergence from legacy, and the only one that changes a
-    number. Legacy captured the energy key *before* the reserved-key rewrite
+    number. Legacy captured the energy key *before* its reserved-key rewrite
     and then looked up the pre-rewrite spelling, so asking for the reserved key
-    recorded every reference energy as zero. Here the rewritten key is used, so
-    the value the calculator carries is the one that is read."""
+    recorded every reference energy as zero. Here the value the calculator
+    carries is put back under that key and read."""
     reference = Atoms(numbers=[8], positions=[[0.0, 0.0, 0.0]])
     reference.info["config_type"] = "IsolatedAtom"
     reference.calc = SinglePointCalculator(reference, energy=-3.0)

@@ -12,18 +12,24 @@ single shard file is part of a dataset and not one, so nothing claims it.
 from __future__ import annotations
 
 import operator
-from collections.abc import Callable, Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator
 from itertools import accumulate
 from pathlib import Path
 from typing import TypeVar
 
-from mace_core.data.backend import DataBackendError, required_labels
+from mace_core.data.backend import (
+    DEFAULT_READ_OPTIONS,
+    DataBackendError,
+    ReadOptions,
+    required_labels,
+)
 from mace_core.data.backends.parts import (
     OPEN_PARTS,
     iterate_in_parts,
     locate_in_parts,
 )
 from mace_core.data.configuration import DEFAULT_HEAD, Configuration
+from mace_core.data.default_keys import DEFAULT_KEYS_BY_NAME
 from mace_core.data.keys import KeySpecification
 from mace_core.data.statistics import DatasetStatistics
 from mace_core.data_spec.shard_format import (
@@ -46,32 +52,52 @@ def _dataset_directory(source: str) -> Path:
     return path.resolve().parent if path.name == MANIFEST_NAME else path
 
 
-def _refuse_parsing_options(
+def _refuse_other_parsing_settings(
     source: str,
-    config_type_weights: Mapping[str, float] | None,
-    keep_isolated_atoms: bool,
+    key_spec: KeySpecification,
+    read_options: ReadOptions,
+    manifest: DatasetManifest,
 ) -> None:
-    """Refuse a parsing option on a format that stores parsed structures.
+    """Refuse parsing settings other than the ones the dataset was prepared
+    with, or the defaults.
 
-    Its structures were parsed, and the options applied, when it was written;
-    applying them again would compound them. An empty ``config_type_weights``
-    applies nothing and passes.
+    The shards hold structures parsed when the dataset was prepared, so a
+    run's file key or read options act on nothing. A run that asks for other
+    ones would read values parsed under settings it did not ask for, or
+    ``None`` for a property prepared with no column. The default settings
+    pass, so a run left at the defaults opens a dataset prepared with other
+    ones; for an input feature the default file key is its own name, and a
+    feature the dataset was prepared without reads as missing.
 
     Raises:
-        DataBackendError: naming every option given.
+        DataBackendError: naming each differing setting, what the dataset was
+            prepared with and what the run asks for.
     """
-    refused = []
-    if config_type_weights:
-        refused.append("config_type_weights")
-    if keep_isolated_atoms:
-        refused.append("keep_isolated_atoms")
-    if refused:
+    mismatches = []
+    for name in key_spec.property_names():
+        prepared_file_key = manifest.key_spec.file_key(name)
+        run_file_key = key_spec.file_key(name)
+        # A declared input feature is read from its own name by default.
+        default = DEFAULT_KEYS_BY_NAME.get(name)
+        default_file_key = name if default is None else default.value
+        if run_file_key in (prepared_file_key, default_file_key):
+            continue
+        mismatches.append(
+            f"file_keys.{name} (prepared from {prepared_file_key!r}, asked "
+            f"from {run_file_key!r})"
+        )
+    if read_options not in (DEFAULT_READ_OPTIONS, manifest.read_options):
+        mismatches.append(
+            f"read_options (prepared with {manifest.read_options!r}, asked "
+            f"with {read_options!r})"
+        )
+    if mismatches:
         raise DataBackendError(
             source,
             reason=(
-                f"{refused} act where structures are parsed, and this dataset "
-                f"holds structures parsed when it was written. Prepare it again "
-                f"with the options instead."
+                f"this dataset was prepared with other parsing settings: "
+                f"{', '.join(mismatches)}. Set each to what the dataset was "
+                f"prepared with, or prepare it again with these settings."
             ),
         )
 
@@ -81,7 +107,9 @@ class HDF5Backend:
 
     The shards hold convention names, so the key specification passed to
     :meth:`open` renames nothing: it says which properties each structure
-    declares. A name the dataset holds no value for comes back ``None``.
+    declares. :meth:`open` refuses parsing settings the dataset was not
+    prepared with, as ``_refuse_other_parsing_settings`` states. A name the
+    dataset holds no value for comes back ``None``.
     """
 
     def __init__(
@@ -119,8 +147,7 @@ class HDF5Backend:
         *,
         key_spec: KeySpecification,
         head: str = DEFAULT_HEAD,
-        config_type_weights: Mapping[str, float] | None = None,
-        keep_isolated_atoms: bool = False,
+        read_options: ReadOptions = DEFAULT_READ_OPTIONS,
         require_labels: bool = True,
     ) -> HDF5Backend:
         """Read the manifest and check that every shard it lists exists.
@@ -131,15 +158,14 @@ class HDF5Backend:
         Raises:
             DataBackendError: if the manifest is missing, malformed or of a
                 version this code does not read, a listed shard is missing,
-                a parsing option is given, or, while ``require_labels`` is
+                a parsing setting is neither the prepared one nor the
+                default, or, while ``require_labels`` is
                 set, the manifest counts no structure with an energy, forces
                 or a dipole among the labels ``key_spec`` declares.
         """
         directory = _dataset_directory(str(source))
-        _refuse_parsing_options(
-            str(directory), config_type_weights, keep_isolated_atoms
-        )
         manifest = read_manifest(directory)
+        _refuse_other_parsing_settings(str(directory), key_spec, read_options, manifest)
         for shard in manifest.shards:
             if not (directory / shard.name).is_file():
                 raise DataBackendError(

@@ -21,6 +21,7 @@ parsing is keyed by convention name -- see
 
 from __future__ import annotations
 
+import difflib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -31,8 +32,11 @@ from mace_core.data.default_keys import STORAGES, DefaultKeys, Storage
 __all__ = [
     "ATOM_CONVENTION_NAMES",
     "GRAPH_CONVENTION_NAMES",
+    "STRUCTURE_FILE_KEYS",
     "EmbeddingFeatureSpec",
     "KeySpecification",
+    "check_file_key",
+    "check_property_name",
 ]
 
 #: The default convention names stored once per structure. Read off the key
@@ -50,6 +54,50 @@ ATOM_CONVENTION_NAMES: frozenset[str] = DefaultKeys.names_stored_per("atom")
 
 def _known_convention_names() -> frozenset[str]:
     return GRAPH_CONVENTION_NAMES | ATOM_CONVENTION_NAMES
+
+
+#: The file keys the parser reads as the structure itself, never as a
+#: property: the positions, atomic numbers, cell and periodicity, and the
+#: config type and weight of :mod:`mace_core.data.xyz`.
+STRUCTURE_FILE_KEYS: frozenset[str] = frozenset(
+    {"positions", "numbers", "cell", "pbc", "config_type", "config_weight"}
+)
+
+
+def check_property_name(name: str) -> str:
+    """``name``, when the key table has a property of that name.
+
+    Raises:
+        ValueError: naming the closest property when one is close, and
+            listing the properties that can be given a file key.
+    """
+    known = sorted(_known_convention_names())
+    if name in known:
+        return name
+    closest = difflib.get_close_matches(name, known, n=1)
+    advice = f" Did you mean {closest[0]!r}?" if closest else ""
+    raise ValueError(
+        f"the key table has no property named {name!r}.{advice} The properties "
+        f"that can be given a file key are {known}."
+    )
+
+
+def check_file_key(file_key: object) -> str:
+    """``file_key``, when it can be read as a property.
+
+    Raises:
+        ValueError: for anything but a non-empty string, and for a key the
+            parser reads as the structure itself.
+    """
+    if not isinstance(file_key, str) or not file_key:
+        raise ValueError(f"a file key is a non-empty string, not {file_key!r}.")
+    if file_key in STRUCTURE_FILE_KEYS:
+        raise ValueError(
+            f"{file_key!r} is read as part of the structure, so no property "
+            f"can be read from it. The structure keys are "
+            f"{sorted(STRUCTURE_FILE_KEYS)}."
+        )
+    return file_key
 
 
 @dataclass(frozen=True)
@@ -140,7 +188,9 @@ class KeySpecification:
     @classmethod
     def from_defaults(cls) -> KeySpecification:
         """All twelve default keys, routed to the half each is stored in."""
-        return cls().apply_overrides(DefaultKeys.keydict())
+        return cls().set_file_keys(
+            {member.convention_name: member.value for member in DefaultKeys}
+        )
 
     def copy(self) -> KeySpecification:
         """An independent copy. Rewriting keys on it cannot reach the original."""
@@ -164,35 +214,23 @@ class KeySpecification:
             {**self.atom_keys, **(atom_keys or {})},
         )
 
-    def apply_overrides(self, overrides: Mapping[str, Any]) -> KeySpecification:
-        """Apply ``<convention name>_key`` overrides. Returns ``self``.
+    def set_file_keys(self, file_keys: Mapping[str, str]) -> KeySpecification:
+        """Read each named property of the key table from the file key given
+        for it, in the half the table stores it in. Returns ``self``.
 
-        Entries whose name does not end in ``_key`` are ignored, so a whole
-        settings mapping can be handed over without filtering it first. An
-        entry that *does* end in ``_key`` but names no known convention is an
-        error: silently dropping it would leave the property unparsed, with
-        nothing anywhere saying why the labels never arrived.
+        Raises:
+            ValueError: for a name the key table has no property of, or a
+                result that breaks a rule of the class. ``self`` is then left
+                as it was.
         """
-        known = _known_convention_names()
         graph_keys = dict(self.graph_keys)
         atom_keys = dict(self.atom_keys)
-        unknown: list[str] = []
-        for setting, value in overrides.items():
-            if not setting.endswith("_key"):
-                continue
-            name = setting[: -len("_key")]
+        for name, file_key in file_keys.items():
+            check_property_name(name)
             if name in GRAPH_CONVENTION_NAMES:
-                graph_keys[name] = value
-            elif name in ATOM_CONVENTION_NAMES:
-                atom_keys[name] = value
+                graph_keys[name] = file_key
             else:
-                unknown.append(setting)
-        if unknown:
-            raise ValueError(
-                f"no property is named by {sorted(unknown)}. The properties "
-                f"that can be given a file key are {sorted(known)}; to read "
-                f"anything else, declare it as an embedding feature."
-            )
+                atom_keys[name] = file_key
         return self._replace_halves(graph_keys, atom_keys)
 
     def add_embedding_features(
@@ -209,8 +247,7 @@ class KeySpecification:
                 or not this specification already resolves it, or like a
                 feature already declared, or like a field of a configuration.
                 A name is one quantity, read from one place. A different file
-                key for a default property is what the ``<name>_key`` override
-                is for.
+                key for a default property is set with :meth:`set_file_keys`.
         """
         graph_keys = dict(self.graph_keys)
         atom_keys = dict(self.atom_keys)
@@ -224,7 +261,7 @@ class KeySpecification:
                 raise ValueError(
                     f"embedding feature {name!r} is named like a default "
                     f"property. Give the feature a name of its own; to read "
-                    f"{name!r} from another file key, set {name}_key."
+                    f"{name!r} from another file key, give it one in file_keys."
                 )
             if name in graph_keys or name in atom_keys:
                 raise ValueError(
@@ -273,9 +310,25 @@ def _check_halves(graph_keys: Mapping[str, str], atom_keys: Mapping[str, str]) -
         for name in sorted(set(keys) & other):
             problems.append(
                 f"{name!r} is in the {half} half, but it is stored per "
-                f"{'atom' if half == 'graph' else 'graph'}; set {name}_key to "
-                f"change only its file key"
+                f"{'atom' if half == 'graph' else 'graph'}; give it a file key "
+                f"in file_keys to change only where it is read from"
             )
+    for half, keys in (("graph", graph_keys), ("atom", atom_keys)):
+        names_by_file_key: dict[str, list[str]] = {}
+        for name, file_key in keys.items():
+            try:
+                check_file_key(file_key)
+            except ValueError as error:
+                problems.append(f"{name!r}: {error}")
+                continue
+            names_by_file_key.setdefault(file_key, []).append(name)
+        for file_key, names in names_by_file_key.items():
+            if len(names) > 1:
+                problems.append(
+                    f"{sorted(names)} are all read from the {half} key "
+                    f"{file_key!r}; each is one quantity, so give each its own "
+                    f"file key"
+                )
     for name in sorted(RESERVED_PROPERTY_NAMES & (set(graph_keys) | set(atom_keys))):
         problems.append(
             f"{name!r} is a field of Configuration and is stored there, not "

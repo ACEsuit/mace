@@ -42,6 +42,7 @@ __all__ = [
     "BaseConfig",
     "ConfigError",
     "ConfigSection",
+    "NonNegativeFiniteFloat",
     "PositiveFiniteFloat",
     "read_config_file",
     "with_key_suggestions",
@@ -50,6 +51,10 @@ __all__ = [
 #: A setting that scales something and must be a usable number: greater than
 #: zero and neither infinite nor NaN, which would train a NaN model.
 PositiveFiniteFloat = Annotated[FiniteFloat, Field(gt=0)]
+
+#: A weight that may switch its subject off: zero or more, and neither
+#: infinite nor NaN.
+NonNegativeFiniteFloat = Annotated[FiniteFloat, Field(ge=0)]
 
 
 class ConfigError(ValueError):

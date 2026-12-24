@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 from ase import Atoms
 from mace_core.data import DataBackendError, KeySpecification, open_dataset
+from mace_core.data.backend import ReadOptions
 from mace_core.data.backends.xyz import XYZBackend
 from mace_core.data.conformance import check_data_backend
 
@@ -62,7 +63,7 @@ def test_properties_are_keyed_by_convention_name_and_carry_the_head(tmp_path):
 
 def test_config_type_weights_scale_the_structure_weight(tmp_path):
     path = _write(tmp_path, [_water(config_type="MD"), _water(config_type="opt")])
-    backend = _open(path, config_type_weights={"MD": 0.5})
+    backend = _open(path, read_options=ReadOptions(config_type_weights={"MD": 0.5}))
     assert [s.weight for s in backend.iter_range()] == [0.5, 1.0]
 
 
@@ -75,7 +76,7 @@ def test_isolated_atoms_are_references_and_not_structures(tmp_path):
 
 def test_keep_isolated_atoms_keeps_them_among_the_structures_too(tmp_path):
     path = _write(tmp_path, [_isolated(8, -2.0), _water()])
-    backend = _open(path, keep_isolated_atoms=True)
+    backend = _open(path, read_options=ReadOptions(keep_isolated_atoms=True))
     assert backend.isolated_atom_energies() == {8: -2.0}
     assert len(backend) == 2
 
@@ -94,15 +95,15 @@ def test_labels_on_the_isolated_atoms_alone_do_not_count(tmp_path, unlabelled):
     assert len(opened) == len(unlabelled)
     assert opened.isolated_atom_energies() == {1: -0.5, 8: -2.0}
     # Kept among the structures, the references are labelled structures.
-    assert len(_open(path, keep_isolated_atoms=True)) == 2 + len(unlabelled)
+    assert len(
+        _open(path, read_options=ReadOptions(keep_isolated_atoms=True))
+    ) == 2 + len(unlabelled)
 
 
-def test_a_reserved_key_rewritten_to_nothing_is_not_a_label(tmp_path):
+def test_a_reserved_key_recovered_as_nothing_is_not_a_label(tmp_path):
     """ase moves ``energy`` into a calculator; a structure without one has its
-    rewritten key set to None, which the file-level check counts as present."""
-    key_spec = KeySpecification.from_defaults().apply_overrides(
-        {"energy_key": "energy"}
-    )
+    reserved key set to None, which the file-level check counts as present."""
+    key_spec = KeySpecification.from_defaults().set_file_keys({"energy": "energy"})
     path = _write(tmp_path, [_water(None), _water(None)])
     with pytest.raises(DataBackendError) as error:
         open_dataset(path, format="xyz", key_spec=key_spec)

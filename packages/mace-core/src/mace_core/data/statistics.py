@@ -21,12 +21,11 @@ from __future__ import annotations
 import logging
 import operator
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from typing import Annotated
 
 import numpy as np
-from pydantic import Field, FiniteFloat, NonNegativeInt, PositiveInt, model_validator
+from pydantic import FiniteFloat, NonNegativeInt, PositiveInt, model_validator
 
-from mace_core.config.base import ConfigSection
+from mace_core.config.base import ConfigSection, NonNegativeFiniteFloat
 from mace_core.data.backend import DataBackend, DataBackendError
 from mace_core.data.configuration import Configuration
 from mace_core.data.e0s import E0Source
@@ -36,7 +35,7 @@ from mace_core.quantities import AtomicNumberKey, Cutoff
 logger = logging.getLogger(__name__)
 
 #: A measured spread or RMS: finite and never negative.
-_Spread = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+_Spread = NonNegativeFiniteFloat
 
 __all__ = [
     "DatasetStatistics",

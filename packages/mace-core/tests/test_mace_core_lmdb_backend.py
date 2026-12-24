@@ -13,6 +13,7 @@ import zlib
 import numpy as np
 import pytest
 from mace_core.data import DataBackendError, open_dataset
+from mace_core.data.backend import ReadOptions
 from mace_core.data.backends.parts import OPEN_PARTS
 from mace_core.data.conformance import _same_sequence
 from mace_core_shard_fixtures import (
@@ -145,7 +146,9 @@ def test_lmdb_applies_config_type_weights_per_row(tmp_path):
     the inventory records the DROP."""
     path = tmp_path / "data.aselmdb"
     write_lmdb_atoms(path, 2, 1)
-    weighted = _open(str(path), config_type_weights={"type0": 0.25})
+    weighted = _open(
+        str(path), read_options=ReadOptions(config_type_weights={"type0": 0.25})
+    )
     assert [s.config_type for s in weighted.iter_range()] == ["type0", "type1"]
     assert [s.weight for s in weighted.iter_range()] == [0.25, 1.0]
 
@@ -154,7 +157,7 @@ def test_lmdb_refuses_keep_isolated_atoms(tmp_path):
     path = tmp_path / "data.aselmdb"
     write_lmdb_atoms(path, 2, 1)
     with pytest.raises(DataBackendError, match="keep_isolated_atoms"):
-        _open(str(path), keep_isolated_atoms=True)
+        _open(str(path), read_options=ReadOptions(keep_isolated_atoms=True))
 
 
 def test_lmdb_reports_no_isolated_atoms(tmp_path):

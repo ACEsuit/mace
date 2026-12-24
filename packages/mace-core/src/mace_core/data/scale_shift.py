@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
+from mace_core.config.base import PositiveFiniteFloat
 from mace_core.heads import HeadName
 
 if TYPE_CHECKING:
@@ -24,7 +25,8 @@ logger = logging.getLogger(__name__)
 
 __all__ = ["ResolvedScaleShift", "resolve_scale_shift"]
 
-_Scale = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+#: A scale: greater than zero and finite.
+_Scale = PositiveFiniteFloat
 
 
 class ResolvedScaleShift(BaseModel):

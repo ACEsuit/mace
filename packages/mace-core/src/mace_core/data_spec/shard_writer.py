@@ -26,7 +26,7 @@ from typing import Annotated, Any
 from pydantic import AfterValidator, Field, PositiveInt
 
 from mace_core.config.base import ConfigSection
-from mace_core.data.backend import DataBackend
+from mace_core.data.backend import DEFAULT_READ_OPTIONS, DataBackend
 from mace_core.data.configuration import Configuration
 from mace_core.data.keys import KeySpecification
 from mace_core.data.statistics import DatasetStatistics
@@ -202,7 +202,7 @@ def write_shards(
     atomic_numbers: Iterable[int] | None = None,
     cutoff: float | None = None,
     statistics: DatasetStatistics | None = None,
-    read_options: ReadOptions | None = None,
+    read_options: ReadOptions = DEFAULT_READ_OPTIONS,
 ) -> DatasetManifest:
     """Write ``source`` as v2 shards and the manifest that describes them.
 
@@ -279,7 +279,7 @@ def write_shards(
         "statistics": statistics,
         "label_counts": dict.fromkeys(property_names, 0),
         "isolated_atom_energies": source.isolated_atom_energies(),
-        "read_options": read_options or ReadOptions(),
+        "read_options": read_options,
     }
     # Everything but the counts and the element table is known before a shard
     # is written, so a value the manifest refuses is refused before any file.
