@@ -41,7 +41,8 @@ packages/mace-core/
 │   │   ├── model.py                    # ModelConfig Pydantic (replaces the ~100 args.* of configure_model)
 │   │   ├── precision.py                # PrecisionConfig (default_dtype, float64 accumulation, tf32) — replaces the scattered .double()
 │   │   ├── training.py                 # TrainingConfig, OptimizerConfig, LoopConfig; schedules and stages arrive with their tickets
-│   │   ├── data.py                     # DataConfig (E0s: average/estimated/dict), heads, cutoff, num_workers
+│   │   ├── initial_model.py            # the model a run starts from: new (with each head's E0s) or a checkpoint's
+│   │   ├── data.py                     # DataConfig: each head's files, how they are read and split, and the neighbour list
 │   │   ├── loss.py                     # LossConfig (energy/forces/stress/virials/dipole weights)
 │   │   └── backend.py                  # BackendConfig (kernel backend name + options; replaces CuEquivarianceConfig/OEQConfig)
 │   │

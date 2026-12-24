@@ -62,16 +62,17 @@ and a framework package holds what makes tensors or modules.
   optimizer / loop / runtime` sections; config-file-first (TOML/YAML/JSON) with dotted CLI
   overrides; unknown keys are hard errors. All defaults filled and **saved into model metadata**
   (mandatory for every model, plan flag #10). The schedule and fine-tuning sections arrive with
-  their tickets. A `weights` section says how the built model gets its weights: drawn with
-  `runtime.seed` (`random`, the default) or loaded from a checkpoint (`checkpoint`). It is not
-  part of `model`, which describes the architecture and is what a checkpoint records. v1 does
+  their tickets. An `initial_model` section says which model the run starts from: a new one
+  (`new`), whose weights are drawn with `runtime.seed` and whose isolated-atom energies come from
+  its `e0s`, one entry per head, or the one a checkpoint holds (`checkpoint`), energies included.
+  It is not part of `model`, which describes the architecture and is what a checkpoint records. v1 does
   not read the legacy command line: it reaches the legacy features through its own config
   sections, and `tests/golden/feature_inventory.md` lists which features it keeps.
 - **`load_data_bundle` → `DataBundle`.** Owns everything from §1's data block: backends yield
   `Configuration`s (RFC-05), the split, the element table, **E0 resolution as a typed union** (`E0sTable`, `E0sAverage`; RFC-07, replacing
   the six stringly-typed `--E0s` paths and their silent fallbacks), statistics (avg neighbors,
   mean/std) via the single `mace_core` implementation. `load_data_bundle` opens and splits the files
-  and collects the elements. `measure_constants(config, bundle)` measures everything a new model
+  and collects the elements. `measure_constants(model, e0s, bundle)` measures everything a new model
   takes from the data into one frozen record (`ModelConstants`: the elements, the average
   neighbour count, each head's E0s, scale and shift, and each standardized input's mean and
   standard deviation). A model from a checkpoint holds its own, so a resumed run measures nothing.
@@ -79,7 +80,7 @@ and a framework package holds what makes tensors or modules.
   collation sit in the training loop's loaders, once above the backend (RFC-03), since their
   layout comes from the built model's element table. Later, pseudolabel generation is a
   **callable stage** here (RFC-06, FT-2), not `requires_grad` juggling welded into training.
-- **`model_stage` → `MACEModel`.** One `match` on `weights`: `measure_constants`, `build` and
+- **`model_stage` → `MACEModel`.** One `match` on `initial_model`: `measure_constants`, `build` and
   `initialize_model_weights` for a new model, or `load` for the model a checkpoint holds. A checkpoint whose model
   section is not the run's is refused, naming the keys.
 - **`build(config, constants, *, backend, dtypes)` → `MACEModel`.** The successor to

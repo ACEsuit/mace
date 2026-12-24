@@ -1,12 +1,11 @@
 """The ``data`` section of a training run: where each head's structures come
-from, how its files are read and split, and where its isolated-atom energies
-come from."""
+from, and how its files are read and split."""
 
 from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, Field, FiniteFloat, model_validator
+from pydantic import AfterValidator, Field, model_validator
 
 from mace_core.config.base import ConfigSection
 from mace_core.data.backend import ReadOptions
@@ -17,13 +16,9 @@ from mace_core.data.keys import (
 )
 from mace_core.heads import HeadName
 from mace_core.neighbors.backends import SearchedNeighborListConfig
-from mace_core.quantities import AtomicNumberKey
 
 __all__ = [
     "DataConfig",
-    "E0sAverage",
-    "E0sConfig",
-    "E0sTable",
     "FileKeyOverrides",
     "HeadDataConfig",
     "ValidationConfig",
@@ -31,40 +26,6 @@ __all__ = [
     "ValidationFraction",
     "head_key_specification",
 ]
-
-
-class E0sTable(ConfigSection):
-    """Isolated-atom energies written out, one per element, in eV.
-
-    A head's table gives an energy for every element of the run, in any
-    head's training or validation structures, since the model holds one table
-    per head over all of them. Entries for elements the run does not hold are ignored.
-    A run from a checkpoint keeps the checkpoint's energies, and a table that
-    differs from them is an error.
-    """
-
-    kind: Literal["table"] = "table"
-    values: dict[AtomicNumberKey, FiniteFloat] = Field(min_length=1)
-
-
-class E0sAverage(ConfigSection):
-    """Isolated-atom energies fitted by least squares to the head's training
-    energies.
-
-    The fit gives an energy for every element of the run, in any head's
-    training or validation structures, so each of them must be in the head's
-    energy-labelled training structures; an element that is not is an error,
-    never a zero. Compositions that leave an energy undetermined give the
-    minimum-norm solution and a logged warning. A least-squares solve that
-    fails is an error naming the head, never an all-zero table. A run from a
-    checkpoint fits nothing and keeps the checkpoint's energies.
-    """
-
-    kind: Literal["average"] = "average"
-
-
-#: Where a head's isolated-atom energies come from.
-E0sConfig = Annotated[E0sTable | E0sAverage, Field(discriminator="kind")]
 
 
 class ValidationFraction(ConfigSection):
@@ -108,7 +69,6 @@ class HeadDataConfig(ConfigSection):
 
     train_file: str = Field(min_length=1)
     validation: ValidationConfig = ValidationFraction()
-    e0s: E0sConfig
     file_keys: FileKeyOverrides = Field(default_factory=dict)
     read_options: ReadOptions = ReadOptions()
 

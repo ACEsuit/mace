@@ -5,14 +5,14 @@ from typing import get_args
 import pytest
 from mace_core.config import (
     AgnosticInteractionConfig,
-    CheckpointWeights,
+    CheckpointModel,
     DataConfig,
     E0sAverage,
     E0sTable,
     LayerConfig,
     ModelConfig,
+    NewModel,
     NonlinearInteractionConfig,
-    RandomWeights,
     TrainingConfig,
     ValidationFile,
     ValidationFraction,
@@ -41,29 +41,24 @@ DIPOLE = {"name": "dipole", "irreps": "1o", "per_atom": False, "units": "e*Å"}
 
 def _document(head=None, **sections):
     """A valid document with ``sections`` replaced, and the settings of
-    ``head`` added to its one head."""
+    ``head`` added to its one head. The run builds a new model that fits the
+    isolated-atom energies of every head."""
     document = {
-        "data": {
-            "heads": {
-                "water": {
-                    "train_file": "a.xyz",
-                    "e0s": {"kind": "average"},
-                    **(head or {}),
-                }
-            }
-        },
+        "data": {"heads": {"water": {"train_file": "a.xyz", **(head or {})}}},
         "loss": {"weights": {"energy": 1.0, "forces": 10.0}},
         "runtime": {"work_dir": "run"},
     }
     document.update(sections)
+    document.setdefault("initial_model", _new_model(*document["data"]["heads"]))
     return document
 
 
+def _new_model(*names):
+    return {"kind": "new", "e0s": {name: {"kind": "average"} for name in names}}
+
+
 def _heads(*names):
-    return {
-        name: {"train_file": f"{name}.xyz", "e0s": {"kind": "average"}}
-        for name in names
-    }
+    return {name: {"train_file": f"{name}.xyz"} for name in names}
 
 
 def _catalogue(*observables, inputs=()):
@@ -113,6 +108,7 @@ def test_sections_given_as_objects_take_the_data_heads():
     config = TrainingConfig(
         model=ModelConfig(num_channels=8),
         data=DataConfig.model_validate(document["data"]),
+        initial_model=document["initial_model"],
         loss=document["loss"],
         runtime=document["runtime"],
     )
@@ -272,37 +268,72 @@ def test_validation_from_a_file_is_parsed_by_its_kind():
     head = {
         "train_file": "a.xyz",
         "validation": {"kind": "file", "path": "b.xyz"},
-        "e0s": {"kind": "average"},
     }
     config = TrainingConfig.from_dict(_document(data={"heads": {"water": head}}))
     assert config.data.heads["water"].validation == ValidationFile(path="b.xyz")
 
 
-def test_the_isolated_atom_energies_are_a_table_or_a_fit():
-    head = {"train_file": "a.xyz", "e0s": {"kind": "table", "values": {"1": -13.6}}}
-    config = TrainingConfig.from_dict(_document(data={"heads": {"water": head}}))
-    assert config.data.heads["water"].e0s == E0sTable(values={1: -13.6})
-    head["e0s"] = {"kind": "average"}
-    config = TrainingConfig.from_dict(_document(data={"heads": {"water": head}}))
-    assert config.data.heads["water"].e0s == E0sAverage()
-    head.pop("e0s")
-    with pytest.raises(ValidationError, match="e0s"):
-        TrainingConfig.from_dict(_document(data={"heads": {"water": head}}))
+# ---------------------------------------------------------------------------
+# The model a run starts from
+# ---------------------------------------------------------------------------
 
 
-def test_the_weights_are_drawn_by_default_or_loaded_from_a_checkpoint():
-    config = TrainingConfig.from_dict(_document())
-    assert config.weights == RandomWeights()
+def test_a_new_model_takes_its_isolated_atom_energies_from_a_table_or_a_fit():
+    table = {"kind": "table", "values": {"1": -13.6}}
     config = TrainingConfig.from_dict(
-        _document(weights={"kind": "checkpoint", "path": "run/checkpoint.pt"})
+        _document(
+            data={"heads": _heads("pbe", "mp2")},
+            initial_model={
+                "kind": "new",
+                "e0s": {"pbe": table, "mp2": {"kind": "average"}},
+            },
+        )
     )
-    assert config.weights == CheckpointWeights(path="run/checkpoint.pt")
-    with pytest.raises(ValidationError, match=r"weights\.checkpoint\.path"):
-        TrainingConfig.from_dict(_document(weights={"kind": "checkpoint"}))
+    assert config.initial_model == NewModel(
+        e0s={"pbe": E0sTable(values={1: -13.6}), "mp2": E0sAverage()}
+    )
+
+
+def test_a_run_says_which_model_it_starts_from():
+    document = _document()
+    del document["initial_model"]
+    with pytest.raises(ValidationError, match=r"initial_model\n  Field required"):
+        TrainingConfig.from_dict(document)
     with pytest.raises(
-        ValidationError, match="does not match any of the expected tags"
+        ValidationError, match=r"initial_model\.new\.e0s\n  Field required"
     ):
-        TrainingConfig.from_dict(_document(weights={"kind": "foundation"}))
+        TrainingConfig.from_dict(_document(initial_model={"kind": "new"}))
+
+
+@pytest.mark.parametrize(
+    "names",
+    [(), ("pbe",), ("pbe", "mp2", "ccsd"), ("pbe", "mp3")],
+    ids=["none", "one missing", "one more", "another name"],
+)
+def test_a_new_model_has_energies_for_the_data_heads(names):
+    document = _document(
+        data={"heads": _heads("pbe", "mp2")}, initial_model=_new_model(*names)
+    )
+    with pytest.raises(
+        ValidationError,
+        match=r"initial_model\.e0s names the heads .* and data\.heads names "
+        r"\['mp2', 'pbe'\]",
+    ):
+        TrainingConfig.from_dict(document)
+
+
+def test_a_model_from_a_checkpoint_takes_no_isolated_atom_energies():
+    checkpoint = {"kind": "checkpoint", "path": "run/checkpoint.pt"}
+    config = TrainingConfig.from_dict(_document(initial_model=checkpoint))
+    assert config.initial_model == CheckpointModel(path="run/checkpoint.pt")
+    with pytest.raises(ValidationError, match=r"initial_model\.checkpoint\.path"):
+        TrainingConfig.from_dict(_document(initial_model={"kind": "checkpoint"}))
+    e0s = {"water": {"kind": "average"}}
+    with pytest.raises(
+        ValidationError,
+        match=r"initial_model\.checkpoint\.e0s\n  Extra inputs are not permitted",
+    ):
+        TrainingConfig.from_dict(_document(initial_model={**checkpoint, "e0s": e0s}))
 
 
 # ---------------------------------------------------------------------------
@@ -433,7 +464,6 @@ FIXED_POINT_DOCUMENTS = {
                 "water": {
                     "train_file": "a.xyz",
                     "validation": {"kind": "file", "path": "b.xyz"},
-                    "e0s": {"kind": "table", "values": {"1": -13.6, "8": -2041.3}},
                     "file_keys": {"energy": "water_energy"},
                     "read_options": {
                         "config_type_weights": {"bulk": 2.0, "slab": 0.0},
@@ -448,9 +478,13 @@ FIXED_POINT_DOCUMENTS = {
         "optimizer": {"learning_rate": 0.005, "betas": [0.8, 0.99], "amsgrad": False},
         "loop": {"max_num_epochs": 7},
         "runtime": {"work_dir": "run", "log_level": "DEBUG"},
-        "weights": {"kind": "checkpoint", "path": "run/checkpoint.pt"},
+        "initial_model": {"kind": "checkpoint", "path": "run/checkpoint.pt"},
     },
     "third variants": _document(
+        initial_model={
+            "kind": "new",
+            "e0s": {"water": {"kind": "table", "values": {"1": -13.6, "8": -2041.3}}},
+        },
         model={
             "observables": _catalogue(ENERGY, DIPOLE),
             "radial_basis": {"kind": "chebyshev", "include_constant": True},
@@ -541,8 +575,7 @@ def test_a_command_line_override_reaches_every_section(tmp_path, extension):
             "--optimizer.betas=[0.5, 0.9]",
             "--loop.max_num_epochs=3",
             "--runtime.log_level=DEBUG",
-            "--weights.kind=checkpoint",
-            "--weights.path=run/checkpoint.pt",
+            '--initial_model.e0s.water={"kind": "table", "values": {"1": -13.6}}',
         ]
     )
     config = TrainingConfig.from_dict(
@@ -558,7 +591,7 @@ def test_a_command_line_override_reaches_every_section(tmp_path, extension):
     assert config.optimizer.amsgrad is True
     assert config.loop.max_num_epochs == 3
     assert config.runtime.log_level == "DEBUG"
-    assert config.weights == CheckpointWeights(path="run/checkpoint.pt")
+    assert config.initial_model == NewModel(e0s={"water": E0sTable(values={1: -13.6})})
 
 
 def test_a_misspelt_key_under_a_head_names_the_key_it_resembles():

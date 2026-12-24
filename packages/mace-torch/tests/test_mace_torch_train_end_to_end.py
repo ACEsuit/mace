@@ -132,7 +132,7 @@ def _document(
     for name, seed in (heads or {"water": 0}).items():
         path = tmp_path / f"{name}.xyz"
         ase.io.write(path, _molecules(count, seed, periodic), format="extxyz")
-        head_files[name] = {"train_file": str(path), "e0s": {"kind": "average"}}
+        head_files[name] = {"train_file": str(path)}
     document = {
         "model": {
             "r_max": 3.0,
@@ -142,6 +142,10 @@ def _document(
             "max_ell": 2,
             "radial_mlp": [8],
             **(model or {}),
+        },
+        "initial_model": {
+            "kind": "new",
+            "e0s": {name: {"kind": "average"} for name in head_files},
         },
         "data": {"heads": head_files},
         "loss": {"weights": {"energy": 1.0, "forces": 10.0}},
@@ -166,7 +170,11 @@ def _stages(config):
         config,
         neighbor_backend=resolve_neighbor_provider(config.data.neighbor_list).backend,
     )
-    return bundle, _model(config, measure_constants(config, bundle))
+    return bundle, _model(config, _constants(config, bundle))
+
+
+def _constants(config, bundle):
+    return measure_constants(config.model, config.initial_model.e0s, bundle)
 
 
 def _dtypes(config):
@@ -324,16 +332,15 @@ def test_the_entry_point_trains_the_model_built_and_seeded_from_the_config(
 
 @fp32_only
 def test_a_run_given_only_its_required_settings_trains(tmp_path):
-    """Its data, loss weights and work directory. Every other setting is at
-    its default, the model's included, except the epochs, which the default
-    would make a long test. Run once, at the float32 process default `main`
-    meets in production."""
+    """Its data, isolated-atom energies, loss weights and work directory.
+    Every other setting is at its default, the model's included, except the
+    epochs, which the default would make a long test. Run once, at the float32
+    process default `main` meets in production."""
     path = tmp_path / "water.xyz"
     ase.io.write(path, _molecules(24, 0, False), format="extxyz")
     document = {
-        "data": {
-            "heads": {"water": {"train_file": str(path), "e0s": {"kind": "average"}}}
-        },
+        "initial_model": {"kind": "new", "e0s": {"water": {"kind": "average"}}},
+        "data": {"heads": {"water": {"train_file": str(path)}}},
         "loss": {"weights": {"energy": 1.0, "forces": 100.0}},
         "runtime": {"work_dir": str(tmp_path / "run")},
         "loop": {"max_num_epochs": 1},
@@ -465,7 +472,7 @@ def test_a_constant_travels_in_the_state(trained, constant):
     """Two models drawn from one seed, one built from another constant: they
     compute different energies until the trained state is loaded."""
     config, bundle, state = trained
-    constants = measure_constants(config, bundle)
+    constants = _constants(config, bundle)
     if constant == "scale_shift":
         changed: object = constants.scale_shift.model_copy(
             update={"scale": tuple(9.0 for _ in constants.heads)}
@@ -503,17 +510,17 @@ def _energies(model, config, bundle):
 
 
 def _from_checkpoint(document, work_dir, checkpoint, **model):
-    """``document`` run again in ``work_dir`` from ``checkpoint``'s weights,
-    its model section updated with ``model``."""
+    """``document`` run again in ``work_dir`` from ``checkpoint``'s model, its
+    model section updated with ``model``."""
     return {
         **document,
         "model": {**document["model"], **model},
         "runtime": {**document["runtime"], "work_dir": str(work_dir)},
-        "weights": {"kind": "checkpoint", "path": str(checkpoint)},
+        "initial_model": {"kind": "checkpoint", "path": str(checkpoint)},
     }
 
 
-def test_a_run_starts_from_the_checkpoint_its_weights_name(tmp_path, monkeypatch):
+def test_a_run_starts_from_the_checkpoint_its_config_names(tmp_path, monkeypatch):
     """One epoch, then a second run from its checkpoint: before its first step
     the second run's model is the one the first run saved."""
     first = _document(tmp_path, tmp_path / "first", loop={"max_num_epochs": 1})
@@ -543,7 +550,7 @@ def test_a_run_from_a_checkpoint_covers_the_checkpoints_elements(tmp_path):
     first = _document(tmp_path, tmp_path / "first", loop={"max_num_epochs": 1})
     config = TrainingConfig.from_dict(first)
     bundle, _ = _stages(config)
-    constants = measure_constants(config, bundle)
+    constants = _constants(config, bundle)
     wide = constants.model_copy(
         update={
             "elements": constants.elements | {79},
@@ -644,53 +651,6 @@ def test_a_checkpoint_that_lacks_an_element_of_the_data_is_refused(tmp_path):
         model_stage(
             second, wider_data, backend=ReferenceBackend(), dtypes=_dtypes(second)
         )
-
-
-def _with_e0s(document, tables):
-    """``document`` with each head's isolated-atom energies as a table."""
-    heads = {
-        head: section | {"e0s": {"kind": "table", "values": tables[head]}}
-        for head, section in document["data"]["heads"].items()
-    }
-    return {**document, "data": {**document["data"], "heads": heads}}
-
-
-@pytest.mark.parametrize("saved_dtype", [torch.float64, torch.float32])
-def test_a_table_of_other_e0s_than_the_checkpoints_is_refused(tmp_path, saved_dtype):
-    """The second head's hydrogen differs, and nothing else does. The table the
-    checkpoint was trained with loads, with an entry for an element the model
-    does not cover, and so does one a float32 checkpoint rounded."""
-    tables = {"pbe": dict(E0S), "mp2": {z: energy - 0.1 for z, energy in E0S.items()}}
-    first = _with_e0s(
-        _document(
-            tmp_path,
-            tmp_path / "first",
-            heads={"pbe": 0, "mp2": 1},
-            model={"scale_shift": {"pbe": {}, "mp2": {}}},
-            loop={"max_num_epochs": 1},
-        ),
-        tables,
-    )
-    config = TrainingConfig.from_dict(first)
-    bundle, model = _stages(config)
-    checkpoint = _train(config, bundle, model)
-    saved = torch.load(checkpoint, weights_only=True)
-    energy = saved["state"]["outputs.observables.energy"]
-    energy["e0_table"] = energy["e0_table"].to(saved_dtype)
-    torch.save(saved, checkpoint)
-
-    def second(tables):
-        document = _from_checkpoint(first, tmp_path / "second", checkpoint)
-        run = TrainingConfig.from_dict(_with_e0s(document, tables))
-        return model_stage(run, bundle, backend=ReferenceBackend(), dtypes=_dtypes(run))
-
-    second({**tables, "pbe": tables["pbe"] | {79: -2.5}})
-    with pytest.raises(ValueError, match="other isolated-atom energies") as refusal:
-        second({**tables, "mp2": tables["mp2"] | {1: -500.0}})
-    message = str(refusal.value)
-    assert str(checkpoint) in message
-    assert "data.heads.mp2.e0s gives element 1 -500.0 eV" in message
-    assert message.count("data.heads.") == 1
 
 
 def test_a_checkpoint_with_an_unreadable_model_section_is_refused_by_path(tmp_path):

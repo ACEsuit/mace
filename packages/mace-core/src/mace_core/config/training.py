@@ -1,20 +1,21 @@
 """The root of a training run's config, and the sections only training reads.
 
-A training run declares each head once, under ``data.heads``. The model's
-per-head scale and shift take their keys from there when the file does not
-write them, so a run whose head is not called ``Default`` names it once.
+A training run declares its heads under ``data.heads``. The model's per-head
+scale and shift take their keys from there when the file does not write them.
+A new model's isolated-atom energies are given for the same heads, under
+``initial_model.e0s``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from pydantic import Field, FiniteFloat, PositiveInt, model_validator
 
 from mace_core.config.base import BaseConfig, ConfigSection, PositiveFiniteFloat
 from mace_core.config.data import DataConfig
+from mace_core.config.initial_model import InitialModelConfig, NewModel
 from mace_core.config.loss import LossConfig
 from mace_core.config.model import ModelConfig
 from mace_core.config.runtime import RuntimeConfig
@@ -23,12 +24,9 @@ from mace_core.observables import uncomputable_reason
 from mace_core.outputs import ENERGY
 
 __all__ = [
-    "CheckpointWeights",
     "LoopConfig",
     "OptimizerConfig",
-    "RandomWeights",
     "TrainingConfig",
-    "WeightsConfig",
 ]
 
 
@@ -65,30 +63,6 @@ class LoopConfig(ConfigSection):
     valid_batch_size: PositiveInt = 10
 
 
-class RandomWeights(ConfigSection):
-    """Draw the built model's learned weights, seeded by ``runtime.seed``."""
-
-    kind: Literal["random"] = "random"
-
-
-class CheckpointWeights(ConfigSection):
-    """Load the built model's weights and constants from a checkpoint.
-
-    The checkpoint's model section must be this run's: a checkpoint loads
-    into the architecture it was saved with.
-    """
-
-    kind: Literal["checkpoint"] = "checkpoint"
-    path: Path
-
-
-#: How a built model gets its weights. Not part of the ``model`` section,
-#: which describes the architecture and is what a checkpoint records.
-WeightsConfig = Annotated[
-    RandomWeights | CheckpointWeights, Field(discriminator="kind")
-]
-
-
 class TrainingConfig(BaseConfig):
     """Everything one training run reads, validated across sections.
 
@@ -97,12 +71,12 @@ class TrainingConfig(BaseConfig):
     """
 
     model: ModelConfig = ModelConfig()
+    initial_model: InitialModelConfig
     data: DataConfig
     loss: LossConfig
     optimizer: OptimizerConfig = OptimizerConfig()
     loop: LoopConfig = LoopConfig()
     runtime: RuntimeConfig
-    weights: WeightsConfig = RandomWeights()
 
     @model_validator(mode="before")
     @classmethod
@@ -137,6 +111,20 @@ class TrainingConfig(BaseConfig):
                 f"model.scale_shift names the heads {model_head_names} and "
                 f"data.heads names {data_head_names}. Declare the heads under "
                 f"data.heads only, or name the same heads in both."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _a_new_model_has_e0s_for_the_data_heads(self) -> TrainingConfig:
+        if not isinstance(self.initial_model, NewModel):
+            return self
+        e0_head_names = sorted(self.initial_model.e0s)
+        data_head_names = sorted(self.data.heads)
+        if e0_head_names != data_head_names:
+            raise ValueError(
+                f"initial_model.e0s names the heads {e0_head_names} and "
+                f"data.heads names {data_head_names}. Give the isolated-atom "
+                f"energies of every head of data.heads, and of no other."
             )
         return self
 

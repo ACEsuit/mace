@@ -11,6 +11,7 @@ built model.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import assert_never
 
@@ -19,6 +20,8 @@ from mace_core.config.data import (
     ValidationFraction,
     head_key_specification,
 )
+from mace_core.config.initial_model import E0sConfig
+from mace_core.config.model import ModelConfig
 from mace_core.config.training import TrainingConfig
 from mace_core.data.model_constants import InputStandardization, ModelConstants
 from mace_core.data.registry import open_dataset
@@ -33,6 +36,7 @@ from mace_core.data.statistics import (
     joint_input_moments,
     measure_input_moments,
 )
+from mace_core.heads import HeadName
 from mace_core.neighbors import NeighborListBackend
 from mace_core.stages.e0_resolution import (
     HeadE0Inputs,
@@ -109,7 +113,9 @@ def load_data_bundle(
     return DataBundle(heads=heads, neighbor_backend=neighbor_backend)
 
 
-def measure_constants(config: TrainingConfig, bundle: DataBundle) -> ModelConstants:
+def measure_constants(
+    model: ModelConfig, e0s: Mapping[HeadName, E0sConfig], bundle: DataBundle
+) -> ModelConstants:
     """The constants of a new model, measured over ``bundle``'s training
     structures.
 
@@ -118,9 +124,10 @@ def measure_constants(config: TrainingConfig, bundle: DataBundle) -> ModelConsta
     in its saved state.
 
     Args:
-        config: The run's config. ``data`` declares each head's isolated-atom
-            energies, and ``model`` gives the cutoff, each head's scale and
-            shift methods and the inputs to standardize.
+        model: The model's section, which gives the cutoff, each head's scale
+            and shift methods and the inputs to standardize.
+        e0s: Where each head's isolated-atom energies come from, one entry
+            for every head of ``bundle``.
         bundle: The run's structures, from :func:`load_data_bundle`.
 
     Raises:
@@ -128,10 +135,10 @@ def measure_constants(config: TrainingConfig, bundle: DataBundle) -> ModelConsta
             standardized input is carried by no training structure.
     """
     heads = bundle.heads
-    e0s = resolve_e0s(
+    resolved_e0s = resolve_e0s(
         {
             head_data.name: HeadE0Inputs(
-                e0s_config=config.data.heads[head_data.name].e0s,
+                e0s_config=e0s[head_data.name],
                 split=head_data.split,
                 elements=head_data.elements,
             )
@@ -142,16 +149,16 @@ def measure_constants(config: TrainingConfig, bundle: DataBundle) -> ModelConsta
         logger.info(
             "Head %r: isolated-atom energies of %d elements from %s",
             head_data.name,
-            len(e0s.values[head_data.name]),
-            e0s.provenance[head_data.name],
+            len(resolved_e0s.values[head_data.name]),
+            resolved_e0s.provenance[head_data.name],
         )
     statistics = {
         head_data.name: compute_statistics(
             head_data.split.train_backend,
             head_data.split.train_indices,
-            cutoff=config.model.r_max,
-            atomic_energies=e0s.values[head_data.name],
-            e0_source=e0s.provenance[head_data.name],
+            cutoff=model.r_max,
+            atomic_energies=resolved_e0s.values[head_data.name],
+            e0_source=resolved_e0s.provenance[head_data.name],
             neighbor_backend=bundle.neighbor_backend,
         )
         for head_data in heads
@@ -159,11 +166,11 @@ def measure_constants(config: TrainingConfig, bundle: DataBundle) -> ModelConsta
     return ModelConstants(
         elements=bundle.elements,
         avg_num_neighbors=joint_avg_num_neighbors(list(statistics.values())),
-        e0s=e0s,
-        scale_shift=resolve_scale_shift(config.model.scale_shift, statistics),
+        e0s=resolved_e0s,
+        scale_shift=resolve_scale_shift(model.scale_shift, statistics),
         input_standardization={
             name: InputStandardization(mean=moments.mean, std=moments.std)
-            for name, moments in _input_moments(config, heads).items()
+            for name, moments in _input_moments(model, heads).items()
         },
     )
 
@@ -263,7 +270,7 @@ def _elements(split: HeadSplit) -> frozenset[int]:
 
 
 def _input_moments(
-    config: TrainingConfig, heads: tuple[HeadData, ...]
+    model: ModelConfig, heads: tuple[HeadData, ...]
 ) -> dict[str, InputMoments]:
     """The moments of each standardized input over every head's training
     structures.
@@ -273,7 +280,7 @@ def _input_moments(
             that lacks an input another head carries is valid: inputs have an
             absent value.
     """
-    standardized_input_names = config.model.standardized_inputs()
+    standardized_input_names = model.standardized_inputs()
     if not standardized_input_names:
         return {}
     input_moments = joint_input_moments(
