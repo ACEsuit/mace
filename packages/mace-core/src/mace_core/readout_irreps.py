@@ -13,7 +13,7 @@ __all__ = ["gated_middle", "reachable_irreps"]
 def gated_middle(mlp_irreps: str, irreps_out: str) -> str:
     """The terms of ``mlp_irreps`` whose irrep ``irreps_out`` has; ``""``
     when none is left."""
-    produced = {irrep for _, irrep in Irreps.parse(irreps_out).terms}
+    produced = Irreps.parse(irreps_out).distinct
     return "+".join(
         f"{multiplicity}x{irrep}"
         for multiplicity, irrep in Irreps.parse(mlp_irreps).terms
@@ -23,13 +23,13 @@ def gated_middle(mlp_irreps: str, irreps_out: str) -> str:
 
 def reachable_irreps(
     irreps_in: str, irreps_out: str, middle: str, *, gated: bool
-) -> set[Irrep]:
+) -> frozenset[Irrep]:
     """The irreps of ``irreps_out`` a readout of ``irreps_in`` gives, linearly
     or through the gated ``middle``."""
-    available = {irrep for _, irrep in Irreps.parse(irreps_in).terms}
-    reachable = available & {irrep for _, irrep in Irreps.parse(irreps_out).terms}
+    available = Irreps.parse(irreps_in).distinct
+    reachable = available & Irreps.parse(irreps_out).distinct
     if not gated:
         return reachable
     if not middle or Irrep(0, 1) not in available:
-        return set()
-    return reachable & {irrep for _, irrep in Irreps.parse(middle).terms}
+        return frozenset()
+    return reachable & Irreps.parse(middle).distinct

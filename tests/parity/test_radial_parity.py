@@ -22,11 +22,10 @@ from mace_core.config import (
 )
 from mace_torch.backends.radial import ChebyshevBasis
 from mace_torch.backends.reference import ReferenceBackend
+from mace_torch.models.build import build_distance_transform, radial_basis_spec
 from mace_torch.nn.embedding import (
     ElementEmbedding,
     RadialEmbeddingBlock,
-    build_distance_transform,
-    radial_basis_spec,
 )
 from mace_torch.nn.radial import ZBLBasis
 
@@ -102,7 +101,7 @@ def test_radial_embedding_block_parity(
     v1 = RadialEmbeddingBlock(
         radial_basis=ReferenceBackend().make_radial_basis(spec),
         distance_transform=build_distance_transform(
-            V1_TRANSFORM_CONFIG[distance_transform](), "float64"
+            V1_TRANSFORM_CONFIG[distance_transform](), precision="float64"
         ),
     )
     legacy_radial, legacy_cutoff = legacy(lengths, node_attrs, edge_index, SPECIES)
@@ -155,7 +154,7 @@ def test_element_embedding_parity_with_the_legacy_weight(fp64):
         irreps_in=o3.Irreps(f"{len(atomic_numbers)}x0e"),
         irreps_out=o3.Irreps(f"{num_channels}x0e"),
     )
-    v1 = ElementEmbedding(atomic_numbers, num_channels)
+    v1 = ElementEmbedding(atomic_numbers, num_channels, "float64")
     v1.load_canonical(
         {
             "atomic_numbers": v1.atomic_numbers,

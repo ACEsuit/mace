@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, SupportsIndex
 
 from pydantic import BeforeValidator, Field, PlainSerializer, model_validator
 
@@ -61,7 +61,7 @@ from mace_core.graph.schema import (
 from mace_core.heads import DEFAULT_HEAD, HeadName
 from mace_core.observables import DerivativeSpec, InputSpec, ObservableSpec
 from mace_core.observables.grammar import irreps_dimension, parse_irreps
-from mace_core.quantities import Cutoff, ElementTable
+from mace_core.quantities import Cutoff, ElementTable, atomic_numbers_of
 
 __all__ = [
     "FloatDtype",
@@ -482,7 +482,7 @@ def _unique(names: Iterable[str], kind: str) -> None:
 
 
 def graph_layout(
-    atomic_numbers: Iterable[int],
+    atomic_numbers: Iterable[SupportsIndex],
     *,
     cutoff: float,
     heads: Sequence[str] = (DEFAULT_HEAD,),
@@ -531,9 +531,8 @@ def graph_layout(
         )
     _unique([spec.name for spec in inputs], "input")
     _unique([spec.name for spec in targets], "target")
-    tolist = getattr(atomic_numbers, "tolist", None)
     return GraphLayout(
-        atomic_numbers=tuple(tolist() if callable(tolist) else atomic_numbers),
+        atomic_numbers=atomic_numbers_of(atomic_numbers),
         heads=tuple(heads),
         cutoff=cutoff,
         float_dtype=float_dtype,

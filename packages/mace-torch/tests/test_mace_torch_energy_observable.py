@@ -119,7 +119,7 @@ def test_each_structure_reads_its_heads_row(dtype):
 def test_the_table_columns_are_the_element_embeddings():
     """The observable takes the embedding's own table, buffer included, and
     its columns are the embedding's."""
-    embedding = ElementEmbedding((8, 1, 8), 4)
+    embedding = ElementEmbedding((8, 1, 8), 4, "float64")
     head = _head(torch.get_default_dtype(), atomic_numbers=embedding.atomic_numbers)
     columns = embedding.atomic_numbers.tolist()
     assert head.e0_table.tolist() == RESOLVED.to_array(HEADS, columns)

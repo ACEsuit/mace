@@ -18,9 +18,12 @@ Conventions shared by every class:
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import ase.data
 import torch
 from mace_core.kernels.precision import Precision
+from mace_core.kernels.specs import DistanceTransformKind
 
 from mace_torch.backends.radial import polynomial_envelope
 from mace_torch.kernels.canonical import TrainableConstants
@@ -172,6 +175,9 @@ class IdentityTransform(torch.nn.Module):
     """No transform: the radial basis is evaluated on the lengths as they
     are. It holds nothing, so it saves nothing."""
 
+    #: The kind its kernel specification names it by.
+    kind: ClassVar[DistanceTransformKind] = "none"
+
     def forward(
         self,
         edge_lengths: torch.Tensor,
@@ -193,6 +199,8 @@ class AgnesiTransform(TrainableConstants):
     which is why it is applied to the lengths *before* the basis and never to
     the cutoff. The three parameters are the paper's ``a``, ``q`` and ``p``.
     """
+
+    kind: ClassVar[DistanceTransformKind] = "agnesi"
 
     exponent_q: torch.Tensor
     exponent_p: torch.Tensor
@@ -263,6 +271,8 @@ class SoftTransform(TrainableConstants):
     Not globally monotone: just below ``p_0`` it dips by about 5e-4 before
     recovering. That wrinkle is legacy behaviour and is pinned by test.
     """
+
+    kind: ClassVar[DistanceTransformKind] = "soft"
 
     steepness: torch.Tensor
     covalent_radii: torch.Tensor

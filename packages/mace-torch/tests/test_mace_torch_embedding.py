@@ -24,6 +24,7 @@ from mace_core.config import (
 )
 from mace_core.data import Configuration
 from mace_core.graph import SampleError, graph_layout, graph_sample
+from mace_core.kernels.specs import SphericalHarmonicsSpec
 from mace_torch.backends.radial import (
     BesselBasis,
     ChebyshevBasis,
@@ -31,11 +32,11 @@ from mace_torch.backends.radial import (
     PolynomialCutoff,
 )
 from mace_torch.backends.reference import ReferenceBackend
+from mace_torch.models.build import build_distance_transform, radial_basis_spec
 from mace_torch.nn.embedding import (
+    EdgeEmbedding,
     ElementEmbedding,
     RadialEmbeddingBlock,
-    build_distance_transform,
-    radial_basis_spec,
 )
 from mace_torch.nn.radial import (
     AgnesiTransform,
@@ -81,7 +82,7 @@ def _block(
     return RadialEmbeddingBlock(
         radial_basis=_radial_op(RADIAL_BASES[radial_basis]),
         distance_transform=build_distance_transform(
-            DISTANCE_TRANSFORMS[distance_transform], precision()
+            DISTANCE_TRANSFORMS[distance_transform], precision=precision()
         ),
     )
 
@@ -114,7 +115,7 @@ def test_the_table_is_the_elements_ascending_each_once(atomic_numbers):
 
 
 def test_the_table_reaches_the_last_element():
-    assert ElementEmbedding([118, 1], 5).atomic_numbers.tolist() == [1, 118]
+    assert ElementEmbedding([118, 1], 5, "float64").atomic_numbers.tolist() == [1, 118]
 
 
 @pytest.mark.parametrize(
@@ -152,7 +153,7 @@ def test_the_table_reaches_the_last_element():
 )
 def test_a_table_that_names_no_elements_is_refused_at_build(atomic_numbers, message):
     with pytest.raises(ValueError, match=f"^atomic_numbers: .*{message}"):
-        ElementEmbedding(atomic_numbers, 5)
+        ElementEmbedding(atomic_numbers, 5, "float64")
 
 
 def test_each_node_takes_its_elements_column_and_row():
@@ -277,7 +278,6 @@ def test_the_block_returns_the_bare_basis_and_the_envelope_apart(
     assert features.shape == (3, 4)
     assert envelope.shape == (3, 1)
     assert features.dtype == envelope.dtype == dtype
-    assert block.num_basis == 4
     reference = PolynomialCutoff(dtype=dtype, r_max=EMBEDDING_R_MAX, polynomial_order=6)
     assert torch.equal(envelope, reference(lengths))
     # The envelope is not all ones inside the cutoff, and the features do
@@ -395,14 +395,16 @@ def test_a_basis_config_builds_the_module_it_names(config, expected_module):
 )
 def test_a_transform_config_builds_the_module_it_names(config, expected_module):
     _assert_same_module(
-        build_distance_transform(config, precision()), expected_module()
+        build_distance_transform(config, precision=precision()), expected_module()
     )
 
 
 def test_the_kind_none_builds_the_transform_that_changes_nothing():
     """No transform is a transform, so nothing downstream asks whether there
     is one. It holds nothing and saves nothing."""
-    transform = build_distance_transform(NoDistanceTransformConfig(), precision())
+    transform = build_distance_transform(
+        NoDistanceTransformConfig(), precision=precision()
+    )
     assert isinstance(transform, IdentityTransform)
     lengths, node_atomic_numbers, edge_index = _embedding_inputs()
     assert transform(lengths, node_atomic_numbers, edge_index) is lengths
@@ -448,3 +450,19 @@ def test_radial_embedding_passes_gradgradcheck(radial_basis, distance_transform)
 
     assert torch.autograd.gradcheck(function, (lengths,))
     assert torch.autograd.gradgradcheck(function, (lengths,))
+
+
+def test_an_edge_embedding_refuses_harmonics_of_another_precision():
+    other = "float32" if precision() == "float64" else "float64"
+    with pytest.raises(ValueError, match="the spherical harmonics in"):
+        EdgeEmbedding(
+            ReferenceBackend(),
+            SphericalHarmonicsSpec(lmax=2, precision=other),
+            radial_basis_spec(
+                BesselBasisConfig(),
+                PolynomialCutoffConfig(),
+                EMBEDDING_R_MAX,
+                precision=precision(),
+            ),
+            IdentityTransform(),
+        )

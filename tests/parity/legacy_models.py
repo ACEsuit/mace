@@ -23,7 +23,7 @@ from mace_core.observables import DEFAULT_CATALOGUE
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.kernels.dtypes import model_dtypes
 from mace_torch.models import EnergyObservable, MACEOutputs
-from mace_torch.nn.backbone import MACEBackbone
+from mace_torch.models.build import build_backbone
 from mace_torch.nn.radial import ZBLBasis
 from torch import nn
 
@@ -229,11 +229,12 @@ class V1Model:
             config.model_dump()
             | {"scale_shift": {head: ScaleShiftConfig() for head in heads_of(legacy)}}
         )
-        self.backbone = MACEBackbone(
-            BACKEND,
+        self.backbone = build_backbone(
             config,
             [int(z) for z in legacy.atomic_numbers],
             avg_num_neighbors=float(legacy.interactions[0].avg_num_neighbors),
+            precision="float64",
+            backend=BACKEND,
         )
         carry_weights(legacy, self.backbone)
         values = (

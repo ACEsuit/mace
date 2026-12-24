@@ -3,18 +3,25 @@
 The backbone forms the edge vectors once, from the positions, the edge index
 and the shifts, and hands every interaction block one :class:`EdgeInputs`.
 Everything derived from the vectors is computed the first time something reads
-it and cached for that forward, so a quantity no op reads is never allocated.
-A backend's fused span, for instance, reads the vectors and computes the
-harmonics and the radial embedding inside its kernel.
+it and cached for that forward.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import assert_never
 
+from mace_core.kernels.specs import EnvelopePlacement
 from torch import Tensor, nn
 
-__all__ = ["EdgeInputs", "edge_vectors"]
+__all__ = [
+    "EdgeInputs",
+    "Envelope",
+    "EnvelopeOnBasis",
+    "EnvelopeOnOutput",
+    "edge_vectors",
+    "envelope_of",
+]
 
 
 def edge_vectors(
@@ -33,8 +40,7 @@ def edge_vectors(
 class EdgeInputs:
     """The edges' inputs to the interactions, for one forward.
 
-    Built by the backbone and never by a block. Read-only for its consumers:
-    the cached values are shared by every layer.
+    Read-only for its consumers: the cached values are shared by every layer.
 
     Args:
         vectors: ``[n_edges, 3]`` in Angstrom, receiver minus sender plus the
@@ -110,3 +116,48 @@ class EdgeInputs:
         self._radial, self._envelope = self._radial_embedding(
             self.lengths, self.node_atomic_numbers, self.edge_index
         )
+
+
+class EnvelopeOnBasis:
+    """The cutoff envelope multiplies the radial basis a radial network
+    reads. Smooth at the cutoff for a network that reads the basis alone and
+    maps zero to zero."""
+
+    def network_input(self, edges: EdgeInputs) -> Tensor:
+        """``[n_edges, num_basis]``, what the radial network reads."""
+        return edges.enveloped_radial
+
+    def cut(self, edge_values: Tensor, edges: EdgeInputs) -> Tensor:
+        """``edge_values``, ``[n_edges, n]``, computed from
+        :meth:`network_input`: they carry the envelope already."""
+        return edge_values
+
+
+class EnvelopeOnOutput:
+    """The cutoff envelope multiplies what is computed from a radial
+    network's output: the path weights, and an edge's density after its
+    ``tanh``."""
+
+    def network_input(self, edges: EdgeInputs) -> Tensor:
+        """``[n_edges, num_basis]``, what the radial network reads."""
+        return edges.radial
+
+    def cut(self, edge_values: Tensor, edges: EdgeInputs) -> Tensor:
+        """``edge_values``, ``[n_edges, n]``, computed from
+        :meth:`network_input`, times the envelope."""
+        return edge_values * edges.envelope
+
+
+#: Where an interaction multiplies the cutoff envelope in.
+Envelope = EnvelopeOnBasis | EnvelopeOnOutput
+
+
+def envelope_of(placement: EnvelopePlacement) -> Envelope:
+    """The envelope a radial network's specification places."""
+    match placement:
+        case "basis":
+            return EnvelopeOnBasis()
+        case "output":
+            return EnvelopeOnOutput()
+        case _ as unreachable:
+            assert_never(unreachable)

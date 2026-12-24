@@ -26,7 +26,7 @@ from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.graph import apply_batch_requirements, build_batch, pad_batch
 from mace_torch.graph import edge_order as torch_builder
 from mace_torch.kernels import initialize_model_weights
-from mace_torch.nn.backbone import MACEBackbone
+from mace_torch.models.build import build_backbone
 from torch._subclasses.fake_tensor import FakeTensorMode
 
 CUTOFF = 3.0
@@ -195,8 +195,7 @@ def test_nothing_in_a_forward_sorts_builds_a_requirement_or_reads_the_host(monke
     precision: Precision = (
         "float64" if torch.get_default_dtype() == torch.float64 else "float32"
     )
-    model = MACEBackbone(
-        ReferenceBackend(),
+    model = build_backbone(
         ModelConfig(
             r_max=CUTOFF,
             layers=layers(RESIDUAL, RESIDUAL, correlation=2),
@@ -207,6 +206,7 @@ def test_nothing_in_a_forward_sorts_builds_a_requirement_or_reads_the_host(monke
         ),
         ELEMENTS,
         avg_num_neighbors=3.0,
+        backend=ReferenceBackend(),
         precision=precision,
     )
     initialize_model_weights(model, 0)

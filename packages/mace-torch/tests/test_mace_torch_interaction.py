@@ -5,19 +5,35 @@ normalizes, and how the nonlinear block starts. The whole-backbone properties,
 equivariance among them, are in the backbone's suite.
 """
 
+import inspect
+import math
+
 import pytest
 import torch
 from conftest import assert_close, precision
 from mace_core.clebsch_gordan.irreps import Irreps
-from mace_core.kernels import UnsupportedKernelSpecError
+from mace_core.kernels import (
+    BesselBasisSpec,
+    DistanceTransformSpec,
+    SphericalHarmonicsSpec,
+    UnsupportedKernelSpecError,
+)
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.kernels import initialize_model_weights
-from mace_torch.nn.edges import EdgeInputs
+from mace_torch.kernels.dtypes import TORCH_DTYPES
+from mace_torch.nn.edges import EdgeInputs, envelope_of
 from mace_torch.nn.gate import Gate, gate_input_irreps
 from mace_torch.nn.interaction import (
+    Convolution,
     InteractionBlock,
     NonLinearInteractionBlock,
     ResidualInteractionBlock,
+)
+from mace_torch.nn.normalization import (
+    AverageNeighbourNormalization,
+    AverageNeighbours,
+    LearnedDensity,
+    LearnedDensityNormalization,
 )
 
 BACKEND = ReferenceBackend()
@@ -71,22 +87,54 @@ def _inputs(
     )
 
 
-def _block(kind, backend=BACKEND, **options):
-    common = {
+#: The edge convolution every block here starts from, as an edge embedding
+#: names it.
+EDGE_MEMBERS = (
+    BesselBasisSpec(num_basis=5, cutoff=3.0),
+    SphericalHarmonicsSpec(lmax=2),
+    DistanceTransformSpec(),
+)
+
+
+def _block(
+    kind,
+    backend=BACKEND,
+    learned_density=False,
+    avg_num_neighbors=1.0,
+    envelope="basis",
+    **options,
+):
+    shared = {
         "irreps_node": "0e+1o",
         "irreps_edge": "0e+1o+2e",
         "irreps_target": "0e+1o+2e",
         "num_radial": 5,
         "num_features": 3,
-        "num_elements": 2,
         "radial_hidden": (8,),
+        "edge_members": EDGE_MEMBERS,
         "precision": precision(),
     }
-    common.update(options)
     if kind is NonLinearInteractionBlock:
-        common.setdefault("irreps_up", "0e+1o")
-        common.setdefault("num_up_features", 2)
-    block = kind(backend, **common)
+        block = kind(
+            backend,
+            irreps_up="0e+1o",
+            num_up_features=2,
+            num_elements=2,
+            **shared,
+            **options,
+        )
+    else:
+        convolution = Convolution(
+            backend,
+            envelope=envelope,
+            normalization=(
+                LearnedDensity()
+                if learned_density
+                else AverageNeighbours(avg_num_neighbors)
+            ),
+            **shared,
+        )
+        block = kind(backend, convolution, num_elements=2, **options)
     initialize_model_weights(block, 1)
     return block
 
@@ -142,28 +190,99 @@ def test_the_residual_block_carries_the_skip_of_its_input():
     assert message.shape[1] == 3 * Irreps.parse("0e+1o+2e").dimension
 
 
-def test_the_average_normalization_divides_after_the_linear():
+def test_the_average_normalization_divides_the_message_by_the_count():
     block = _block(
         ResidualInteractionBlock, irreps_skip_out="0e", avg_num_neighbors=1.0
     )
     inputs = _inputs(3, "0e+1o")
     once, _ = block(*inputs)
-    block.body.neighbours.fill_(4.0)
+    block.body.normalization.neighbours.fill_(4.0)
     quartered, _ = block(*inputs)
     assert_close(quartered, once / 4.0, "divided by the average")
 
 
 def test_a_learned_density_replaces_the_average():
     block = _block(ResidualInteractionBlock, irreps_skip_out="0e", learned_density=True)
-    assert block.body.density_mlp is not None
-    assert block.body.neighbours is None
+    assert isinstance(block.body.normalization, LearnedDensityNormalization)
     assert not [key for key in block.state_dict() if key.endswith("neighbours")]
+
+
+@pytest.mark.parametrize("envelope", ["basis", "output"])
+def test_the_learned_density_is_one_plus_the_sum_over_an_atoms_edges(envelope):
+    """``1 + sum of tanh(f(r)^2)`` over the edges an atom receives, the
+    envelope multiplied into what ``f`` reads or into each edge's term."""
+    normalization = LearnedDensityNormalization(BACKEND, 5, envelope, precision())
+    initialize_model_weights(normalization, 3)
+    _, edges, _, _, receiver, num_nodes = _inputs(3, "0e+1o", envelope=0.5)
+    message = torch.ones(num_nodes, 2)
+    network = normalization.density_mlp
+    if envelope == "basis":
+        per_edge = torch.tanh(network(edges.radial * 0.5) ** 2)
+    else:
+        per_edge = torch.tanh(network(edges.radial) ** 2) * 0.5
+    density = torch.ones(num_nodes, 1).index_add_(0, receiver, per_edge)
+    assert_close(
+        normalization(message, edges, receiver, num_nodes),
+        message / density,
+        "divided by the learned density",
+    )
+    assert float(per_edge.abs().max()) > 0.0
+
+
+def test_the_two_placements_of_a_learned_density_are_two_functions():
+    results = []
+    for envelope in ("basis", "output"):
+        normalization = LearnedDensityNormalization(BACKEND, 5, envelope, precision())
+        initialize_model_weights(normalization, 3)
+        _, edges, _, _, receiver, num_nodes = _inputs(3, "0e+1o", envelope=0.5)
+        results.append(
+            normalization(torch.ones(num_nodes, 2), edges, receiver, num_nodes)
+        )
+    assert not torch.allclose(*results)
+
+
+def _convolution(normalization, envelope="basis"):
+    return Convolution(
+        BACKEND,
+        irreps_node="0e+1o",
+        irreps_edge="0e+1o+2e",
+        irreps_target="0e+1o+2e",
+        num_radial=5,
+        num_features=3,
+        radial_hidden=(8,),
+        envelope=envelope,
+        normalization=normalization,
+        edge_members=EDGE_MEMBERS,
+        precision=precision(),
+    )
+
+
+@pytest.mark.parametrize("envelope", ["basis", "output"])
+def test_a_convolution_builds_its_normalization_in_its_precision_and_placement(
+    envelope,
+):
+    density = _convolution(LearnedDensity(), envelope).normalization
+    assert isinstance(density, LearnedDensityNormalization)
+    assert [(spec.precision, spec.envelope) for spec in density.kernel_specs] == [
+        (precision(), envelope)
+    ]
+    average = _convolution(AverageNeighbours(2.0)).normalization
+    assert isinstance(average, AverageNeighbourNormalization)
+    assert average.neighbours.dtype == TORCH_DTYPES[precision()]
+    assert float(average.neighbours) == 2.0
+
+
+@pytest.mark.parametrize("count", [0.0, -1.0, math.nan, math.inf])
+def test_an_average_neighbour_count_that_is_not_finite_and_positive_is_refused(
+    count,
+):
+    with pytest.raises(ValueError, match="finite, positive neighbour count"):
+        _convolution(AverageNeighbours(count))
 
 
 @pytest.mark.parametrize("envelope", ["basis", "output"])
 def test_an_envelope_of_zero_cuts_every_edge_wherever_it_is_multiplied_in(envelope):
     block = _block(ResidualInteractionBlock, irreps_skip_out="0e", envelope=envelope)
-    assert block.body.envelope == envelope
     assert block.body.radial_mlp.kernel_spec.envelope == envelope
     whole, _ = block(*_inputs(3, "0e+1o"))
     cut, _ = block(*_inputs(3, "0e+1o", envelope=0.0))
@@ -188,8 +307,7 @@ def test_the_two_envelope_placements_are_two_functions():
 def test_the_nonlinear_block_puts_the_envelope_on_its_networks_output():
     """It has no choice to make: its networks read the element embeddings,
     which do not vanish at the cutoff."""
-    with pytest.raises(TypeError, match="envelope"):
-        _block(NonLinearInteractionBlock, irreps_skip_out="0e+1o", envelope="basis")
+    assert "envelope" not in inspect.signature(NonLinearInteractionBlock).parameters
 
 
 def test_the_nonlinear_block_starts_where_the_frozen_tree_does():
@@ -202,15 +320,28 @@ def test_the_nonlinear_block_starts_where_the_frozen_tree_does():
         assert weight.abs().max() > 0
 
 
-def test_the_nonlinear_block_reads_both_elements():
+@pytest.mark.parametrize(
+    ("silenced", "reads_an_element"),
+    [
+        (("receiver_embedding",), True),
+        (("sender_embedding",), True),
+        (("sender_embedding", "receiver_embedding"), False),
+    ],
+    ids=["sender", "receiver", "neither"],
+)
+def test_the_nonlinear_block_reads_the_element_of_each_end(silenced, reads_an_element):
+    """With one end's element embedding at zero the other end's still
+    reaches the message; with both at zero no element does."""
     block = _block(NonLinearInteractionBlock, irreps_skip_out="0e+1o")
     block.load_canonical({"alpha": torch.tensor(1.0), "beta": torch.tensor(0.5)})
+    for name in silenced:
+        for parameter in getattr(block, name).parameters():
+            parameter.zero_()
     inputs = list(_inputs(3, "0e+1o"))
     before, _ = block(*inputs)
-    swapped = inputs[2].flip(-1)
-    inputs[2] = swapped
+    inputs[2] = inputs[2].flip(-1)
     after, _ = block(*inputs)
-    assert not torch.allclose(before, after)
+    assert torch.allclose(before, after) != reads_an_element
 
 
 def test_the_gate_scales_each_copy_by_its_own_gate():
@@ -260,3 +391,16 @@ def test_an_odd_scalar_cannot_be_gated():
 def test_an_unsorted_gate_output_is_refused(irreps_out):
     with pytest.raises(ValueError, match="sorted"):
         Gate(irreps_out)
+
+
+@pytest.mark.parametrize(
+    ("placement", "reads", "cuts"),
+    [("basis", "enveloped_radial", False), ("output", "radial", True)],
+)
+def test_an_envelope_is_multiplied_in_once_where_it_is_placed(placement, reads, cuts):
+    _, edges, _, _, _, _ = _inputs(3, "0e+1o", envelope=0.5)
+    envelope = envelope_of(placement)
+    assert envelope.network_input(edges) is getattr(edges, reads)
+    values = torch.ones(edges.envelope.shape[0], 2, dtype=edges.envelope.dtype)
+    expected = values * edges.envelope if cuts else values
+    assert torch.equal(envelope.cut(values, edges), expected)

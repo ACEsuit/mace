@@ -212,6 +212,11 @@ class Irreps:
             tuple((1, Irrep(degree, (-1) ** degree)) for degree in range(lmax + 1))
         )
 
+    @property
+    def distinct(self) -> frozenset[Irrep]:
+        """The irreps present, whatever their multiplicity and order."""
+        return frozenset(irrep for _, irrep in self.terms)
+
     def with_channels(self, num_channels: int) -> Irreps:
         """``num_channels`` channels of this declaration, grouped by irrep.
 

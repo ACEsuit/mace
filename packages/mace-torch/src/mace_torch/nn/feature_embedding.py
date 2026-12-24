@@ -29,8 +29,10 @@ from mace_core.config import (
 )
 from mace_core.data import InputMoments
 from mace_core.graph.schema import NODE_LEVEL, FieldSpec
+from mace_core.kernels.precision import Precision
 from torch import Tensor, nn
 
+from mace_torch.kernels.dtypes import TORCH_DTYPES
 from mace_torch.kernels.initialization import linear_uniform_, standard_normal_like
 
 __all__ = ["JointFeatureEmbedding"]
@@ -201,7 +203,7 @@ class JointFeatureEmbedding(nn.Module):
             embeds, in the order their embeddings are joined. At least one:
             a model without embedding features builds none.
         num_channels: The width of the element embedding it is added to.
-        dtype: The dtype of the weights and of what it returns.
+        precision: The dtype name of the weights and of what it returns.
         moments: The moments of each standardized feature's input over the
             training data, by input name.
     """
@@ -210,10 +212,11 @@ class JointFeatureEmbedding(nn.Module):
         self,
         declarations: Sequence[tuple[EmbeddingFeatureConfig, FieldSpec]],
         num_channels: int,
-        dtype: torch.dtype,
+        precision: Precision,
         moments: Mapping[str, InputMoments] | None = None,
     ) -> None:
         super().__init__()
+        dtype = TORCH_DTYPES[precision]
         assert declarations, "built only for a model with embedding features"
         #: The input each feature reads and whether it is one value per atom,
         #: in the order of ``embeddings``.

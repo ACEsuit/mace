@@ -179,7 +179,9 @@ def test_each_layer_names_its_own_interaction_and_correlation():
     ],
 )
 def test_the_model_section_refuses_what_it_does_not_build(field, value):
-    with pytest.raises(ValidationError):
+    with pytest.raises(
+        ValidationError, match=rf"^\d+ validation errors? .*\n{field}\b"
+    ):
         ModelConfig(**{field: value})
 
 
@@ -217,6 +219,32 @@ def test_edge_irreps_that_do_not_parse_are_refused_by_name(edge_irreps):
         NonlinearInteractionConfig(edge_irreps=edge_irreps)
 
 
+@pytest.mark.parametrize("envelope", ["basis", "output"])
+def test_an_agnostic_interaction_says_where_its_envelope_goes(envelope):
+    section = AgnosticInteractionConfig(envelope=envelope)
+    assert section.envelope == envelope
+    restored = LayerConfig.model_validate(
+        LayerConfig(interaction=section).model_dump(mode="json")
+    )
+    assert restored.interaction == section
+
+
+def test_the_envelope_is_on_the_basis_unless_the_section_says_otherwise():
+    assert AgnosticInteractionConfig().envelope == "basis"
+
+
+def test_an_envelope_placement_that_does_not_exist_is_refused():
+    with pytest.raises(ValidationError, match="envelope"):
+        AgnosticInteractionConfig(envelope="input")  # ty: ignore[invalid-argument-type]
+
+
+def test_the_nonlinear_interaction_has_no_envelope_to_place():
+    with pytest.raises(ValidationError, match="envelope"):
+        LayerConfig.model_validate(
+            {"interaction": {"kind": "nonlinear", "envelope": "basis"}}
+        )
+
+
 def test_edge_irreps_are_accepted_where_a_nonlinear_layer_reads_them():
     _nonlinear_layers({}, {"edge_irreps": "8x0e+8x1o"})
     _nonlinear_layers({"edge_irreps": "8x0e"}, {"edge_irreps": "8x0e+8x1o"})
@@ -225,7 +253,7 @@ def test_edge_irreps_are_accepted_where_a_nonlinear_layer_reads_them():
 
 def test_a_nonlinear_layer_convolves_its_edge_irreps_or_its_node_features():
     read = {"irreps_node": "0e+1o", "num_features": 16}
-    assert NonlinearInteractionConfig().convolved(**read) == ("0e+1o", 16)
+    assert NonlinearInteractionConfig().convolved(**read) == ("1x0e+1x1o", 16)
     narrowed = NonlinearInteractionConfig(edge_irreps="8x0e+8x1o")
     assert narrowed.convolved(**read) == ("1x0e+1x1o", 8)
     scalars = NonlinearInteractionConfig(edge_irreps="4x0e")

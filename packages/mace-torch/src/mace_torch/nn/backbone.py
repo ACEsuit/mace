@@ -1,79 +1,41 @@
-"""The backbone: node features in, node features out.
+"""The backbone: a graph in, every layer's node features out.
 
-The first of the two layers the architecture is split into. It is a learned
-descriptor and nothing else: **no readouts, no heads, no scale and shift, no
-gradient calls**. Forces and stress are taken by a derivative engine around it,
-which is what keeps a compiled graph whole. The model that holds it beside the
-output layer is a separate class.
+A learned descriptor. Readouts, heads, scale and shift belong to the output
+layer, and forces and stress are taken by a derivative engine around the
+model.
 
-Four things it does not do, each replacing something the frozen tree does:
-
-* It resolves no backend in ``forward``. Every op is built once from a
-  kernel specification and held.
-* It branches on no fusion attribute. A block asks the backend for a fused
-  span once, at build, and the answer changes nothing it computes here.
-* It holds nothing of a domain decomposition. ``forward`` is a function of
-  a graph whose nodes it owns. A caller that splits a system across domains
-  runs the same layers one at a time, through :meth:`MACEBackbone.embed`,
-  :meth:`MACEBackbone.layer` and :meth:`MACEBackbone.collect`, with the ghost
-  atoms as trailing node slots, and exchanges their features between the
-  layers itself.
-* It writes nothing into the graph it is given.
+**Domain decomposition.** ``forward`` is a function of a graph whose nodes it
+owns. A caller that splits a system across domains runs the same layers one
+at a time, through :meth:`MACEBackbone.embed`, :meth:`MACEBackbone.layer` and
+:meth:`MACEBackbone.collect`, with the ghost atoms as trailing node slots, and
+exchanges their features between the layers itself.
 
 **What it saves** is what :func:`mace_torch.kernels.canonical_state`
-collects from it: the element table and the learned weights, and the average
-neighbour count in every convolution normalized by it. What the config fixes
-is rebuilt from it.
+collects from it: the element table, the learned weights, and the average
+neighbour count of every convolution normalized by it.
 
-**The graph.** A flat dict, read and never written. The backbone reads
-``positions``, ``node_atomic_numbers``, ``edge_index`` and ``shifts``, and
-with declared embedding features ``batch`` and each embedded input by name,
-nothing else. The element one-hot is formed here from the atomic numbers, and
-the edge vectors from the positions and the shifts, so a strain applied to
-both upstream reaches every edge quantity.
+**The graph** is a flat dict, read only. The backbone reads ``positions``,
+``node_atomic_numbers``, ``edge_index`` and ``shifts``, and with declared
+embedding features ``batch`` and each embedded input by name. The element
+one-hot is formed here from the atomic numbers, and the edge vectors from the
+positions and the shifts, so a strain applied to both upstream reaches every
+edge quantity.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import SupportsIndex, assert_never
 
 import torch
 from mace_core.clebsch_gordan.irreps import Irreps
-from mace_core.config.model import (
-    AgnosticInteractionConfig,
-    DistanceTransformConfig,
-    LayerConfig,
-    ModelConfig,
-    NonlinearInteractionConfig,
-)
-from mace_core.data import InputMoments
-from mace_core.graph.layout import input_field
 from mace_core.kernels.precision import Precision
-from mace_core.kernels.specs import (
-    DistanceTransformSpec,
-    KernelSpec,
-    RadialBasisSpec,
-    SphericalHarmonicsSpec,
-)
 from torch import Tensor, nn
 
-from mace_torch.backends import require_built
-from mace_torch.kernels.dtypes import TORCH_DTYPES
-from mace_torch.nn.edges import EdgeInputs, edge_vectors
-from mace_torch.nn.embedding import (
-    ElementEmbedding,
-    RadialEmbeddingBlock,
-    build_distance_transform,
-    radial_basis_spec,
-)
+from mace_torch.nn.edges import EdgeInputs
+from mace_torch.nn.embedding import EdgeEmbedding, ElementEmbedding
 from mace_torch.nn.feature_embedding import JointFeatureEmbedding
-from mace_torch.nn.interaction import (
-    InteractionBlock,
-    NonLinearInteractionBlock,
-    ResidualInteractionBlock,
-)
+from mace_torch.nn.interaction import Interaction
 from mace_torch.nn.product_basis import EquivariantProductBasisBlock
 
 __all__ = [
@@ -101,14 +63,9 @@ class LayerInputs:
             model's precision.
         element_index: ``[n_nodes]``, int64, each node's column of the
             element table.
-        product_element_index: ``[n_nodes]``, int64, the element each
-            product basis contracts with: ``element_index``, or all zeros for
-            an element-agnostic product.
         embedding: ``[n_nodes, num_channels]``, what the first layer reads.
         num_nodes: The node count, the number of rows every layer's input
             has.
-
-    Fields are tensors, so two instances compare by identity.
     """
 
     edges: EdgeInputs
@@ -116,7 +73,6 @@ class LayerInputs:
     receiver: Tensor
     node_attrs: Tensor
     element_index: Tensor
-    product_element_index: Tensor
     embedding: Tensor
     num_nodes: int
 
@@ -136,10 +92,8 @@ class NodeFeatures:
         embedding: ``[n_nodes, num_channels]``, what the first layer reads:
             the element embedding, with the feature embedding added.
 
-    What reads the elements after the backbone reads ``node_attrs`` and
-    ``element_index`` and forms no lookup of its own. From a caller that
-    ran the layers with ``num_local``, every field holds the local nodes
-    only. Fields are tensors, so two instances compare by identity.
+    From a caller that ran the layers with ``num_local``, every field holds
+    the local nodes only.
     """
 
     layers: tuple[Tensor, ...]
@@ -148,232 +102,52 @@ class NodeFeatures:
     embedding: Tensor
 
 
-# ---------------------------------------------------------------------------
-# Construction helpers. Each answers one question about the configuration.
-# ---------------------------------------------------------------------------
-
-
-def _edge_members(
-    radial: RadialBasisSpec,
-    harmonics: SphericalHarmonicsSpec,
-    transform: DistanceTransformConfig,
-    precision: Precision,
-) -> tuple[KernelSpec, ...]:
-    """The specifications of what every edge convolution starts from.
-
-    The radial basis with its envelope, the harmonics, and the distance
-    transform, which is the kind ``none`` when the lengths are left as they
-    are. Where the envelope is multiplied in is each interaction's, on its
-    radial network's specification.
-    """
-    return (
-        radial,
-        harmonics,
-        DistanceTransformSpec(kind=transform.kind, precision=precision),
-    )
-
-
 class MACEBackbone(nn.Module):
     """The equivariant message-passing backbone, a learned descriptor.
 
-    Three parts, built in this order in ``__init__`` and run in it by
-    :meth:`forward`, which is :meth:`embed`, :meth:`layer` once per layer
-    and :meth:`collect`:
+    It takes its parts built by :mod:`mace_torch.models.build` and runs them:
+    :meth:`forward` is :meth:`embed`, :meth:`layer` once per layer and
+    :meth:`collect`.
 
     * **Edges.** The spherical harmonics and the radial embedding of every
       edge vector, computed once and read by every layer.
     * **Nodes.** The element embedding: each node's column of the element
-      table, its one-hot, and the learned scalars the first layer reads.
-    * **Layers.** One pair of an interaction block and a product basis
-      block per entry of ``config.layers``. Every layer's features are kept:
-      they are the descriptors.
+      table, its one-hot, and the learned scalars the first layer reads,
+      with the feature embedding added when there is one.
+    * **Layers.** Pairs of an interaction block and a product basis block,
+      by index. Every layer's features are kept: they are the descriptors.
 
     Args:
-        backend: The kernel backend. Consulted at construction only.
-        config: The architecture. Its ``clebsch_gordan_basis`` reaches every
-            symmetric contraction's specification unchanged.
-        atomic_numbers: The elements, in any order. The element embedding
-            holds them ascending, each once, as the columns of the element
-            one-hot, and saves that table, so a model built from a saved state
-            reads it from there.
-        avg_num_neighbors: The dataset's average neighbour count, the
-            normalization of every block without a learned density.
-        precision: The dtype name every op is built and computes in.
-        input_moments: The moments over the training data of the input of
-            every standardized embedding feature, by name, as
-            :func:`~mace_core.data.measure_input_moments` gives them. The
-            embedding saves them, so a model built from a saved state reads
-            them from there, as it does its isolated-atom energies.
+        element_embedding: The element table and each element's embedding.
+        edge_embedding: The harmonics and the radial embedding.
+        interactions: One interaction block per layer.
+        products: One product basis block per layer, paired with
+            ``interactions`` by index.
+        feature_embedding: The joint embedding of the model's embedding
+            features, or ``None`` for a model without any.
     """
 
     def __init__(
         self,
-        backend,
-        config: ModelConfig,
-        atomic_numbers: Iterable[SupportsIndex],
-        avg_num_neighbors: float = 1.0,
-        precision: Precision = "float64",
-        input_moments: Mapping[str, InputMoments] | None = None,
+        element_embedding: ElementEmbedding,
+        edge_embedding: EdgeEmbedding,
+        interactions: Sequence[Interaction],
+        products: Sequence[EquivariantProductBasisBlock],
+        feature_embedding: JointFeatureEmbedding | None = None,
     ) -> None:
         super().__init__()
-        self.config = config
-        self.precision = precision
-        self.num_features = config.num_channels
-
-        # Edges.
-        harmonics = SphericalHarmonicsSpec(lmax=config.max_ell, precision=precision)
-        radial = radial_basis_spec(
-            config.radial_basis,
-            config.cutoff,
-            config.r_max,
-            precision=precision,
-        )
-        self.spherical_harmonics = require_built(backend, harmonics)
-        self.radial_embedding = RadialEmbeddingBlock(
-            require_built(backend, radial),
-            build_distance_transform(config.distance_transform, precision),
-        )
-        # What every convolution produces and every product basis reads.
-        target_irreps = str(Irreps.spherical_harmonics(config.max_ell))
-        edge_members = _edge_members(
-            radial, harmonics, config.distance_transform, precision
-        )
-
-        # Nodes.
-        self.element_embedding = ElementEmbedding(
-            atomic_numbers, self.num_features, precision
-        )
-        self.feature_embedding = (
-            JointFeatureEmbedding(
-                [
-                    (feature, input_field(config.observables.input(feature.name)))
-                    for feature in config.embedding_features
-                ],
-                self.num_features,
-                TORCH_DTYPES[precision],
-                input_moments,
-            )
-            if config.embedding_features
-            else None
-        )
-
-        # Layers. The first reads the element embedding's scalars, every later
-        # one the hidden irreps, and the last returns what its heads read.
-        hidden_irreps = str(Irreps.spherical_harmonics(config.max_L))
-        interactions, products, layer_irreps = [], [], []
-        for index, (layer, irreps_out) in enumerate(
-            zip(config.layers, config.layer_irreps, strict=True)
-        ):
-            irreps_in = "0e" if index == 0 else hidden_irreps
-            interactions.append(
-                self._build_interaction(
-                    backend,
-                    layer,
-                    irreps_in,
-                    irreps_out,
-                    target_irreps,
-                    edge_members,
-                    avg_num_neighbors,
-                )
-            )
-            products.append(
-                self._build_product(backend, layer, target_irreps, irreps_out)
-            )
-            layer_irreps.append(
-                str(Irreps.parse(irreps_out).with_channels(self.num_features))
-            )
+        #: The dtype name every part was built in.
+        self.precision: Precision = element_embedding.precision
+        self.element_embedding = element_embedding
+        self.edge_embedding = edge_embedding
+        self.feature_embedding = feature_embedding
         self.interactions = nn.ModuleList(interactions)
         self.products = nn.ModuleList(products)
-        #: Each layer's output declaration, grouped.
-        self.layer_irreps = tuple(layer_irreps)
-
-    # ------------------------------------------------------------------
-    # Construction. The builders read what the backbone keeps from ``self``
-    # and take what ``__init__`` derives along the way as arguments.
-    # ------------------------------------------------------------------
-
-    def _build_interaction(
-        self,
-        backend,
-        layer: LayerConfig,
-        irreps_in: str,
-        irreps_out: str,
-        target_irreps: str,
-        edge_members: tuple[KernelSpec, ...],
-        avg_num_neighbors: float,
-    ) -> nn.Module:
-        """The interaction block ``layer`` names.
-
-        Args:
-            irreps_in: One channel of the node features the layer reads.
-            irreps_out: One channel of the features the layer returns, which
-                is what a skip connection carries to the product basis.
-            target_irreps: One channel of what the convolution produces.
-        """
-        config = self.config
-        common = {
-            "irreps_node": irreps_in,
-            "irreps_edge": target_irreps,
-            "irreps_target": target_irreps,
-            "num_radial": self.radial_embedding.num_basis,
-            "num_features": self.num_features,
-            "num_elements": self.element_embedding.num_elements,
-            "radial_hidden": tuple(config.radial_mlp),
-            "precision": self.precision,
-            "edge_members": edge_members,
-        }
-        match layer.interaction:
-            case NonlinearInteractionConfig() as nonlinear:
-                irreps_up, num_up_features = nonlinear.convolved(
-                    irreps_node=irreps_in, num_features=self.num_features
-                )
-                return NonLinearInteractionBlock(
-                    backend,
-                    irreps_up=irreps_up,
-                    irreps_skip_out=irreps_out,
-                    num_up_features=num_up_features,
-                    **common,
-                )
-            case AgnosticInteractionConfig(residual=True) as agnostic:
-                return ResidualInteractionBlock(
-                    backend,
-                    irreps_skip_out=irreps_out,
-                    avg_num_neighbors=avg_num_neighbors,
-                    learned_density=agnostic.density,
-                    envelope=agnostic.envelope,
-                    **common,
-                )
-            case AgnosticInteractionConfig() as agnostic:
-                return InteractionBlock(
-                    backend,
-                    avg_num_neighbors=avg_num_neighbors,
-                    learned_density=agnostic.density,
-                    envelope=agnostic.envelope,
-                    **common,
-                )
-            case _ as unreachable:
-                assert_never(unreachable)
-
-    def _build_product(
-        self, backend, layer: LayerConfig, target_irreps: str, irreps_out: str
-    ) -> EquivariantProductBasisBlock:
-        """The product basis block of ``layer``, from ``target_irreps`` to
-        ``irreps_out``."""
-        config = self.config
-        return EquivariantProductBasisBlock(
-            backend,
-            irreps_in=target_irreps,
-            irreps_out=irreps_out,
-            correlation=layer.correlation,
-            num_elements=(
-                1
-                if config.use_agnostic_product
-                else self.element_embedding.num_elements
-            ),
-            num_features=self.num_features,
-            basis=config.clebsch_gordan_basis,
-            precision=self.precision,
-        )
+        #: The channel count of the element embedding, and of every layer.
+        self.num_features = element_embedding.num_channels
+        #: Each layer's output declaration, grouped. The last is what the
+        #: heads read, and each head checks what it reads against it.
+        self.layer_irreps = tuple(str(product.irreps_out) for product in products)
 
     # ------------------------------------------------------------------
     # Forward
@@ -383,7 +157,7 @@ class MACEBackbone(nn.Module):
         """Every layer's node features, for a graph whose nodes are all local.
 
         Args:
-            graph: The flat dict. Read, never written.
+            graph: The flat dict.
         """
         features, inputs = self.embed(graph)
         layers = []
@@ -396,14 +170,14 @@ class MACEBackbone(nn.Module):
     # The steps of forward. A caller that owns only some of the graph's
     # nodes runs them itself and exchanges between the layers: ``embed``,
     # then for each layer past the first its exchange followed by ``layer``,
-    # then ``collect``. The steps are differentiable and detach nothing.
+    # then ``collect``. The steps are differentiable.
     # ------------------------------------------------------------------
 
     def embed(self, graph: Mapping[str, Tensor]) -> tuple[Tensor, LayerInputs]:
         """What the first layer reads, and what every layer reads.
 
         Args:
-            graph: The flat dict. Read, never written. Ghost atoms are its
+            graph: The flat dict. Ghost atoms are its
                 trailing node slots, with every edge into a local node.
 
         Returns:
@@ -417,16 +191,11 @@ class MACEBackbone(nn.Module):
         if self.feature_embedding is not None:
             embedding = embedding + self.feature_embedding(graph)
         inputs = LayerInputs(
-            edges=self._edge_inputs(graph, sender, receiver),
+            edges=self.edge_embedding(graph, sender, receiver),
             sender=sender,
             receiver=receiver,
             node_attrs=element.one_hot,
             element_index=element.index,
-            product_element_index=(
-                torch.zeros_like(element.index)
-                if self.config.use_agnostic_product
-                else element.index
-            ),
             embedding=embedding,
             num_nodes=graph["positions"].shape[0],
         )
@@ -480,7 +249,7 @@ class MACEBackbone(nn.Module):
         )
         return self.products[index](
             message[local],
-            inputs.product_element_index[local],
+            inputs.element_index[local],
             None if carried is None else carried[local],
         )
 
@@ -504,18 +273,6 @@ class MACEBackbone(nn.Module):
             node_attrs=inputs.node_attrs[local],
             element_index=inputs.element_index[local],
             embedding=inputs.embedding[local],
-        )
-
-    def _edge_inputs(
-        self, graph: Mapping[str, Tensor], sender: Tensor, receiver: Tensor
-    ) -> EdgeInputs:
-        """The edge vectors, with what every layer derives from them."""
-        return EdgeInputs(
-            edge_vectors(graph, sender, receiver),
-            graph["node_atomic_numbers"],
-            graph["edge_index"],
-            self.spherical_harmonics,
-            self.radial_embedding,
         )
 
     # ------------------------------------------------------------------

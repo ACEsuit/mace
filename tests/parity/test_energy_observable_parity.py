@@ -123,7 +123,7 @@ def test_the_scaleshift_anchor_is_reproduced(fixtures, dtype):
     legacy = anchors.load_anchor("tiny_scaleshift", dtype)
     graph = _graph(legacy, fixtures, dtype)
     expected, layers, _ = _run_legacy(legacy, graph)
-    precision = {torch.float64: "float64", torch.float32: "float32"}[dtype]
+    precision = anchors.dtype_name(dtype)
     ours = _v1(_observable(legacy, precision), graph, layers)
 
     assert ours["energy"].dtype == dtype

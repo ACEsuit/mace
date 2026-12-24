@@ -81,7 +81,7 @@ def load_anchor(name: str, dtype: torch.dtype = torch.float64) -> torch.nn.Modul
     return load_checkpoint(anchor_path(name), dtype)
 
 
-def _dtype_name(dtype: torch.dtype) -> str:
+def dtype_name(dtype: torch.dtype) -> str:
     return {torch.float32: "float32", torch.float64: "float64"}[dtype]
 
 
@@ -97,7 +97,7 @@ def anchor_batch(
     the dict.
     """
     z_table = utils.AtomicNumberTable([int(z) for z in model.atomic_numbers])
-    with torch_tools.default_dtype(_dtype_name(dtype)):
+    with torch_tools.default_dtype(dtype_name(dtype)):
         graphs = [
             data.AtomicData.from_config(
                 data.config_from_atoms(atoms, KeySpecification.from_defaults()),

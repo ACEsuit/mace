@@ -56,7 +56,7 @@ def channelwise_paths(
     """
     node = Irreps.parse(irreps_node)
     edge = Irreps.parse(irreps_edge)
-    wanted = {irrep for _, irrep in Irreps.parse(irreps_target).terms}
+    wanted = Irreps.parse(irreps_target).distinct
     found = [
         ConvolutionPath(node_index, edge_index, coupled, multiplicity)
         for node_index, (multiplicity, node_irrep) in enumerate(node.terms)

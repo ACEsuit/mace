@@ -1,5 +1,7 @@
 """Shared fixtures and the one comparison helper of the mace-torch test suite."""
 
+from typing import Any
+
 import numpy as np
 import pytest
 import torch
@@ -39,8 +41,9 @@ TOLERANCES = {
     params=[torch.float32, torch.float64], ids=["float32", "float64"], autouse=True
 )
 def dtype(request):
-    """Modules read `torch.get_default_dtype()` at construction, so every test
-    in this suite runs once per supported dtype."""
+    """Every test in this suite runs once per supported dtype, which
+    :func:`precision` names for the modules it builds. The process default
+    is set to it too, for the tensors a test makes itself."""
     previous = torch.get_default_dtype()
     torch.set_default_dtype(request.param)
     try:
@@ -234,21 +237,27 @@ def layers(
     )
 
 
+def small_config(**overrides: Any) -> ModelConfig:
+    """A two-layer residual model section of four channels, small enough to
+    build in every test, with ``overrides`` in place of its settings."""
+    settings: dict[str, Any] = {
+        "r_max": R_MAX,
+        "layers": layers(RESIDUAL, RESIDUAL, correlation=2),
+        "num_channels": 4,
+        "max_L": 2,
+        "max_ell": 3,
+        "radial_mlp": (8,),
+    }
+    return ModelConfig(**(settings | overrides))
+
+
 def tiny_model(seed: int = 0, statistics=None, device="cpu"):
     """A two-layer energy model built the way a training run builds one."""
 
     statistics = statistics or {"Default": tiny_statistics()}
     float64 = torch.get_default_dtype() == torch.float64
     model = build(
-        ModelConfig(
-            r_max=R_MAX,
-            layers=layers(RESIDUAL, RESIDUAL, correlation=2),
-            num_channels=4,
-            max_L=1,
-            max_ell=2,
-            radial_mlp=(8,),
-            scale_shift={head: {} for head in statistics},
-        ),
+        small_config(max_L=1, max_ell=2, scale_shift={head: {} for head in statistics}),
         FittedValues(
             elements=frozenset(ELEMENTS),
             statistics=statistics,

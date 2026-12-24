@@ -548,11 +548,12 @@ class NonlinearInteractionConfig(ConfigSection):
         return self
 
     def convolved(self, *, irreps_node: str, num_features: int) -> tuple[str, int]:
-        """What the layer convolves: one channel's irreps and the width, from
-        `edge_irreps`, or the node features it reads, ``irreps_node`` per
-        channel at ``num_features``, without it."""
+        """What the layer convolves: one channel's irreps, written with their
+        multiplicity of one (`1x0e+1x1o`), and the width. From `edge_irreps`,
+        or without it the node features the layer reads, ``irreps_node`` per
+        channel at ``num_features``."""
         if self.edge_irreps is None:
-            return irreps_node, num_features
+            return str(Irreps.parse(irreps_node)), num_features
         one_channel, num_channels = Irreps.parse(self.edge_irreps).split_channels()
         return str(one_channel), num_channels
 
@@ -781,11 +782,8 @@ class ModelConfig(ConfigSection):
         of each node irrep a declared observable has, in the order of the
         node features.
 
-        `0e` for an energy model, `0e+1o` with a dipole declared too, and
-        every irrep of `max_L = 2` with a dipole and a polarizability. It is
-        derived and not a setting: whatever builds a model from the config,
-        from data or from a saved state, reads it here, so a last layer never
-        keeps an irrep no head reads and never drops one a head reads.
+        `1x0e` for an energy model, `1x0e+1x1o` with a dipole declared too,
+        and every irrep of `max_L = 2` with a dipole and a polarizability.
 
         Without a declared scalar the last layer has none either, and the
         gated readout of a model of more than one layer has nothing to act
@@ -1014,13 +1012,11 @@ class ModelConfig(ConfigSection):
         return self
 
 
-def _declared_irreps(observables: ObservableCatalogue) -> set[Irrep]:
+def _declared_irreps(observables: ObservableCatalogue) -> frozenset[Irrep]:
     """Every irrep some declared observable has."""
-    return {
-        irrep
-        for spec in observables.observables
-        for _, irrep in Irreps.parse(spec.irreps).terms
-    }
+    return frozenset().union(
+        *(Irreps.parse(spec.irreps).distinct for spec in observables.observables)
+    )
 
 
 def _per(per_atom: bool) -> str:

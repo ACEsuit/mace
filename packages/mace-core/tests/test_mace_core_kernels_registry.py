@@ -47,8 +47,8 @@ from mace_core.kernels import (
     fully_connected_tp_path_normalization,
     get_backend,
     linear_path_normalization,
+    normalized_silu_weight_scale,
     radial_mlp_initial_bound,
-    radial_mlp_layer_normalization,
     symmetric_contraction_initial_scale,
 )
 
@@ -188,16 +188,30 @@ def test_a_contraction_output_multiplicity_is_refused_by_name():
         SymmetricContractionSpec(irreps_out="0e+2x1o")
 
 
-def test_a_radial_basis_too_small_to_define_is_refused_by_every_backend():
+@pytest.mark.parametrize(
+    ("spec", "supported"),
+    [
+        (BesselBasisSpec(num_basis=0), False),
+        (GaussianBasisSpec(num_basis=0), False),
+        (ChebyshevBasisSpec(num_basis=0), False),
+        (GaussianBasisSpec(num_basis=1), False),
+        (GaussianBasisSpec(num_basis=2), True),
+        (BesselBasisSpec(num_basis=1), True),
+        (ChebyshevBasisSpec(num_basis=1), True),
+    ],
+    ids=lambda value: (
+        value
+        if isinstance(value, bool)
+        else f"{type(value).__name__}-{value.num_basis}"
+    ),
+)
+def test_a_radial_basis_too_small_to_define_is_refused_by_every_backend(
+    spec, supported
+):
     """The base capability check, so no backend can say yes and then fail to
     build. A gaussian's width is the spacing between its centres, which one
     function does not have; the other kinds are defined from one up."""
-    capabilities = BackendCapabilities(ops=EVERY_OP)
-    for basis in (BesselBasisSpec, GaussianBasisSpec, ChebyshevBasisSpec):
-        assert not capabilities.supports(basis(num_basis=0))
-    assert not capabilities.supports(GaussianBasisSpec(num_basis=1))
-    assert capabilities.supports(GaussianBasisSpec(num_basis=2))
-    assert capabilities.supports(BesselBasisSpec(num_basis=1))
+    assert BackendCapabilities(ops=EVERY_OP).supports(spec) is supported
 
 
 def test_each_radial_basis_kind_carries_only_the_fields_it_reads():
@@ -508,11 +522,8 @@ def test_the_silu_scale_is_the_estimate_trained_models_carry():
     )
 
 
-def test_only_the_normalized_radial_mlp_scales_its_layers_in_the_forward():
-    assert radial_mlp_layer_normalization("normalized_silu", 64) == 0.125
-    assert radial_mlp_layer_normalization("layer_norm_silu", 64) == 1.0
-    with pytest.raises(ValueError, match="'e3nn'"):
-        radial_mlp_layer_normalization("e3nn", 64)
+def test_the_normalized_radial_mlp_scales_a_layer_by_its_fan_in():
+    assert normalized_silu_weight_scale(64) == 0.125
 
 
 def test_the_layer_norm_radial_mlp_draws_like_a_torch_linear():
