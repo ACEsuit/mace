@@ -422,15 +422,88 @@ def _document(observables, inputs=(), **settings):
     }
 
 
-@pytest.mark.parametrize("kept", ["0e", "1o", "0e+1o+2e", "0e+2e"])
-def test_the_last_layer_keeps_a_sorted_choice_of_node_irreps(kept):
-    assert ModelConfig(max_L=2, last_layer_irreps=kept).last_layer_irreps == kept
+@pytest.mark.parametrize(
+    ("observables", "last"),
+    [
+        ([_ENERGY], "1x0e"),
+        ([_DIPOLE], "1x1o"),
+        ([_ENERGY, _DIPOLE], "1x0e+1x1o"),
+        ([_DIPOLE, _ENERGY], "1x0e+1x1o"),
+        ([_ALPHA], "1x0e+1x2e"),
+        ([_CHARGES, _DIPOLE, _ALPHA], "1x0e+1x1o+1x2e"),
+    ],
+)
+def test_the_last_layer_returns_the_irreps_the_observables_have(observables, last):
+    """In the order of the node features, whatever the order declared."""
+    config = ModelConfig.model_validate({"max_L": 2, **_document(observables)})
+    assert config.last_layer_irreps == last
 
 
-@pytest.mark.parametrize("kept", ["1e", "0e+0e", "1o+0e", "2x1o", "3o", "0e+q"])
-def test_a_last_layer_the_node_features_cannot_give_is_refused(kept):
-    with pytest.raises(ValidationError, match="last_layer_irreps"):
-        ModelConfig(max_L=2, last_layer_irreps=kept)
+def test_the_default_model_ends_in_scalars():
+    assert ModelConfig().last_layer_irreps == "1x0e"
+
+
+def test_an_observable_beyond_max_L_is_refused_with_the_max_L_it_needs():
+    with pytest.raises(ValidationError) as refused:
+        ModelConfig.model_validate({"max_L": 1, **_document([_DIPOLE, _ALPHA])})
+    message = str(refused.value)
+    assert "'polarizability' declares '0e+2e'" in message
+    assert "max_L=1" in message
+    assert "needs max_L=2 or higher" in message
+
+
+@pytest.mark.parametrize(
+    ("observables", "settings", "message"),
+    [
+        (
+            [_DIPOLE],
+            {"mlp_irreps": "16x0e+16x1o", "layers": "last"},
+            "readout.layers='last' reads only the last layer, which has no scalars",
+        ),
+        (
+            [_DIPOLE],
+            {"mlp_irreps": "16x0e", "layers": "all_gated"},
+            "mlp_irreps='16x0e' lacks ['1o']",
+        ),
+        (
+            [_CHARGES, _DIPOLE],
+            {"mlp_irreps": "16x0e", "layers": "last"},
+            "mlp_irreps='16x0e' lacks ['1o']",
+        ),
+    ],
+    ids=["no-scalars-for-the-gate", "all-gated", "last"],
+)
+def test_an_irrep_the_gated_layers_cannot_give_is_refused(
+    observables, settings, message
+):
+    """A dipole that no layer read out gives would be exactly zero."""
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        ModelConfig.model_validate({"max_L": 1, **_document(observables, **settings)})
+
+
+def test_an_irrep_a_linear_layer_reads_or_the_middle_keeps_is_accepted():
+    """The gate needs scalars beside the dipole in the last layer."""
+    ModelConfig.model_validate({"max_L": 1, **_document([_DIPOLE], mlp_irreps="16x0e")})
+    ModelConfig.model_validate(
+        {
+            "max_L": 1,
+            **_document([_ENERGY, _DIPOLE], mlp_irreps="16x0e+16x1o", layers="last"),
+        }
+    )
+
+
+def test_each_layer_returns_every_irrep_of_max_L_and_the_last_what_is_read():
+    config = ModelConfig.model_validate({"max_L": 2, **_document([_DIPOLE])})
+    assert config.layer_irreps == ("1x0e+1x1o+1x2e", "1x1o")
+
+
+def test_an_observable_of_a_parity_no_node_feature_has_is_refused():
+    axial = {"name": "moment", "irreps": "1e", "per_atom": True, "units": "1"}
+    with pytest.raises(ValidationError) as refused:
+        ModelConfig.model_validate({"max_L": 3, **_document([axial])})
+    message = str(refused.value)
+    assert "'moment' declares '1e'" in message
+    assert "no max_L gives it" in message
 
 
 @pytest.mark.parametrize(
@@ -487,15 +560,18 @@ def test_the_readout_and_outputs_name_what_the_model_declares(document, message)
 
 def test_the_dielectric_readout_is_a_configuration():
     config = ModelConfig.model_validate(
-        _document(
-            [_CHARGES, _DIPOLE, _ALPHA],
-            [_TOTAL_IN],
-            mlp_irreps="4x0e+4x1o+4x2e",
-            groups=[["charges", "polarizability", "dipole"]],
-            dipole_charges="predicted",
-            symmetric_matrices=["polarizability"],
-            atomic_contributions={"dipole": "atomic_dipoles"},
-        )
+        {
+            "max_L": 2,
+            **_document(
+                [_CHARGES, _DIPOLE, _ALPHA],
+                [_TOTAL_IN],
+                mlp_irreps="4x0e+4x1o+4x2e",
+                groups=[["charges", "polarizability", "dipole"]],
+                dipole_charges="predicted",
+                symmetric_matrices=["polarizability"],
+                atomic_contributions={"dipole": "atomic_dipoles"},
+            ),
+        }
     )
     assert ModelConfig.model_validate(config.model_dump(mode="json")) == config
 

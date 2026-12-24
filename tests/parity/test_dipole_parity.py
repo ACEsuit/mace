@@ -119,7 +119,6 @@ def _dipole_v1():
     legacy = anchors.load_checkpoint(build_dipole_anchor.MODEL_PATH)
     config = _model_config(
         build_dipole_anchor.ANCHOR_CONFIG,
-        last_layer_irreps="1o",
         observables=ObservableCatalogue(inputs=(CHARGES_INPUT,), observables=(DIPOLE,)),
         readout=ReadoutConfig(mlp_irreps="8x0e"),
         outputs=OutputsConfig(
@@ -183,7 +182,6 @@ def _dielectric_v1():
     legacy = anchors.load_checkpoint(build_dielectric_anchor.MODEL_PATH)
     config = _model_config(
         build_dielectric_anchor.ANCHOR_CONFIG,
-        last_layer_irreps="0e+1o+2e",
         observables=ObservableCatalogue(
             inputs=(TOTAL_CHARGE,),
             observables=(
@@ -274,7 +272,6 @@ def test_an_energy_and_dipole_model_is_reproduced(fp64, fixtures):
     config = ModelConfig(
         **ANCHOR_CONFIG
         | {"num_channels": 8, "layers": layers(PLAIN, RESIDUAL, correlation=2)},
-        last_layer_irreps="0e+1o",
         observables=ObservableCatalogue(
             inputs=(CHARGES_INPUT,), observables=(ENERGY, DIPOLE)
         ),

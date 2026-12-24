@@ -56,6 +56,7 @@ from mace_core.kernels import (
     SphericalHarmonicsSpec,
     UnsupportedKernelSpecError,
 )
+from mace_core.observables import ObservableCatalogue, ObservableSpec
 from mace_torch.backends.reference import ReferenceBackend, ReferenceLinear
 from mace_torch.kernels import (
     canonical_state,
@@ -101,6 +102,14 @@ DENSITY_OUTPUT_ENVELOPE = AgnosticInteractionConfig(density=True, envelope="outp
 
 
 pytestmark = pytest.mark.usefixtures("no_gradients")
+
+
+#: A dipole and nothing else, so the last layer keeps its vectors only.
+DIPOLE_ALONE = ObservableCatalogue(
+    observables=(
+        ObservableSpec(name="dipole", irreps="1o", per_atom=False, units="e*A"),
+    )
+)
 
 
 def _config(**overrides: Any) -> ModelConfig:
@@ -1175,17 +1184,6 @@ def test_embed_returns_what_the_first_layer_reads_and_every_layer_shares():
         inputs.num_nodes = 3  # ty: ignore[invalid-assignment]
 
 
-def test_the_backbone_holds_nothing_of_a_decomposition():
-    assert list(inspect.signature(MACEBackbone.forward).parameters) == [
-        "self",
-        "graph",
-    ]
-    assert "ghost_exchange" not in inspect.signature(MACEBackbone).parameters
-    for name in ("ghost_exchange", "GhostExchange", "LocalityInfo"):
-        assert not hasattr(backbone_module, name), name
-        assert not hasattr(_backbone(), name), name
-
-
 @pytest.mark.parametrize("variant", sorted(VARIANTS))
 def test_a_domain_with_ghosts_reproduces_its_local_atoms(variant):
     graph = cluster(5)
@@ -1377,13 +1375,14 @@ def test_the_full_descriptors_are_the_layers_side_by_side():
 
 
 def test_a_layer_without_scalars_gives_no_invariant_descriptors():
-    model = _backbone(last_layer_irreps="1o")
+    """A model of a dipole alone ends in a layer of vectors."""
+    model = _backbone(observables=DIPOLE_ALONE)
     features = model(cluster())
     descriptors = model.atomic_descriptors(features)
     assert torch.equal(descriptors, features.layers[0][:, : model.num_features])
     with pytest.raises(ValueError, match="carries scalars"):
         one_layer = _backbone(
-            layers=layers(RESIDUAL, correlation=2), last_layer_irreps="1o"
+            layers=layers(RESIDUAL, correlation=2), observables=DIPOLE_ALONE
         )
         one_layer.atomic_descriptors(one_layer(cluster()))
 

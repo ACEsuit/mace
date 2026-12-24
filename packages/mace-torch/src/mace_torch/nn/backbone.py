@@ -127,8 +127,8 @@ class NodeFeatures:
 
     Attributes:
         layers: One ``[n_nodes, dim_layer]`` tensor per interaction, grouped
-            by irrep in the canonical ``mul_ir``. The last layer carries
-            ``last_layer_irreps``, its scalars by default.
+            by irrep in the canonical ``mul_ir``. The last layer carries the
+            irreps the declared observables have, scalars for an energy.
         node_attrs: ``[n_nodes, n_elements]``, the element one-hot the
             backbone formed, in the model's precision.
         element_index: ``[n_nodes]``, int64, each node's column of the
@@ -258,13 +258,13 @@ class MACEBackbone(nn.Module):
         )
 
         # Layers. The first reads the element embedding's scalars, every later
-        # one the hidden irreps, and the last returns `last_layer_irreps`.
+        # one the hidden irreps, and the last returns what its heads read.
         hidden_irreps = str(Irreps.spherical_harmonics(config.max_L))
-        last = len(config.layers) - 1
         interactions, products, layer_irreps = [], [], []
-        for index, layer in enumerate(config.layers):
+        for index, (layer, irreps_out) in enumerate(
+            zip(config.layers, config.layer_irreps, strict=True)
+        ):
             irreps_in = "0e" if index == 0 else hidden_irreps
-            irreps_out = config.last_layer_irreps if index == last else hidden_irreps
             interactions.append(
                 self._build_interaction(
                     backend,

@@ -338,6 +338,15 @@ class ReadoutConfig(ConfigSection):
             raise ValueError(f"a readout group has two members at least, got {short}.")
         return self
 
+    def read_layers(self, num_layers: int) -> tuple[tuple[int, ...], set[int]]:
+        """The indices of the layers read out of a model of ``num_layers``,
+        first to last, and those of them read through the gated middle."""
+        last = num_layers - 1
+        read = (last,) if self.layers == "last" else tuple(range(num_layers))
+        if self.layers == "all_gated":
+            return read, set(read)
+        return read, {last} if last > 0 else set()
+
 
 #: Where the dipole's charge part comes from; see `OutputsConfig.dipole_charges`.
 DipoleCharges = Literal["none", "input", "predicted"]
@@ -574,7 +583,8 @@ class ModelConfig(ConfigSection):
     layer is residual, the first included. The node features of every
     layer but the last carry `num_channels` copies of each irrep up to `max_L`
     with natural parity, `0e+1o+2e+...`; the last carries `num_channels`
-    copies of the irreps `last_layer_irreps` names.
+    copies of the irreps its heads read, which the property
+    `last_layer_irreps` derives from the declared observables.
     """
 
     #: The cutoff radius in Angstrom, shared by the radial basis, the envelope
@@ -601,11 +611,6 @@ class ModelConfig(ConfigSection):
     #: against. Recorded with the model and never inferred from what is
     #: installed; `full` builds only on a backend that declares it.
     clebsch_gordan_basis: Literal["reduced", "full"] = "reduced"
-    #: One channel of the last layer's node features: its scalars by
-    #: default, which is what an energy needs. A dipole model keeps its
-    #: vectors, and a dielectric one every degree, the legacy
-    #: `keep_last_layer_irreps`.
-    last_layer_irreps: str = "0e"
     #: Inputs embedded beside the elements, such as the total charge: each
     #: is embedded, the embeddings are joined and projected, and the result
     #: is added to the element embedding before the first layer.
@@ -621,17 +626,6 @@ class ModelConfig(ConfigSection):
     scale_shift: dict[HeadName, ScaleShiftConfig] = Field(
         default_factory=lambda: {DEFAULT_HEAD: ScaleShiftConfig()}, min_length=1
     )
-
-    @model_validator(mode="after")
-    def _the_last_layer_keeps_node_irreps(self) -> "ModelConfig":
-        hidden = Irreps.spherical_harmonics(self.max_L)
-        kept = _parse_irreps(self.last_layer_irreps, "last_layer_irreps")
-        if kept.terms != tuple((1, ir) for _, ir in hidden.terms if ir in kept):
-            raise ValueError(
-                f"last_layer_irreps={self.last_layer_irreps!r} is not a sorted "
-                f"choice of one copy each of the node irreps {str(hidden)!r}."
-            )
-        return self
 
     @model_validator(mode="after")
     def _readout_groups_are_declared(self) -> "ModelConfig":
@@ -695,11 +689,7 @@ class ModelConfig(ConfigSection):
 
     @model_validator(mode="after")
     def _the_middle_has_only_declared_irreps(self) -> "ModelConfig":
-        declared = {
-            irrep
-            for spec in self.observables.observables
-            for _, irrep in Irreps.parse(spec.irreps).terms
-        }
+        declared = _declared_irreps(self.observables)
         mlp_irreps = self.readout.mlp_irreps
         unused = [
             f"{multiplicity}x{irrep}"
@@ -784,6 +774,42 @@ class ModelConfig(ConfigSection):
             if isinstance(feature, CategoricalFeatureConfig):
                 _check_padding_class(feature, spec)
         return self
+
+    @property
+    def last_layer_irreps(self) -> str:
+        """One channel of the node features the last layer returns: one copy
+        of each node irrep a declared observable has, in the order of the
+        node features.
+
+        `0e` for an energy model, `0e+1o` with a dipole declared too, and
+        every irrep of `max_L = 2` with a dipole and a polarizability. It is
+        derived and not a setting: whatever builds a model from the config,
+        from data or from a saved state, reads it here, so a last layer never
+        keeps an irrep no head reads and never drops one a head reads.
+
+        Without a declared scalar the last layer has none either, and the
+        gated readout of a model of more than one layer has nothing to act
+        on: that layer is not read out, and its weights never get a gradient.
+        The layer is still built, so the model has the layers its config
+        lists and loads a saved state of them.
+        """
+        declared = _declared_irreps(self.observables)
+        return str(
+            Irreps(
+                tuple(
+                    term
+                    for term in Irreps.spherical_harmonics(self.max_L).terms
+                    if term[1] in declared
+                )
+            )
+        )
+
+    @property
+    def layer_irreps(self) -> tuple[str, ...]:
+        """One channel of the node features each layer returns, first to
+        last: every irrep of `max_L`, and `last_layer_irreps` for the last."""
+        hidden = str(Irreps.spherical_harmonics(self.max_L))
+        return (*[hidden] * (len(self.layers) - 1), self.last_layer_irreps)
 
     def input_classes(self) -> dict[str, tuple[int, int]]:
         """For each input embedded as a class, the whole numbers it may take,
@@ -937,6 +963,64 @@ class ModelConfig(ConfigSection):
                     f"energy writes; declare it under another name."
                 )
         return self
+
+    @model_validator(mode="after")
+    def _the_node_features_give_every_declared_irrep(self) -> "ModelConfig":
+        """A readout connects an irrep only to the same irrep, so an
+        observable with one no layer carries would be exactly zero there."""
+        node_irreps = Irreps.spherical_harmonics(self.max_L)
+        for spec in self.observables.observables:
+            for _, irrep in Irreps.parse(spec.irreps).terms:
+                if irrep in node_irreps:
+                    continue
+                subject = (
+                    f"the observable {spec.name!r} declares {spec.irreps!r}, and "
+                    f"max_L={self.max_L} gives the node features "
+                    f"{str(node_irreps)!r}, without {irrep}"
+                )
+                if irrep.parity != (-1) ** irrep.degree:
+                    raise ValueError(
+                        f"{subject}; no max_L gives it, since the node features "
+                        f"carry each degree with the parity of its spherical "
+                        f"harmonic, here {Irrep(irrep.degree, (-1) ** irrep.degree)}."
+                    )
+                raise ValueError(f"{subject}; it needs max_L={irrep.degree} or higher.")
+        return self
+
+    @model_validator(mode="after")
+    def _every_declared_irrep_is_read_out(self) -> "ModelConfig":
+        """A readout connects an irrep only to the same irrep, so an irrep no
+        layer read gives would be exactly zero, and a loss on it could never
+        go down. A layer read linearly gives every declared irrep. A gated one
+        gives those `mlp_irreps` has too, and none without scalars for its
+        gate, which only the last layer can lack."""
+        read, gated = self.readout.read_layers(len(self.layers))
+        if not gated.issuperset(read):
+            return self
+        declared = _declared_irreps(self.observables)
+        if Irrep(0, 1) not in declared and tuple(read) == (len(self.layers) - 1,):
+            raise ValueError(
+                f"readout.layers={self.readout.layers!r} reads only the last layer, "
+                f"which has no scalars because no declared observable is a scalar. "
+                f"The gated readout needs them, so set readout.layers='all'."
+            )
+        middle = {irrep for _, irrep in Irreps.parse(self.readout.mlp_irreps).terms}
+        if missing := sorted(map(str, declared - middle)):
+            raise ValueError(
+                f"mlp_irreps={self.readout.mlp_irreps!r} lacks {missing}, which the "
+                f"declared observables have and every layer read out goes through. "
+                f"Add them, or set readout.layers='all'."
+            )
+        return self
+
+
+def _declared_irreps(observables: ObservableCatalogue) -> set[Irrep]:
+    """Every irrep some declared observable has."""
+    return {
+        irrep
+        for spec in observables.observables
+        for _, irrep in Irreps.parse(spec.irreps).terms
+    }
 
 
 def _per(per_atom: bool) -> str:

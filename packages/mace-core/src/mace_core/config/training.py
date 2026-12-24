@@ -79,10 +79,8 @@ WeightsConfig = Annotated[
 class TrainingConfig(BaseConfig):
     """Everything one training run reads, validated across sections.
 
-    The refusals that follow from the sections alone are made here, before
-    any structure is read. One that needs the built model's layers, an
-    observable's irreps against what the readout gives, is made when the
-    model is built.
+    Every refusal that follows from the sections is made here, before any
+    structure is read.
     """
 
     model: ModelConfig = ModelConfig()
