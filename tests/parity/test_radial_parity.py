@@ -16,6 +16,7 @@ from mace_core.config import (
     BesselBasisConfig,
     ChebyshevBasisConfig,
     GaussianBasisConfig,
+    ModelConfig,
     NoDistanceTransformConfig,
     PolynomialCutoffConfig,
     SoftTransformConfig,
@@ -92,12 +93,12 @@ def test_radial_embedding_block_parity(
         distance_transform=LEGACY_TRANSFORM_NAME[distance_transform],
         apply_cutoff=apply_cutoff,
     )
-    spec = radial_basis_spec(
-        V1_BASIS_CONFIG[radial_basis](num_basis=6),
-        PolynomialCutoffConfig(polynomial_order=5),
-        R_MAX,
-        precision="float64",
+    model = ModelConfig(
+        r_max=R_MAX,
+        radial_basis=V1_BASIS_CONFIG[radial_basis](num_basis=6),
+        cutoff=PolynomialCutoffConfig(polynomial_order=5),
     )
+    spec = radial_basis_spec(model, precision="float64")
     v1 = RadialEmbeddingBlock(
         radial_basis=ReferenceBackend().make_radial_basis(spec),
         distance_transform=build_distance_transform(

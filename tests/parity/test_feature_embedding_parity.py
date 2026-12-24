@@ -26,7 +26,7 @@ from mace_core.config import (
     ModelConfig,
     ReadoutConfig,
 )
-from mace_core.data import Configuration, InputMoments, KeySpecification
+from mace_core.data import Configuration, InputStandardization, KeySpecification
 from mace_core.data.xyz import configuration_from_atoms
 from mace_core.graph import SampleError, graph_layout
 from mace_core.graph.layout import input_field
@@ -191,17 +191,17 @@ def test_a_standardized_feature_reads_the_frozen_trees_scaled_value():
     specs = {"elec_temp": GRAPH_SPECS["elec_temp"]}
     legacy = GenericJointEmbedding(base_dim=16, embedding_specs=specs).double()
     feature = ContinuousFeatureConfig(name="elec_temp", embedding_dim=8)
-    moments = InputMoments(count=40, mean=300.0, std=50.0)
+    standardization = InputStandardization(mean=300.0, std=50.0)
     ours = JointFeatureEmbedding(
         [(feature, input_field(_v1_inputs(specs)[0]))],
         16,
         "float64",
-        {"elec_temp": moments},
+        {"elec_temp": standardization},
     )
     carry_joint_embedding(legacy, ours)
     batch = torch.tensor([0, 0, 1, 1, 1])
     kelvin = torch.tensor([250.0, 410.0], dtype=torch.float64)
-    scaled = (kelvin - moments.mean) / moments.std
+    scaled = (kelvin - standardization.mean) / standardization.std
     torch.testing.assert_close(
         ours({"elec_temp": kelvin, "batch": batch}),
         legacy(batch, {"elec_temp": scaled}),

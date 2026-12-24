@@ -27,7 +27,7 @@ from mace_core.config import (
     ContinuousFeatureConfig,
     EmbeddingFeatureConfig,
 )
-from mace_core.data import InputMoments
+from mace_core.data import InputStandardization
 from mace_core.graph.schema import NODE_LEVEL, FieldSpec
 from mace_core.kernels.precision import Precision
 from torch import Tensor, nn
@@ -91,7 +91,7 @@ class _ContinuousEmbedding(nn.Module):
     input's mean subtracted and is divided by its standard deviation.
 
     Raises:
-        ValueError: for a standardized feature without moments, or whose
+        ValueError: for a standardized feature without a standardization, or whose
             input takes one value over the training data.
     """
 
@@ -101,28 +101,31 @@ class _ContinuousEmbedding(nn.Module):
     def __init__(
         self,
         feature: ContinuousFeatureConfig,
-        moments: InputMoments | None,
+        standardization: InputStandardization | None,
         dtype: torch.dtype,
     ) -> None:
         super().__init__()
         self.standardized = feature.standardized
         if self.standardized:
-            if moments is None:
+            if standardization is None:
                 raise ValueError(
                     f"embedding feature {feature.name!r} is standardized and no "
-                    f"moments of its input were given; measure them over the "
-                    f"training data with measure_input_moments, or set its "
+                    f"mean and standard deviation of its input were given; give "
+                    f"its InputStandardization in "
+                    f"ModelConstants.input_standardization, or set its "
                     f"normalization to 'none'."
                 )
-            if moments.std == 0:
+            if standardization.std == 0:
                 raise ValueError(
                     f"embedding feature {feature.name!r} is standardized and its "
-                    f"input takes the one value {moments.mean:g} over the training "
-                    f"data, which leaves nothing to scale by; set its "
+                    f"input takes the one value {standardization.mean:g} over the "
+                    f"training data, which leaves nothing to scale by; set its "
                     f"normalization to 'none'."
                 )
-            self.register_buffer("mean", torch.tensor(moments.mean, dtype=dtype))
-            self.register_buffer("std", torch.tensor(moments.std, dtype=dtype))
+            self.register_buffer(
+                "mean", torch.tensor(standardization.mean, dtype=dtype)
+            )
+            self.register_buffer("std", torch.tensor(standardization.std, dtype=dtype))
         width = feature.embedding_dim
         self.weight_in = nn.Parameter(torch.zeros(1, width, dtype=dtype))
         self.weight_out = nn.Parameter(torch.zeros(width, width, dtype=dtype))
@@ -178,7 +181,7 @@ class _ContinuousEmbedding(nn.Module):
 
 def _embedder(
     feature: EmbeddingFeatureConfig,
-    moments: Mapping[str, InputMoments],
+    standardization: Mapping[str, InputStandardization],
     dtype: torch.dtype,
 ) -> nn.Module:
     """The embedding of one feature, by its kind."""
@@ -186,7 +189,9 @@ def _embedder(
         case CategoricalFeatureConfig():
             return _CategoricalEmbedding(feature, dtype)
         case ContinuousFeatureConfig():
-            return _ContinuousEmbedding(feature, moments.get(feature.name), dtype)
+            return _ContinuousEmbedding(
+                feature, standardization.get(feature.name), dtype
+            )
         case _:
             assert_never(feature)
 
@@ -204,8 +209,8 @@ class JointFeatureEmbedding(nn.Module):
             a model without embedding features builds none.
         num_channels: The width of the element embedding it is added to.
         precision: The dtype name of the weights and of what it returns.
-        moments: The moments of each standardized feature's input over the
-            training data, by input name.
+        standardization: The mean and standard deviation of each standardized
+            feature's input over the training data, by input name.
     """
 
     def __init__(
@@ -213,7 +218,7 @@ class JointFeatureEmbedding(nn.Module):
         declarations: Sequence[tuple[EmbeddingFeatureConfig, FieldSpec]],
         num_channels: int,
         precision: Precision,
-        moments: Mapping[str, InputMoments] | None = None,
+        standardization: Mapping[str, InputStandardization] | None = None,
     ) -> None:
         super().__init__()
         dtype = TORCH_DTYPES[precision]
@@ -228,7 +233,8 @@ class JointFeatureEmbedding(nn.Module):
         self.per_structure = not any(per_atom for _, per_atom in self.reads)
         #: Each feature's embedding, in the order of ``declarations``.
         self.embeddings = nn.ModuleList(
-            _embedder(feature, moments or {}, dtype) for feature, _ in declarations
+            _embedder(feature, standardization or {}, dtype)
+            for feature, _ in declarations
         )
         total_embedding_dim = sum(feature.embedding_dim for feature, _ in declarations)
         self.projection = nn.Parameter(

@@ -38,7 +38,9 @@ from mace_core.config.model import (
     ModelConfig,
     NoDistanceTransformConfig,
     NonlinearInteractionConfig,
+    NoPairRepulsionConfig,
     OutputsConfig,
+    PairRepulsionConfig,
     PolynomialCutoffConfig,
     RadialBasisConfig,
     ReadoutConfig,
@@ -46,6 +48,7 @@ from mace_core.config.model import (
     ScalingMethod,
     ShiftMethod,
     SoftTransformConfig,
+    ZBLPairRepulsionConfig,
 )
 from mace_core.config.runtime import RuntimeConfig
 from mace_core.config.training import (
@@ -82,9 +85,11 @@ __all__ = [
     "LossConfig",
     "ModelConfig",
     "NoDistanceTransformConfig",
+    "NoPairRepulsionConfig",
     "NonlinearInteractionConfig",
     "OptimizerConfig",
     "OutputsConfig",
+    "PairRepulsionConfig",
     "PolynomialCutoffConfig",
     "RadialBasisConfig",
     "RandomWeights",
@@ -99,6 +104,7 @@ __all__ = [
     "ValidationFile",
     "ValidationFraction",
     "WeightsConfig",
+    "ZBLPairRepulsionConfig",
     "apply_overrides",
     "parse_overrides",
     "read_config_file",

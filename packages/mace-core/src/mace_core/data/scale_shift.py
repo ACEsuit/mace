@@ -9,7 +9,7 @@ model is built.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
@@ -56,6 +56,24 @@ class ResolvedScaleShift(BaseModel):
                     f"one per head."
                 )
         return self
+
+    def in_order(self, heads: Sequence[HeadName]) -> ResolvedScaleShift:
+        """The same values with their heads in the order of ``heads``.
+
+        Raises:
+            ValueError: If ``heads`` names other heads than these.
+        """
+        if sorted(heads) != sorted(self.heads):
+            raise ValueError(
+                f"the scale and shift are for the heads {list(self.heads)}, "
+                f"and the model's are {list(heads)}."
+            )
+        position = {head: index for index, head in enumerate(self.heads)}
+        return ResolvedScaleShift(
+            heads=tuple(heads),
+            scale=tuple(self.scale[position[head]] for head in heads),
+            shift=tuple(self.shift[position[head]] for head in heads),
+        )
 
 
 #: The statistic each method is taken from, by its name on

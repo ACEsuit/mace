@@ -130,7 +130,7 @@ class EnergyObservable(ObservableModule):
         """What a checkpoint keeps of the energy besides its readout.
 
         The table ``[n_heads, n_elements]``, the scale and the shift
-        ``[n_heads]`` are fitted to the training data, not learned and not
+        ``[n_heads]`` are the model's constants, not learned and not
         configured, so the model configuration cannot rebuild them and they
         are saved with the weights.
         """

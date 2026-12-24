@@ -667,6 +667,13 @@ class _ReversedLinear(ReferenceLinear):
             self.dim_out,
         )
 
+    def initialize_weights(self, seed):
+        """The reference's draw, taken in the canonical layout, so one seed
+        gives one canonical state whatever layout the op holds."""
+        super().initialize_weights(seed)
+        with torch.no_grad():
+            self.weight.copy_(self.weight.flip(0))
+
     def to_canonical(self):
         return {"weight": self.weight.detach().flip(0), "bias": self.bias.detach()}
 

@@ -1,5 +1,9 @@
-"""Building a model from its config and what the data stage measured, and the
-graph layout its batches are built with.
+"""Building a model from its config and its constants, building it back from
+a saved state, and the graph layout its batches are built with.
+
+:func:`build` is the one construction path: it makes every part at its final
+shape and reads neither a generator nor a file. :func:`load` is :func:`build`
+for the elements of a saved state, followed by that state.
 
 One builder per part turns configuration into kernel specifications and
 modules, with a closed ``match`` on the configuration class where the part
@@ -13,7 +17,7 @@ A built model has every learned weight at zero.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import SupportsIndex, assert_never
 
@@ -30,15 +34,16 @@ from mace_core.config import (
     ModelConfig,
     NoDistanceTransformConfig,
     NonlinearInteractionConfig,
-    PolynomialCutoffConfig,
-    RadialBasisConfig,
+    NoPairRepulsionConfig,
+    ReadoutConfig,
     SoftTransformConfig,
+    ZBLPairRepulsionConfig,
 )
 from mace_core.data import (
-    FittedValues,
-    InputMoments,
-    joint_avg_num_neighbors,
-    resolve_scale_shift,
+    InputStandardization,
+    ModelConstants,
+    ResolvedE0s,
+    ResolvedScaleShift,
 )
 from mace_core.graph.layout import GraphLayout, graph_layout, input_field
 from mace_core.kernels.precision import ModelPrecision, Precision
@@ -51,10 +56,21 @@ from mace_core.kernels.specs import (
     SphericalHarmonicsSpec,
 )
 from mace_core.observables import DerivativeSpec, ObservableSpec
+from mace_core.outputs import ENERGY
+from mace_core.units import dipole_unit
+from torch import Tensor, nn
 
+from mace_torch.kernels import load_canonical_state
 from mace_torch.kernels.dtypes import ModelDtypes
+from mace_torch.models.dipole import ChargeDipole
+from mace_torch.models.energy import EnergyObservable
 from mace_torch.models.model import MACEModel
 from mace_torch.models.outputs import MACEOutputs
+from mace_torch.models.readouts import (
+    ObservableGroup,
+    ObservableModule,
+    ObservableReadout,
+)
 from mace_torch.nn.backbone import MACEBackbone
 from mace_torch.nn.embedding import DistanceTransform, EdgeEmbedding, ElementEmbedding
 from mace_torch.nn.feature_embedding import JointFeatureEmbedding
@@ -70,7 +86,12 @@ from mace_torch.nn.normalization import (
     LearnedDensity,
 )
 from mace_torch.nn.product_basis import EquivariantProductBasisBlock
-from mace_torch.nn.radial import AgnesiTransform, IdentityTransform, SoftTransform
+from mace_torch.nn.radial import (
+    AgnesiTransform,
+    IdentityTransform,
+    SoftTransform,
+    ZBLBasis,
+)
 
 __all__ = [
     "LayerShape",
@@ -81,58 +102,134 @@ __all__ = [
     "build_edge_embedding",
     "build_feature_embedding",
     "build_interaction",
+    "build_outputs",
+    "build_pair_repulsion",
     "build_product",
     "layer_shapes",
+    "load",
     "model_layout",
     "radial_basis_spec",
 ]
 
+#: Where a model's canonical state holds its element table, as
+#: ``atomic_numbers``.
+_ELEMENT_TABLE_PATH = "backbone.element_embedding"
+
 
 def build(
     config: ModelConfig,
-    fitted: FittedValues,
+    constants: ModelConstants,
     *,
     backend: KernelBackend,
     dtypes: ModelDtypes,
 ) -> MACEModel:
-    """A model with fresh, uninitialised weights.
+    """The model ``config`` describes, holding ``constants``: every part at
+    its final shape, every learned weight at zero.
 
     The weights are drawn by
     :func:`~mace_torch.kernels.initialize_model_weights` with the run's seed,
-    or loaded from a checkpoint.
+    or loaded by :func:`load`.
 
     Args:
-        config: The architecture and the declared observables. The head order
-            is that of ``config.scale_shift``.
-        fitted: Every value the model takes from its training data.
+        config: The architecture and the declared observables.
+        constants: Every value the model takes from its training data. Its
+            heads are put in the order of ``config.scale_shift`` by name.
         backend: The kernel backend.
         dtypes: The dtypes the model is built with and the device it lives
             on, as :func:`~mace_torch.kernels.dtypes.model_dtypes` resolves
             them.
 
     Raises:
-        ValueError: if the heads of ``fitted`` are not those of
-            ``config.scale_shift``, or an input the config standardizes has
-            no moments.
+        ValueError: if an input the config standardizes has no
+            standardization in ``constants``, or ``constants`` names other
+            heads than the config, naming them.
     """
     backbone = build_backbone(
         config,
-        fitted.elements,
-        avg_num_neighbors=joint_avg_num_neighbors(list(fitted.statistics.values())),
-        input_moments=fitted.input_moments,
+        constants.elements,
+        avg_num_neighbors=constants.avg_num_neighbors,
+        input_standardization=constants.input_standardization,
         backend=backend,
         precision=dtypes.precision,
     )
-    outputs = MACEOutputs(
-        backend,
+    outputs = build_outputs(
         config,
         backbone.layer_irreps,
-        dtypes,
-        atomic_numbers=backbone.element_embedding.atomic_numbers,
-        e0s=fitted.e0s,
-        scale_shift=resolve_scale_shift(config.scale_shift, fitted.statistics),
+        backbone.element_embedding.atomic_numbers,
+        e0s=constants.e0s,
+        scale_shift=constants.scale_shift,
+        backend=backend,
+        dtypes=dtypes,
     )
     return MACEModel(backbone, outputs).to(dtypes.device)
+
+
+def load(
+    config: ModelConfig,
+    state: Mapping[str, Mapping[str, Tensor]],
+    *,
+    backend: KernelBackend,
+    dtypes: ModelDtypes,
+) -> MACEModel:
+    """The saved model: the one ``config`` describes, holding ``state``.
+
+    It is built for the elements of the state, whatever data the run has, with
+    neutral constants. Every constant a model holds is in its state, so loading
+    the state replaces each of them or fails.
+
+    Args:
+        config: The model section the state was saved with.
+        state: A model's canonical state, ``{module path: {tensor name:
+            tensor}}``.
+        backend: The kernel backend, which need not be the one the state was
+            saved under.
+        dtypes: The dtypes the model is built with and its device.
+
+    Raises:
+        ValueError: if ``state`` holds no element table or one that is not
+            ascending, or does not fit the model ``config`` describes: a
+            tensor missing, unexpected or of another shape, each named.
+    """
+    constants = _neutral_constants(config, _saved_elements(state))
+    model = build(config, constants, backend=backend, dtypes=dtypes)
+    load_canonical_state(model, state)
+    return model
+
+
+def _saved_elements(state: Mapping[str, Mapping[str, Tensor]]) -> frozenset[int]:
+    """The elements of the model ``state`` was saved from."""
+    table = state.get(_ELEMENT_TABLE_PATH, {}).get("atomic_numbers")
+    if table is None:
+        raise ValueError(
+            f"the state holds no element table at "
+            f"'{_ELEMENT_TABLE_PATH}.atomic_numbers'; its paths are "
+            f"{sorted(state)}."
+        )
+    return frozenset(table.tolist())
+
+
+def _neutral_constants(config: ModelConfig, elements: frozenset[int]) -> ModelConstants:
+    """Constants that change nothing, for a model whose own are loaded into
+    it: 0 for an energy, a shift and a mean, 1 for a scale, a neighbour count
+    and a standard deviation."""
+    heads = tuple(config.scale_shift)
+    return ModelConstants(
+        elements=elements,
+        avg_num_neighbors=1.0,
+        e0s=ResolvedE0s(
+            values={head: dict.fromkeys(elements, 0.0) for head in heads},
+            provenance=dict.fromkeys(heads, "saved_model"),
+        ),
+        scale_shift=ResolvedScaleShift(
+            heads=heads,
+            scale=tuple(1.0 for _ in heads),
+            shift=tuple(0.0 for _ in heads),
+        ),
+        input_standardization={
+            name: InputStandardization(mean=0.0, std=1.0)
+            for name in config.standardized_inputs()
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -146,8 +243,6 @@ class LayerShape:
     the layer's position and the declared observables.
 
     Attributes:
-        first: Whether it is the first layer, which reads the element
-            embedding.
         irreps_in: The node features it reads: the element embedding's
             scalars in the first layer, every irrep of ``max_L`` after it.
         irreps_message: What its interaction returns and its product basis
@@ -157,7 +252,6 @@ class LayerShape:
             ``max_L``, and in the last layer the irreps the heads read.
     """
 
-    first: bool
     irreps_in: str
     irreps_message: str
     irreps_out: str
@@ -170,7 +264,6 @@ def layer_shapes(config: ModelConfig) -> tuple[LayerShape, ...]:
     message = str(Irreps.spherical_harmonics(config.max_ell))
     return tuple(
         LayerShape(
-            first=index == 0,
             irreps_in=scalar if index == 0 else hidden,
             irreps_message=message,
             irreps_out=irreps_out,
@@ -184,7 +277,7 @@ def build_backbone(
     atomic_numbers: Iterable[SupportsIndex],
     *,
     avg_num_neighbors: float,
-    input_moments: Mapping[str, InputMoments] | None = None,
+    input_standardization: Mapping[str, InputStandardization] | None = None,
     backend: KernelBackend,
     precision: Precision,
 ) -> MACEBackbone:
@@ -197,8 +290,9 @@ def build_backbone(
             holds them ascending, each once, and saves that table.
         avg_num_neighbors: The dataset's average neighbour count, the
             normalization of every block without a learned density.
-        input_moments: The moments over the training data of the input of
-            every standardized embedding feature, by name.
+        input_standardization: The mean and standard deviation over the
+            training data of the input of every standardized embedding
+            feature, by name.
         backend: The kernel backend.
         precision: The dtype name every part is built and computes in.
     """
@@ -234,7 +328,7 @@ def build_backbone(
         interactions,
         products,
         build_feature_embedding(
-            config, input_moments=input_moments, precision=precision
+            config, input_standardization=input_standardization, precision=precision
         ),
     )
 
@@ -248,9 +342,7 @@ def build_edge_embedding(
     return EdgeEmbedding(
         backend,
         SphericalHarmonicsSpec(lmax=config.max_ell, precision=precision),
-        radial_basis_spec(
-            config.radial_basis, config.cutoff, config.r_max, precision=precision
-        ),
+        radial_basis_spec(config, precision=precision),
         build_distance_transform(config.distance_transform, precision=precision),
     )
 
@@ -258,7 +350,7 @@ def build_edge_embedding(
 def build_feature_embedding(
     config: ModelConfig,
     *,
-    input_moments: Mapping[str, InputMoments] | None,
+    input_standardization: Mapping[str, InputStandardization] | None,
     precision: Precision,
 ) -> JointFeatureEmbedding | None:
     """The joint embedding of ``config.embedding_features``, or ``None`` for
@@ -272,7 +364,7 @@ def build_feature_embedding(
         ],
         config.num_channels,
         precision,
-        input_moments,
+        input_standardization,
     )
 
 
@@ -410,44 +502,25 @@ def build_product(
     )
 
 
-def radial_basis_spec(
-    radial_basis: RadialBasisConfig,
-    cutoff: PolynomialCutoffConfig,
-    r_max: float,
-    *,
-    precision: Precision,
-) -> RadialBasisSpec:
-    """The kernel specification of the basis and envelope the sections describe.
-
-    ``r_max`` is in Angstrom and sets both; the Chebyshev basis does not use it.
-    Every option of the basis section reaches the specification, so a backend
-    sees the whole radial embedding it is asked to build.
-    """
-    num_basis, order = radial_basis.num_basis, cutoff.polynomial_order
+def radial_basis_spec(config: ModelConfig, *, precision: Precision) -> RadialBasisSpec:
+    """The kernel specification of ``config.radial_basis`` under the
+    polynomial envelope of order ``config.cutoff.polynomial_order`` that ends
+    at ``config.r_max``, in Angstrom."""
+    radial_basis = config.radial_basis
+    shared = {
+        "num_basis": radial_basis.num_basis,
+        "cutoff": config.r_max,
+        "cutoff_order": config.cutoff.polynomial_order,
+        "precision": precision,
+    }
     match radial_basis:
         case BesselBasisConfig():
-            return BesselBasisSpec(
-                num_basis=num_basis,
-                cutoff=r_max,
-                cutoff_order=order,
-                trainable=radial_basis.trainable,
-                precision=precision,
-            )
+            return BesselBasisSpec(**shared, trainable=radial_basis.trainable)
         case GaussianBasisConfig():
-            return GaussianBasisSpec(
-                num_basis=num_basis,
-                cutoff=r_max,
-                cutoff_order=order,
-                trainable=radial_basis.trainable,
-                precision=precision,
-            )
+            return GaussianBasisSpec(**shared, trainable=radial_basis.trainable)
         case ChebyshevBasisConfig():
             return ChebyshevBasisSpec(
-                num_basis=num_basis,
-                cutoff=r_max,
-                cutoff_order=order,
-                include_constant=radial_basis.include_constant,
-                precision=precision,
+                **shared, include_constant=radial_basis.include_constant
             )
         case _ as unreachable:
             assert_never(unreachable)
@@ -477,6 +550,135 @@ def build_distance_transform(
             )
         case _ as unreachable:
             assert_never(unreachable)
+
+
+# ---------------------------------------------------------------------------
+# The outputs
+# ---------------------------------------------------------------------------
+
+#: The energy read out of the node embedding: one linear map per head, without
+#: a gate.
+_EMBEDDING_READOUT = ReadoutConfig(layers="last")
+
+
+def build_pair_repulsion(
+    config: ModelConfig, *, precision: Precision
+) -> ZBLBasis | None:
+    """The pair repulsion ``config.pair_repulsion`` names, for the energy
+    observable, or ``None`` for a model without one."""
+    match config.pair_repulsion:
+        case NoPairRepulsionConfig():
+            return None
+        case ZBLPairRepulsionConfig():
+            return ZBLBasis(
+                polynomial_order=config.cutoff.polynomial_order, precision=precision
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def build_outputs(
+    config: ModelConfig,
+    layer_irreps: Sequence[str],
+    atomic_numbers: Tensor,
+    *,
+    e0s: ResolvedE0s,
+    scale_shift: ResolvedScaleShift,
+    backend: KernelBackend,
+    dtypes: ModelDtypes,
+) -> MACEOutputs:
+    """The outputs of ``config``: one module per declared observable, read
+    out as ``config.readout`` says, once per head of ``config.scale_shift``,
+    and followed by what ``config.outputs`` adds.
+
+    Args:
+        config: The model section.
+        layer_irreps: Each layer's node-feature declaration, as the backbone
+            reports it in ``layer_irreps``.
+        atomic_numbers: The element embedding's table,
+            :attr:`ElementEmbedding.atomic_numbers`, which the columns of the
+            isolated-atom energies follow.
+        e0s: Every head's isolated-atom energies, which the energy reads.
+        scale_shift: Every head's scale and shift, which the energy reads,
+            put in the order of ``config.scale_shift`` by head name.
+        backend: The kernel backend.
+        dtypes: The model's dtypes. The energy takes all of them; every other
+            observable computes at ``dtypes.compute``.
+    """
+
+    def build_readout(
+        members: Sequence[str], irreps: Sequence[str], readout: ReadoutConfig
+    ) -> ObservableReadout:
+        """One readout of the observables ``members`` name, out of node
+        features of ``irreps`` per layer, once per head."""
+        return ObservableReadout(
+            backend,
+            [config.observables.observable(member) for member in members],
+            irreps,
+            len(config.scale_shift),
+            readout,
+            precision=dtypes.precision,
+        )
+
+    def build_observable(
+        name: str, readout: ObservableReadout | None
+    ) -> ObservableModule:
+        """The module of one declared observable, with ``readout`` or, for a
+        member of a group, with ``None``."""
+        declaration = config.observables.observable(name)
+        if name != ENERGY:
+            return ObservableModule(
+                declaration,
+                readout,
+                dtype=dtypes.compute,
+                symmetric_matrix=name in config.outputs.symmetric_matrices,
+                per_atom_name=config.outputs.atomic_contributions.get(name),
+            )
+        embedding_readout = None
+        if config.readout.from_embedding:
+            embedding_readout = build_readout(
+                [ENERGY], [f"{config.num_channels}x0e"], _EMBEDDING_READOUT
+            )
+        return EnergyObservable(
+            declaration,
+            readout,
+            e0s,
+            scale_shift.in_order(tuple(config.scale_shift)),
+            atomic_numbers,
+            zbl_in_scale_shift=(
+                isinstance(config.pair_repulsion, ZBLPairRepulsionConfig)
+                and config.pair_repulsion.scaled
+            ),
+            dtypes=dtypes,
+            pair_repulsion=build_pair_repulsion(config, precision=dtypes.precision),
+            embedding_readout=embedding_readout,
+        )
+
+    group_of = {name: group for group in config.readout.groups for name in group}
+    observables: dict[str, nn.Module] = {}
+    for declaration in config.observables.observables:
+        members = group_of.get(declaration.name, (declaration.name,))
+        key = "+".join(members)
+        if key in observables:
+            continue
+        readout = build_readout(members, layer_irreps, config.readout)
+        if len(members) == 1:
+            observables[key] = build_observable(declaration.name, readout)
+        else:
+            observables[key] = ObservableGroup(
+                readout, {member: build_observable(member, None) for member in members}
+            )
+    return MACEOutputs(observables, _build_charge_dipole(config))
+
+
+def _build_charge_dipole(config: ModelConfig) -> ChargeDipole | None:
+    """The charge part of the dipole, when ``config.outputs`` names where the
+    charges come from."""
+    source = config.outputs.dipole_charges
+    if source == "none":
+        return None
+    dipole = config.observables.observable("dipole")
+    return ChargeDipole(source, unit_factor=1.0 / dipole_unit(dipole.units))
 
 
 # ---------------------------------------------------------------------------

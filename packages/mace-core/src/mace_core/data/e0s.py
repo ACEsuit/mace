@@ -27,8 +27,10 @@ __all__ = ["E0Source", "ResolvedE0s"]
 #: Where a head's values came from: a table written in the configuration, the
 #: isolated-atom structures of its training data, a least-squares fit to its
 #: training energies, a foundation model's own table, or a foundation model's
-#: table corrected against the head's data.
-E0Source = Literal["table", "isolated_atoms", "average", "foundation", "estimated"]
+#: table corrected against the head's data, or a saved model's own table.
+E0Source = Literal[
+    "table", "isolated_atoms", "average", "foundation", "estimated", "saved_model"
+]
 
 
 class ResolvedE0s(BaseModel):

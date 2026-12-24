@@ -12,7 +12,7 @@ from mace_core.config import (
     LayerConfig,
     ModelConfig,
 )
-from mace_core.data import DatasetStatistics, FittedValues, ResolvedE0s
+from mace_core.data import ModelConstants, ResolvedE0s, ResolvedScaleShift
 from mace_core.kernels.precision import Precision
 from mace_torch.backends.harmonics import spherical_harmonics
 from mace_torch.backends.reference import ReferenceBackend
@@ -205,21 +205,6 @@ def rotation_matrix(seed: int) -> torch.Tensor:
     return rotation if torch.det(rotation) > 0 else -rotation
 
 
-def tiny_statistics(n_edges: int = 40, n_receivers: int = 10, **values):
-    """One head's statistics, as the data stage would measure them."""
-    return DatasetStatistics(
-        cutoff=R_MAX,
-        atomic_energies=dict(E0S),
-        e0_source="table",
-        n_edges=n_edges,
-        n_receivers=n_receivers,
-        energy_mean=0.1,
-        energy_std=0.2,
-        rms_forces=0.5,
-        **values,
-    )
-
-
 #: The four agnostic interactions, under the names of what they do.
 PLAIN = AgnosticInteractionConfig(residual=False)
 RESIDUAL = AgnosticInteractionConfig()
@@ -251,27 +236,46 @@ def small_config(**overrides: Any) -> ModelConfig:
     return ModelConfig(**(settings | overrides))
 
 
-def tiny_model(seed: int = 0, statistics=None, device="cpu"):
-    """A two-layer energy model built the way a training run builds one."""
+def tiny_config(heads=("Default",), **overrides: Any) -> ModelConfig:
+    """The two-layer energy model section of :func:`tiny_model`."""
+    settings: dict[str, Any] = {
+        "max_L": 1,
+        "max_ell": 2,
+        "scale_shift": {head: {} for head in heads},
+    }
+    return small_config(**(settings | overrides))
 
-    statistics = statistics or {"Default": tiny_statistics()}
-    float64 = torch.get_default_dtype() == torch.float64
+
+def tiny_constants(heads=("Default",), e0s=None, **values) -> ModelConstants:
+    """What a data stage would hand :func:`build` for the elements of ``e0s``
+    and ``heads``: four neighbours, a scale of 0.5 and no shift."""
+    e0s = dict(e0s or E0S)
+    settings: dict[str, Any] = {
+        "elements": frozenset(e0s),
+        "avg_num_neighbors": 4.0,
+        "e0s": ResolvedE0s(
+            values={head: dict(e0s) for head in heads},
+            provenance=dict.fromkeys(heads, "table"),
+        ),
+        "scale_shift": ResolvedScaleShift(
+            heads=heads, scale=(0.5,) * len(heads), shift=(0.0,) * len(heads)
+        ),
+    }
+    return ModelConstants(**(settings | values))
+
+
+def tiny_dtypes(device="cpu"):
+    """The active precision, with per-atom energies added up in float64."""
+    return model_dtypes(precision(), node_energy_dtype="float64", device=device)
+
+
+def tiny_model(seed: int = 0, heads=("Default",), device="cpu"):
+    """A two-layer energy model built the way a training run builds one."""
     model = build(
-        small_config(max_L=1, max_ell=2, scale_shift={head: {} for head in statistics}),
-        FittedValues(
-            elements=frozenset(ELEMENTS),
-            statistics=statistics,
-            e0s=ResolvedE0s(
-                values={head: dict(E0S) for head in statistics},
-                provenance=dict.fromkeys(statistics, "table"),
-            ),
-        ),
+        tiny_config(heads),
+        tiny_constants(heads),
         backend=ReferenceBackend(),
-        dtypes=model_dtypes(
-            "float64" if float64 else "float32",
-            node_energy_dtype="float64",
-            device=device,
-        ),
+        dtypes=tiny_dtypes(device),
     )
     initialize_model_weights(model, seed)
     return model

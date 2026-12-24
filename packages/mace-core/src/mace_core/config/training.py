@@ -59,7 +59,7 @@ class RandomWeights(ConfigSection):
 
 
 class CheckpointWeights(ConfigSection):
-    """Load the built model's weights and fitted values from a checkpoint.
+    """Load the built model's weights and constants from a checkpoint.
 
     The checkpoint's model section must be this run's: a checkpoint loads
     into the architecture it was saved with.

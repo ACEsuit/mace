@@ -10,7 +10,9 @@ from mace_core.data import (
     HeadSplit,
     InMemoryBackend,
     compute_statistics,
+    joint_avg_num_neighbors,
     random_train_valid_split,
+    resolve_scale_shift,
 )
 from mace_core.data.keys import KeySpecification
 from mace_core.data.xyz import configuration_from_atoms
@@ -18,6 +20,7 @@ from mace_core.neighbors import resolve_neighbor_backend
 from mace_core.stages import (
     HeadE0Inputs,
     load_data_bundle,
+    measure_constants,
     resolve_e0s,
 )
 from mace_core.stages import data as data_stage
@@ -79,6 +82,13 @@ def _load(config, neighbor_backend):
     )
 
 
+def _measure(config, neighbor_backend):
+    """The bundle and the constants of a new model, as a run with random
+    weights makes them."""
+    bundle = _load(config, neighbor_backend)
+    return bundle, measure_constants(config, bundle)
+
+
 def _write(path, structures):
     ase.io.write(path, structures, format="extxyz")
     return str(path)
@@ -109,16 +119,14 @@ def test_the_bundle_holds_each_head_in_the_declared_order(tmp_path, neighbor_bac
         name: _head(_write(tmp_path / f"{name}.xyz", _structures(12, seed)))
         for seed, name in enumerate(("pbe", "mp2"))
     }
-    bundle = _load(_config(tmp_path / "run", heads), neighbor_backend)
+    bundle, constants = _measure(_config(tmp_path / "run", heads), neighbor_backend)
     assert [head.name for head in bundle.heads] == ["pbe", "mp2"]
-    assert list(bundle.fitted.statistics) == ["pbe", "mp2"]
-    assert bundle.fitted.elements == frozenset(E0S)
+    assert constants.heads == ("pbe", "mp2")
+    assert constants.elements == frozenset(E0S)
     assert bundle.neighbor_backend is neighbor_backend
     for head in bundle.heads:
         assert len(head.split.train_indices) + len(head.split.valid_indices) == 12
-        statistics = bundle.fitted.statistics[head.name]
-        assert statistics.cutoff == 3.0
-        assert statistics.atomic_energies == bundle.fitted.e0s.values[head.name]
+        assert set(constants.e0s.values[head.name]) == set(E0S)
 
 
 def test_a_validation_file_leaves_the_whole_training_file_to_train(
@@ -152,7 +160,7 @@ def test_the_energies_are_resolved_once_for_every_head(
         name: _head(_write(tmp_path / f"{name}.xyz", _structures(6, seed)))
         for seed, name in enumerate(("pbe", "mp2"))
     }
-    _load(_config(tmp_path / "run", heads), neighbor_backend)
+    _measure(_config(tmp_path / "run", heads), neighbor_backend)
     assert len(calls) == 1
     assert list(calls[0]) == ["pbe", "mp2"]
 
@@ -166,7 +174,7 @@ def test_a_table_missing_an_element_of_the_head_own_training_structures_says_so(
         ValueError,
         match=r"data\.heads\.water\.e0s gives no energy for elements \[8\]\.",
     ):
-        _load(_config(tmp_path / "run", {"water": head}), neighbor_backend)
+        _measure(_config(tmp_path / "run", {"water": head}), neighbor_backend)
 
 
 def test_a_validation_element_is_in_the_model_and_needs_an_energy(
@@ -178,19 +186,19 @@ def test_a_validation_element_is_in_the_model_and_needs_an_energy(
     train = _write(tmp_path / "train.xyz", _structures(8, 0, elements=(1, 6)))
     valid = _write(tmp_path / "valid.xyz", _structures(3, 1))
     validation = {"kind": "file", "path": valid}
-    bundle = _load(
+    _, constants = _measure(
         _config(
             tmp_path / "table",
             {"water": _head(train, e0s=E0S_TABLE, validation=validation)},
         ),
         neighbor_backend,
     )
-    assert bundle.fitted.elements == frozenset(E0S)
+    assert constants.elements == frozenset(E0S)
     with pytest.raises(
         ValueError,
         match=r"data\.heads\.water\.e0s fits .*holds elements \[8\]",
     ):
-        _load(
+        _measure(
             _config(tmp_path / "fit", {"water": _head(train, validation=validation)}),
             neighbor_backend,
         )
@@ -235,7 +243,8 @@ def test_the_statistics_are_measured_over_the_training_split_only(
     for index in valid_indices:
         structures[index].info["REF_energy"] += 50.0
     head = _head(_write(tmp_path / "train.xyz", structures), e0s=E0S_TABLE)
-    bundle = _load(_config(tmp_path / "run", {"water": head}), neighbor_backend)
+    config = _config(tmp_path / "run", {"water": head})
+    bundle, constants = _measure(config, neighbor_backend)
     split = bundle.heads[0].split
     assert sorted(split.valid_indices) == sorted(valid_indices)
     expected = compute_statistics(
@@ -246,7 +255,41 @@ def test_the_statistics_are_measured_over_the_training_split_only(
         e0_source="table",
         neighbor_backend=neighbor_backend,
     )
-    assert bundle.fitted.statistics["water"] == expected
+    assert constants.avg_num_neighbors == joint_avg_num_neighbors([expected])
+    assert constants.scale_shift == resolve_scale_shift(
+        config.model.scale_shift, {"water": expected}
+    )
+
+
+def test_the_neighbour_count_is_taken_over_every_heads_training_split(
+    tmp_path, neighbor_backend
+):
+    """Summed counts over both heads, not the mean of the heads' means: the
+    two heads differ in size and density, so the two would differ."""
+    heads = {
+        "pbe": _head(_write(tmp_path / "pbe.xyz", _structures(30, 0)), E0S_TABLE),
+        "mp2": _head(
+            _write(tmp_path / "mp2.xyz", _structures(10, 1, (1, 8))), E0S_TABLE
+        ),
+    }
+    bundle, constants = _measure(_config(tmp_path / "run", heads), neighbor_backend)
+    measured = [
+        compute_statistics(
+            head.split.train_backend,
+            head.split.train_indices,
+            cutoff=3.0,
+            atomic_energies=constants.e0s.values[head.name],
+            e0_source=constants.e0s.provenance[head.name],
+            neighbor_backend=neighbor_backend,
+        )
+        for head in bundle.heads
+    ]
+    joint = joint_avg_num_neighbors(measured)
+    mean_of_means = sum(
+        statistics.n_edges / statistics.n_receivers for statistics in measured
+    ) / len(measured)
+    assert constants.avg_num_neighbors == pytest.approx(joint)
+    assert joint != pytest.approx(mean_of_means)
 
 
 def test_a_standardized_input_is_joined_over_every_head_training_split(
@@ -260,7 +303,9 @@ def test_a_standardized_input_is_joined_over_every_head_training_split(
             atoms.info["elec_temp"] = 100.0 * seed + index
         heads[name] = _head(_write(tmp_path / f"{name}.xyz", structures), e0s=E0S_TABLE)
         temperatures.append(structures)
-    bundle = _load(_config(tmp_path / "run", heads, ELEC_TEMP_MODEL), neighbor_backend)
+    bundle, constants = _measure(
+        _config(tmp_path / "run", heads, ELEC_TEMP_MODEL), neighbor_backend
+    )
     trained = np.array(
         [
             temperatures[position][index].info["elec_temp"]
@@ -268,10 +313,9 @@ def test_a_standardized_input_is_joined_over_every_head_training_split(
             for index in head.split.train_indices
         ]
     )
-    moments = bundle.fitted.input_moments["elec_temp"]
-    assert moments.count == len(trained)
-    assert moments.mean == pytest.approx(trained.mean())
-    assert moments.std == pytest.approx(trained.std())
+    standardization = constants.input_standardization["elec_temp"]
+    assert standardization.mean == pytest.approx(trained.mean())
+    assert standardization.std == pytest.approx(trained.std())
 
 
 def test_a_standardized_input_no_training_structure_carries_is_refused(
@@ -283,7 +327,23 @@ def test_a_standardized_input_no_training_structure_carries_is_refused(
         match=r"standardizes \['elec_temp'\], and no training structure of any "
         r"head carries it\.",
     ):
-        _load(
+        _measure(
             _config(tmp_path / "run", {"water": head}, ELEC_TEMP_MODEL),
             neighbor_backend,
         )
+
+
+def test_the_bundle_is_read_without_measuring_anything(
+    tmp_path, neighbor_backend, monkeypatch
+):
+    """The energies and the statistics are a new model's, so a run from a
+    checkpoint opens its data without them."""
+    for name in ("resolve_e0s", "compute_statistics", "measure_input_moments"):
+        monkeypatch.setattr(data_stage, name, _refuse_to_measure)
+    head = _head(_write(tmp_path / "train.xyz", _structures(10, 0)))
+    bundle = _load(_config(tmp_path / "run", {"water": head}), neighbor_backend)
+    assert bundle.elements == frozenset(E0S)
+
+
+def _refuse_to_measure(*args, **parts):
+    raise AssertionError("a constant was measured")

@@ -17,13 +17,14 @@ from mace_core.config import (
     ModelConfig,
     PolynomialCutoffConfig,
     ScaleShiftConfig,
+    ZBLPairRepulsionConfig,
 )
-from mace_core.data import ResolvedE0s, ResolvedScaleShift
+from mace_core.data import ModelConstants, ResolvedE0s, ResolvedScaleShift
 from mace_core.observables import DEFAULT_CATALOGUE
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.kernels.dtypes import model_dtypes
 from mace_torch.models import EnergyObservable, MACEOutputs
-from mace_torch.models.build import build_backbone
+from mace_torch.models.build import build
 from mace_torch.nn.radial import ZBLBasis
 from torch import nn
 
@@ -144,8 +145,8 @@ def perturb(model, seed: int, size: float = 0.1):
 
 def energy_values_from(legacy, precision: str = "float64") -> dict:
     """The legacy model's energy constants and its pair repulsion, as the
-    keyword arguments :class:`~mace_torch.models.MACEOutputs` builds the
-    energy from.
+    keyword arguments :func:`~mace_torch.models.build.build_outputs` builds
+    the energy from.
 
     A `ScaleShiftMACE` places the pair repulsion inside its scale and shift
     and accumulates the per-atom energies in float64; a plain `MACE` has no
@@ -214,8 +215,9 @@ def _energy_observable(outputs: MACEOutputs) -> EnergyObservable | None:
 
 
 class V1Model:
-    """A v1 backbone and output layer holding a legacy model's weights, its
-    feature embedding and embedding readout included.
+    """The v1 model :func:`~mace_torch.models.build.build` makes of a legacy
+    model's architecture and constants, holding its weights, its feature
+    embedding and embedding readout included.
 
     Args:
         legacy: The legacy model.
@@ -229,24 +231,43 @@ class V1Model:
             config.model_dump()
             | {"scale_shift": {head: ScaleShiftConfig() for head in heads_of(legacy)}}
         )
-        self.backbone = build_backbone(
-            config,
-            [int(z) for z in legacy.atomic_numbers],
+        heads = heads_of(legacy)
+        elements = sorted(int(z) for z in legacy.atomic_numbers)
+        if "energy" in names:
+            values = energy_values_from(legacy)
+        else:
+            values = {
+                "e0s": ResolvedE0s(
+                    values={head: dict.fromkeys(elements, 0.0) for head in heads},
+                    provenance=dict.fromkeys(heads, "table"),
+                ),
+                "scale_shift": ResolvedScaleShift(
+                    heads=heads, scale=[1.0] * len(heads), shift=[0.0] * len(heads)
+                ),
+            }
+        if values.get("pair_repulsion") is not None:
+            config = config.model_copy(
+                update={
+                    "pair_repulsion": ZBLPairRepulsionConfig(
+                        scaled=values["zbl_in_scale_shift"]
+                    )
+                }
+            )
+        constants = ModelConstants(
+            elements=frozenset(elements),
             avg_num_neighbors=float(legacy.interactions[0].avg_num_neighbors),
-            precision="float64",
+            e0s=values["e0s"],
+            scale_shift=values["scale_shift"],
+        )
+        model = build(
+            config,
+            constants,
             backend=BACKEND,
+            dtypes=values.get("dtypes", model_dtypes("float64", "float64", "cpu")),
         )
+        self.backbone = model.backbone
+        self.outputs = model.outputs
         carry_weights(legacy, self.backbone)
-        values = (
-            energy_values_from(legacy)
-            | {"atomic_numbers": self.backbone.element_embedding.atomic_numbers}
-            if "energy" in names
-            else {}
-        )
-        dtypes = values.pop("dtypes", model_dtypes("float64", "float64", "cpu"))
-        self.outputs = MACEOutputs(
-            BACKEND, config, self.backbone.layer_irreps, dtypes, **values
-        )
         for observable in self.outputs.observables.values():
             carry_readout(legacy, observable.readout)
         if self.backbone.feature_embedding is not None:

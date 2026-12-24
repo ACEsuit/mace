@@ -3,6 +3,7 @@ stages it wires, from a config file to a checkpoint that rebuilds the model it
 was trained as."""
 
 import dataclasses
+import json
 import logging
 import os
 import re
@@ -18,11 +19,10 @@ import torch
 import yaml
 from conftest import E0S, precision
 from mace_core.config import TrainingConfig
-from mace_core.data import FittedValues
 from mace_core.edges import EdgeOrder
 from mace_core.metadata import ModelMetadata
 from mace_core.stages import data as data_stage
-from mace_core.stages import load_data_bundle
+from mace_core.stages import load_data_bundle, measure_constants
 from mace_torch.backends.reference import ReferenceBackend
 from mace_torch.cli import run_train
 from mace_torch.graph.collate import build_batch
@@ -160,7 +160,7 @@ def _stages(config):
         config,
         neighbor_backend=resolve_neighbor_provider(config.data.neighbor_list).backend,
     )
-    return bundle, _model(config, bundle.fitted)
+    return bundle, _model(config, measure_constants(config, bundle))
 
 
 def _dtypes(config):
@@ -169,9 +169,9 @@ def _dtypes(config):
     )
 
 
-def _model(config, fitted):
+def _model(config, constants):
     model = build(
-        config.model, fitted, backend=ReferenceBackend(), dtypes=_dtypes(config)
+        config.model, constants, backend=ReferenceBackend(), dtypes=_dtypes(config)
     )
     initialize_model_weights(model, config.runtime.seed)
     return model
@@ -397,41 +397,29 @@ def trained(tmp_path):
     return config, bundle, saved["state"]
 
 
-@pytest.mark.parametrize(
-    "fitted", ["scale_shift", "avg_num_neighbors", "e0s"], ids=lambda name: name
-)
-def test_a_fitted_value_travels_in_the_state(trained, fitted):
-    """Two models drawn from one seed, one built from another fitted value:
-    they compute different energies until the trained state is loaded."""
+@pytest.mark.parametrize("constant", ["scale_shift", "avg_num_neighbors", "e0s"])
+def test_a_constant_travels_in_the_state(trained, constant):
+    """Two models drawn from one seed, one built from another constant: they
+    compute different energies until the trained state is loaded."""
     config, bundle, state = trained
-    statistics, e0s = bundle.fitted.statistics, bundle.fitted.e0s
-    if fitted == "scale_shift":
-        statistics = {
-            head: value.model_copy(update={"energy_mean": 5.0, "rms_forces": 9.0})
-            for head, value in statistics.items()
-        }
-    elif fitted == "avg_num_neighbors":
-        statistics = {
-            head: value.model_copy(update={"n_edges": value.n_edges * 2})
-            for head, value in statistics.items()
-        }
-    else:
-        e0s = e0s.model_copy(
-            update={"values": {h: dict.fromkeys(v, 0.0) for h, v in e0s.values.items()}}
+    constants = measure_constants(config, bundle)
+    if constant == "scale_shift":
+        changed: object = constants.scale_shift.model_copy(
+            update={"scale": tuple(9.0 for _ in constants.heads)}
         )
-        statistics = {
-            head: value.model_copy(
-                update={"atomic_energies": dict.fromkeys(value.atomic_energies, 0.0)}
-            )
-            for head, value in statistics.items()
-        }
-    other = FittedValues(
-        elements=bundle.fitted.elements,
-        statistics=statistics,
-        e0s=e0s,
-        input_moments=bundle.fitted.input_moments,
-    )
-    models = [_model(config, bundle.fitted), _model(config, other)]
+    elif constant == "avg_num_neighbors":
+        changed = constants.avg_num_neighbors * 2
+    else:
+        changed = constants.e0s.model_copy(
+            update={
+                "values": {
+                    head: dict.fromkeys(energies, 0.0)
+                    for head, energies in constants.e0s.values.items()
+                }
+            }
+        )
+    other = constants.model_copy(update={constant: changed})
+    models = [_model(config, constants), _model(config, other)]
     before = [_energies(model, config, bundle) for model in models]
     assert not torch.equal(before[0], before[1])
     for model in models:
@@ -485,6 +473,56 @@ def test_a_run_starts_from_the_checkpoint_its_weights_name(tmp_path, monkeypatch
             assert torch.equal(state[path][name].cpu(), tensor), (path, name)
 
 
+def test_a_run_from_a_checkpoint_covers_the_checkpoints_elements(tmp_path):
+    """A checkpoint that covers gold besides the data's elements: the second
+    run's model has the checkpoint's table, which a model built from that
+    run's data could not hold."""
+    first = _document(tmp_path, tmp_path / "first", loop={"max_num_epochs": 1})
+    config = TrainingConfig.from_dict(first)
+    bundle, _ = _stages(config)
+    constants = measure_constants(config, bundle)
+    wide = constants.model_copy(
+        update={
+            "elements": constants.elements | {79},
+            "e0s": constants.e0s.model_copy(
+                update={
+                    "values": {
+                        head: energies | {79: -2.5}
+                        for head, energies in constants.e0s.values.items()
+                    }
+                }
+            ),
+        }
+    )
+    checkpoint = _train(config, bundle, _model(config, wide))
+    second = TrainingConfig.from_dict(
+        _from_checkpoint(first, tmp_path / "second", checkpoint)
+    )
+    model = model_stage(
+        second, bundle, backend=ReferenceBackend(), dtypes=_dtypes(second)
+    )
+    table = model.backbone.element_embedding.atomic_numbers.tolist()
+    assert table == sorted(constants.elements | {79})
+    assert _layout(second, model).atomic_numbers == tuple(table)
+    saved = read_checkpoint(checkpoint).state
+    for path, tensors in canonical_state(model).items():
+        for name, tensor in tensors.items():
+            assert torch.equal(tensor.cpu(), saved[path][name]), (path, name)
+
+
+def test_a_run_from_a_checkpoint_measures_nothing(tmp_path, monkeypatch):
+    first = _document(tmp_path, tmp_path / "first", loop={"max_num_epochs": 1})
+    checkpoint = run_train.main(["--config", str(_config_file(tmp_path, first))])
+
+    def refuse_to_measure(*args, **parts):
+        raise AssertionError("a constant was measured")
+
+    for name in ("resolve_e0s", "compute_statistics", "measure_input_moments"):
+        monkeypatch.setattr(data_stage, name, refuse_to_measure)
+    second = _from_checkpoint(first, tmp_path / "second", checkpoint)
+    assert run_train.main(["--config", str(_config_file(tmp_path, second))]).exists()
+
+
 def test_a_checkpoint_of_another_model_is_refused_naming_the_keys(tmp_path):
     """The cutoff changes no tensor's shape, so only the comparison of the
     model sections stops the load."""
@@ -498,9 +536,117 @@ def test_a_checkpoint_of_another_model_is_refused_naming_the_keys(tmp_path):
     with pytest.raises(
         ValueError, match=r"differs from this run's model section in \['r_max'\]"
     ):
+        model_stage(other, bundle, backend=ReferenceBackend(), dtypes=_dtypes(other))
+
+
+def test_a_checkpoint_of_another_head_order_is_refused(tmp_path):
+    """The saved constants are stored by head position, so a run that names
+    the heads in another order would give each head the other's."""
+    heads = {"pbe": 0, "mp2": 1}
+    first = _document(
+        tmp_path,
+        tmp_path / "first",
+        heads=heads,
+        model={"scale_shift": {"pbe": {}, "mp2": {}}},
+        loop={"max_num_epochs": 1},
+    )
+    config = TrainingConfig.from_dict(first)
+    bundle, model = _stages(config)
+    checkpoint = _train(config, bundle, model)
+    swapped = _from_checkpoint(
+        first, tmp_path / "second", checkpoint, scale_shift={"mp2": {}, "pbe": {}}
+    )
+    swapped["data"] = {"heads": dict(reversed(first["data"]["heads"].items()))}
+    other = TrainingConfig.from_dict(swapped)
+    with pytest.raises(ValueError, match=r"heads \['pbe', 'mp2'\]"):
+        model_stage(other, bundle, backend=ReferenceBackend(), dtypes=_dtypes(other))
+
+
+def test_a_checkpoint_that_lacks_an_element_of_the_data_is_refused(tmp_path):
+    first = _document(tmp_path, tmp_path / "first", loop={"max_num_epochs": 1})
+    config = TrainingConfig.from_dict(first)
+    bundle, model = _stages(config)
+    checkpoint = _train(config, bundle, model)
+    second = TrainingConfig.from_dict(
+        _from_checkpoint(first, tmp_path / "second", checkpoint)
+    )
+    (head_data,) = bundle.heads
+    wider_data = dataclasses.replace(
+        bundle,
+        heads=(dataclasses.replace(head_data, elements=head_data.elements | {79}),),
+    )
+    with pytest.raises(
+        ValueError, match=r"holds the elements \[79\], which the model in"
+    ):
         model_stage(
-            other, bundle.fitted, backend=ReferenceBackend(), dtypes=_dtypes(other)
+            second, wider_data, backend=ReferenceBackend(), dtypes=_dtypes(second)
         )
+
+
+def _with_e0s(document, tables):
+    """``document`` with each head's isolated-atom energies as a table."""
+    heads = {
+        head: section | {"e0s": {"kind": "table", "values": tables[head]}}
+        for head, section in document["data"]["heads"].items()
+    }
+    return {**document, "data": {**document["data"], "heads": heads}}
+
+
+@pytest.mark.parametrize("saved_dtype", [torch.float64, torch.float32])
+def test_a_table_of_other_e0s_than_the_checkpoints_is_refused(tmp_path, saved_dtype):
+    """The second head's hydrogen differs, and nothing else does. The table the
+    checkpoint was trained with loads, with an entry for an element the model
+    does not cover, and so does one a float32 checkpoint rounded."""
+    tables = {"pbe": dict(E0S), "mp2": {z: energy - 0.1 for z, energy in E0S.items()}}
+    first = _with_e0s(
+        _document(
+            tmp_path,
+            tmp_path / "first",
+            heads={"pbe": 0, "mp2": 1},
+            model={"scale_shift": {"pbe": {}, "mp2": {}}},
+            loop={"max_num_epochs": 1},
+        ),
+        tables,
+    )
+    config = TrainingConfig.from_dict(first)
+    bundle, model = _stages(config)
+    checkpoint = _train(config, bundle, model)
+    saved = torch.load(checkpoint, weights_only=True)
+    energy = saved["state"]["outputs.observables.energy"]
+    energy["e0_table"] = energy["e0_table"].to(saved_dtype)
+    torch.save(saved, checkpoint)
+
+    def second(tables):
+        document = _from_checkpoint(first, tmp_path / "second", checkpoint)
+        run = TrainingConfig.from_dict(_with_e0s(document, tables))
+        return model_stage(run, bundle, backend=ReferenceBackend(), dtypes=_dtypes(run))
+
+    second({**tables, "pbe": tables["pbe"] | {79: -2.5}})
+    with pytest.raises(ValueError, match="other isolated-atom energies") as refusal:
+        second({**tables, "mp2": tables["mp2"] | {1: -500.0}})
+    message = str(refusal.value)
+    assert str(checkpoint) in message
+    assert "data.heads.mp2.e0s gives element 1 -500.0 eV" in message
+    assert message.count("data.heads.") == 1
+
+
+def test_a_checkpoint_with_an_unreadable_model_section_is_refused_by_path(tmp_path):
+    first = _document(tmp_path, tmp_path / "first", loop={"max_num_epochs": 1})
+    config = TrainingConfig.from_dict(first)
+    bundle, model = _stages(config)
+    checkpoint = _train(config, bundle, model)
+    saved = torch.load(checkpoint, weights_only=True)
+    metadata = json.loads(saved["metadata"])
+    metadata["config"]["resolved"]["model"]["num_interactions"] = 2
+    saved["metadata"] = json.dumps(metadata)
+    torch.save(saved, checkpoint)
+    second = TrainingConfig.from_dict(
+        _from_checkpoint(first, tmp_path / "second", checkpoint)
+    )
+    with pytest.raises(
+        ValueError, match=r"checkpoint\.pt records a model section this version cannot"
+    ):
+        model_stage(second, bundle, backend=ReferenceBackend(), dtypes=_dtypes(second))
 
 
 def test_a_file_that_is_not_a_checkpoint_is_refused(tmp_path):

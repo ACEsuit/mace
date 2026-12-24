@@ -69,8 +69,10 @@ __all__ = [
     "LayerConfig",
     "ModelConfig",
     "NoDistanceTransformConfig",
+    "NoPairRepulsionConfig",
     "NonlinearInteractionConfig",
     "OutputsConfig",
+    "PairRepulsionConfig",
     "PolynomialCutoffConfig",
     "RadialBasisConfig",
     "ReadoutConfig",
@@ -78,6 +80,7 @@ __all__ = [
     "ScalingMethod",
     "ShiftMethod",
     "SoftTransformConfig",
+    "ZBLPairRepulsionConfig",
 ]
 
 # ---------------------------------------------------------------------------
@@ -153,6 +156,36 @@ class SoftTransformConfig(ConfigSection):
 
 DistanceTransformConfig = Annotated[
     NoDistanceTransformConfig | AgnesiTransformConfig | SoftTransformConfig,
+    Field(discriminator="kind"),
+]
+
+# ---------------------------------------------------------------------------
+# Pair repulsion
+# ---------------------------------------------------------------------------
+
+
+class NoPairRepulsionConfig(ConfigSection):
+    """The energy has no pair repulsion term."""
+
+    kind: Literal["none"] = "none"
+
+
+class ZBLPairRepulsionConfig(ConfigSection):
+    """The Ziegler-Biersack-Littmark screened Coulomb repulsion, added to the
+    energy. Its envelope has the polynomial order of `cutoff`.
+
+    * `scaled` multiplies the repulsion by the head's scale before it is
+      added. The repulsion is already in eV, so unscaled is the physical
+      choice; a model converted from a legacy `ScaleShiftMACE` or
+      `PolarMACE` was trained with it scaled.
+    """
+
+    kind: Literal["zbl"] = "zbl"
+    scaled: bool = False
+
+
+PairRepulsionConfig = Annotated[
+    NoPairRepulsionConfig | ZBLPairRepulsionConfig,
     Field(discriminator="kind"),
 ]
 
@@ -604,6 +637,8 @@ class ModelConfig(ConfigSection):
     radial_basis: RadialBasisConfig = BesselBasisConfig()
     distance_transform: DistanceTransformConfig = NoDistanceTransformConfig()
     cutoff: PolynomialCutoffConfig = PolynomialCutoffConfig()
+    #: A short-range repulsion between each pair of atoms, added to the energy.
+    pair_repulsion: PairRepulsionConfig = NoPairRepulsionConfig()
     #: The hidden widths of every interaction's radial network.
     radial_mlp: tuple[int, ...] = (64, 64, 64)
     #: Share the product basis's weights across elements.
@@ -862,6 +897,12 @@ class ModelConfig(ConfigSection):
                     f"is taken against it, which no derivative passes through; "
                     f"embed it as continuous, or drop the derivative."
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _a_pair_repulsion_is_added_to_a_declared_energy(self) -> "ModelConfig":
+        if not isinstance(self.pair_repulsion, NoPairRepulsionConfig):
+            _require(self.observables, "pair_repulsion", "observable", ENERGY)
         return self
 
     @model_validator(mode="after")

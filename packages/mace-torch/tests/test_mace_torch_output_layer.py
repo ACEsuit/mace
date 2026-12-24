@@ -42,8 +42,9 @@ from mace_torch.kernels import (
     segment_sum,
 )
 from mace_torch.kernels.dtypes import model_dtypes
-from mace_torch.models import MACEOutputs, ObservableReadout
-from mace_torch.models.build import build_backbone
+from mace_torch.models import ObservableReadout
+from mace_torch.models.build import build_backbone, build_outputs
+from mace_torch.models.dipole import ChargeDipole
 from mace_torch.models.readouts import group_irreps
 from pydantic import ValidationError
 
@@ -62,7 +63,6 @@ VECTOR = ObservableSpec(name="moment", irreps="1o", per_atom=False, units="1")
 def _energy_values(num_heads=1):
     heads = HEADS[:num_heads]
     return {
-        "atomic_numbers": torch.tensor(ELEMENTS),
         "e0s": ResolvedE0s(
             values={head: {1: -13.6, 6: -1030.0, 8: -2041.3} for head in heads},
             provenance=dict.fromkeys(heads, "table"),
@@ -70,7 +70,6 @@ def _energy_values(num_heads=1):
         "scale_shift": ResolvedScaleShift(
             heads=heads, scale=(1.7, 0.6)[:num_heads], shift=(0.3, -0.4)[:num_heads]
         ),
-        "zbl_in_scale_shift": True,
     }
 
 
@@ -95,7 +94,7 @@ def _model(
     num_heads=1,
     readout=None,
     seed=0,
-    input_moments=None,
+    input_standardization=None,
     **config,
 ):
     model_config = _config(observables, num_heads, readout, **config)
@@ -104,21 +103,16 @@ def _model(
         ELEMENTS,
         avg_num_neighbors=3.0,
         precision=precision(),
-        input_moments=input_moments,
+        input_standardization=input_standardization,
         backend=BACKEND,
     )
-    names = [spec.name for spec in observables.observables]
-    outputs = MACEOutputs(
-        BACKEND,
+    outputs = build_outputs(
         model_config,
         backbone.layer_irreps,
-        _dtypes(),
-        **(
-            _energy_values(num_heads)
-            | {"atomic_numbers": backbone.element_embedding.atomic_numbers}
-            if "energy" in names
-            else {}
-        ),
+        backbone.element_embedding.atomic_numbers,
+        backend=BACKEND,
+        dtypes=_dtypes(),
+        **_energy_values(num_heads),
     )
     initialize_model_weights(backbone, seed)
     initialize_model_weights(outputs, seed + 1)
@@ -202,43 +196,6 @@ def test_gated_layers_alone_cannot_give_what_only_earlier_layers_carry():
     for read in ("last", "all_gated"):
         with pytest.raises(ValidationError, match=r"set readout\.layers='all'"):
             _config(catalogue, readout=ReadoutConfig(mlp_irreps="8x0e", layers=read))
-
-
-def test_the_energy_values_are_given_exactly_when_the_energy_is_declared():
-    backbone, _ = _model()
-    vector_only = _config(
-        ObservableCatalogue(inputs=DEFAULT_CATALOGUE.inputs, observables=(VECTOR,))
-    )
-    with pytest.raises(ValueError, match="the only one that reads them"):
-        MACEOutputs(
-            BACKEND, vector_only, backbone.layer_irreps, _dtypes(), **_energy_values()
-        )
-    with pytest.raises(ValueError, match="the only one that reads them"):
-        MACEOutputs(
-            BACKEND,
-            vector_only,
-            backbone.layer_irreps,
-            _dtypes(),
-            zbl_in_scale_shift=True,
-        )
-    with pytest.raises(ValueError, match=r"\['e0s', 'scale_shift'\] was not given"):
-        MACEOutputs(
-            BACKEND,
-            _config(),
-            backbone.layer_irreps,
-            _dtypes(),
-            atomic_numbers=torch.tensor(ELEMENTS),
-        )
-
-
-def test_the_scale_and_shift_are_for_the_configs_heads():
-    backbone, _ = _model()
-    values = _energy_values(1)
-    values["scale_shift"] = ResolvedScaleShift(
-        heads=("mp2",), scale=(1.0,), shift=(0.0,)
-    )
-    with pytest.raises(ValueError, match="the config's scale_shift names"):
-        MACEOutputs(BACKEND, _config(), backbone.layer_irreps, _dtypes(), **values)
 
 
 @pytest.mark.parametrize("irreps", ["1o", "1x1o"])
@@ -702,6 +659,12 @@ def test_a_last_layer_without_scalars_is_not_read_through_the_gate():
         readout=ReadoutConfig(mlp_irreps="8x0e+8x1o"),
     )
     assert outputs.observables["dipole"].readout.used_layer_indices == (0,)
+
+
+@pytest.mark.parametrize("source", ["Predicted", "INPUT", "none"])
+def test_a_charge_source_that_is_not_input_or_predicted_is_refused(source):
+    with pytest.raises(ValueError, match=f"source={source!r}"):
+        ChargeDipole(source, unit_factor=1.0)
 
 
 def test_the_charge_part_takes_the_models_dtype_not_the_graphs():
