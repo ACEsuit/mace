@@ -29,7 +29,7 @@ CI_EXTENSIONS = REPO_ROOT / ".github" / "workflows" / "ci-extensions.yaml"
 #: The inventory's capability rows pin their own `CAPABILITY_PROBES` entry, and
 #: that is the shape this reads: `tests/conftest.py::CAPABILITY_PROBES[gpu]`.
 #: Keying on the pin rather than on the row id is deliberate -- the inventory
-#: has eight `marker.*` rows and only seven of them are capabilities.
+#: has nine `marker.*` rows and only eight of them are capabilities.
 INVENTORY_PROBE_PIN = re.compile(r"CAPABILITY_PROBES\[(?P<name>[a-z_]+)\]")
 
 # ---------------------------------------------------------------------------
