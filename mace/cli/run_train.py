@@ -8,6 +8,7 @@ import ast
 import json
 import logging
 import os
+from contextlib import nullcontext
 from copy import deepcopy
 from glob import glob
 from pathlib import Path
@@ -936,6 +937,10 @@ def run(args) -> None:
         swa_start=args.start_swa,
     )
 
+    ema: Optional[ExponentialMovingAverage] = None
+    if args.ema:
+        ema = ExponentialMovingAverage(model.parameters(), decay=args.ema_decay)
+
     start_epoch = 0
     opt_start_epoch = None
     if args.restart_latest:
@@ -972,7 +977,8 @@ def run(args) -> None:
         else:
             checkpoint, opt_start_epoch = latest
             checkpoint_handler.builder.load_checkpoint(
-                tools.CheckpointState(model, optimizer, lr_scheduler), checkpoint
+                tools.CheckpointState(model, optimizer, lr_scheduler, ema=ema),
+                checkpoint,
             )
         if opt_start_epoch is not None:
             # Checkpoint filenames identify the epoch already trained.
@@ -989,10 +995,6 @@ def run(args) -> None:
                     # train that epoch at the old learning rate. Anneal here instead
                     # (a no-op for a run that already is at swa_lr).
                     swa.scheduler.step()
-
-    ema: Optional[ExponentialMovingAverage] = None
-    if args.ema:
-        ema = ExponentialMovingAverage(model.parameters(), decay=args.ema_decay)
 
     if args.lbfgs:
         logging.info("Switching optimizer to LBFGS")
@@ -1167,7 +1169,7 @@ def run(args) -> None:
     # the stage-one model never wrote the stage-two model (#1745).
     for swa_eval in swas:
         epoch = checkpoint_handler.load_latest(
-            state=tools.CheckpointState(model, optimizer, lr_scheduler),
+            state=tools.CheckpointState(model, optimizer, lr_scheduler, ema=ema),
             swa=swa_eval,
             device=device,
         )
@@ -1189,82 +1191,91 @@ def run(args) -> None:
             )
         model.to(device)
         if rank == 0:
-            # Save entire model
-            if swa_eval:
-                model_path = Path(args.checkpoints_dir) / (tag + "_stagetwo.model")
-            else:
-                model_path = Path(args.checkpoints_dir) / (tag + ".model")
-            logging.info(f"Saving model to {model_path}")
-            model_to_save = deepcopy(model)
-            if args.lora:
-                logging.info("Merging LoRA weights into base model")
-                merge_lora_weights(model_to_save)
-            if args.enable_cueq and not args.only_cueq:
-                logging.info("RUNNING CUEQ TO E3NN")
-                model_to_save = run_cueq_to_e3nn(model_to_save, device=device)
-            if args.enable_oeq:
-                logging.info("RUNNING OEQ TO E3NN")
-                model_to_save = run_oeq_to_e3nn(model_to_save, device=device)
-            if args.save_cpu:
-                model_to_save = model_to_save.to("cpu")
-            torch.save(model_to_save, model_path)
-            extra_files = {
-                "commit.txt": commit.encode("utf-8") if commit is not None else b"",
-                "config.yaml": json.dumps(
-                    convert_to_json_format(extract_config_mace_model(model_to_save))
-                ),
-            }
-            os.makedirs(args.model_dir, exist_ok=True)
-            if swa_eval:
-                torch.save(
-                    model_to_save, Path(args.model_dir) / (args.name + "_stagetwo.model")
-                )
-                # Outside the try: under -W error this warning is an
-                # exception, and the handler below reports anything it catches
-                # as a compile failure, which would lose the artifact.
-                deprecation.warn("lammps.compiled_side_artifact")
-                try:
-                    path_complied = Path(args.model_dir) / (
-                        args.name + "_stagetwo_compiled.model"
+            param_context = (
+                ema.average_parameters() if ema is not None else nullcontext()
+            )
+            with param_context:
+                # Save entire model
+                if swa_eval:
+                    model_path = Path(args.checkpoints_dir) / (tag + "_stagetwo.model")
+                else:
+                    model_path = Path(args.checkpoints_dir) / (tag + ".model")
+                logging.info(f"Saving model to {model_path}")
+                model_to_save = deepcopy(model)
+                if args.lora:
+                    logging.info("Merging LoRA weights into base model")
+                    merge_lora_weights(model_to_save)
+                if args.enable_cueq and not args.only_cueq:
+                    logging.info("RUNNING CUEQ TO E3NN")
+                    model_to_save = run_cueq_to_e3nn(model_to_save, device=device)
+                if args.enable_oeq:
+                    logging.info("RUNNING OEQ TO E3NN")
+                    model_to_save = run_oeq_to_e3nn(model_to_save, device=device)
+                if args.save_cpu:
+                    model_to_save = model_to_save.to("cpu")
+                torch.save(model_to_save, model_path)
+                extra_files = {
+                    "commit.txt": commit.encode("utf-8") if commit is not None else b"",
+                    "config.yaml": json.dumps(
+                        convert_to_json_format(extract_config_mace_model(model_to_save))
+                    ),
+                }
+                os.makedirs(args.model_dir, exist_ok=True)
+                if swa_eval:
+                    torch.save(
+                        model_to_save,
+                        Path(args.model_dir) / (args.name + "_stagetwo.model"),
                     )
-                    logging.info(f"Compiling model, saving metadata {path_complied}")
-                    model_compiled = jit.compile(deepcopy(model_to_save))
-                    torch.jit.save(
-                        model_compiled,
-                        path_complied,
-                        _extra_files=extra_files,
+                    # Outside the try: under -W error this warning is an
+                    # exception, and the handler below reports anything it catches
+                    # as a compile failure, which would lose the artifact.
+                    deprecation.warn("lammps.compiled_side_artifact")
+                    try:
+                        path_complied = Path(args.model_dir) / (
+                            args.name + "_stagetwo_compiled.model"
+                        )
+                        logging.info(f"Compiling model, saving metadata {path_complied}")
+                        model_compiled = jit.compile(deepcopy(model_to_save))
+                        torch.jit.save(
+                            model_compiled,
+                            path_complied,
+                            _extra_files=extra_files,
+                        )
+                    except Exception as e:  # pylint: disable=W0718
+                        logging.warning(
+                            f"Compiling the model failed, so {path_complied.name} "
+                            f"was not written: {e}"
+                        )
+                else:
+                    torch.save(
+                        model_to_save, Path(args.model_dir) / (args.name + ".model")
                     )
-                except Exception as e:  # pylint: disable=W0718
-                    logging.warning(
-                        f"Compiling the model failed, so {path_complied.name} "
-                        f"was not written: {e}"
-                    )
-            else:
-                torch.save(model_to_save, Path(args.model_dir) / (args.name + ".model"))
-                # Outside the try: under -W error this warning is an
-                # exception, and the handler below reports anything it catches
-                # as a compile failure, which would lose the artifact.
-                deprecation.warn("lammps.compiled_side_artifact")
-                try:
-                    path_complied = Path(args.model_dir) / (
-                        args.name + "_compiled.model"
-                    )
-                    logging.info(f"Compiling model, saving metadata to {path_complied}")
-                    model_compiled = jit.compile(deepcopy(model_to_save))
-                    torch.jit.save(
-                        model_compiled,
-                        path_complied,
-                        _extra_files=extra_files,
-                    )
-                except Exception as e:  # pylint: disable=W0718
-                    logging.warning(
-                        f"Compiling the model failed, so {path_complied.name} "
-                        f"was not written: {e}"
-                    )
+                    # Outside the try: under -W error this warning is an
+                    # exception, and the handler below reports anything it catches
+                    # as a compile failure, which would lose the artifact.
+                    deprecation.warn("lammps.compiled_side_artifact")
+                    try:
+                        path_complied = Path(args.model_dir) / (
+                            args.name + "_compiled.model"
+                        )
+                        logging.info(
+                            f"Compiling model, saving metadata to {path_complied}"
+                        )
+                        model_compiled = jit.compile(deepcopy(model_to_save))
+                        torch.jit.save(
+                            model_compiled,
+                            path_complied,
+                            _extra_files=extra_files,
+                        )
+                    except Exception as e:  # pylint: disable=W0718
+                        logging.warning(
+                            f"Compiling the model failed, so {path_complied.name} "
+                            f"was not written: {e}"
+                        )
 
     for swa_eval in swas:
         epoch = checkpoint_handler.load_latest(
-            state=tools.CheckpointState(model, optimizer, lr_scheduler),
+            state=tools.CheckpointState(model, optimizer, lr_scheduler, ema=ema),
             swa=swa_eval,
             device=device,
         )
@@ -1273,72 +1284,76 @@ def run(args) -> None:
         # Restore only the selected parameters before constructing DDP again.
         for param in model.parameters():
             param.requires_grad_(id(param) in trainable_parameter_ids)
-        if args.distributed:
-            # device_ids is only valid for single-device accelerator modules;
-            # CPU (gloo) requires device_ids=None. xpu counts as an accelerator:
-            # narrowing this to cuda alone silently gave XPU runs a CPU-style DDP.
-            if args.device == "cuda":
-                device_ids = [local_rank]
-            elif args.device == "xpu":
-                device_ids = [xpu_device_index(local_rank)]
+        param_context = ema.average_parameters() if ema is not None else nullcontext()
+        with param_context:
+            if args.distributed:
+                # device_ids is only valid for single-device accelerator modules;
+                # CPU (gloo) requires device_ids=None. xpu counts as an accelerator:
+                # narrowing this to cuda alone silently gave XPU runs a CPU-style DDP.
+                if args.device == "cuda":
+                    device_ids = [local_rank]
+                elif args.device == "xpu":
+                    device_ids = [xpu_device_index(local_rank)]
+                else:
+                    device_ids = None
+                distributed_model = DDP(model, device_ids=device_ids)
+            model_to_evaluate = model if not args.distributed else distributed_model
+            if swa_eval:
+                logging.info(f"Loaded Stage two model from epoch {epoch} for evaluation")
             else:
-                device_ids = None
-            distributed_model = DDP(model, device_ids=device_ids)
-        model_to_evaluate = model if not args.distributed else distributed_model
-        if swa_eval:
-            logging.info(f"Loaded Stage two model from epoch {epoch} for evaluation")
-        else:
-            logging.info(f"Loaded Stage one model from epoch {epoch} for evaluation")
+                logging.info(f"Loaded Stage one model from epoch {epoch} for evaluation")
 
-        logging.info("Computing metrics for training, validation, and test sets")
-        for param in model.parameters():
-            param.requires_grad = False
-        skip_heads = args.skip_evaluate_heads.split(",") if args.skip_evaluate_heads else []
-        if skip_heads:
-            logging.info(f"Skipping evaluation for heads: {skip_heads}")
-        table_train_valid = create_error_table(
-            table_type=args.error_table,
-            all_data_loaders=train_valid_data_loader,
-            model=model_to_evaluate,
-            loss_fn=loss_fn,
-            output_args=output_args,
-            log_wandb=log_wandb,
-            device=device,
-            distributed=args.distributed,
-            skip_heads=skip_heads,
-        )
-        logging.info("Error-table on TRAIN and VALID:\n" + str(table_train_valid))
-
-        if test_data_loader:
-            table_test = create_error_table(
+            logging.info("Computing metrics for training, validation, and test sets")
+            for param in model.parameters():
+                param.requires_grad = False
+            skip_heads = (
+                args.skip_evaluate_heads.split(",") if args.skip_evaluate_heads else []
+            )
+            if skip_heads:
+                logging.info(f"Skipping evaluation for heads: {skip_heads}")
+            table_train_valid = create_error_table(
                 table_type=args.error_table,
-                all_data_loaders=test_data_loader,
+                all_data_loaders=train_valid_data_loader,
                 model=model_to_evaluate,
                 loss_fn=loss_fn,
                 output_args=output_args,
                 log_wandb=log_wandb,
                 device=device,
                 distributed=args.distributed,
+                skip_heads=skip_heads,
             )
-            logging.info("Error-table on TEST:\n" + str(table_test))
-        if args.plot:
-            try:
-                plotter = TrainingPlotter(
-                    results_dir=logger.path,
-                    heads=heads,
+            logging.info("Error-table on TRAIN and VALID:\n" + str(table_train_valid))
+
+            if test_data_loader:
+                table_test = create_error_table(
                     table_type=args.error_table,
-                    train_valid_data=train_valid_data_loader,
-                    test_data=test_data_loader,
+                    all_data_loaders=test_data_loader,
+                    model=model_to_evaluate,
+                    loss_fn=loss_fn,
                     output_args=output_args,
+                    log_wandb=log_wandb,
                     device=device,
-                    plot_frequency=args.plot_frequency,
                     distributed=args.distributed,
-                    swa_start=swa.start if swa else None,
-                    plot_interaction_e=args.plot_interaction_e,
                 )
-                plotter.plot(epoch, model_to_evaluate, rank)
-            except Exception as e:  # pylint: disable=W0718
-                logging.warning("Plotting failed: %s", e, exc_info=True)
+                logging.info("Error-table on TEST:\n" + str(table_test))
+            if args.plot:
+                try:
+                    plotter = TrainingPlotter(
+                        results_dir=logger.path,
+                        heads=heads,
+                        table_type=args.error_table,
+                        train_valid_data=train_valid_data_loader,
+                        test_data=test_data_loader,
+                        output_args=output_args,
+                        device=device,
+                        plot_frequency=args.plot_frequency,
+                        distributed=args.distributed,
+                        swa_start=swa.start if swa else None,
+                        plot_interaction_e=args.plot_interaction_e,
+                    )
+                    plotter.plot(epoch, model_to_evaluate, rank)
+                except Exception as e:  # pylint: disable=W0718
+                    logging.warning("Plotting failed: %s", e, exc_info=True)
 
         if args.distributed:
             torch.distributed.barrier()

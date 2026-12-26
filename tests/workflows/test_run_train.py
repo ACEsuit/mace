@@ -668,6 +668,8 @@ def test_run_train_multihead_replay_custom_finetuning(
 @pytest.mark.skipif(not CUET_AVAILABLE, reason="cuequivariance not installed")
 def test_run_train_cueq_lora_saves_the_trained_adapters(tmp_path, fitting_configs):
     """LoRA training with cueq exports a model that matches its last checkpoint."""
+    from torch_ema import ExponentialMovingAverage
+
     from mace.cli.convert_e3nn_cueq import run as run_e3nn_to_cueq
     from mace.modules.lora import inject_LoRAs
 
@@ -690,11 +692,18 @@ def test_run_train_cueq_lora_saves_the_trained_adapters(tmp_path, fitting_config
 
     saved = torch.load(tmp_path / "MACE.model", weights_only=False)
     (ckpt_path,) = tmp_path.glob("*.pt")
-    checkpoint = torch.load(ckpt_path, weights_only=False)["model"]
-    # the checkpoint holds the cueq model with unmerged adapters, so it must load
-    # strictly into the saved model converted back the same way
+    raw_checkpoint = torch.load(ckpt_path, weights_only=False)
+    checkpoint = raw_checkpoint["model"]
+    # the checkpoint holds the cueq model with unmerged adapters and raw weights;
+    # applying the saved EMA state matches the exported merged model
     rebuilt = inject_LoRAs(run_e3nn_to_cueq(saved, device="cpu"), rank=2, alpha=1)
     rebuilt.load_state_dict(checkpoint, strict=True)
+    if raw_checkpoint.get("ema") is not None:
+        ema = ExponentialMovingAverage(
+            rebuilt.parameters(), decay=raw_checkpoint["ema"]["decay"]
+        )
+        ema.load_state_dict(raw_checkpoint["ema"])
+        ema.copy_to()
     lora_b = [val for key, val in checkpoint.items() if "lora_B" in key]
     assert lora_b and any(val.abs().max() > 0 for val in lora_b)
 
