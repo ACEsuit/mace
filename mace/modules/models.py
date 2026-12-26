@@ -409,14 +409,17 @@ class MACE(torch.nn.Module):
             for name, _ in self.embedding_specs.items():
                 embedding_features[name] = data[name]
             node_feats += self.joint_embedding(
-                data["batch"],
+                ctx.embedding_batch,
                 embedding_features,
                 num_graphs,
             )
             if hasattr(self, "embedding_readout"):
+                embedding_node_feats = (
+                    node_feats[: lammps_natoms[0]] if is_lammps else node_feats
+                )
                 embedding_node_energy, embedding_energy = (
                     select_and_scatter_node_energy(
-                        self.embedding_readout(node_feats, node_heads),
+                        self.embedding_readout(embedding_node_feats, node_heads),
                         num_atoms_arange,
                         node_heads,
                         data["batch"],
@@ -611,14 +614,17 @@ class ScaleShiftMACE(MACE):
             for name, _ in self.embedding_specs.items():
                 embedding_features[name] = data[name]
             node_feats += self.joint_embedding(
-                data["batch"],
+                ctx.embedding_batch,
                 embedding_features,
                 num_graphs,
             )
             if hasattr(self, "embedding_readout"):
+                embedding_node_feats = (
+                    node_feats[: lammps_natoms[0]] if is_lammps else node_feats
+                )
                 embedding_node_energy, embedding_energy = (
                     select_and_scatter_node_energy(
-                        self.embedding_readout(node_feats, node_heads),
+                        self.embedding_readout(embedding_node_feats, node_heads),
                         num_atoms_arange,
                         node_heads,
                         data["batch"],
