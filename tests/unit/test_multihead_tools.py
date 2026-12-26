@@ -29,6 +29,7 @@ import torch
 import torch.multiprocessing as mp
 import ase.io
 from ase import Atoms
+from ase.calculators.singlepoint import SinglePointCalculator
 
 from mace import modules, tools
 from mace.data.utils import config_from_atoms
@@ -235,18 +236,22 @@ def test_prepare_pt_head_foundation_mp_branch():
     assert pt_head["key_specification"] is pt_keyspec
 
 
-def test_prepare_pt_head_mp_branch_triggered_by_pt_train_file():
-    args = argparse.Namespace(foundation_model="/some/local.model", pt_train_file="mp")
-    pt_head = prepare_pt_head(
-        args, KeySpecification.from_defaults(), foundation_model_num_neighbours=30.0
-    )
-    assert pt_head["train_file"] == "mp"
+@pytest.mark.parametrize("foundation_model", ["/some/local.model", "medium"])
+@pytest.mark.parametrize("name", ["mp", "omat", "matpes_pbe", "matpes_r2scan"])
+def test_prepare_pt_head_keeps_the_named_replay_set(foundation_model, name):
+    args = argparse.Namespace(foundation_model=foundation_model, pt_train_file=name)
+    pt_keyspec = KeySpecification.from_defaults()
+    pt_head = prepare_pt_head(args, pt_keyspec, foundation_model_num_neighbours=30.0)
+    assert pt_head["train_file"] == name
     assert pt_head["E0s"] == "foundation"
+    assert pt_keyspec.info_keys["energy"] == "energy"
+    assert pt_keyspec.arrays_keys["forces"] == "forces"
 
 
-def test_prepare_pt_head_custom_replay_branch():
+@pytest.mark.parametrize("foundation_model", ["/some/local.model", "medium"])
+def test_prepare_pt_head_custom_replay_branch(foundation_model):
     args = argparse.Namespace(
-        foundation_model="/some/local.model",
+        foundation_model=foundation_model,
         pt_train_file="my_replay.xyz",
         pt_valid_file="my_replay_valid.xyz",
         statistics_file="stats.json",
@@ -531,7 +536,12 @@ def test_forcing_it_adds_the_stress_the_model_predicts():
 # selection code runs.
 
 
-REPLAY_CACHE_NAMES = {"mp": "mp_traj_combinedxyz"}
+REPLAY_CACHE_NAMES = {
+    "mp": "mp_traj_combinedxyz",
+    "omat": "mp_traj_combined_omatxyz",
+    "matpes_pbe": "matpespbereplaydataxyz",
+    "matpes_r2scan": "matpesr2scanreplaydataextxyz",
+}
 
 
 def _seed_replay_cache(tmp_path, monkeypatch, name="mp", count=6):
@@ -549,9 +559,12 @@ def _seed_replay_cache(tmp_path, monkeypatch, name="mp", count=6):
             cell=[8, 8, 8],
             pbc=True,
         )
-        atoms.info["REF_energy"] = float(rng.normal())
         atoms.info["config_type"] = f"replay_{index}"
-        atoms.arrays["REF_forces"] = rng.normal(size=(3, 3))
+        atoms.info["replay_set"] = name
+        # the published sets store their labels as plain `energy` and `forces`
+        atoms.calc = SinglePointCalculator(
+            atoms, energy=float(rng.normal()), forces=rng.normal(size=(3, 3))
+        )
         atoms_list.append(atoms)
     ase.io.write(cached, atoms_list, format="extxyz")
     return cached
@@ -560,13 +573,15 @@ def _seed_replay_cache(tmp_path, monkeypatch, name="mp", count=6):
 def _assemble_replay(work_dir, extra=None):
     # `--num_samples_pt` defaults to 10000, and asking a six-structure cache for
     # that many fails before any weight is written.
-    args = parse_minimal_args(["--num_samples_pt", "4"] + list(extra or []))
+    args = parse_minimal_args(
+        ["--num_samples_pt", "4", "--pt_train_file", "mp"] + list(extra or [])
+    )
     args.work_dir = str(work_dir)
     head_config_pt = prepare_pt_head(
         args, args.key_specification, foundation_model_num_neighbours=8.0
     )
     config = dict_head_to_dataclass(head_config_pt, "pt_head", args)
-    return assemble_replay_data("mp", args, config, tag="tagged")
+    return assemble_replay_data(config.train_file, args, config, tag="tagged")
 
 
 def _replay(tmp_path, monkeypatch, extra=None):
@@ -608,6 +623,20 @@ def test_the_replay_configs_are_tagged_as_the_pretraining_head(tmp_path, monkeyp
 
     assert {atoms.info["head"] for atoms in written} == {"pbe_mp"}
     assert {atoms.info["pretrained"] for atoms in written} == {True}
+
+
+@pytest.mark.parametrize("name", list(REPLAY_CACHE_NAMES))
+def test_pt_train_file_selects_the_replay_set_it_names(tmp_path, monkeypatch, name):
+    """With every named set cached, the replay configurations come from the one
+    `--pt_train_file` asks for. They are labelled at different levels of theory,
+    so reading another one trains the replay head on the wrong targets."""
+    for cached_name in REPLAY_CACHE_NAMES:
+        _seed_replay_cache(tmp_path, monkeypatch, name=cached_name)
+    monkeypatch.chdir(tmp_path)
+    _assemble_replay(tmp_path, ["--pt_train_file", name])
+
+    written = ase.io.read(tmp_path / "mp_finetuning-tagged.xyz", index=":")
+    assert {atoms.info["replay_set"] for atoms in written} == {name}
 
 
 @pytest.mark.parametrize(
