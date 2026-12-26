@@ -85,30 +85,6 @@ def pool_compute_stats(inputs: List):
     return avg_num_neighbors, mean, std
 
 
-def split_array(a: np.ndarray, max_size: int):
-    drop_last = False
-    if len(a) % 2 == 1:
-        a = np.append(a, a[-1])
-        drop_last = True
-    factors = get_prime_factors(len(a))
-    max_factor = 1
-    for i in range(1, len(factors) + 1):
-        for j in range(0, len(factors) - i + 1):
-            if np.prod(factors[j : j + i]) <= max_size:
-                test = np.prod(factors[j : j + i])
-                max_factor = max(test, max_factor)
-    return np.array_split(a, max_factor), drop_last
-
-
-def get_prime_factors(n: int):
-    factors = []
-    for i in range(2, n + 1):
-        while n % i == 0:
-            factors.append(i)
-            n = n / i
-    return factors
-
-
 # Define Task for Multiprocessiing
 def multi_train_hdf5(process, args, split_train, drop_last):
     with h5py.File(args.h5_prefix + "train/train_" + str(process) + ".h5", "w") as f:

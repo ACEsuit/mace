@@ -107,7 +107,6 @@ def symmetric_contraction_cached(
     nonzeros = np.nonzero(np.any(a1 != 0, axis=0) | np.any(a2 != 0, axis=0))[0]
     a1, a2 = a1[:, nonzeros], a2[:, nonzeros]
     projection_1_2 = a1 @ np.linalg.pinv(a2)
-    # projection = np.linalg.lstsq(a2.T, a1.T, rcond=None)[0].T
     projection_1_2 = round_to_sqrt_rational(projection_1_2)
     np.testing.assert_allclose(a1, projection_1_2 @ a2, atol=1e-7)
     return poly2, projection_1_2

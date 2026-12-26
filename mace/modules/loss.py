@@ -176,14 +176,9 @@ def weighted_mean_squared_error_dipole(
 
 
 def weighted_mean_squared_error_polarizability(
-    ref: Batch,
-    pred: TensorDict,
-    ddp: Optional[
-        bool
-    ] = None,  # ,mean: Optional[torch.Tensor] = None , std: Optional[torch.Tensor] = None
+    ref: Batch, pred: TensorDict, ddp: Optional[bool] = None
 ) -> torch.Tensor:
     # polarizability: [n_graphs, ]
-    # ref_polar = ref["polarizability"].view(-1, 3, 3) * std.view(1, 3, 3) + mean.view(1, 3, 3) if mean is not None and std is not None else ref["polarizability"]
     num_atoms = (ref.ptr[1:] - ref.ptr[:-1]).view(-1, 1, 1)  # [n_graphs,1]
     configs_weight = ref.weight.view(-1, 1, 1)
     configs_polarizability_weight = ref.polarizability_weight.view(-1, 3, 3)
