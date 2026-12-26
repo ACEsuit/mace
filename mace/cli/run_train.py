@@ -48,6 +48,7 @@ from mace.tools.multihead_tools import (
     inherit_magnetic_hyperparameters_from_foundation,
     prepare_default_head,
     prepare_pt_head,
+    select_local_replay_data,
 )
 from mace.tools.run_train_utils import (
     combine_datasets,
@@ -373,13 +374,35 @@ def run(args) -> None:
                 "You can also construct a different subset using `fine_tuning_select.py` script."
             )
             collections = assemble_replay_data(
-                head_config.train_file[0], args, head_config, tag
+                head_config.train_file[0],
+                args,
+                head_config,
+                tag,
+                model_foundation=model_foundation,
             )
             head_config.collections = collections
         elif any(check_path_ase_read(f) for f in head_config.train_file):
             train_files_ase_list = [
                 f for f in head_config.train_file if check_path_ase_read(f)
             ]
+            if args.multiheads_finetuning and head_config.head_name == "pt_head":
+                ft_files = [
+                    f
+                    for head_name, head_dict in args.heads.items()
+                    if head_name != "pt_head"
+                    for train_file in [head_dict.get("train_file", args.train_file)]
+                    if train_file is not None
+                    for f in normalize_file_paths(train_file)
+                    if check_path_ase_read(f)
+                ]
+                train_files_ase_list = select_local_replay_data(
+                    train_files_ase_list,
+                    args,
+                    head_config,
+                    tag,
+                    configs_ft=ft_files or None,
+                    model_foundation=model_foundation,
+                )
             valid_files_ase_list = None
             test_files_ase_list = None
             if head_config.valid_file:

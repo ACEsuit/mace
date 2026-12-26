@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import ast
 import logging
+from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -47,13 +48,14 @@ class SubselectType(Enum):
 
 @dataclass
 class SelectionSettings:
-    configs_pt: str
+    configs_pt: Union[str, list[str]]
     output: str
-    configs_ft: str | None = None
+    configs_ft: Union[str, list[str], None] = None
     filter_atomic_numbers_pt: List[int] | None = None
     num_samples: int | None = None
     subselect: SubselectType = SubselectType.FPS
     model: str = "small"
+    loaded_model: torch.nn.Module | None = None
     descriptors: str | None = None
     device: str = "cpu"
     default_dtype: str = "float64"
@@ -61,7 +63,7 @@ class SelectionSettings:
     head_ft: str | None = None
     filtering_type: FilteringType = FilteringType.COMBINATIONS
     weight_ft: float = 1.0
-    weight_pt: float = 1.0
+    weight_pt: float | None = 1.0
     allow_random_padding: bool = True
     seed: int = 42
     config: str | None = None
@@ -292,10 +294,22 @@ class FPS:
 
 
 def _load_calc(
-    model: str, device: str, default_dtype: str, head: str, subselect: SubselectType
+    model: str,
+    device: str,
+    default_dtype: str,
+    head: str | None,
+    subselect: SubselectType,
+    loaded_model: torch.nn.Module | None = None,
 ) -> Union[MACECalculator, None]:
     if subselect == SubselectType.RANDOM:
         return None
+    if loaded_model is not None:
+        return MACECalculator(
+            models=deepcopy(loaded_model),
+            device=device,
+            head=head,
+            default_dtype=default_dtype,
+        )
     if model in filter(None, mace_mp_names):
         calc = mace_mp(model, device=device, head=head, default_dtype=default_dtype)
     else:
@@ -324,21 +338,20 @@ def _get_finetuning_elements(
     return species
 
 
-def _read_finetuning_configs(
-    configs_ft: Union[str, list[str], None],
+def _read_configs(
+    configs: Union[str, list[str], None],
 ) -> List[ase.Atoms]:
-    if isinstance(configs_ft, str):
-        path = configs_ft
-        return ase.io.read(path, index=":")  # type: ignore
-    if isinstance(configs_ft, list):
-        assert all(isinstance(x, str) for x in configs_ft)
-        atoms_list_ft = []
-        for path in configs_ft:
-            atoms_list_ft += ase.io.read(path, index=":")
-        return atoms_list_ft
-    if configs_ft is None:
+    if isinstance(configs, str):
+        return ase.io.read(configs, index=":")  # type: ignore
+    if isinstance(configs, list):
+        assert all(isinstance(x, str) for x in configs)
+        atoms_list = []
+        for path in configs:
+            atoms_list += ase.io.read(path, index=":")
+        return atoms_list
+    if configs is None:
         return []
-    raise ValueError(f"Invalid type for configs_ft: {type(configs_ft)}")
+    raise ValueError(f"Invalid type for configs: {type(configs)}")
 
 
 def _filter_pretraining_data(
@@ -479,11 +492,15 @@ def _subsample_data(
 
 
 def _write_metadata(
-    atoms: list[ase.Atoms], pretrained: bool, config_weight: float, head: str | None
+    atoms: list[ase.Atoms],
+    pretrained: bool,
+    config_weight: float | None,
+    head: str | None,
 ) -> None:
     for a in atoms:
         a.info["pretrained"] = pretrained
-        a.info["config_weight"] = config_weight
+        if config_weight is not None:
+            a.info["config_weight"] = config_weight
         if head is not None:
             a.info["head"] = head
 
@@ -499,8 +516,9 @@ def select_samples(
         settings.default_dtype,
         settings.head_pt,
         settings.subselect,
+        loaded_model=settings.loaded_model,
     )
-    atoms_list_ft = _read_finetuning_configs(settings.configs_ft)
+    atoms_list_ft = _read_configs(settings.configs_ft)
     all_species_ft = _get_finetuning_elements(
         atoms_list_ft, settings.filter_atomic_numbers_pt
     )
@@ -511,7 +529,7 @@ def select_samples(
             `--filter_atomic_numbers_pt` flag."""
         )
     logging.info(f"Reading {settings.configs_pt}")
-    atoms_list_pt: list[ase.Atoms] = ase.io.read(settings.configs_pt, index=":")  # type: ignore
+    atoms_list_pt = _read_configs(settings.configs_pt)
     filtered_pt_atoms, remaining_atoms, passes_filter = _filter_pretraining_data(
         atoms_list_pt, settings.filtering_type, all_species_ft
     )
