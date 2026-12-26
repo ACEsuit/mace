@@ -272,10 +272,10 @@ class MaceTorchSimModel(ModelInterface):
         self.ptr = torch.tensor(ptr, dtype=torch.long, device=self._device)
         self.total_atoms = int(self.atomic_numbers.shape[0])
 
+        atomic_nums_np = self.atomic_numbers.detach().cpu().numpy()
+        utils.validate_atomic_numbers(atomic_nums_np, self.z_table)
         atomic_indices = torch.tensor(
-            atomic_numbers_to_indices(
-                self.atomic_numbers.detach().cpu().numpy(), z_table=self.z_table
-            ),
+            atomic_numbers_to_indices(atomic_nums_np, z_table=self.z_table),
             dtype=torch.long,
             device=self._device,
         ).unsqueeze(-1)

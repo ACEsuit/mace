@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import tempfile
 import time
 from datetime import timedelta
@@ -20,7 +21,7 @@ from mace.tools import (
 )
 from mace.tools.distributed_tools import init_distributed
 from mace.tools.train import MACELoss
-from mace.tools.utils import run_on_root_rank
+from mace.tools.utils import run_on_root_rank, validate_atomic_numbers
 from tests.helpers import destroy_process_group, init_gloo_ranks
 
 
@@ -30,6 +31,34 @@ def test_atomic_number_table():
     indices = atomic_numbers_to_indices(array, z_table=table)
     expected = np.array([1, 1, 0], dtype=int)
     assert np.allclose(expected, indices)
+
+
+@pytest.mark.parametrize("z", [84, np.int64(84)])
+def test_atomic_number_table_missing_element_names_element(z):
+    table = AtomicNumberTable(zs=[1, 8])
+    with pytest.raises(
+        ValueError, match=r"Po \(Z=84\) is not in AtomicNumberTable, which covers: H, O"
+    ):
+        table.z_to_index(z)
+
+
+@pytest.mark.parametrize(
+    "numbers,zs,expected",
+    [
+        ([1, 84], [1, 8], "Po (Z=84) is not supported by this model, which covers: H, O"),
+        (
+            [84, 6, 1],
+            [1, 8],
+            "C (Z=6), Po (Z=84) are not supported by this model, which covers: H, O",
+        ),
+        ([999], [1, 8], "Z=999 is not supported by this model, which covers: H, O"),
+        ([1], [], "H (Z=1) is not supported by this model, which covers: (none)"),
+    ],
+)
+def test_validate_atomic_numbers_errors(numbers, zs, expected):
+    table = AtomicNumberTable(zs=zs)
+    with pytest.raises(ValueError, match=f"^{re.escape(expected)}$"):
+        validate_atomic_numbers(numbers, table)
 
 
 class MyModel(nn.Module):
