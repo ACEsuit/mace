@@ -1485,7 +1485,9 @@ class RealAgnosticResidualNonLinearInteractionBlock(InteractionBlock):
         act_gates_fn = torch.nn.functional.sigmoid
         self.equivariant_nonlin = GatedEquivariantBlock(
             irreps_scalars=irreps_scalars,
-            act_scalars=[activation_fn for _ in irreps_scalars],
+            act_scalars=[
+                activation_fn if ir.p == 1 else torch.tanh for _, ir in irreps_scalars
+            ],
             irreps_gates=irreps_gates,
             act_gates=[act_gates_fn] * len(irreps_gates),
             irreps_gated=irreps_gated,

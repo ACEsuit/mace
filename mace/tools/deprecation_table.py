@@ -1277,6 +1277,13 @@ DISPOSITIONS: Tuple[Tuple[str, str, str, str], ...] = (
         "convolution like the other interaction blocks",
     ),
     (
+        "block._SliceActivation",
+        MERGE,
+        "_SliceActivation",
+        "per-group scalar activation wrapper inside GatedEquivariantBlock, not a "
+        "standalone block",
+    ),
+    (
         "contraction.EmptyParam",
         MERGE,
         "EmptyParam",
