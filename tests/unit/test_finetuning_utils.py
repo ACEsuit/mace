@@ -18,7 +18,11 @@ from e3nn import o3
 
 from mace import data, modules, tools
 from mace.tools import build_default_arg_parser, torch_geometric, torch_tools
-from mace.tools.finetuning_utils import load_foundations, load_foundations_elements
+from mace.tools.finetuning_utils import (
+    load_foundations,
+    load_foundations_elements,
+    load_foundations_mdp,
+)
 from mace.tools.model_script_utils import configure_model
 
 
@@ -679,3 +683,43 @@ def test_load_foundations_elements_mismatched_multihead_readout_raises():
     )
     out = target(water_batch(table, cutoff=R_MAX).to_dict(), compute_force=False)
     assert torch.isfinite(out["energy"]).all()
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        lambda target, foundation, table: load_foundations_elements(
+            target, foundation, table=table, load_readout=True
+        ),
+        lambda target, foundation, table: load_foundations_mdp(
+            target, foundation, table=table
+        ),
+    ],
+    ids=["elements", "mdp"],
+)
+def test_load_foundations_att_residual_block(load):
+    """RealAgnosticAttResidualInteractionBlock uses skip_linear instead of skip_tp."""
+    foundation, _ = build_scale_shift_mace(
+        FOUNDATION_ZS,
+        seed=21,
+        interaction="RealAgnosticAttResidualInteractionBlock",
+    )
+    target, target_table = build_scale_shift_mace(
+        TARGET_ZS,
+        seed=22,
+        interaction="RealAgnosticAttResidualInteractionBlock",
+    )
+
+    load(target, foundation, target_table)
+
+    for tgt_block, src_block in zip(target.interactions, foundation.interactions):
+        torch.testing.assert_close(tgt_block.skip_linear.weight, src_block.skip_linear.weight)
+        assert tgt_block.skip_linear.weight.data_ptr() != src_block.skip_linear.weight.data_ptr()
+        torch.testing.assert_close(tgt_block.linear_down.weight, src_block.linear_down.weight)
+
+    batch = water_batch(target_table, cutoff=R_MAX)
+    out = target(batch.to_dict(), training=False, compute_force=True)
+    assert out["energy"].shape == (1,)
+    assert torch.isfinite(out["energy"]).all()
+    assert out["forces"].shape == (3, 3)
+    assert torch.isfinite(out["forces"]).all()
