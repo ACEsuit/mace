@@ -620,6 +620,7 @@ class MACECalculator(Calculator):
         )
 
     def _atoms_to_batch(self, atoms):
+        utils.validate_atomic_numbers(atoms.numbers, self.z_table)
         with torch_tools.default_dtype(self.default_dtype):
             config = mace_data.config_from_atoms(
                 atoms, key_specification=self.key_specification, head_name=self.head
@@ -1495,6 +1496,7 @@ class MagneticMACECalculator(Calculator):
         return dict_of_tensors
 
     def _atoms_to_batch(self, atoms):
+        utils.validate_atomic_numbers(atoms.numbers, self.z_table)
         # The scope has to cover AtomicData.from_config too, not just the
         # config: that is where the tensors are built, and it reads the
         # process-wide default dtype for every one of them.

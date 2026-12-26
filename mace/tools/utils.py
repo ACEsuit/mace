@@ -96,6 +96,28 @@ def setup_logger(
         logger.addHandler(fh_debug)
 
 
+def _element_symbol(atomic_number: int) -> Optional[str]:
+    from ase.data import chemical_symbols
+
+    z = int(atomic_number)
+    if 0 <= z < len(chemical_symbols):
+        return chemical_symbols[z]
+    return None
+
+
+def _format_atomic_number(atomic_number: int) -> str:
+    z = int(atomic_number)
+    sym = _element_symbol(z)
+    return f"{sym} (Z={z})" if sym is not None else f"Z={z}"
+
+
+def _format_supported_elements(zs: Iterable[int]) -> str:
+    parts = [
+        sym if (sym := _element_symbol(z)) is not None else f"Z={int(z)}" for z in zs
+    ]
+    return ", ".join(parts) if parts else "(none)"
+
+
 class AtomicNumberTable:
     def __init__(self, zs: Sequence[int]):
         self.zs = zs
@@ -109,8 +131,32 @@ class AtomicNumberTable:
     def index_to_z(self, index: int) -> int:
         return self.zs[index]
 
-    def z_to_index(self, atomic_number: str) -> int:
-        return self.zs.index(atomic_number)
+    def z_to_index(self, atomic_number: int) -> int:
+        try:
+            return self.zs.index(atomic_number)
+        except ValueError:
+            raise ValueError(
+                f"{_format_atomic_number(atomic_number)} is not in "
+                f"AtomicNumberTable, which covers: "
+                f"{_format_supported_elements(self.zs)}"
+            ) from None
+
+
+def validate_atomic_numbers(
+    atomic_numbers: Iterable[int],
+    z_table: AtomicNumberTable,
+    context: str = "this model",
+) -> None:
+    """Raise a clear ValueError if any atomic number is absent from ``z_table``."""
+    supported = set(z_table.zs)
+    missing = sorted({int(z) for z in atomic_numbers} - supported)
+    if missing:
+        missing_str = ", ".join(_format_atomic_number(z) for z in missing)
+        verb = "is" if len(missing) == 1 else "are"
+        raise ValueError(
+            f"{missing_str} {verb} not supported by {context}, which covers: "
+            f"{_format_supported_elements(z_table.zs)}"
+        )
 
 
 def get_atomic_number_table_from_zs(zs: Iterable[int]) -> AtomicNumberTable:
