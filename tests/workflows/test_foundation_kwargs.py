@@ -16,7 +16,6 @@ because nothing says so.
 from pathlib import Path
 
 import ase.io
-import pytest
 
 from tests.helpers import base_mace_params, make_fitting_configs, run_mace_train
 

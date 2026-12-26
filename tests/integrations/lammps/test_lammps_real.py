@@ -72,7 +72,7 @@ def test_lammps_mliap_energy_matches_python(mliap_artifact):
     for cmd in lines:
         lmp.command(cmd)
     type_of = {8: 1, 1: 2}
-    for i, (num, pos) in enumerate(zip(atoms.numbers, atoms.positions), start=1):
+    for num, pos in zip(atoms.numbers, atoms.positions):
         lmp.command(
             f"create_atoms {type_of[num]} single {pos[0]} {pos[1]} {pos[2]} "
             "units box"

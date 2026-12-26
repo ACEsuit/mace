@@ -13,7 +13,6 @@ import json
 
 import numpy as np
 import pytest
-import torch
 
 from mace.modules.utils import get_edge_vectors_and_lengths
 from mace.tools import torch_tools

@@ -16,8 +16,6 @@ treats everything else as false: `on`, `y` and `TRUE ` with a trailing space are
 all off, and none of that is visible at the call site.
 """
 
-import sys
-
 import numpy as np
 import pytest
 import torch

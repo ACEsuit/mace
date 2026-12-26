@@ -150,7 +150,6 @@ def test_every_converter_run_restores_the_default_dtype(module_name):
     """
     import ast  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
     import importlib  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
-    import inspect  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
 
     # The modules import their backend lazily, so parsing beats importing: oeq
     # and cueq are absent from the CPU suite where this test has to run.

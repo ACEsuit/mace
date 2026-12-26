@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import ase.io
 import numpy as np
 import pytest
