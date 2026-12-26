@@ -584,9 +584,9 @@ def build_default_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--num_samples_pt",
-        help="Number of samples in the pretrained head",
+        help="Number of samples in the pretrained head (defaults to 10000 for named foundation replay datasets, or all configurations for local --pt_train_file)",
         type=int,
-        default=10000,
+        default=None,
     )
     parser.add_argument(
         "--force_mh_ft_lr",
