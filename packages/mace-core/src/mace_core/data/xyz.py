@@ -307,7 +307,10 @@ def _rewrite_reserved_keys(
         store[name] = reserved.rewritten
         for atoms in atoms_list:
             try:
-                value = getattr(atoms, reserved.getter)()
+                # ase adjusts the result for the structure's constraints by default,
+                # which zeroes the forces on fixed atoms. The labels are the raw
+                # values.
+                value = getattr(atoms, reserved.getter)(apply_constraint=False)
             except Exception as error:
                 # Deliberately broad: a structure may carry no calculator at
                 # all, or one that raises for this one quantity, and both mean
