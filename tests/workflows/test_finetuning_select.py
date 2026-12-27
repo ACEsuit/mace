@@ -1,3 +1,5 @@
+from unittest.mock import Mock
+
 import ase.io as aio
 import numpy as np
 import pytest
@@ -5,6 +7,7 @@ from ase import Atoms
 from ase.build import molecule
 
 from mace.cli.fine_tuning_select import (
+    FPS,
     FilteringType,
     SelectionSettings,
     SubselectType,
@@ -14,6 +17,36 @@ from mace.cli.fine_tuning_select import (
     filter_atoms,
     select_samples,
 )
+
+
+@pytest.mark.parametrize(
+    "values, representatives, exact, expected",
+    [
+        ([0, 0, 1, 3], [0, 1, 3], [1, 2, 0], [2, 3, 1]),
+        ([1, 0, 1, 0], [1, 0], [0, 1], [2, 3, 0]),
+        ([1, 1, 1, 1], [1, 1], [0, 1], [2, 3, 0]),
+        ([1, 1, 1, 1], [1, 1], [0, 0], [2, 0, 1]),
+        ([0, 1, 2, 3], [0, 1, 2, 3], [2, 0, 3], [2, 0, 3]),
+    ],
+)
+def test_fps_repeated_indices(
+    monkeypatch, tmp_path, values, representatives, exact, expected
+):
+    # Exercise both kinds of ties without requiring the optional fpsample.
+    sampler = Mock()
+    sampler.fps_npdu_kdtree_sampling.return_value = np.array([2, 3, 3])
+    sampler.fps_sampling.return_value = np.array(exact)
+    monkeypatch.setattr("mace.cli.fine_tuning_select.fpsample", sampler, raising=False)
+    atoms = [Atoms("Cu") for _ in values]
+    for frame, value in zip(atoms, values):
+        frame.info["mace_descriptors"] = {"Cu": np.array([value])}
+    indices = FPS(atoms, 3).run()
+    assert list(indices) == expected
+    (rows, count), kwargs = sampler.fps_sampling.call_args
+    np.testing.assert_array_equal(rows[:, 0], representatives)
+    assert count == len(exact) and kwargs["start_idx"] == exact[0]
+    # Saving the same Atoms object twice used to raise KeyError on deletion.
+    _maybe_save_descriptors([atoms[i] for i in indices], tmp_path / "chosen.xyz")
 
 
 @pytest.fixture(name="train_atoms_fixture")
