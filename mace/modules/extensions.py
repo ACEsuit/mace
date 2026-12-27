@@ -371,6 +371,12 @@ class MACELES(ScaleShiftMACE):
         cell_les = cell.reshape(-1, 3, 3).masked_fill(
             no_pbc_mask_cfg[:, None, None], 0.0
         )
+        # LES detects non-periodic boxes via det(cell) < 1e-6 and uses signed
+        # det(cell) for volume; negating a left-handed cell preserves the
+        # lattice and restores det > 0.
+        cell_les = torch.where(
+            (torch.linalg.det(cell_les) < 0)[:, None, None], -cell_les, cell_les
+        )
         if displacement is not None:
             symmetric_displacement = 0.5 * (
                 displacement + displacement.transpose(-1, -2)
