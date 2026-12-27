@@ -424,6 +424,22 @@ def test_compute_average_E0s_exact_system():
     assert e0s[8] == pytest.approx(-3.0)
 
 
+@pytest.mark.parametrize("omit_key", [False, True])
+def test_compute_average_E0s_skips_missing_energies(omit_key):
+    # H2 and H2O fix the fit. A zero energy or zero loss weight still
+    # represents a measured energy, unlike the force-only configuration.
+    hydrogen = make_config([1, 1], -2.0)
+    hydrogen.property_weights["energy"] = 0.0
+    water = make_config([1, 1, 8], 0.0)
+    forces_only = make_config([8, 8], None)
+    forces_only.properties["forces"] = np.ones((2, 3))
+    if omit_key:
+        del forces_only.properties["energy"]
+
+    e0s = compute_average_E0s([hydrogen, forces_only, water], AtomicNumberTable([1, 8]))
+    assert e0s == pytest.approx({1: -1.0, 8: 2.0})
+
+
 def test_compute_average_E0s_least_squares_average():
     # Inconsistent data: lstsq averages. Two H2 molecules at -2 and -4
     # => E0(H) = -1.5 minimizes the squared residual.

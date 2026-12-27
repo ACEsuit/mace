@@ -456,14 +456,20 @@ def compute_average_E0s(
     Function to compute the average interaction energy of each chemical element
     returns dictionary of E0s
     """
-    len_train = len(collections_train)
+    # Force-only configurations provide no equation for the energy fit.
+    labelled = [
+        config
+        for config in collections_train
+        if config.properties.get("energy") is not None
+    ]
+    len_train = len(labelled)
     len_zs = len(z_table)
     A = np.zeros((len_train, len_zs))
     B = np.zeros(len_train)
-    for i in range(len_train):
-        B[i] = collections_train[i].properties["energy"]
+    for i, config in enumerate(labelled):
+        B[i] = config.properties["energy"]
         for j, z in enumerate(z_table.zs):
-            A[i, j] = np.count_nonzero(collections_train[i].atomic_numbers == z)
+            A[i, j] = np.count_nonzero(config.atomic_numbers == z)
     try:
         E0s = np.linalg.lstsq(A, B, rcond=None)[0]
         atomic_energies_dict = {}
