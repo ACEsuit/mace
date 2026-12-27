@@ -250,9 +250,9 @@ class AgnesiTransform(torch.nn.Module):
             ),
         )
         if trainable:
-            self.a = torch.nn.Parameter(torch.tensor(1.0805, requires_grad=True))
-            self.q = torch.nn.Parameter(torch.tensor(0.9183, requires_grad=True))
-            self.p = torch.nn.Parameter(torch.tensor(4.5791, requires_grad=True))
+            self.a = torch.nn.Parameter(self.a.clone())
+            self.q = torch.nn.Parameter(self.q.clone())
+            self.p = torch.nn.Parameter(self.p.clone())
 
     def forward(
         self,
@@ -270,14 +270,28 @@ class AgnesiTransform(torch.nn.Module):
         Z_v = node_atomic_numbers[receiver].to(torch.int64)
         r_0: torch.Tensor = 0.5 * (self.covalent_radii[Z_u] + self.covalent_radii[Z_v])
         r_over_r_0 = x / r_0
-        return (
+        # Avoid u^(q - p) overflow near u = 0 (for p >= q) or large u (for p < q)
+        # using the algebraically equivalent (1 + u^(p - q)) / (1 + u^(p - q) + a * u^p)
+        # with double-where so the inactive branch never sees an overflowing base.
+        use_pos_diff = torch.where(
+            self.p >= self.q, r_over_r_0 <= 1.0, r_over_r_0 > 1.0
+        )
+        ones = torch.ones_like(r_over_r_0)
+        u_pos = torch.where(use_pos_diff, r_over_r_0, ones)
+        u_neg = torch.where(use_pos_diff, ones, r_over_r_0)
+        u_p_minus_q = torch.pow(u_pos, self.p - self.q)
+        val_pos = (1 + u_p_minus_q) / (
+            1 + u_p_minus_q + self.a * torch.pow(u_pos, self.p)
+        )
+        val_neg = (
             1
             + (
                 self.a
-                * torch.pow(r_over_r_0, self.q)
-                / (1 + torch.pow(r_over_r_0, self.q - self.p))
+                * torch.pow(u_neg, self.q)
+                / (1 + torch.pow(u_neg, self.q - self.p))
             )
-        ).reciprocal_()
+        ).reciprocal()
+        return torch.where(use_pos_diff, val_pos, val_neg)
 
     def __repr__(self):
         return (
