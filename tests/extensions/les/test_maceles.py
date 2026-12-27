@@ -654,7 +654,12 @@ def test_maceles_embedding_readout_multihead_node_energy_sum():
 @pytest.mark.les
 @pytest.mark.skipif(not LES_AVAILABLE, reason="LES library is not available")
 def test_maceles_atomic_virials_stresses_without_edge_forces_flag():
-    """MACELES.forward computes atomic virials/stresses without compute_edge_forces=True."""
+    """MACELES.forward computes atomic virials/stresses without compute_edge_forces=True.
+
+    Atomic virials/stresses come from short-range edge_forces only and omit direct
+    position-dependent long-range LES terms (matching PolarMACE and the ASE
+    calculator), so unlike plain MACE their sum does not equal total virials.
+    """
     atoms = harness.load_fixtures(["triclinic_bulk"])["triclinic_bulk"]
     with default_dtype(torch.float64):
         model = maceles_surfaces.load_anchor().eval()

@@ -672,6 +672,9 @@ class MACELES(ScaleShiftMACE):
 
         atomic_virials: Optional[torch.Tensor] = None
         atomic_stresses: Optional[torch.Tensor] = None
+        # Atomic virials/stresses are built from short-range edge_forces only and
+        # omit direct position-dependent long-range LES terms (matching PolarMACE
+        # and the ASE calculator).
         if compute_atomic_stresses and edge_forces is not None:
             atomic_virials, atomic_stresses = get_atomic_virials_stresses(
                 edge_forces=edge_forces,
