@@ -593,6 +593,56 @@ def test_polar_slab_partial_pbc_cell_contract(dtype):
         assert res["stress"] is not None and torch.isfinite(res["stress"]).all()
 
 
+@pytest.mark.parametrize(
+    "pbc,cell_rh",
+    [
+        ((True, True, True), [[5.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 7.0]]),
+        ((True, True, False), [[4.0, 0.0, 0.0], [0.0, 4.5, 0.0], [0.0, 0.0, 14.0]]),
+    ],
+    ids=["bulk", "slab"],
+)
+def test_polar_left_handed_cell_matches_right_handed_and_stress_toggle(pbc, cell_rh):
+    """Swapping two lattice vectors (det < 0) keeps volume positive and PolarMACE invariant."""
+    dtype = torch.float64
+    torch.manual_seed(0)
+    model = _build_minimal_model(torch.device("cpu"), dtype).eval()
+
+    positions = [[0.5, 0.5, 0.5], [1.45, 0.5, 0.5], [0.26, 1.42, 0.5]]
+    cell_lh = [cell_rh[1], cell_rh[0], cell_rh[2]]
+    atoms_rh = Atoms(numbers=[8, 1, 1], positions=positions, cell=cell_rh, pbc=pbc)
+    atoms_lh = Atoms(numbers=[8, 1, 1], positions=positions, cell=cell_lh, pbc=pbc)
+
+    with torch_tools.default_dtype(dtype):
+        batch_rh = _polar_batch(model, [atoms_rh], dtype)
+        batch_lh = _polar_batch(model, [atoms_lh], dtype)
+        assert float(batch_lh["volume"].item()) > 0.0
+        np.testing.assert_allclose(
+            batch_lh["volume"].item(),
+            abs(np.linalg.det(cell_lh)),
+            rtol=1e-12,
+            atol=1e-12,
+        )
+        out_rh = model(
+            batch_rh, training=False, compute_force=True, compute_stress=False
+        )
+        out_lh_no_stress = model(
+            batch_lh, training=False, compute_force=True, compute_stress=False
+        )
+        out_lh_stress = model(
+            batch_lh, training=False, compute_force=True, compute_stress=True
+        )
+        # Also guard callers passing a negative precomputed data["volume"] directly.
+        batch_neg = dict(batch_rh)
+        batch_neg["volume"] = -batch_rh["volume"].abs()
+        out_neg_vol = model(
+            batch_neg, training=False, compute_force=True, compute_stress=False
+        )
+
+    for other in (out_lh_no_stress, out_lh_stress, out_neg_vol):
+        for key in ("energy", "forces"):
+            torch.testing.assert_close(other[key], out_rh[key], rtol=1e-11, atol=1e-11)
+
+
 @pytest.mark.parametrize("dtype", [torch.float64])
 def test_polar_slab_electrostatics_converge_with_vacuum(dtype):
     """

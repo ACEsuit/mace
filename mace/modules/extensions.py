@@ -371,6 +371,12 @@ class MACELES(ScaleShiftMACE):
         cell_les = cell.reshape(-1, 3, 3).masked_fill(
             no_pbc_mask_cfg[:, None, None], 0.0
         )
+        # LES detects non-periodic boxes via det(cell) < 1e-6 and uses signed
+        # det(cell) for volume; negating a left-handed cell preserves the
+        # lattice and restores det > 0.
+        cell_les = torch.where(
+            (torch.linalg.det(cell_les) < 0)[:, None, None], -cell_les, cell_les
+        )
         if displacement is not None:
             symmetric_displacement = 0.5 * (
                 displacement + displacement.transpose(-1, -2)
@@ -1114,7 +1120,7 @@ class PolarMACE(ScaleShiftMACE):
         long_range_positions = data["positions"]
         long_range_cell = cell.view(-1, 3, 3)
         long_range_rcell = data["rcell"].view(-1, 3, 3)
-        long_range_volume = data["volume"]
+        long_range_volume = data["volume"].abs()
         if compute_virials or compute_stress or compute_displacement:
             assert displacement is not None
             strain = 0.5 * (displacement + displacement.transpose(-1, -2))

@@ -174,6 +174,41 @@ class TestAtomicData:
         assert int(dataset[0].head) == expected_idx
         dataset.file.close()
 
+    @pytest.mark.parametrize(
+        "cell,pbc,cutoff",
+        [
+            (
+                np.array([[0.0, 6.0, 0.0], [5.0, 0.0, 0.0], [0.0, 0.0, 7.0]]),
+                (True, True, True),
+                3.0,
+            ),
+            (
+                np.array([[0.0, 7.0, 0.0], [7.0, 0.0, 0.0], [0.0, 0.0, 12.0]]),
+                (True, True, False),
+                3.0,
+            ),
+            (
+                np.array([[0.0, 7.0, 0.0], [7.0, 0.0, 0.0], [0.0, 0.0, 0.0]]),
+                (True, True, False),
+                5.0,
+            ),
+        ],
+    )
+    def test_left_handed_cell_volume_is_positive(self, cell, pbc, cutoff):
+        cfg = Configuration(
+            atomic_numbers=np.array([8, 1, 1]),
+            positions=np.array([[1.0, 1.0, 1.0], [1.9, 1.0, 1.0], [0.8, 1.8, 1.0]]),
+            properties={},
+            property_weights={},
+            cell=cell,
+            pbc=pbc,
+        )
+        data = AtomicData.from_config(cfg, z_table=self.table, cutoff=cutoff)
+        expected = torch.linalg.det(data.cell).abs()
+        assert torch.linalg.det(data.cell) < 0
+        assert data.volume > 0
+        torch.testing.assert_close(data.volume, expected, rtol=1e-6, atol=1e-6)
+
 
 class TestNeighborhood:
     def test_basic(self):

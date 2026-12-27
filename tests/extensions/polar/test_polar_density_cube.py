@@ -500,3 +500,36 @@ def test_realspace_interpolator_supports_arbitrary_periodicity(tmp_path, pbc):
 
     assert cube_data.shape == density.shape
     assert len(cube_atoms) == len(atoms)
+
+
+@pytest.mark.polar
+@pytest.mark.skipif(
+    not GRAPH_LONGRANGE_AVAILABLE, reason="graph_longrange is not installed"
+)
+def test_potential_interpolator_left_handed_cell_matches_right_handed():
+    """Swapping two lattice vectors (det < 0) must not flip Fourier density/potential sign."""
+    positions = [[1.0, 1.5, 2.0], [2.5, 1.0, 2.5]]
+    cell_rh = np.array([[5.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 7.0]])
+    cell_lh = cell_rh[[1, 0, 2]]
+    atoms_rh = Atoms(numbers=[1, 1], positions=positions, cell=cell_rh, pbc=True)
+    atoms_lh = Atoms(numbers=[1, 1], positions=positions, cell=cell_lh, pbc=True)
+    multipoles = np.array([[0.6], [-0.4]])
+    coords = _centered_grid(atoms_rh, (4, 4, 4))
+
+    interpolator = PotentialInterpolator(
+        sigma=1.0,
+        multipoles_max_l=0,
+        kspace_cutoff=3.5,
+        device="cpu",
+    )
+    prepared = interpolator._prepare_inputs(  # pylint: disable=protected-access
+        atoms_lh, multipoles, coords
+    )
+    volume = prepared[6]
+    assert volume.item() > 0.0
+    np.testing.assert_allclose(volume.item(), abs(np.linalg.det(cell_lh)), rtol=1e-12)
+
+    rh = interpolator(atoms_rh, multipoles, np.zeros(3), 0.0, coords)
+    lh = interpolator(atoms_lh, multipoles, np.zeros(3), 0.0, coords)
+    for arr_lh, arr_rh in zip(lh, rh):
+        np.testing.assert_allclose(arr_lh, arr_rh, rtol=1e-11, atol=1e-11)

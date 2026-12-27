@@ -649,3 +649,93 @@ def test_maceles_embedding_readout_multihead_node_energy_sum():
             atol=1e-12,
             rtol=1e-12,
         )
+
+
+@pytest.mark.les
+@pytest.mark.skipif(not LES_AVAILABLE, reason="LES library is not available")
+def test_maceles_left_handed_cell_matches_right_handed():
+    """Swapping two lattice vectors (det < 0) keeps MACELES Ewald/BEC/stress invariant."""
+    from mace import data
+    from mace.tools import torch_geometric, utils
+
+    atoms_rh = harness.load_fixtures(["triclinic_bulk"])["triclinic_bulk"]
+    atoms_lh = atoms_rh.copy()
+    atoms_lh.set_cell(atoms_rh.cell[[1, 0, 2]], scale_atoms=False)
+    atoms_mol = atoms_rh.copy()
+    atoms_mol.set_pbc(False)
+    atoms_mol.set_cell(np.zeros((3, 3)))
+
+    assert np.linalg.det(atoms_rh.cell) > 0
+    assert np.linalg.det(atoms_lh.cell) < 0
+
+    with default_dtype(torch.float64):
+        model = maceles_surfaces.load_anchor().eval()
+        z_table = utils.AtomicNumberTable([int(z) for z in model.atomic_numbers])
+
+        def _batch(structures):
+            datas = [
+                data.AtomicData.from_config(
+                    data.config_from_atoms(at),
+                    z_table=z_table,
+                    cutoff=float(model.r_max),
+                )
+                for at in structures
+            ]
+            loader = torch_geometric.dataloader.DataLoader(
+                datas, batch_size=len(datas), shuffle=False
+            )
+            graph = next(iter(loader)).to_dict()
+            return {
+                k: (
+                    v.to(torch.float64)
+                    if torch.is_tensor(v) and torch.is_floating_point(v)
+                    else v
+                )
+                for k, v in graph.items()
+            }
+
+        out_rh = model(
+            _batch([atoms_rh]),
+            compute_force=True,
+            compute_virials=True,
+            compute_stress=True,
+            compute_bec=True,
+        )
+        out_lh = model(
+            _batch([atoms_lh]),
+            compute_force=True,
+            compute_virials=True,
+            compute_stress=True,
+            compute_bec=True,
+        )
+        out_mol = model(
+            _batch([atoms_mol]),
+            compute_force=True,
+            compute_virials=True,
+            compute_stress=True,
+            compute_bec=True,
+        )
+        out_mixed = model(
+            _batch([atoms_rh, atoms_lh, atoms_mol]),
+            compute_force=True,
+            compute_virials=True,
+            compute_stress=True,
+            compute_bec=True,
+        )
+
+    assert out_rh["les_energy"].abs().max() > 1e-4
+    for key in ("energy", "les_energy", "forces", "virials", "stress", "BEC"):
+        torch.testing.assert_close(out_lh[key], out_rh[key], rtol=1e-11, atol=1e-11)
+
+    n_atoms = len(atoms_rh)
+    # Mixed RH / LH / non-periodic batch: each graph matches its single-graph reference.
+    for idx, ref in ((0, out_rh), (1, out_rh), (2, out_mol)):
+        for key in ("energy", "les_energy", "virials", "stress"):
+            torch.testing.assert_close(
+                out_mixed[key][idx : idx + 1], ref[key], rtol=1e-11, atol=1e-11
+            )
+        sl = slice(idx * n_atoms, (idx + 1) * n_atoms)
+        for key in ("forces", "BEC"):
+            torch.testing.assert_close(
+                out_mixed[key][sl], ref[key], rtol=1e-11, atol=1e-11
+            )
