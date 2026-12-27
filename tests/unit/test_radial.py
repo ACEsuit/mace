@@ -613,7 +613,9 @@ def test_agnesi_trainable_preserves_custom_params_and_dtype(dtype):
         assert isinstance(param, torch.nn.Parameter)
         assert param.requires_grad
         assert param.dtype == dtype
-        assert param.item() == pytest.approx(expected, rel=1e-6 if dtype == torch.float32 else 1e-15)
+        assert param.item() == pytest.approx(
+            expected, rel=1e-6 if dtype == torch.float32 else 1e-15, abs=0
+        )
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
@@ -676,7 +678,8 @@ def test_agnesi_fp32_small_distance_gradient_matches_fp64():
             zs = torch.tensor([1], dtype=torch.long)
             (dy,) = torch.autograd.grad(agnesi(x, node_attrs, edge_index, zs).sum(), x)
             dys[dtype] = dy.item()
-    assert dys[torch.float32] == pytest.approx(dys[torch.float64], rel=1e-5)
+    assert dys[torch.float64] < 0
+    assert dys[torch.float32] == pytest.approx(dys[torch.float64], rel=1e-5, abs=0)
 
 
 # ===========================================================================
