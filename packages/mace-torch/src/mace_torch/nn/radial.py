@@ -244,12 +244,26 @@ class AgnesiTransform(TrainableConstants):
             + self.covalent_radii[receiver_atomic_numbers]
         )
         scaled = edge_lengths / pair_radius
-        return torch.reciprocal(
+        # Avoid u^(q - p) overflow near u = 0 (for p >= q) or large u (for p < q)
+        # using the algebraically equivalent (1 + u^(p - q)) / (1 + u^(p - q) + a * u^p)
+        # with double-where so the inactive branch never sees an overflowing base.
+        use_pos_diff = torch.where(
+            self.exponent_p >= self.exponent_q, scaled <= 1.0, scaled > 1.0
+        )
+        ones = torch.ones_like(scaled)
+        u_pos = torch.where(use_pos_diff, scaled, ones)
+        u_neg = torch.where(use_pos_diff, ones, scaled)
+        u_p_minus_q = torch.pow(u_pos, self.exponent_p - self.exponent_q)
+        val_pos = (1.0 + u_p_minus_q) / (
+            1.0 + u_p_minus_q + self.amplitude * torch.pow(u_pos, self.exponent_p)
+        )
+        val_neg = torch.reciprocal(
             1.0
             + self.amplitude
-            * torch.pow(scaled, self.exponent_q)
-            / (1.0 + torch.pow(scaled, self.exponent_q - self.exponent_p))
+            * torch.pow(u_neg, self.exponent_q)
+            / (1.0 + torch.pow(u_neg, self.exponent_q - self.exponent_p))
         )
+        return torch.where(use_pos_diff, val_pos, val_neg)
 
     def extra_repr(self) -> str:
         return (

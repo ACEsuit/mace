@@ -443,6 +443,56 @@ def test_agnesi_transform_is_monotone_decreasing():
     assert float(out[0]) < 1.0
 
 
+def test_agnesi_small_and_zero_distance_derivatives():
+    """Avoid u^(q - p) overflow so value, first, and second derivatives stay finite."""
+    prec = precision()
+    transform = AgnesiTransform(precision=prec)
+    atomic_numbers = torch.tensor([1, 1], dtype=torch.long)  # H-H: r_0 = 0.31 Ang
+    edge_index = torch.tensor([[0], [1]], dtype=torch.long)
+    for xval in (0.0, 1e-12, 1e-11, 1e-10, 1e-8, 0.31, 1.0):
+        x = torch.tensor([[xval]], requires_grad=True)
+        y = transform(x, atomic_numbers, edge_index)
+        (dy,) = torch.autograd.grad(y.sum(), x, create_graph=True)
+        (d2y,) = torch.autograd.grad(dy.sum(), x)
+        assert torch.isfinite(y).all(), (prec, xval, y)
+        assert torch.isfinite(dy).all(), (prec, xval, dy)
+        assert torch.isfinite(d2y).all(), (prec, xval, d2y)
+        if xval == 0.0:
+            assert y.item() == 1.0
+            assert dy.item() == 0.0
+            assert d2y.item() == 0.0
+
+    # Trainable parameters must also get finite gradients at x = 0 and x = 1e-12.
+    trainable = AgnesiTransform(trainable=True, precision=prec)
+    x_small = torch.tensor([[0.0], [1e-12], [0.5]])
+    ei = torch.tensor([[0, 0, 0], [1, 1, 1]], dtype=torch.long)
+    trainable(x_small, atomic_numbers, ei).sum().backward()
+    for param in (trainable.amplitude, trainable.exponent_q, trainable.exponent_p):
+        assert param.grad is not None and torch.isfinite(param.grad).all()
+
+    # p < q ordering also stays finite at small and large scaled distances.
+    reversed_order = AgnesiTransform(
+        exponent_q=4.5, exponent_p=1.2, amplitude=1.5, precision=prec
+    )
+    x_rev = torch.tensor([[1e-12], [0.31], [1e4]])
+    assert torch.isfinite(reversed_order(x_rev, atomic_numbers, ei)).all()
+
+
+@fp64_only
+def test_agnesi_fp32_small_distance_gradient_matches_fp64():
+    """At x = 1e-8 Ang (u ~ 3e-8), float32 dy previously lost accuracy by ~5x."""
+    atomic_numbers = torch.tensor([1, 1], dtype=torch.long)
+    edge_index = torch.tensor([[0], [1]], dtype=torch.long)
+    dys: dict[str, float] = {}
+    for prec, td in (("float32", torch.float32), ("float64", torch.float64)):
+        transform = AgnesiTransform(precision=prec)
+        x = torch.tensor([[1e-8]], dtype=td, requires_grad=True)
+        (dy,) = torch.autograd.grad(transform(x, atomic_numbers, edge_index).sum(), x)
+        dys[prec] = dy.item()
+    assert dys["float64"] < 0
+    assert dys["float32"] == pytest.approx(dys["float64"], rel=1e-5, abs=0)
+
+
 def test_soft_transform_values():
     out = SoftTransform(precision=precision())(*_hc_edge(SOFT_REFERENCE))
     assert_close(out, [[v] for v in SOFT_REFERENCE.values()], "soft")
