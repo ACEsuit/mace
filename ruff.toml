@@ -11,6 +11,8 @@ select = [
     "B",      # bugbear
     "SIM",    # simplify
     "RUF",    # ruff's own
+    "S102",   # exec
+    "S307",   # eval
 ]
 
 [lint.per-file-ignores]

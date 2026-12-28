@@ -52,6 +52,8 @@ forbidden_modules =
     torch
     jax
     e3nn
+    cuequivariance
+    cuequivariance_torch
     mace_torch
     mace_jax
     mace_launcher

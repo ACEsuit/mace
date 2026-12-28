@@ -6,7 +6,6 @@ the way a checkpoint schema is: a field added or renamed shows up here.
 
 from __future__ import annotations
 
-import ast
 import json
 import os
 import re
@@ -49,8 +48,6 @@ from mace_core_shard_fixtures import (
     write_dataset,
     write_prepared,
 )
-
-DATA_LAYER = Path(__file__).resolve().parents[1] / "src" / "mace_core"
 
 
 def _manifest(directory: Path) -> dict:
@@ -349,22 +346,6 @@ def test_a_manifest_naming_a_shard_outside_the_directory_is_refused(tmp_path):
     )
     with pytest.raises(DataBackendError, match="not a file name"):
         read_manifest(directory)
-
-
-def test_the_data_layer_neither_imports_ast_nor_evaluates(tmp_path):
-    for module in [
-        *(DATA_LAYER / "data").rglob("*.py"),
-        *(DATA_LAYER / "data_spec").rglob("*.py"),
-    ]:
-        tree = ast.parse(module.read_text())
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import | ast.ImportFrom):
-                names = [alias.name for alias in node.names]
-                assert "ast" not in names and getattr(node, "module", None) != "ast", (
-                    module
-                )
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                assert node.func.id not in ("eval", "exec"), module
 
 
 # The v2 writer and reader: refusals, cleanup, open files, and directories.

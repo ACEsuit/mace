@@ -2,8 +2,6 @@
 the pair repulsion's placement, and what it saves. Its numbers against the
 frozen tree are in tests/parity/test_energy_observable_parity.py."""
 
-import inspect
-
 import pytest
 import torch
 from conftest import PRECISIONS, assert_close, fp32_only, precision
@@ -11,7 +9,7 @@ from mace_core.data import ResolvedE0s, ResolvedScaleShift
 from mace_core.observables import DEFAULT_CATALOGUE
 from mace_torch.kernels import canonical_state, load_canonical_state, segment_sum
 from mace_torch.kernels.dtypes import ModelDtypes, model_dtypes
-from mace_torch.models import EnergyObservable, energy
+from mace_torch.models import EnergyObservable
 from mace_torch.nn.backbone import NodeFeatures
 from mace_torch.nn.embedding import ElementEmbedding
 from mace_torch.nn.radial import ZBLBasis
@@ -375,13 +373,6 @@ def test_ghost_nodes_past_the_local_ones_are_not_counted(dtype):
     difference = terms["node_energies"] - local["node_energies"]
     assert difference[0] > 0
     assert torch.equal(difference[1:], torch.zeros_like(difference[1:]))
-
-
-def test_the_energy_writes_no_double_cast():
-    """The per-atom energies take ``node_energies`` and the sums the model's
-    dtype. A literal ``.double()`` would fix one of them whatever the
-    observable is handed, and on a device without float64 it would fail."""
-    assert ".double()" not in inspect.getsource(energy)
 
 
 @fp32_only

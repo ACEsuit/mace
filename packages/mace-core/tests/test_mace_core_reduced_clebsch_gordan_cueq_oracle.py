@@ -1,7 +1,7 @@
 """The second oracle: cuequivariance, compared on spans rather than on entries.
 
 `cuequivariance` is a **test-only** dependency here. `mace_core` must never
-import it, and `tests/architecture/test_no_vendor_deps.py` asserts that. This
+import it; the `core-is-framework-free` import contract enforces that. This
 file imports it precisely because it is the independent derivation the basis is
 checked against, and it is numpy-level descriptor mathematics that runs with no
 GPU present.
