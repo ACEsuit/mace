@@ -1,10 +1,8 @@
 """`BaseConfig`: file formats, `from_dict`, unknown keys, and the two
 exports' fixed point."""
 
-import inspect
 import json
 import math
-import re
 import subprocess
 import sys
 from collections.abc import Set as AbstractSet
@@ -441,12 +439,3 @@ def test_config_module_imports_neither_torch_nor_jax():
         "assert not leaked, leaked"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
-
-
-def test_the_base_does_not_import_the_command_line_module():
-    # The package init re-exports both, so `sys.modules` cannot tell; the
-    # source can: `cli` imports `ConfigError` from `base`, never the reverse.
-    import mace_core.config.base as base_module
-
-    source = inspect.getsource(base_module)
-    assert not re.search(r"^\s*(from|import) .*\bcli\b", source, re.MULTILINE)

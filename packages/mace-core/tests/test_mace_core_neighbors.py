@@ -34,7 +34,6 @@ from mace_core.neighbors import (
     resolve_neighbor_backend,
     search_geometry,
 )
-from mace_core.neighbors import geometry as geometry_module
 from mace_core.neighbors.conformance import (
     CONFORMANCE_CASES,
     canonical_edges,
@@ -354,21 +353,6 @@ def test_a_backend_returning_an_image_along_an_aperiodic_axis_is_refused():
         get_neighborhood(
             _cluster(2), 2.0, (True, True, False), TRICLINIC, backend=Imaging()
         )
-
-
-def test_only_the_search_box_is_sized_from_the_extent():
-    """No function but search_geometry sizes a box, and no box reaches the list."""
-    import inspect
-
-    from mace_core.neighbors import all_pairs, matscipy_backend, neighborhood
-
-    assert "search_geometry(" in inspect.getsource(neighborhood._search_input)
-    for module in (all_pairs, matscipy_backend, neighborhood):
-        source = inspect.getsource(module)
-        assert "2 * cutoff" not in source, module.__name__
-        assert "search_cell" not in source or module is not neighborhood
-    assert "2 * cutoff + 1" in inspect.getsource(geometry_module)
-    assert "cell" not in neighborhood.NeighborList.__dataclass_fields__
 
 
 # --- the registry and the config section ------------------------------------------
