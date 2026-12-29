@@ -188,6 +188,20 @@ paths = ["tests/golden/**"]
 [capabilities.magnetic.ci.path_notes]
 "tests/golden/**" = "The magnetic goldens are magnetic-marked, and this is the only job with sphericart installed."
 
+[capabilities.nvalchemi]
+kind = "probe"
+state = "legacy"
+summary = "nvalchemi-toolkit-ops: the neighbour search behind the v1 provider of the same name, on NVIDIA GPUs and on the CPU. The legacy package has no counterpart; the state follows the axis."
+owned_by = "data"
+burn_step = "RET-2 (#1598)"
+
+[capabilities.matscipy_gpu]
+kind = "probe"
+state = "legacy"
+summary = "matscipy-neighbours built with CUDA or HIP: the GPU neighbour search behind the v1 provider of the same name. The PyPI wheel is CPU-only and does not satisfy it. The legacy package has no counterpart; the state follows the axis."
+owned_by = "data"
+burn_step = "RET-2 (#1598)"
+
 [capabilities.network]
 kind = "probe"
 state = "legacy"
