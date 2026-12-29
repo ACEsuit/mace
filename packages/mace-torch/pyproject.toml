@@ -51,6 +51,7 @@ edge_order = "mace_torch.graph.edge_order:build"
 # The mandatory reference backend, discovered the same way any third-party one
 # is: through an entry point, with nothing in `mace_core` naming it.
 reference = "mace_torch.backends.reference:ReferenceBackend"
+triton = "mace_torch.backends.triton:TritonBackend"
 
 [project.urls]
 Homepage = "https://github.com/ACEsuit/mace"
