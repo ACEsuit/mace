@@ -264,6 +264,32 @@ class FPS:
             descriptor_dataset_reshaped,
             self.n_samples,
         )
+        if len(set(self.list_index)) < self.n_samples:
+            # A group of identical descriptors can fill the KD-tree update
+            # window and leave the chosen point eligible for selection again.
+            logging.warning("FPS returned repeated indices, retrying with exact FPS")
+            rows = descriptor_dataset_reshaped
+            first = int(self.list_index[0])
+            # Exact FPS picks the last maximum on ties. Keep that row for
+            # each descriptor, plus the original start, in pool order.
+            representatives = {row.tobytes(): i for i, row in enumerate(rows)}
+            unique = np.fromiter(representatives.values(), dtype=np.intp)
+            del representatives
+            unique = np.union1d(unique, first)
+            indices = unique[
+                fpsample.fps_sampling(
+                    rows[unique],
+                    min(self.n_samples, len(unique)),
+                    start_idx=int(np.searchsorted(unique, first)),
+                )
+            ]
+            # Once every distance is zero, break ties in filtered input order.
+            selected = dict.fromkeys(indices)
+            for i in range(len(self.atoms_list)):
+                if len(selected) == self.n_samples:
+                    break
+                selected[i] = None
+            self.list_index = list(selected)
         return self.list_index
 
     def assemble_descriptors(self) -> None:
