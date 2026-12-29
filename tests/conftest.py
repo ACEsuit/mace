@@ -44,6 +44,15 @@ def _gpu_available() -> bool:
         return False
 
 
+def _matscipy_gpu_available() -> bool:
+    # The PyPI wheel is CPU-only, so an importable package is not enough.
+    try:
+        from matscipy_neighbours import _matscipy_neighbours
+    except ImportError:
+        return False
+    return bool(_matscipy_neighbours._has_gpu)
+
+
 CAPABILITY_PROBES = {
     "gpu": _gpu_available,
     "cueq": lambda: _module_available("cuequivariance"),
@@ -51,6 +60,8 @@ CAPABILITY_PROBES = {
     "polar": lambda: _module_available("graph_longrange"),
     "les": lambda: _module_available("les"),
     "magnetic": lambda: _module_available("sphericart"),
+    "nvalchemi": lambda: _module_available("nvalchemiops"),
+    "matscipy_gpu": _matscipy_gpu_available,
     # Never autodetected: network access is an explicit opt-in so that PR jobs
     # stay deterministic and downloads live only in jobs that chose them.
     "network": lambda: os.environ.get("MACE_CI_ALLOW_NETWORK", "") == "1",

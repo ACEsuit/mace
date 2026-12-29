@@ -38,10 +38,24 @@ dependencies = [
     "ase",
 ]
 
+[project.optional-dependencies]
+# GPU (and CPU via Warp) neighbour-list provider. Its torch floor is higher
+# than this package's base dependency and applies to this extra only.
+# matscipy_gpu deliberately has no extra: PyPI wheels of matscipy-neighbours
+# are CPU-only and pip cannot pass CMake build options through an extra.
+nvalchemi = [
+    "nvalchemi-toolkit-ops>=0.6.0",
+    "torch>=2.10",
+]
+
 [project.entry-points."mace.neighbor_backends"]
 # A framework-free provider: it returns numpy, but importing vesin also imports
 # torch whenever torch is installed, so it is registered from here.
 vesin = "mace_torch.neighbors.vesin_backend:VesinBackend"
+
+[project.entry-points."mace.neighbor_backends.torch"]
+nvalchemi = "mace_torch.neighbors.nvalchemi_backend:NvalchemiBackend"
+matscipy_gpu = "mace_torch.neighbors.matscipy_gpu_backend:MatscipyGpuBackend"
 
 [project.entry-points."mace.batch_requirements.torch"]
 # The edge-order kind's builder for edges a device search left on the device.

@@ -123,15 +123,22 @@ stages:
       python -m pytest tests/golden
       -m "$MARKER_EXPR"
       -n 2 --timeout 1200 -ra
-    # The v1 packages' device paths: the edge join and its no-wait and no-sync
-    # contracts. mace-core and mace-torch go in one install, because
-    # mace-torch-v1 requires mace-core, which is not on PyPI. packages/conftest.py
-    # turns a gpu test without a GPU into a failure under MACE_REQUIRE_CAPS.
-    - retry python -m pip install --retries 5 ./packages/mace-core ./packages/mace-torch
+    # The v1 packages' device paths: the edge join, GPU neighbour-list
+    # providers, and their no-wait / no-sync contracts. mace-core and
+    # mace-torch go in one install, because mace-torch-v1 requires mace-core,
+    # which is not on PyPI. packages/conftest.py turns any missing required
+    # capability into a failure under MACE_REQUIRE_CAPS.
+    - |
+      retry python -m pip install --retries 5 \
+        ./packages/mace-core "$V1_TORCH_TARGET" $V1_EXTRA_PINS
+      retry python -m pip install --retries 5 --no-cache-dir --no-binary matscipy-neighbours \
+        "matscipy-neighbours==1.1.1" \
+        -C "cmake.define.${MATSCIPY_GPU_FLAG}" \
+        -C "cmake.define.${MATSCIPY_GPU_ARCH_FLAG}"
     - >
-      MACE_REQUIRE_CAPS=gpu
+      MACE_REQUIRE_CAPS="$V1_REQUIRE_CAPS"
       python -m pytest packages/mace-torch/tests
-      -m "$MARKER_EXPR"
+      -m "$V1_MARKER_EXPR"
       -n 2 --timeout 1200 -ra
 
 # ONLY_VENDOR is set by the bridge so each GitHub job drives a pipeline
@@ -167,6 +174,12 @@ gpu-nvidia:
     # rather than selected ones.
     REQUIRE_CAPS: "gpu,cueq,oeq,network"
     MARKER_EXPR: "gpu"
+    V1_TORCH_TARGET: "./packages/mace-torch[nvalchemi]"
+    V1_EXTRA_PINS: "nvalchemi-toolkit-ops==0.6.0"
+    MATSCIPY_GPU_FLAG: "ENABLE_CUDA=ON"
+    MATSCIPY_GPU_ARCH_FLAG: "CMAKE_CUDA_ARCHITECTURES=80;90"
+    V1_REQUIRE_CAPS: "gpu,nvalchemi,matscipy_gpu"
+    V1_MARKER_EXPR: "gpu or nvalchemi"
 
 # cuEquivariance is NVIDIA-only, hence the narrower marker expression. This
 # job is deliberately not allow_failure: it surfaces as its own check on the
@@ -197,3 +210,9 @@ gpu-amd:
     EXTRAS: "test,oeq"
     REQUIRE_CAPS: "gpu,oeq"
     MARKER_EXPR: "gpu and not cueq"
+    V1_TORCH_TARGET: "./packages/mace-torch"
+    V1_EXTRA_PINS: ""
+    MATSCIPY_GPU_FLAG: "ENABLE_HIP=ON"
+    MATSCIPY_GPU_ARCH_FLAG: "CMAKE_HIP_ARCHITECTURES=gfx90a"
+    V1_REQUIRE_CAPS: "gpu,matscipy_gpu"
+    V1_MARKER_EXPR: "gpu and not cueq and not nvalchemi"

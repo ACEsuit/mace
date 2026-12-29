@@ -1029,6 +1029,8 @@ than left to be inferred.
 | `marker.polar` | `@pytest.mark.polar` | `pyproject.toml:16` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[polar]` |
 | `marker.les` | `@pytest.mark.les` | `pyproject.toml:17` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[les]` |
 | `marker.magnetic` | `@pytest.mark.magnetic` | `pyproject.toml:18` | KEEP — a capability probe in `tests/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[magnetic]` |
+| `marker.nvalchemi` | `@pytest.mark.nvalchemi` | `pyproject.toml:19` | KEEP — a capability probe in `tests/conftest.py`; new in v1, enforced for `packages/` by `packages/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[nvalchemi]` |
+| `marker.matscipy_gpu` | `@pytest.mark.matscipy_gpu` | `pyproject.toml:20` | KEEP — a capability probe in `tests/conftest.py`; new in v1, enforced for `packages/` by `packages/conftest.py` | `tests/conftest.py::CAPABILITY_PROBES[matscipy_gpu]` |
 | `marker.network` | `@pytest.mark.network` | `pyproject.toml:13` | KEEP — a capability probe in `tests/conftest.py`; never autodetected, opt-in via `MACE_CI_ALLOW_NETWORK=1` | `tests/conftest.py::CAPABILITY_PROBES[network]` |
 | `marker.slow` | `@pytest.mark.slow` | `pyproject.toml:11` | KEEP — a cost marker, not a capability | `tests/parity/test_launcher_engine_parity.py` |
 

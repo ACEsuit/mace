@@ -7,27 +7,55 @@ import os
 import pytest
 
 
-def _requires_gpu() -> bool:
-    caps = os.environ.get("MACE_REQUIRE_CAPS", "").split(",")
-    return "gpu" in {cap.strip() for cap in caps}
+def _required_caps() -> set[str]:
+    return {
+        cap.strip()
+        for cap in os.environ.get("MACE_REQUIRE_CAPS", "").split(",")
+        if cap.strip()
+    }
+
+
+def _check_provider_cap(name: str, required: bool) -> None:
+    from mace_core.neighbors import (
+        NeighborBackendNotAvailableError,
+        get_neighbor_backend,
+    )
+
+    try:
+        get_neighbor_backend(name, framework="torch")
+    except NeighborBackendNotAvailableError as failure:
+        if required:
+            pytest.fail(
+                f"MACE_REQUIRE_CAPS guarantees [{name!r}] but the provider "
+                f"is unavailable: {failure}",
+                pytrace=False,
+            )
+        pytest.skip(f"{name} provider unavailable: {failure}")
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item):
-    """Fail a ``gpu`` test that a job guaranteeing ``gpu`` cannot run, instead
-    of letting the test's own CUDA skip hide a runner without a device. Runs
-    before the skipping plugin; torch is imported only for such a job, since
-    the mace-core tests run without it."""
-    if item.get_closest_marker("gpu") is None or not _requires_gpu():
-        return
-    import torch
+    """Fail a capability-marked test when ``MACE_REQUIRE_CAPS`` guarantees that
+    capability and it is missing, instead of letting a skip hide a broken job.
+    Runs before the skipping plugin; torch is imported only when a test carries
+    one of these markers, since the mace-core tests run without it."""
+    required = _required_caps()
+    no_gpu = False
+    if item.get_closest_marker("gpu") is not None:
+        import torch
 
-    if not torch.cuda.is_available():
+        no_gpu = not torch.cuda.is_available()
+    if no_gpu and "gpu" in required:
         pytest.fail(
             "MACE_REQUIRE_CAPS guarantees ['gpu'] but no GPU is visible to "
             "torch: the job is broken, not the test.",
             pytrace=False,
         )
+    for provider in ("nvalchemi", "matscipy_gpu"):
+        if item.get_closest_marker(provider) is not None:
+            _check_provider_cap(provider, required=provider in required)
+    if no_gpu:
+        pytest.skip("needs a GPU")
 
 
 @pytest.fixture

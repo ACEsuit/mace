@@ -16,4 +16,6 @@ markers = [
     "polar: requires graph_longrange",
     "les: requires the LES library",
     "magnetic: requires sphericart-torch (import name sphericart)",
+    "nvalchemi: requires nvalchemi-toolkit-ops (NVIDIA CUDA or CPU via Warp)",
+    "matscipy_gpu: requires matscipy-neighbours built with CUDA or HIP support",
 ]
