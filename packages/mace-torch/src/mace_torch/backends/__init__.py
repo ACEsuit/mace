@@ -3,8 +3,9 @@
 from mace_core.kernels import KernelSpec, UnsupportedKernelSpecError
 
 from mace_torch.backends.reference import ReferenceBackend
+from mace_torch.backends.triton import TritonBackend
 
-__all__ = ["ReferenceBackend", "require_built"]
+__all__ = ["ReferenceBackend", "TritonBackend", "require_built"]
 
 
 def require_built(backend, kernel_spec: KernelSpec):
