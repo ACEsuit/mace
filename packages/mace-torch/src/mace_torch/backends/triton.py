@@ -12,7 +12,6 @@ portable across CPU and CUDA without extra hard dependencies.
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import cast
 
 import numpy as np
 import torch
@@ -25,13 +24,14 @@ from mace_torch.backends.layout import grouped, per_channel, term_widths
 from mace_torch.backends.reference import (
     _BASIS_BUILDERS,
     ReferenceBackend,
-    _ConstantTensors,
     _coupling_coefficients,
 )
 from mace_torch.kernels.dtypes import TORCH_DTYPES
 from mace_torch.kernels.initialization import standard_normal_like
 from mace_torch.kernels.ops import (
     channelwise_tp_conv as reference_channelwise_tp_conv,
+)
+from mace_torch.kernels.ops import (
     symmetric_contraction as reference_symmetric_contraction,
 )
 from mace_torch.kernels.triton_ops import (
@@ -256,25 +256,27 @@ class TritonSymmetricContraction(nn.Module):
             self.register_buffer(name, tensor, persistent=False)
 
         # Keep reference dense bases lazily only if CPU fallback or order > 3 is needed.
-        self._fallback_bases: nn.ModuleList | None = None
+        self._fallback_bases: list[list[Tensor]] | None = None
         if not self._use_triton:
             self._ensure_fallback_bases()
 
-    def _ensure_fallback_bases(self) -> nn.ModuleList:
+    def _ensure_fallback_bases(self) -> list[list[Tensor]]:
         if self._fallback_bases is None:
             build = _BASIS_BUILDERS[self.kernel_spec.basis]
             dtype = self.weight.dtype
-            device = self.weight.device
-            bases = []
-            for target in self.targets:
-                tables = []
-                for order in range(1, self.orders + 1):
-                    array = build(self.kernel_spec.irreps_in, order, target)[target]
-                    trailing = int(np.prod(array.shape[2:])) if array.ndim > 2 else 1
-                    flat = array.reshape(array.shape[0], array.shape[1], trailing)
-                    tables.append(torch.tensor(flat, dtype=dtype, device=device))
-                bases.append(_ConstantTensors(tables))
-            self._fallback_bases = nn.ModuleList(bases)
+            with torch.inference_mode(False):
+                bases: list[list[Tensor]] = []
+                for target in self.targets:
+                    tables: list[Tensor] = []
+                    for order in range(1, self.orders + 1):
+                        array = build(self.kernel_spec.irreps_in, order, target)[target]
+                        trailing = (
+                            int(np.prod(array.shape[2:])) if array.ndim > 2 else 1
+                        )
+                        flat = array.reshape(array.shape[0], array.shape[1], trailing)
+                        tables.append(torch.tensor(flat, dtype=dtype))
+                    bases.append(tables)
+            self._fallback_bases = bases
         return self._fallback_bases
 
     def initialize_weights(self, seed: int) -> None:
@@ -289,14 +291,16 @@ class TritonSymmetricContraction(nn.Module):
                     ref_position = target_idx * self.orders + order_idx
                     piece = pieces[canonical_idx]
                     scale = symmetric_contraction_initial_scale(int(piece.shape[1]))
-                    piece.copy_(standard_normal_like(piece, seed + ref_position) * scale)
+                    piece.copy_(
+                        standard_normal_like(piece, seed + ref_position) * scale
+                    )
 
     def _forward_fallback(self, channels: Tensor, element: Tensor) -> Tensor:
-        fallback_bases = cast(
-            "list[_ConstantTensors]", list(self._ensure_fallback_bases())
-        )
+        fallback_bases = self._ensure_fallback_bases()
         n_targets = len(self.targets)
-        canonical_pieces = torch.split(self.weight, list(self._path_counts_tuple), dim=1)
+        canonical_pieces = torch.split(
+            self.weight, list(self._path_counts_tuple), dim=1
+        )
         pieces = []
         for target_idx, tables in enumerate(fallback_bases):
             group = [
@@ -305,7 +309,13 @@ class TritonSymmetricContraction(nn.Module):
             ]
             pieces.append(
                 reference_symmetric_contraction(
-                    channels, group, [t.to(channels.device) for t in tables], element
+                    channels,
+                    group,
+                    [
+                        t.to(device=channels.device, dtype=channels.dtype)
+                        for t in tables
+                    ],
+                    element,
                 )
             )
         return torch.cat(pieces, dim=-1)
@@ -452,13 +462,14 @@ class TritonChannelwiseTPConv(nn.Module):
             self.register_buffer(name, tensor, persistent=False)
         self._fallback_coefficients: Tensor | None = None
 
-    def _get_fallback_coefficients(self, device: torch.device) -> Tensor:
+    def _get_fallback_coefficients(
+        self, device: torch.device, dtype: torch.dtype
+    ) -> Tensor:
         if self._fallback_coefficients is None:
-            coeffs = _coupling_coefficients(self.kernel_spec)
-            self._fallback_coefficients = torch.tensor(
-                coeffs, dtype=self._dtype, device=device
-            )
-        return self._fallback_coefficients.to(device)
+            with torch.inference_mode(False):
+                coeffs = _coupling_coefficients(self.kernel_spec)
+                self._fallback_coefficients = torch.tensor(coeffs, dtype=self._dtype)
+        return self._fallback_coefficients.to(device=device, dtype=dtype)
 
     def forward(
         self,
@@ -498,7 +509,7 @@ class TritonChannelwiseTPConv(nn.Module):
             channels,
             edge_attributes,
             radial_weights,
-            self._get_fallback_coefficients(node_features.device),
+            self._get_fallback_coefficients(node_features.device, node_features.dtype),
             sender,
             receiver,
             num_nodes,
@@ -516,13 +527,13 @@ class TritonBackend(ReferenceBackend):
 
     name = "triton"
 
-    def make_symmetric_contraction(
+    def make_symmetric_contraction(  # ty: ignore[invalid-method-override]
         self, kernel_spec: SymmetricContractionSpec
     ) -> TritonSymmetricContraction:
         self._check(kernel_spec)
         return TritonSymmetricContraction(kernel_spec)
 
-    def make_channelwise_tp_conv(
+    def make_channelwise_tp_conv(  # ty: ignore[invalid-method-override]
         self, kernel_spec: ChannelwiseTPConvSpec
     ) -> TritonChannelwiseTPConv:
         self._check(kernel_spec)

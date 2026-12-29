@@ -1,4 +1,4 @@
-"""TritonBackend: parity with ReferenceBackend, double-backward, compile, and CPU fallback.
+"""TritonBackend: parity with ReferenceBackend, double-backward, compile, CPU fallback.
 
 All GPU tests are gated on CUDA + Triton availability so CPU-only environments
 still exercise the entry point, capability declarations, checkpoint round-trip,
@@ -43,9 +43,7 @@ requires_cuda_triton = pytest.mark.skipif(
 def test_triton_backend_is_registered_as_entry_point():
     entries = {
         entry.name: entry
-        for entry in importlib.metadata.entry_points(
-            group="mace.kernel_backends.torch"
-        )
+        for entry in importlib.metadata.entry_points(group="mace.kernel_backends.torch")
     }
     assert "triton" in entries, sorted(entries)
     assert entries["triton"].value == "mace_torch.backends.triton:TritonBackend"
@@ -83,7 +81,9 @@ def test_triton_backend_cpu_fallback_matches_reference_exactly():
     gen = torch.Generator().manual_seed(0)
     x = torch.randn(5, 4 * 9, dtype=torch.float64, generator=gen)
     elem = torch.tensor([0, 1, 0, 1, 0], dtype=torch.long)
-    torch.testing.assert_close(tri_sym(x, elem), ref_sym(x, elem), atol=1e-12, rtol=1e-12)
+    torch.testing.assert_close(
+        tri_sym(x, elem), ref_sym(x, elem), atol=1e-12, rtol=1e-12
+    )
 
     conv_spec = ChannelwiseTPConvSpec(
         irreps_node="0e+1o",
@@ -172,9 +172,7 @@ def test_triton_sym_contraction_parity_fwd_bwd_bwd2(
 
     dim_in = Irreps.parse(irreps_in).dimension
     torch.manual_seed(3)
-    x_ref = torch.randn(
-        12, 16 * dim_in, dtype=dtype, device="cuda", requires_grad=True
-    )
+    x_ref = torch.randn(12, 16 * dim_in, dtype=dtype, device="cuda", requires_grad=True)
     x_tri = x_ref.detach().clone().requires_grad_(True)
     elem = torch.randint(0, 3, (12,), device="cuda", dtype=torch.long)
 
@@ -257,9 +255,15 @@ def test_triton_tp_conv_parity_fwd_bwd_bwd2(
     dim_edge = Irreps.parse(irreps_edge).dimension
     n_nodes, n_edges = 10, 28
     torch.manual_seed(5)
-    nf_r = torch.randn(n_nodes, 16 * dim_node, dtype=dtype, device="cuda", requires_grad=True)
-    ea_r = torch.randn(n_edges, dim_edge, dtype=dtype, device="cuda", requires_grad=True)
-    rw_r = torch.randn(n_edges, len(spec.paths), 16, dtype=dtype, device="cuda", requires_grad=True)
+    nf_r = torch.randn(
+        n_nodes, 16 * dim_node, dtype=dtype, device="cuda", requires_grad=True
+    )
+    ea_r = torch.randn(
+        n_edges, dim_edge, dtype=dtype, device="cuda", requires_grad=True
+    )
+    rw_r = torch.randn(
+        n_edges, len(spec.paths), 16, dtype=dtype, device="cuda", requires_grad=True
+    )
     nf_t = nf_r.detach().clone().requires_grad_(True)
     ea_t = ea_r.detach().clone().requires_grad_(True)
     rw_t = rw_r.detach().clone().requires_grad_(True)
@@ -271,8 +275,12 @@ def test_triton_tp_conv_parity_fwd_bwd_bwd2(
     torch.testing.assert_close(y_t, y_r, atol=atol_fwd, rtol=atol_fwd)
 
     gy = torch.randn_like(y_r)
-    gnf_r, gea_r, grw_r = torch.autograd.grad(y_r, (nf_r, ea_r, rw_r), gy, create_graph=True)
-    gnf_t, gea_t, grw_t = torch.autograd.grad(y_t, (nf_t, ea_t, rw_t), gy, create_graph=True)
+    gnf_r, gea_r, grw_r = torch.autograd.grad(
+        y_r, (nf_r, ea_r, rw_r), gy, create_graph=True
+    )
+    gnf_t, gea_t, grw_t = torch.autograd.grad(
+        y_t, (nf_t, ea_t, rw_t), gy, create_graph=True
+    )
     torch.testing.assert_close(gnf_t, gnf_r, atol=atol_bwd, rtol=atol_bwd)
     torch.testing.assert_close(gea_t, gea_r, atol=atol_bwd, rtol=atol_bwd)
     torch.testing.assert_close(grw_t, grw_r, atol=atol_bwd, rtol=atol_bwd)
@@ -327,7 +335,14 @@ def test_triton_ops_pass_gradcheck_and_gradgradcheck():
     conv_op = tri.make_channelwise_tp_conv(conv_spec).cuda()
     nf = torch.randn(3, 2 * 4, dtype=torch.float64, device="cuda", requires_grad=True)
     ea = torch.randn(6, 4, dtype=torch.float64, device="cuda", requires_grad=True)
-    rw = torch.randn(6, len(conv_spec.paths), 2, dtype=torch.float64, device="cuda", requires_grad=True)
+    rw = torch.randn(
+        6,
+        len(conv_spec.paths),
+        2,
+        dtype=torch.float64,
+        device="cuda",
+        requires_grad=True,
+    )
     sender = torch.tensor([0, 1, 0, 2, 1, 2], device="cuda", dtype=torch.long)
     receiver = torch.tensor([1, 0, 2, 0, 2, 1], device="cuda", dtype=torch.long)
 
@@ -377,7 +392,9 @@ def test_triton_end_to_end_force_chain_matches_reference_and_differentiates_twic
             )
         ).cuda()
         contraction.initialize_weights(1)
-        reduce = backend.make_segment_reduce(SegmentReduceSpec(precision="float64")).cuda()
+        reduce = backend.make_segment_reduce(
+            SegmentReduceSpec(precision="float64")
+        ).cuda()
         return harmonics, radial, conv, mlp, contraction, reduce, channels
 
     ref_parts = build_chain(ReferenceBackend())
@@ -390,7 +407,9 @@ def test_triton_end_to_end_force_chain_matches_reference_and_differentiates_twic
         attrs = harmonics(vec)
         basis, env = radial(lengths, lengths)
         rw = mlp(basis * env).view(-1, conv.num_paths, channels)
-        feats = torch.zeros(pos.shape[0], channels * 4, dtype=pos.dtype, device=pos.device)
+        feats = torch.zeros(
+            pos.shape[0], channels * 4, dtype=pos.dtype, device=pos.device
+        )
         feats[:, :channels] = 1.0
         msg = conv(feats, attrs, rw, sender, receiver, pos.shape[0])
         site = contraction(msg, elem)
@@ -460,7 +479,9 @@ def test_triton_ops_compile_fullgraph_dynamic():
         e = 2 * n
         nf = torch.randn(n, 16 * 4, device="cuda", dtype=torch.float32)
         ea = torch.randn(e, 4, device="cuda", dtype=torch.float32)
-        rw = torch.randn(e, len(conv_spec.paths), 16, device="cuda", dtype=torch.float32)
+        rw = torch.randn(
+            e, len(conv_spec.paths), 16, device="cuda", dtype=torch.float32
+        )
         s = torch.randint(0, n, (e,), device="cuda")
         r = torch.randint(0, n, (e,), device="cuda")
         el = torch.randint(0, 2, (n,), device="cuda")
@@ -468,3 +489,226 @@ def test_triton_ops_compile_fullgraph_dynamic():
             compiled(nf, ea, rw, s, r, el, n), step(nf, ea, rw, s, r, el, n)
         )
     assert counter.frame_count <= 2
+
+
+def test_triton_cpu_fallback_inference_mode_and_dtype_cast():
+    """CPU fallbacks must handle inference_mode, .to(dtype), and keep submodules."""
+    ref = ReferenceBackend()
+    tri = TritonBackend()
+
+    sym_spec = SymmetricContractionSpec(
+        irreps_in="0e+1o+2e",
+        irreps_out="0e+1o",
+        correlation=3,
+        num_elements=2,
+        num_features=4,
+        precision="float32",
+    )
+    ref_sym = ref.make_symmetric_contraction(sym_spec)
+    tri_sym = tri.make_symmetric_contraction(sym_spec)
+    ref_sym.initialize_weights(11)
+    tri_sym.initialize_weights(11)
+    submodules_before = set(tri_sym._modules)
+
+    x32 = torch.randn(4, 4 * 9, dtype=torch.float32)
+    elem = torch.tensor([0, 1, 0, 1], dtype=torch.long)
+    with torch.inference_mode():
+        y_inf = tri_sym(x32, elem)
+    assert set(tri_sym._modules) == submodules_before
+    torch.testing.assert_close(y_inf, ref_sym(x32, elem), atol=1e-5, rtol=1e-5)
+
+    # Autograd after inference_mode must succeed without inference-tensor errors
+    x_grad = x32.clone().requires_grad_(True)
+    tri_sym(x_grad, elem).sum().backward()
+    assert x_grad.grad is not None
+
+    # .to(torch.float64) must propagate to fallback tables
+    tri_sym64 = tri_sym.to(torch.float64)
+    ref_sym64 = ref_sym.to(torch.float64)
+    x64 = x32.double().requires_grad_(True)
+    y64 = tri_sym64(x64, elem)
+    assert y64.dtype == torch.float64
+    torch.testing.assert_close(y64, ref_sym64(x64, elem), atol=1e-12, rtol=1e-12)
+    y64.sum().backward()
+    assert x64.grad is not None
+
+    conv_spec = ChannelwiseTPConvSpec(
+        irreps_node="0e+1o",
+        irreps_edge="0e+1o",
+        irreps_out="0e+1o",
+        num_features=4,
+        precision="float32",
+    )
+    ref_conv = ref.make_channelwise_tp_conv(conv_spec)
+    tri_conv = tri.make_channelwise_tp_conv(conv_spec)
+    nf32 = torch.randn(4, 4 * 4, dtype=torch.float32)
+    ea32 = torch.randn(6, 4, dtype=torch.float32)
+    rw32 = torch.randn(6, len(conv_spec.paths), 4, dtype=torch.float32)
+    sender = torch.tensor([0, 1, 2, 3, 0, 2], dtype=torch.long)
+    receiver = torch.tensor([1, 2, 3, 0, 2, 0], dtype=torch.long)
+
+    with torch.inference_mode():
+        m_inf = tri_conv(nf32, ea32, rw32, sender, receiver, 4)
+    torch.testing.assert_close(
+        m_inf, ref_conv(nf32, ea32, rw32, sender, receiver, 4), atol=1e-5, rtol=1e-5
+    )
+
+    nf_grad = nf32.clone().requires_grad_(True)
+    tri_conv(nf_grad, ea32, rw32, sender, receiver, 4).sum().backward()
+    assert nf_grad.grad is not None
+
+    tri_conv64 = tri_conv.to(torch.float64)
+    ref_conv64 = ref_conv.to(torch.float64)
+    nf64 = nf32.double().requires_grad_(True)
+    ea64 = ea32.double()
+    rw64 = rw32.double()
+    m64 = tri_conv64(nf64, ea64, rw64, sender, receiver, 4)
+    assert m64.dtype == torch.float64
+    torch.testing.assert_close(
+        m64, ref_conv64(nf64, ea64, rw64, sender, receiver, 4), atol=1e-12, rtol=1e-12
+    )
+    m64.sum().backward()
+    assert nf64.grad is not None
+
+
+@pytest.mark.gpu
+@requires_cuda_triton
+def test_triton_zero_features_and_empty_inputs_and_dtype_cast():
+    """Zero num_features, zero nodes/edges, and .to(float64) on CUDA."""
+    from mace_torch.kernels.triton_ops import (
+        triton_sym_contraction_fwd,
+        triton_tp_conv_fwd,
+    )
+
+    tri = TritonBackend()
+    sym_spec = SymmetricContractionSpec(
+        irreps_in="0e+1o",
+        irreps_out="0e+1o",
+        correlation=3,
+        num_elements=2,
+        num_features=4,
+        precision="float32",
+    )
+    sym = tri.make_symmetric_contraction(sym_spec).cuda()
+    sym.initialize_weights(2)
+
+    # Zero features directly through custom op (fwd + bwd + bwd2)
+    x0 = torch.empty((3, 4, 0), dtype=torch.float32, device="cuda", requires_grad=True)
+    w0 = torch.empty(
+        (2, sym.weight.shape[1], 0),
+        dtype=torch.float32,
+        device="cuda",
+        requires_grad=True,
+    )
+    elem = torch.tensor([0, 1, 0], dtype=torch.long, device="cuda")
+    y0 = triton_sym_contraction_fwd(
+        x0,
+        w0,
+        elem,
+        sym.o_ptr,
+        sym.o1_idx,
+        sym.o1_v,
+        sym.o2_idx,
+        sym.o2_v,
+        sym.o3_idx,
+        sym.o3_v,
+        sym.p_ptr,
+        sym.p1_idx,
+        sym.p1_v,
+        sym.p2_idx,
+        sym.p2_v,
+        sym.p3_idx,
+        sym.p3_v,
+        sym.r_ptr,
+        sym.r1_idx,
+        sym.r1_v,
+        sym.r2_idx,
+        sym.r2_v,
+        sym.r3_idx,
+        sym.r3_v,
+        sym.dim_out,
+    )
+    assert y0.shape == (3, sym.dim_out, 0)
+    gx0, gw0 = torch.autograd.grad(y0.sum(), (x0, w0), create_graph=True)
+    assert gx0.shape == x0.shape
+    assert gw0.shape == w0.shape
+    d2x0, d2w0 = torch.autograd.grad(gx0.sum() + gw0.sum(), (x0, w0))
+    assert d2x0.shape == x0.shape
+    assert d2w0.shape == w0.shape
+
+    # Zero nodes
+    x_empty = torch.empty((0, 4 * 4), dtype=torch.float32, device="cuda")
+    elem_empty = torch.empty((0,), dtype=torch.long, device="cuda")
+    assert sym(x_empty, elem_empty).shape == (0, 4 * sym.dim_out)
+
+    # Zero features and zero edges for tp_conv
+    conv_spec = ChannelwiseTPConvSpec(
+        irreps_node="0e+1o",
+        irreps_edge="0e+1o",
+        irreps_out="0e+1o",
+        num_features=4,
+        precision="float32",
+    )
+    conv = tri.make_channelwise_tp_conv(conv_spec).cuda()
+    nf0 = torch.empty((3, 4, 0), dtype=torch.float32, device="cuda", requires_grad=True)
+    ea = torch.randn((4, 4), dtype=torch.float32, device="cuda", requires_grad=True)
+    rw0 = torch.empty(
+        (4, conv.num_paths, 0), dtype=torch.float32, device="cuda", requires_grad=True
+    )
+    s = torch.tensor([0, 1, 2, 0], dtype=torch.long, device="cuda")
+    r = torch.tensor([1, 2, 0, 2], dtype=torch.long, device="cuda")
+    m0 = triton_tp_conv_fwd(
+        nf0,
+        ea,
+        rw0,
+        s,
+        r,
+        conv.co_ptr,
+        conv.co_idx,
+        conv.co_v,
+        conv.ci_ptr,
+        conv.ci_idx,
+        conv.ci_v,
+        conv.cp_ptr,
+        conv.cp_idx,
+        conv.cp_v,
+        conv.cj_ptr,
+        conv.cj_idx,
+        conv.cj_v,
+        3,
+        conv.dim_out,
+    )
+    assert m0.shape == (3, conv.dim_out, 0)
+    gnf0, gea0, grw0 = torch.autograd.grad(m0.sum(), (nf0, ea, rw0), create_graph=True)
+    assert gnf0.shape == nf0.shape
+    assert gea0.shape == ea.shape
+    assert grw0.shape == rw0.shape
+    assert torch.all(gea0 == 0)
+
+    # Zero edges
+    nf_ok = torch.randn((3, 4 * 4), dtype=torch.float32, device="cuda")
+    ea_empty = torch.empty((0, 4), dtype=torch.float32, device="cuda")
+    rw_empty = torch.empty((0, conv.num_paths, 4), dtype=torch.float32, device="cuda")
+    s_empty = torch.empty((0,), dtype=torch.long, device="cuda")
+    r_empty = torch.empty((0,), dtype=torch.long, device="cuda")
+    assert conv(nf_ok, ea_empty, rw_empty, s_empty, r_empty, 3).shape == (
+        3,
+        4 * conv.dim_out,
+    )
+
+    # .to(torch.float64) on CUDA
+    sym64 = sym.to(torch.float64)
+    x64 = torch.randn((3, 4 * 4), dtype=torch.float64, device="cuda")
+    assert sym64(x64, elem).dtype == torch.float64
+    conv64 = conv.to(torch.float64)
+    assert (
+        conv64(
+            nf_ok.double(),
+            ea.double(),
+            torch.randn((4, conv.num_paths, 4), dtype=torch.float64, device="cuda"),
+            s,
+            r,
+            3,
+        ).dtype
+        == torch.float64
+    )
