@@ -237,6 +237,26 @@ def test_apply_cutoff_defaults_per_block_and_keeps_explicit_values(
     assert model.radial_embedding.apply_cutoff is expected
 
 
+@pytest.mark.parametrize("later", [PLAIN_RESIDUAL, NONLINEAR_RESIDUAL])
+def test_rebuild_after_attention_keeps_later_radial_mlp(later):
+    with default_dtype(torch.float64):
+        model = _model(
+            later,
+            first_name=ATT_RESIDUAL,
+            model_cls=modules.ScaleShiftMACE,
+            radial_MLP=[16, 12],
+            atomic_inter_scale=1.3,
+            atomic_inter_shift=0.1,
+        )
+        rebuilt = extract_model(model)
+        batch = _batch(WATER)
+        trained = model(dict(batch), training=False)
+        reproduced = rebuilt(dict(batch), training=False)
+
+    for key in ("energy", "forces"):
+        torch.testing.assert_close(reproduced[key], trained[key], rtol=0, atol=1e-12)
+
+
 @pytest.mark.parametrize("trained_apply_cutoff", [True, False])
 def test_a_rebuilt_model_keeps_the_trained_apply_cutoff(trained_apply_cutoff):
     """`extract_model` reproduces the trained model, including checkpoints pickled

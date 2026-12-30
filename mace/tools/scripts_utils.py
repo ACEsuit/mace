@@ -452,18 +452,17 @@ def extract_load(f: str, map_location: str = "cpu") -> torch.nn.Module:
 
 
 def extract_radial_MLP(model: torch.nn.Module) -> List[int]:
+    interaction = model.interactions[0]
+    # An attention block has fixed widths. If it comes first, infer radial_MLP
+    # from the block used for subsequent interactions.
+    if isinstance(interaction, modules.RealAgnosticAttResidualInteractionBlock):
+        interaction = model.interactions[-1]
     try:
-        return model.interactions[0].conv_tp_weights.hs[1:-1]
+        return interaction.conv_tp_weights.hs[1:-1]
     except AttributeError:
         try:
-            return [
-                int(
-                    model.interactions[0]
-                    .conv_tp_weights.net[k]
-                    .__dict__["normalized_shape"][0]
-                )
-                for k in range(1, len(model.interactions[0].conv_tp_weights.net), 3)
-            ]
+            net = interaction.conv_tp_weights.net
+            return [int(net[k].normalized_shape[0]) for k in range(1, len(net), 3)]
         except AttributeError:
             return []
 
